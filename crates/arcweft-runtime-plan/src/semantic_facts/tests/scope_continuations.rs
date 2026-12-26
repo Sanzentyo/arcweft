@@ -236,19 +236,34 @@ fn root(input: Option<Unit>) -> Option<Unit> {
         )
     };
     let validate = |fact: &RuntimeScopeFact, ty: &super::super::RuntimeNormalizedType| {
-        super::super::lexical_scope::validate_continuation(
+        let mut checks = super::super::lexical_scope::ContinuationChecks::default();
+        checks.register(
             &modules,
             RuntimeScopeOwner::Expression(scope_owner),
             fact,
             Some(ty),
-            tries.iter().map(|(owner, fact)| (*owner, fact)),
-        )
+        )?;
+        checks.finish(&modules, tries.iter().map(|(owner, fact)| (*owner, fact)))
     };
     let valid = make_fact(own_exit, carrier.clone());
     assert!(validate(&valid, &unit_type()).is_ok());
     let invalid = RuntimeSemanticFactsError::InvalidScopeContinuation {
         owner: RuntimeScopeOwner::Expression(scope_owner),
     };
+    let mut repeated = super::super::lexical_scope::ContinuationChecks::default();
+    repeated
+        .register(
+            &modules,
+            RuntimeScopeOwner::Expression(scope_owner),
+            &valid,
+            Some(&unit_type()),
+        )
+        .unwrap();
+    let own = tries.iter().find(|(owner, _)| *owner == own_exit).unwrap();
+    assert_eq!(
+        repeated.finish(&modules, std::iter::repeat_n((own_exit, &own.1), 2)),
+        Err(invalid.clone())
+    );
     assert_eq!(
         validate(
             &RuntimeScopeFact::new(

@@ -116,12 +116,17 @@ impl<'a> RuntimeAgentArgs<'a> {
             .or_else(|| self.named("timeout"))
             .ok_or_else(|| "wait requires timeout".to_owned())
             .and_then(runtime_duration_millis)?;
-        Ok(WaitRequest {
+        let frames = |key| {
+            self.named(key)
+                .map_or(Ok(WaitRequest::default_frames().get()), runtime_u32)
+        };
+        WaitRequest::try_new(
             predicate,
             timeout_millis,
-            stable_frames: self.named("stable_frames").map_or(Ok(1), runtime_u32)?,
-            poll_frames: self.named("poll_frames").map_or(Ok(1), runtime_u32)?,
-        })
+            frames("stable_frames")?,
+            frames("poll_frames")?,
+        )
+        .map_err(|error| error.to_string())
     }
 
     pub(crate) fn assertion_request(

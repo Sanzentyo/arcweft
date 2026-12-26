@@ -7,7 +7,7 @@ use arcweft_core::{
         schema::{AwbcEntryId, AwbcProgram},
     },
     engine::{DialogueRuntimePhase, Engine, FlowExit, FlowFiberStatus},
-    executor::ArcweftRuntimeExecutor,
+    executor::{ArcweftExecutionTier, ArcweftRuntimeExecutor},
     plan::{EntryRuntimeId, FlowEvent},
     pure::VmRuntimePureCallBackend,
     runtime_id::DialogueActivationId,
@@ -68,6 +68,98 @@ fn compiled_program(source: &str) -> (CompiledProject, AwbcProgram, Vec<u8>) {
     (compiled, program, bytes)
 }
 
+fn dialogue_executors(
+    compiled: &CompiledProject,
+    program: AwbcProgram,
+    bytes: &[u8],
+) -> impl Iterator<Item = ArcweftRuntimeExecutor> {
+    let mut plan = compiled.runtime_plan().plan.clone();
+    plan.bind_artifact(
+        arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes(
+            *blake3::hash(bytes).as_bytes(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let plan_executors = [
+        ArcweftExecutionTier::RuntimePlanVm,
+        ArcweftExecutionTier::StructuredAot,
+    ]
+    .into_iter()
+    .map(move |tier| {
+        let invocation = plan
+            .clone()
+            .seal_flow_invocation(plan.flows()[0].id.clone(), [])
+            .unwrap();
+        ArcweftRuntimeExecutor::from_runtime_flow_invocation(invocation, tier).unwrap()
+    });
+    plan_executors.chain(std::iter::once_with(move || {
+        ArcweftRuntimeExecutor::from_awbc_product(program, AwbcEntryId(0)).unwrap()
+    }))
+}
+
+#[test]
+fn long_dialogue_round_trips_through_product_source_with_default_limits() {
+    const LINES: usize = 512;
+    let source = format!(
+        "pub character alice {{ display = \"Alice\" }}\nentry cli @entry.native_test {{ goto @flow.main }}\nflow main() -> i32 {{\n{}    return 42i32\n}}\n",
+        "    alice[こんにちは。]\n".repeat(LINES),
+    );
+    let (compiled, decoded, bytes) = compiled_program(&source);
+    let plan = &compiled.runtime_plan().plan;
+    assert_eq!(plan.line_task_groups().len(), LINES);
+    assert_eq!(decoded.line_task_groups.len(), LINES);
+    let original = decoded.original_source.as_ref().unwrap();
+    let mut limits = AwbcDecodeBudget::default().original_source;
+    let restored = original.admit(limits, None).unwrap();
+    assert_eq!(restored.line_task_groups().len(), LINES);
+    assert_eq!(
+        restored.executable_semantic_digest(),
+        plan.executable_semantic_digest()
+    );
+    assert_eq!(&restored.task_source_artifact(limits).unwrap(), original);
+    limits.seal.max_semantic_work = 0;
+    assert!(plan.task_source_artifact(limits).is_err());
+    assert!(original.admit(limits, None).is_err());
+
+    for mut executor in dialogue_executors(&compiled, decoded, &bytes) {
+        let tier = executor.tier();
+        let schema = bind_test_character_dialogue_schema(&compiled, executor.program_owner());
+        let mut backend = VmRuntimePureCallBackend::default().with_external_calls(
+            arcweft_dialogue::CharacterDialogueRuntimeExternalCallBackend::new(&schema),
+        );
+        let mut activations = std::collections::BTreeSet::new();
+        let mut next = input(0);
+        let mut completed = false;
+        for tick in 1..=u64::try_from(4 * LINES + 1).unwrap() {
+            let result = executor.step_with_pure_backend(
+                next,
+                options(RuntimeStepMode::Drain, 64),
+                &mut backend,
+            );
+            assert!(result.output.diagnostics.is_empty(), "{tier:?}: {result:?}");
+            next = input(tick);
+            let revealed = reveal_owners(&result);
+            if !revealed.is_empty() {
+                let activation = ready(&result, tier.as_str());
+                assert_eq!(revealed, [activation], "{tier:?}");
+                assert!(activations.insert(activation), "{tier:?}: repeated reveal");
+                next.dialogue_advances.push(activation);
+            }
+            if let FlowFiberStatus::Done(exit) = result.fiber_status {
+                assert_eq!(exit, FlowExit::Return("42".to_owned()), "{tier:?}");
+                completed = true;
+                break;
+            }
+        }
+        assert_eq!(activations.len(), LINES, "{tier:?}");
+        assert!(
+            completed,
+            "{tier:?}: the final advance must leave the dialogue"
+        );
+    }
+}
+
 fn with_both_executors(
     source: &str,
     mut check: impl FnMut(
@@ -119,7 +211,7 @@ fn options(mode: RuntimeStepMode, max_ops: usize) -> RuntimeStepOptions {
 
 #[test]
 fn requested_program_cancellation_closes_the_exact_dialogue_in_all_executor_tiers() {
-    use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutorSnapshot};
+    use arcweft_core::executor::ArcweftRuntimeExecutorSnapshot;
     use arcweft_core::task::{ProgramTaskTerminal, RuntimeTaskCancelTarget};
 
     let (compiled, program, bytes) = compiled_program(
@@ -141,26 +233,7 @@ flow main() -> String {
 }
 "#,
     );
-    let mut plan = compiled.runtime_plan().plan.clone();
-    plan.bind_artifact(
-        arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes(
-            *blake3::hash(&bytes).as_bytes(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let entry = |tier| {
-        let invocation = plan
-            .clone()
-            .seal_flow_invocation(plan.flows()[0].id.clone(), [])
-            .unwrap();
-        ArcweftRuntimeExecutor::from_runtime_flow_invocation(invocation, tier).unwrap()
-    };
-    for mut executor in [
-        entry(ArcweftExecutionTier::RuntimePlanVm),
-        entry(ArcweftExecutionTier::StructuredAot),
-        ArcweftRuntimeExecutor::from_awbc_product(program, AwbcEntryId(0)).unwrap(),
-    ] {
+    for mut executor in dialogue_executors(&compiled, program, &bytes) {
         let tier = executor.tier();
         let schema = bind_test_character_dialogue_schema(&compiled, executor.program_owner());
         let mut backend = VmRuntimePureCallBackend::default().with_external_calls(
@@ -308,7 +381,7 @@ fn ready(result: &RuntimeStepResult, backend: &str) -> DialogueActivationId {
         status.waiting_presentation_activation(),
         Some(status.activation())
     );
-    status.activation().clone()
+    *status.activation()
 }
 
 fn reveal_owners(result: &RuntimeStepResult) -> Vec<DialogueActivationId> {
@@ -317,7 +390,7 @@ fn reveal_owners(result: &RuntimeStepResult) -> Vec<DialogueActivationId> {
         .flow_events
         .iter()
         .filter_map(|event| match event {
-            FlowEvent::DialogueLine { activation, .. } => Some(activation.clone()),
+            FlowEvent::DialogueLine { activation, .. } => Some(*activation),
             _ => None,
         })
         .collect()
@@ -412,7 +485,7 @@ fn dialogue_duration_wait_blocks_reveal_until_later_logical_time() {
         let FlowFiberStatus::Dialogue(status) = &first.fiber_status else {
             panic!("{backend}: {first:?}")
         };
-        let activation = status.activation().clone();
+        let activation = *status.activation();
         assert_eq!(status.phase(), DialogueRuntimePhase::Activating);
         for dt in [0, 99_999_999] {
             let pending = step(
@@ -473,7 +546,7 @@ fn decoded_awbc_dialogue_duration_wait_public_save_resumes_the_same_activation_o
     let FlowFiberStatus::Dialogue(status) = &first.fiber_status else {
         panic!("{first:?}")
     };
-    let activation = status.activation().clone();
+    let activation = *status.activation();
     let partial = original.step_with_pure_backend(
         RuntimeStepInput {
             dt: LogicalDuration::from_nanos(40_000_000),
@@ -543,7 +616,7 @@ fn dialogue_one_op_and_drain_budget_yield_keep_the_actual_activation_owner() {
                     FlowFiberStatus::Dialogue(status) => {
                         assert_eq!(status.phase(), DialogueRuntimePhase::Activating);
                         assert!(status.waiting_presentation_activation().is_none());
-                        Some((status.activation().clone(), tick + 1))
+                        Some((*status.activation(), tick + 1))
                     }
                     FlowFiberStatus::Running => None,
                     status => panic!("{backend}: unexpected pre-reveal status {status:?}"),
@@ -660,7 +733,7 @@ entry cli @entry.native_test { goto @flow.main }
                 "{backend}: {failed:?}"
             );
             assert!(
-                matches!(&failed.fiber_status, FlowFiberStatus::Failed(message) if message.contains("division by zero")),
+                matches!(&failed.fiber_status, FlowFiberStatus::Failed(failure) if failure.trap_code() == Some(arcweft_core::step::RuntimeTrapCode::DivisionByZero)),
                 "{backend}: {failed:?}"
             );
             assert!(reveal_owners(&failed).is_empty());
@@ -765,7 +838,7 @@ fn decoded_awbc_activation_quantum_and_portable_restore_resume_once_at_the_next_
                         result.stats.executed_ops < 64,
                         "the actual VM quantum is the earlier boundary"
                     );
-                    Some((status.activation().clone(), tick + 1))
+                    Some((*status.activation(), tick + 1))
                 }
                 FlowFiberStatus::Running => None,
                 status => panic!("unexpected small-quantum state: {status:?}"),
@@ -887,7 +960,7 @@ entry cli @entry.native_test { goto @flow.main }
                 && advances == 0
             {
                 let activation = ready(&result, backend);
-                assert_eq!(revealed, [activation.clone()], "{backend}: {result:?}");
+                assert_eq!(revealed, [activation], "{backend}: {result:?}");
                 next_input.dialogue_advances.push(activation);
                 advances += 1;
             }

@@ -114,6 +114,23 @@ fn named_declaration_whole_and_name_roles_are_exact_for_every_admitted_family() 
             )
         };
         assert_eq!(actual, &name, "declaration {ordinal}");
+        let group = module
+            .source_site(
+                parsed.document().identity(),
+                declaration_query(owner, HirDeclarationSourceRole::GenericGroup),
+            )
+            .unwrap();
+        assert_eq!(group.presence(), HirSourcePresence::AbsentOptional);
+        assert!(matches!(
+            module.source_site(
+                parsed.document().identity(),
+                declaration_query(
+                    owner,
+                    HirDeclarationSourceRole::GenericParameterName { ordinal: 0 }
+                )
+            ),
+            Err(HirSourceQueryError::ItemOrdinalOutOfBounds { length: 0, .. }),
+        ));
     }
 }
 

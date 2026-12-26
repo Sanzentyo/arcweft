@@ -78,12 +78,11 @@ impl StagedHirSourceIndex {
                     error,
                 }
             })?;
-            let (requirement, source) = cancel_selector_source(trigger, selector.as_ref())
-                .ok_or_else(
-                    || HirSourceCommitInvariantError::AttachedPayloadStateMismatch {
-                        owner: semantic_owner,
-                    },
-                )?;
+            let (requirement, source) = cancel_selector_source(trigger, selector.as_ref()).ok_or(
+                HirSourceCommitInvariantError::AttachedPayloadStateMismatch {
+                    owner: semantic_owner,
+                },
+            )?;
             if let Some(requirement) = requirement {
                 let query = HirSourceQuery::Stmt {
                     owner,
@@ -171,7 +170,7 @@ impl HirSourceIndex {
                     metadata.source_site() == &HirSourceSite::Span(attached.source_span())
                         && statement_manifest_matches(self, parsed, owner, payload, &attached)
                 }
-                HirOrigin::Synthetic(_) => !source_index_has_stmt_owner(self, owner),
+                HirOrigin::Synthetic(_) => !self.has_typed_owner(SyntheticOwner::Stmt(owner)),
             }
         })
     }
@@ -256,7 +255,7 @@ fn statement_manifest_matches(
     attached: &StatementNode,
 ) -> bool {
     match statement.kind() {
-        HirStmtKind::Error => !source_index_has_stmt_owner(index, owner),
+        HirStmtKind::Error => !index.has_typed_owner(SyntheticOwner::Stmt(owner)),
         HirStmtKind::CancelRule { trigger, .. } => {
             if attached.kind() != SyntaxKind::DialogueCancelRuleStatement {
                 return false;
@@ -275,7 +274,7 @@ fn statement_manifest_matches(
                 return false;
             };
             let Some(requirement) = requirement else {
-                return !source_index_has_stmt_owner(index, owner);
+                return !index.has_typed_owner(SyntheticOwner::Stmt(owner));
             };
             let expected = match source {
                 Some(source) => {
@@ -287,10 +286,11 @@ fn statement_manifest_matches(
                 }
                 None => None,
             };
-            exact_cancel_selector_manifest(
+            exact_statement_manifest(
                 index,
                 owner,
                 attached.id(),
+                HirStmtSourceRole::CancelInputActionSelector,
                 requirement,
                 expected.as_ref(),
             )
@@ -305,18 +305,20 @@ fn statement_manifest_matches(
             match statement.state() {
                 HirStmtPoisonState::Clean => complete_unsafe_audit_insertion(parsed, &audit)
                     .is_some_and(|insertion| {
-                        exact_unsafe_audit_manifest(
+                        exact_statement_manifest(
                             index,
                             owner,
                             attached.id(),
+                            HirStmtSourceRole::UnsafeAuditInsertion,
                             HirSourceRequirement::Required,
                             Some(&HirSourceSite::Insertion(insertion)),
                         )
                     }),
-                HirStmtPoisonState::Poisoned(_) => exact_unsafe_audit_manifest(
+                HirStmtPoisonState::Poisoned(_) => exact_statement_manifest(
                     index,
                     owner,
                     attached.id(),
+                    HirStmtSourceRole::UnsafeAuditInsertion,
                     HirSourceRequirement::Optional,
                     None,
                 ),
@@ -324,41 +326,28 @@ fn statement_manifest_matches(
         }
         _ => {
             attached.kind() != SyntaxKind::UnsafeLifetimeStatement
-                && !source_index_has_stmt_owner(index, owner)
+                && !index.has_typed_owner(SyntheticOwner::Stmt(owner))
         }
     }
 }
 
-fn exact_cancel_selector_manifest(
+fn exact_statement_manifest(
     index: &HirSourceIndex,
     owner: StmtId,
     syntax: arcweft_lang_syntax::attachment::SyntaxNodeId,
+    role: HirStmtSourceRole,
     requirement: HirSourceRequirement,
     expected: Option<&HirSourceSite>,
 ) -> bool {
     let semantic_owner = SyntheticOwner::Stmt(owner);
-    let query = HirSourceQuery::Stmt {
-        owner,
-        role: HirStmtSourceRole::CancelInputActionSelector,
-    };
+    let query = HirSourceQuery::Stmt { owner, role };
     index.syntax_owners.get(&semantic_owner) == Some(&syntax)
-        && index.requirements.get(&query) == Some(&requirement)
-        && match expected {
-            Some(expected) => index.components.get(&query) == Some(expected),
-            None => !index.components.contains_key(&query),
-        }
         && index
-            .requirements
-            .keys()
-            .filter(|candidate| candidate.owner() == semantic_owner)
-            .count()
-            == 1
+            .requirements_for(semantic_owner)
+            .eq([(&query, &requirement)])
         && index
-            .components
-            .keys()
-            .filter(|candidate| candidate.owner() == semantic_owner)
-            .count()
-            == usize::from(expected.is_some())
+            .components_for(semantic_owner)
+            .eq(expected.map(|site| (&query, site)))
 }
 
 fn complete_unsafe_audit_insertion(
@@ -372,49 +361,4 @@ fn complete_unsafe_audit_insertion(
         return None;
     }
     HirInsertionPoint::try_new(parsed.document(), open.range().end()).ok()
-}
-
-fn exact_unsafe_audit_manifest(
-    index: &HirSourceIndex,
-    owner: StmtId,
-    syntax: arcweft_lang_syntax::attachment::SyntaxNodeId,
-    requirement: HirSourceRequirement,
-    expected: Option<&HirSourceSite>,
-) -> bool {
-    let semantic_owner = SyntheticOwner::Stmt(owner);
-    let query = HirSourceQuery::Stmt {
-        owner,
-        role: HirStmtSourceRole::UnsafeAuditInsertion,
-    };
-    index.syntax_owners.get(&semantic_owner) == Some(&syntax)
-        && index.requirements.get(&query) == Some(&requirement)
-        && match expected {
-            Some(expected) => index.components.get(&query) == Some(expected),
-            None => !index.components.contains_key(&query),
-        }
-        && index
-            .requirements
-            .keys()
-            .filter(|candidate| candidate.owner() == semantic_owner)
-            .count()
-            == 1
-        && index
-            .components
-            .keys()
-            .filter(|candidate| candidate.owner() == semantic_owner)
-            .count()
-            == usize::from(expected.is_some())
-}
-
-fn source_index_has_stmt_owner(index: &HirSourceIndex, owner: StmtId) -> bool {
-    let semantic_owner = SyntheticOwner::Stmt(owner);
-    index.syntax_owners.contains_key(&semantic_owner)
-        || index
-            .requirements
-            .keys()
-            .any(|query| query.owner() == semantic_owner)
-        || index
-            .components
-            .keys()
-            .any(|query| query.owner() == semantic_owner)
 }

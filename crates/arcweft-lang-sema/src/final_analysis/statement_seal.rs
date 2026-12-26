@@ -410,16 +410,19 @@ impl<'a, 'project, 'coordinate> CheckedStatementSeal<'a, 'project, 'coordinate> 
             (HirTrigger::Expression(_), PreparedTriggerScrutineeProof::Expression) => {
                 CheckedTrigger::expression()
             }
-            (HirTrigger::Recovered(_), _)
-            | (HirTrigger::Input(_), _)
-            | (HirTrigger::Event(_), _)
-            | (HirTrigger::Signal { .. }, _)
-            | (HirTrigger::Timeout(_), _)
-            | (HirTrigger::Mark(_), _)
-            | (HirTrigger::Select(_), _)
-            | (HirTrigger::Task(_), _)
-            | (HirTrigger::Scope(_), _)
-            | (HirTrigger::Expression(_), _) => {
+            (
+                HirTrigger::Recovered(_)
+                | HirTrigger::Input(_)
+                | HirTrigger::Event(_)
+                | HirTrigger::Signal { .. }
+                | HirTrigger::Timeout(_)
+                | HirTrigger::Mark(_)
+                | HirTrigger::Select(_)
+                | HirTrigger::Task(_)
+                | HirTrigger::Scope(_)
+                | HirTrigger::Expression(_),
+                _,
+            ) => {
                 return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
             }
         };
@@ -498,20 +501,23 @@ impl<'a, 'project, 'coordinate> CheckedStatementSeal<'a, 'project, 'coordinate> 
                             HirSelectBranchHead::Event { .. },
                             PreparedSelectBranchHeadProof::Event,
                         ) => Ok(CheckedSelectBranchHead::Event),
-                        (HirSelectBranchHead::Recovered, _)
-                        | (HirSelectBranchHead::Bind { .. }, _)
-                        | (HirSelectBranchHead::Frame { .. }, _)
-                        | (HirSelectBranchHead::Event { .. }, _) => {
-                            Err(FinalSemanticAnalysisError::WrongPayloadFamily)
-                        }
+                        (
+                            HirSelectBranchHead::Recovered
+                            | HirSelectBranchHead::Bind { .. }
+                            | HirSelectBranchHead::Frame { .. }
+                            | HirSelectBranchHead::Event { .. },
+                            _,
+                        ) => Err(FinalSemanticAnalysisError::WrongPayloadFamily),
                     })
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice();
                 CheckedSelectStatement::branches(heads)
             }
-            (HirSelectStmt::Operand(_), PreparedSelectScrutineeProof::Branches(_))
-            | (HirSelectStmt::Branches { .. }, PreparedSelectScrutineeProof::Operand)
-            | (HirSelectStmt::Branches { .. }, PreparedSelectScrutineeProof::Branches(_)) => {
+            (
+                HirSelectStmt::Operand(_) | HirSelectStmt::Branches { .. },
+                PreparedSelectScrutineeProof::Branches(_),
+            )
+            | (HirSelectStmt::Branches { .. }, PreparedSelectScrutineeProof::Operand) => {
                 return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
             }
         };
@@ -760,11 +766,7 @@ impl CheckedStatementPayloadSealer for CheckedStatementSeal<'_, '_, '_> {
                             checked,
                             fields,
                             |local| self.locals.get(&local).map(|binding| binding.ty().clone()),
-                            |owner| {
-                                expressions
-                                    .get(&owner)
-                                    .and_then(super::CheckedExpression::local_place_source)
-                            },
+                            |owner| expressions.get(&owner),
                             arcweft_lang_hir::scope::CaptureAccess::Read,
                         )
                     },

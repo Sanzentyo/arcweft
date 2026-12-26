@@ -388,7 +388,7 @@ fn scan_dialogue_action_argument(
         );
     }
     if key.len() > MAX_DIALOGUE_ACTION_KEY_BYTES {
-        let limit = utf8_boundary_at_or_before(key, MAX_DIALOGUE_ACTION_KEY_BYTES);
+        let limit = key.floor_char_boundary(MAX_DIALOGUE_ACTION_KEY_BYTES);
         let issue = RichTextArgumentIssue::KeyTooLong;
         let issue_range = TextRange::new(start + limit, start + key.len());
         return reject_dialogue_action_argument(
@@ -536,7 +536,7 @@ pub(super) fn scan_dialogue_action_argument_value(
 ) -> Result<ScannedDialogueActionArgumentValue, RichTextArgumentFailure> {
     let token_range = TextRange::new(start, start + source.len());
     if source.len() > MAX_DIALOGUE_ACTION_VALUE_BYTES {
-        let limit = utf8_boundary_at_or_before(source, MAX_DIALOGUE_ACTION_VALUE_BYTES);
+        let limit = source.floor_char_boundary(MAX_DIALOGUE_ACTION_VALUE_BYTES);
         return Err(RichTextArgumentFailure::new(
             RichTextArgumentIssue::ValueTooLong,
             TextRange::new(start + limit, start + source.len()),
@@ -730,14 +730,6 @@ fn valid_rich_text_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-pub(crate) fn utf8_boundary_at_or_before(source: &str, limit: usize) -> usize {
-    let mut boundary = limit.min(source.len());
-    while boundary > 0 && !source.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    boundary
 }
 
 #[cfg(test)]

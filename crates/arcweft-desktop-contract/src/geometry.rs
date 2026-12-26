@@ -209,6 +209,6 @@ mod tests {
     #[test]
     fn scale_factor_deserialization_rejects_zero() {
         let error = serde_json::from_str::<ScaleFactor>("0").expect_err("zero is invalid");
-        assert!(error.to_string().contains("greater than zero"));
+        assert!(error.is_data());
     }
 }

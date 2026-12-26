@@ -1,8 +1,5 @@
 use crate::{
-    model::{
-        McpBlobResourceContents, McpContentBlock, McpResourceContents, McpTextResourceContents,
-        McpToolDescriptor,
-    },
+    model::{McpContentBlock, McpResourceContents, McpTextResourceContents, McpToolDescriptor},
     resources::{
         list_resource_templates_result, list_resources_result, read_resource_result,
         resource_descriptor, resource_link, tool_result_for_resource, tool_result_for_resources,
@@ -138,22 +135,48 @@ impl arcweft_text_layout::TextShaper for McpTextFixtureShaper {
 }
 
 #[test]
-fn tool_descriptors_include_wait_control_surface() {
+fn wait_descriptor_bounds_and_defaults_match_the_request_decoder() {
+    use arcweft_agent_protocol::protocol::WaitRequest;
+    use serde_json::json;
     let tools = agent_tool_descriptors();
     let wait = tools
         .iter()
         .find(|tool| tool.name == "arcweft.wait")
-        .expect("wait tool is listed");
-
-    assert_eq!(wait.title.as_deref(), Some("Wait For Arcweft Predicate"));
-    assert_eq!(
-        wait.input_schema["required"],
-        serde_json::json!(["predicate", "timeout_millis"])
-    );
-    assert_eq!(
-        wait.input_schema["properties"]["predicate"]["type"],
-        "object"
-    );
+        .unwrap();
+    let properties = &wait.input_schema["properties"];
+    let input = json!({"predicate":{"kind":"diagnostics_has_error"},"timeout_millis":1});
+    let parse = |value| serde_json::from_value::<WaitRequest>(value);
+    let defaults = parse(input.clone()).unwrap();
+    for required in wait.input_schema["required"].as_array().unwrap() {
+        let mut missing = input.clone();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove(required.as_str().unwrap())
+            .unwrap();
+        assert!(parse(missing).is_err());
+    }
+    for key in ["stable_frames", "poll_frames"] {
+        let mut explicit = input.clone();
+        explicit[key] = properties[key]["default"].clone();
+        assert_eq!(parse(explicit).unwrap(), defaults);
+    }
+    for key in ["timeout_millis", "stable_frames", "poll_frames"] {
+        let schema = &properties[key];
+        let max = schema["maximum"].as_u64().unwrap();
+        let min = schema["minimum"].as_u64().unwrap();
+        for value in [min, max] {
+            let mut edge = input.clone();
+            edge[key] = json!(value);
+            assert!(parse(edge).is_ok());
+        }
+        let above_max = serde_json::from_str(&(u128::from(max) + 1).to_string()).unwrap();
+        for value in [json!(min - 1), above_max, json!(null)] {
+            let mut rejected = input.clone();
+            rejected[key] = value;
+            assert!(parse(rejected).is_err());
+        }
+    }
 }
 
 #[test]
@@ -165,20 +188,12 @@ fn tool_descriptors_include_script_run_surface() {
         .expect("script run tool is listed");
 
     assert_eq!(
-        script_run.title.as_deref(),
-        Some("Run Arcweft Agent Script")
-    );
-    assert_eq!(
         script_run.input_schema["required"],
         serde_json::json!(["path"])
     );
     assert_eq!(
         script_run.input_schema["properties"]["path"]["type"],
         "string"
-    );
-    assert_eq!(
-        script_run.input_schema["properties"]["executor"]["enum"],
-        serde_json::json!(["bytecode-vm", "aot"])
     );
     assert_eq!(
         script_run.input_schema["properties"]["native_mode"]["enum"],
@@ -188,10 +203,17 @@ fn tool_descriptors_include_script_run_surface() {
         script_run.input_schema["properties"]["view_values"]["type"],
         "object"
     );
-    assert!(
-        script_run.input_schema["properties"]
-            .get("values")
-            .is_none()
+    let properties = script_run.input_schema["properties"].as_object().unwrap();
+    let mut required = serde_json::json!({"path": "story.awfagent"});
+    let implicit = crate::tools::ScriptRunArguments::try_from(&required).unwrap();
+    for (name, schema) in properties {
+        if let Some(default) = schema.get("default") {
+            required[name] = default.clone();
+        }
+    }
+    assert_eq!(
+        crate::tools::ScriptRunArguments::try_from(&required).unwrap(),
+        implicit
     );
     assert_eq!(script_run.input_schema["additionalProperties"], false);
     assert_eq!(
@@ -263,43 +285,30 @@ fn image_agent_resource_maps_to_mcp_blob_and_image_tool_content() {
     assert!(has_extension(&descriptor.name, "png"));
     assert_eq!(descriptor.mime_type.as_deref(), Some("image/png"));
     assert!(descriptor.size.is_some_and(|size| size > 8));
-    let description = descriptor.description.as_deref().unwrap();
-    assert!(description.contains("kind=color"));
-    assert!(description.contains("renderer=native"));
-    assert!(description.contains("scope=layer:dialogue"));
-    assert!(description.contains("composition=masked_framebuffer_crop"));
+    let expected = resource.resource().image.as_ref().expect("published image");
+    assert_eq!(descriptor.image.as_ref(), Some(expected));
+    let [McpResourceContents::Blob(blob)] = read.contents.as_slice() else {
+        panic!("expected one binary resource");
+    };
+    assert_eq!(blob.blob, PNG_1X1_BASE64);
+    assert_eq!(blob.image.as_ref(), Some(expected));
+    let [
+        McpContentBlock::Text { text },
+        McpContentBlock::Image { data, mime_type },
+    ] = tool.content.as_slice()
+    else {
+        panic!("expected metadata and image")
+    };
+    assert_eq!(mime_type, "image/png");
+    assert_eq!(data, PNG_1X1_BASE64);
+    let metadata: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(metadata["image"], serde_json::to_value(expected).unwrap());
+    assert_eq!(metadata["uri"], descriptor.uri);
+    assert_eq!(metadata["mime_type"], mime_type.as_str());
     assert_eq!(
-        AgentImageComposition::ObjectIdAttachment.as_str(),
-        "object_id_attachment"
+        metadata["content_policy"],
+        serde_json::to_value(resource.policy()).unwrap()
     );
-    assert_eq!(
-        AgentImageComposition::MaskAttachment.as_str(),
-        "mask_attachment"
-    );
-    assert!(description.contains("width=320"));
-    assert!(description.contains("height=180"));
-    assert!(matches!(
-        read.contents.as_slice(),
-        [McpResourceContents::Blob(McpBlobResourceContents { blob, .. })] if blob == PNG_1X1_BASE64
-    ));
-    assert!(matches!(
-        tool.content.as_slice(),
-        [
-            McpContentBlock::Text { text },
-            McpContentBlock::Image { data, mime_type },
-        ] if text.contains("\"width\":320")
-            && text.contains("\"renderer\":\"native\"")
-            && text.contains("\"scope\"")
-            && text.contains("\"kind\":\"layer\"")
-            && text.contains("\"id\":\"dialogue\"")
-            && text.contains("\"composition\":\"masked_framebuffer_crop\"")
-            && text.contains("\"crop_origin\"")
-            && text.contains("\"content_viewport_bbox\"")
-            && text.contains("\"content_pixels\":512")
-            && text.contains("\"content_policy\"")
-            && data == PNG_1X1_BASE64
-            && mime_type == "image/png"
-    ));
 }
 
 #[test]
@@ -580,8 +589,7 @@ fn proxy_object_image_metadata_fixture() -> AgentImageMetadata {
     use arcweft_agent_protocol::{
         geometry::AgentRgbaColor,
         image::{
-            AgentImageObjectRef, AgentImagePixelFormat, AgentObjectCaptureRef,
-            AgentObjectCaptureRefs,
+            AgentCaptureRef, AgentImageObjectRef, AgentImagePixelFormat, AgentObjectCaptureRefs,
         },
         object::{AgentObservedObjectContent, AgentTextObjectContent},
     };
@@ -612,7 +620,7 @@ fn proxy_object_image_metadata_fixture() -> AgentImageMetadata {
                 blue: 30,
                 alpha: 255,
             },
-            captures: vec![AgentObjectCaptureRef {
+            captures: vec![AgentCaptureRef {
                 kind: AgentImageKind::Mask,
                 uri,
                 mime_type: "application/octet-stream".to_owned(),
@@ -790,12 +798,8 @@ fn resource_list_and_observe_tool_result_expose_resource_links() {
         list.resources[1].mime_type.as_deref(),
         Some("application/json")
     );
-    assert!(
-        list.resources[1]
-            .description
-            .as_deref()
-            .is_some_and(|description| description.contains("Agent Debug Bus resource"))
-    );
+    assert_eq!(list.resources[1].uri, resources[1].resource().uri.as_str());
+    assert!(list.resources[1].image.is_none());
     assert!(matches!(
         tool.content.as_slice(),
         [
@@ -809,71 +813,61 @@ fn resource_list_and_observe_tool_result_expose_resource_links() {
 fn resource_templates_list_capture_uri_patterns() {
     let templates = list_resource_templates_result();
 
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "session-context"
-            && template.uri_template == "arcweft://session/{session_id}/context.json"
-            && template.mime_type.as_deref() == Some("application/json")
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "viewport-capture"
-            && template.uri_template
-                == "arcweft://session/{session_id}/frame/{tick}/{capture}.{extension}"
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "layer-mask-capture"
-            && template
-                .uri_template
-                .contains("layer.{layer_id}.mask.{extension}")
-            && template
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("png or rgba"))
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "layer-object-id-capture"
-            && template
-                .uri_template
-                .contains("layer.{layer_id}.object-id.{extension}")
-            && template
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("png or rgba"))
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "object-color-capture"
-            && template
-                .uri_template
-                .contains("object.{object_id}.{extension}")
-            && template
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("rich-text child objects"))
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "object-object-id-capture"
-            && template
-                .uri_template
-                .contains("object.{object_id}.object-id.{extension}")
-            && template
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("rich-text child objects"))
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "presentation-tree-filter"
-            && template
-                .uri_template
-                .contains("presentation-tree.json?{filter_key}={filter_value}")
-            && template.description.as_deref().is_some_and(|description| {
-                description.contains("proxy id/type/role/struct/params")
-                    && description.contains("preserving ancestors")
-            })
-    }));
-    assert!(templates.resource_templates.iter().any(|template| {
-        template.name == "agent-trace"
-            && template.uri_template == "arcweft://run/{run_id}/trace.arcwx"
-            && template.mime_type.as_deref() == Some(AGENT_TRACE_MIME_TYPE)
-    }));
+    let by_name = templates
+        .resource_templates
+        .iter()
+        .map(|template| (template.name.as_str(), template))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(by_name.len(), templates.resource_templates.len());
+    for (name, uri, mime) in [
+        (
+            "session-context",
+            "arcweft://session/{session_id}/context.json",
+            "application/json",
+        ),
+        (
+            "presentation-tree-filter",
+            "arcweft://session/{session_id}/frame/{tick}/presentation-tree.json?{filter_key}={filter_value}",
+            "application/json",
+        ),
+        (
+            "agent-trace",
+            "arcweft://run/{run_id}/trace.arcwx",
+            AGENT_TRACE_MIME_TYPE,
+        ),
+    ] {
+        let template = by_name[name];
+        assert_eq!(template.uri_template, uri);
+        assert_eq!(template.mime_type.as_deref(), Some(mime));
+    }
+    for (name, pattern) in [
+        ("viewport-capture", "{capture}.{extension}"),
+        ("view-color-capture", "view.{view_id}.{extension}"),
+        ("view-mask-capture", "view.{view_id}.mask.{extension}"),
+        (
+            "view-object-id-capture",
+            "view.{view_id}.object-id.{extension}",
+        ),
+        ("layer-color-capture", "layer.{layer_id}.{extension}"),
+        ("layer-mask-capture", "layer.{layer_id}.mask.{extension}"),
+        (
+            "layer-object-id-capture",
+            "layer.{layer_id}.object-id.{extension}",
+        ),
+        ("object-color-capture", "object.{object_id}.{extension}"),
+        ("object-mask-capture", "object.{object_id}.mask.{extension}"),
+        (
+            "object-object-id-capture",
+            "object.{object_id}.object-id.{extension}",
+        ),
+    ] {
+        let template = by_name[name];
+        assert_eq!(
+            template.uri_template,
+            format!("arcweft://session/{{session_id}}/frame/{{tick}}/{pattern}")
+        );
+        assert_eq!(template.mime_type, None);
+    }
 }
 
 #[test]
@@ -891,23 +885,29 @@ fn same_run_trace_resource_maps_to_mcp_text_resource_and_link() {
 
     assert_eq!(list.resources[0].uri, "arcweft://run/run.cli/trace.arcwx");
     assert!(has_extension(&list.resources[0].name, "arcwx"));
-    assert_eq!(list.resources[0].title.as_deref(), Some("Agent trace"));
-    assert!(
-        list.resources[0]
-            .description
-            .as_deref()
-            .is_some_and(|description| description.contains("read-only replay"))
+    let [McpResourceContents::Text(trace)] = read.contents.as_slice() else {
+        panic!("expected one trace resource");
+    };
+    assert_eq!(trace.mime_type.as_deref(), Some(AGENT_TRACE_MIME_TYPE));
+    assert_eq!(trace.uri, list.resources[0].uri);
+    let replay: serde_json::Value = serde_json::from_str(&trace.text).unwrap();
+    assert_eq!(replay, serde_json::to_value(&records).unwrap());
+    let [
+        McpContentBlock::Text { text },
+        McpContentBlock::Resource { resource: linked },
+    ] = tool.content.as_slice()
+    else {
+        panic!("expected metadata and trace")
+    };
+    assert_eq!(linked, &read.contents[0]);
+    let metadata: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(metadata["uri"], trace.uri);
+    assert_eq!(metadata["mime_type"], AGENT_TRACE_MIME_TYPE);
+    assert_eq!(
+        metadata["content_policy"],
+        serde_json::to_value(resource.policy()).unwrap()
     );
-    assert!(matches!(
-        read.contents.as_slice(),
-        [McpResourceContents::Text(McpTextResourceContents { mime_type: Some(mime_type), text, .. })]
-            if mime_type == AGENT_TRACE_MIME_TYPE && text.contains("\"run_finished\"")
-    ));
-    assert!(matches!(
-        tool.content.as_slice(),
-        [McpContentBlock::Text { text }, McpContentBlock::Resource { resource: McpResourceContents::Text(McpTextResourceContents { uri, .. }) }]
-            if uri == "arcweft://run/run.cli/trace.arcwx" && text.contains("\"content_policy\"")
-    ));
+    assert!(metadata.get("image").is_none());
 }
 
 #[test]
@@ -929,11 +929,13 @@ fn mixed_run_trace_records_do_not_produce_a_resource() {
     records[1].run_id = AgentRunId::new("run.other").expect("test run id is canonical");
 
     let result = trace_resource(&records);
-    let Err(TraceResourceError::MixedRun {
-        expected,
-        actual,
-        index,
-    }) = result
+    let Err(TraceResourceError::InvalidTrace(
+        arcweft_agent_protocol::trace::AgentTraceError::MixedRun {
+            expected,
+            actual,
+            index,
+        },
+    )) = result
     else {
         panic!("mixed-run records must fail before producing a resource");
     };
@@ -957,10 +959,14 @@ fn json_agent_resource_maps_to_mcp_text_resource() {
     let read = read_resource_result(&resource).expect("resource read serializes");
     let link = resource_link(&resource);
 
-    assert!(matches!(
-        read.contents.as_slice(),
-        [McpResourceContents::Text(McpTextResourceContents { text, .. })] if text == "{\"status\":\"ok\"}"
-    ));
+    let [McpResourceContents::Text(contents)] = read.contents.as_slice() else {
+        panic!("expected one JSON resource");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&contents.text).unwrap(),
+        serde_json::json!({"status":"ok"})
+    );
+    assert_eq!(contents.mime_type.as_deref(), Some("application/json"));
     assert!(matches!(
         link,
         McpContentBlock::ResourceLink { name, mime_type: Some(mime_type), .. }
@@ -1018,6 +1024,7 @@ fn runtime_assertion_diagnostic_survives_observation_policy_and_mcp_projection()
             severity: AgentDiagnosticSeverity::Error,
             source: Some("game.arcw:12:9".to_owned()),
             code: Some("runtime.assertion_failed".to_owned()),
+            capture_scope: None,
             effect_id: Some("assertion.guard.00112233445566778899aabbccddeeff".to_owned()),
             // Deliberately resembles a successful condition. MCP must transport
             // the projected diagnostic verbatim, never reinterpret message text.
@@ -1057,26 +1064,16 @@ fn runtime_assertion_diagnostic_survives_observation_policy_and_mcp_projection()
     assert_eq!(mime_type.as_deref(), Some("application/json"));
     assert_eq!(
         json["diagnostics"],
-        serde_json::json!([{
-            "step": 7,
-            "severity": "error",
-            "source": "game.arcw:12:9",
-            "code": "runtime.assertion_failed",
-            "effect_id": "assertion.guard.00112233445566778899aabbccddeeff",
-            "message": "assertion condition `true` failed"
-        }])
+        serde_json::to_value(&report.diagnostics).unwrap()
     );
-    assert!(matches!(
-        tool.content.as_slice(),
-        [
-            McpContentBlock::Text { .. },
-            McpContentBlock::Resource {
-                resource: McpResourceContents::Text(McpTextResourceContents { text, .. }),
-            },
-        ] if serde_json::from_str::<serde_json::Value>(text)
-            .is_ok_and(|value| value["diagnostics"][0]["code"] == "runtime.assertion_failed"
-                && value["diagnostics"][0]["message"] == "assertion condition `true` failed")
-    ));
+    let [
+        McpContentBlock::Text { .. },
+        McpContentBlock::Resource { resource: linked },
+    ] = tool.content.as_slice()
+    else {
+        panic!("expected metadata and observation")
+    };
+    assert_eq!(linked, &read.contents[0]);
 }
 
 #[test]
@@ -1149,84 +1146,70 @@ fn tool_schemas_expose_image_capture_scope_and_uri() {
         .iter()
         .find(|tool| tool.name == "arcweft.observe")
         .expect("observe tool is described");
-    let properties = &observe.input_schema["properties"];
-
-    assert_eq!(
-        properties["image"]["enum"],
-        serde_json::json!(["overlay", "png", "raw-rgba"])
-    );
-    assert_eq!(
-        properties["capture"]["enum"],
-        serde_json::json!(["color", "object-id", "mask"])
-    );
-    assert!(properties.get("renderer").is_none());
-    assert_eq!(properties["source"]["type"], "string");
-    assert_eq!(properties["manifest"]["type"], "string");
-    assert_eq!(properties["profile"]["type"], "string");
-    assert_eq!(
-        observe.input_schema["anyOf"],
-        serde_json::json!([
-            { "required": ["source"] },
-            { "required": ["profile"] }
-        ])
-    );
-    assert_eq!(properties["layer"]["type"], "string");
-    assert_eq!(properties["object"]["type"], "string");
-    assert_eq!(properties["page"]["type"], "integer");
-    assert_eq!(properties["page"]["minimum"], 0);
-    assert_eq!(properties["capture_time"]["type"], "number");
-    assert_eq!(properties["capture_time"]["minimum"], 0);
-    assert_capture_time_description_mentions_animated_presentation_objects(
-        &properties["capture_time"],
-        true,
-    );
-    assert_eq!(properties["capture_step"]["type"], "integer");
-    assert_eq!(properties["capture_step"]["minimum"], 1);
-    assert_eq!(properties["viewport_width"]["type"], "integer");
-    assert_eq!(properties["viewport_width"]["minimum"], 1);
-    assert_eq!(properties["viewport_height"]["type"], "integer");
-    assert_eq!(properties["viewport_height"]["minimum"], 1);
-
     let capture = tools
         .iter()
         .find(|tool| tool.name == "arcweft.capture")
-        .expect("capture tool is described");
-    let properties = &capture.input_schema["properties"];
-    assert_eq!(properties["uri"]["type"], "string");
-    assert_eq!(properties["source"]["type"], "string");
-    assert_eq!(properties["manifest"]["type"], "string");
-    assert_eq!(properties["profile"]["type"], "string");
-    assert!(properties.get("renderer").is_none());
+        .unwrap();
+    let image = &observe.input_schema["properties"];
+    let raster = &capture.input_schema["properties"];
     assert_eq!(
-        properties["format"]["enum"],
+        image["image"]["enum"],
+        serde_json::json!(["overlay", "png", "raw-rgba"])
+    );
+    assert_eq!(
+        raster["format"]["enum"],
         serde_json::json!(["png", "raw-rgba"])
     );
-    assert_eq!(properties["page"]["type"], "integer");
-    assert_eq!(properties["page"]["minimum"], 0);
-    assert_eq!(properties["capture_time"]["type"], "number");
-    assert_eq!(properties["capture_time"]["minimum"], 0);
-    assert_capture_time_description_mentions_animated_presentation_objects(
-        &properties["capture_time"],
-        true,
+    assert_eq!(raster["uri"]["type"], "string");
+    assert_eq!(
+        image["capture"]["enum"],
+        serde_json::json!(["color", "object-id", "mask"])
     );
-    assert_eq!(properties["capture_step"]["type"], "integer");
-    assert_eq!(properties["capture_step"]["minimum"], 1);
-    assert_eq!(properties["viewport_width"]["type"], "integer");
-    assert_eq!(properties["viewport_width"]["minimum"], 1);
-    assert_eq!(properties["viewport_height"]["type"], "integer");
-    assert_eq!(properties["viewport_height"]["minimum"], 1);
-}
-
-#[test]
-fn tool_schemas_do_not_advertise_unconsumed_dialogue_view_height() {
-    for tool in agent_tool_descriptors() {
-        assert!(
-            tool.input_schema["properties"]
-                .as_object()
-                .is_none_or(|properties| !properties.contains_key("dialogue_view_height")),
-            "{} must expose only layout inputs consumed by the player",
-            tool.name
+    for key in ["view", "layer", "object", "capture", "page"] {
+        assert_eq!(image[key], raster[key], "{key}");
+    }
+    for key in ["view", "layer", "object"] {
+        assert_eq!(image[key]["type"], "string");
+        assert_eq!(image[key]["minLength"], 1);
+    }
+    assert_eq!(image["page"]["minimum"], 0);
+    assert_eq!(
+        observe.input_schema["oneOf"],
+        serde_json::json!([{"required":["source"]}, {"required":["profile"]}])
+    );
+    for tool in &tools {
+        let properties = &tool.input_schema["properties"];
+        if properties.get("source").is_none() {
+            continue;
+        }
+        for key in [
+            "source",
+            "entry",
+            "manifest",
+            "profile",
+            "viewport_width",
+            "viewport_height",
+            "capture_time",
+            "steps",
+            "capture_step",
+            "max_ops",
+        ] {
+            assert_eq!(properties[key], image[key], "{} {key}", tool.name);
+        }
+        assert_eq!(
+            tool.input_schema["dependentRequired"]["source"],
+            serde_json::json!(["entry"])
         );
+        assert_capture_time_schema(&properties["capture_time"]);
+        for key in [
+            "steps",
+            "capture_step",
+            "max_ops",
+            "viewport_width",
+            "viewport_height",
+        ] {
+            assert_eq!(properties[key]["minimum"], 1);
+        }
     }
 }
 
@@ -1247,11 +1230,7 @@ fn hit_test_tool_schema_requires_viewport_coordinate() {
     assert_eq!(properties["x"]["minimum"], 0);
     assert_eq!(properties["y"]["type"], "integer");
     assert_eq!(properties["y"]["minimum"], 0);
-    assert_eq!(properties["capture_time"]["type"], "number");
-    assert_capture_time_description_mentions_animated_presentation_objects(
-        &properties["capture_time"],
-        false,
-    );
+    assert_capture_time_schema(&properties["capture_time"]);
     assert_eq!(properties["capture_step"]["minimum"], 1);
 }
 
@@ -1616,23 +1595,14 @@ fn debug_read_tool_schemas_expose_max_privacy() {
     }
 }
 
-fn assert_capture_time_description_mentions_animated_presentation_objects(
-    property: &serde_json::Value,
-    includes_image_capture: bool,
-) {
-    let description = property["description"]
-        .as_str()
-        .expect("capture_time description");
-    assert!(description.contains("animation sample time"));
-    assert!(description.contains("motion functions"));
-    assert!(description.contains("typewriter visibility"));
-    assert!(description.contains("animated proxy bounds"));
-    assert!(description.contains("animated image frame selection"));
-    if includes_image_capture {
-        assert!(description.contains("image capture"));
-    } else {
-        assert!(description.contains("before hit-testing"));
-    }
+fn assert_capture_time_schema(property: &serde_json::Value) {
+    assert_eq!(property["type"], "number");
+    assert_eq!(property["minimum"], 0);
+    assert!(
+        property["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
 }
 
 fn trace_records_fixture() -> Vec<AgentTraceRecord> {

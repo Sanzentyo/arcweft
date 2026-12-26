@@ -5,31 +5,14 @@ use crate::plan::control_effect::source_codec::RuntimeControlSourceLimits;
 use crate::plan::local_declarations::source_codec::RuntimeLocalSourceLimits;
 use crate::plan::type_table::source_codec::RuntimeTypeSourceLimits;
 
-pub(in crate::plan) struct EncodedRuntimeProgramSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeProgramSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-}
+use super::super::EncodedSource;
 impl RuntimePlan {
     pub(in crate::plan) fn encode_program_source(
         &self,
         limits: RuntimeProgramSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeProgramSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let namespace = Namespaces {
@@ -293,7 +276,7 @@ impl RuntimePlan {
                 prepared.storage_bytes(),
                 |output| prepared.append_to(output).map_err(Into::into),
             )?;
-            meter.charge_work(u64::try_from(writer.length).map_err(|_| Error::Arithmetic)?)?;
+            meter.charge_source_passes(writer.length, 1)?;
             writer.finish()
         })();
         result.map_err(|error: Error| error.reject(meter))
@@ -339,7 +322,7 @@ impl Writer {
         self.length = next;
         Ok(())
     }
-    fn finish(self) -> Result<EncodedRuntimeProgramSource, Error> {
+    fn finish(self) -> Result<EncodedSource<Error>, Error> {
         let mut bytes = Vec::with_capacity(self.length);
         bytes.extend_from_slice(DOMAIN);
         bytes.push(1);
@@ -359,9 +342,6 @@ impl Writer {
             bytes.extend_from_slice(&section);
         }
         debug_assert_eq!(bytes.len(), self.length);
-        Ok(EncodedRuntimeProgramSource {
-            bytes,
-            footprint: self.bounds.footprint,
-        })
+        Ok(EncodedSource::new(bytes, self.bounds.footprint))
     }
 }

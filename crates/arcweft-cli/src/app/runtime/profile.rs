@@ -1,6 +1,7 @@
 use crate::app::project::{
     SelectionSemanticContext, SourceSelection, direct_project_compilation_input,
     print_project_compile_error, profile_project_compilation_context, project_compilation_context,
+    report_source_path_error,
 };
 use crate::output::RuntimeProfilePhase;
 use arcweft_bundle::resource_codec::SourceMapSection;
@@ -96,14 +97,18 @@ pub(in crate::app) fn compile_profile_runtime_plan_recording(
 }
 
 fn profile_lower_product_awbc(
-    selection: &SourceSelection,
+    sources: &ProjectSources,
     plan: &RuntimePlan,
     dialogue_content: &DialogueContentCatalog,
     phases: &mut Vec<RuntimeProfilePhase>,
 ) -> Result<AwbcProgram, ExitCode> {
-    let source_label = report_path(selection.path());
+    // Code without a more specific location still carries a source-map entry.
+    // Its label is part of the AWBC bytes, independent of the invoking directory.
+    let source_label = sources
+        .authored_source_path(sources.root_module().module())
+        .map_err(report_source_path_error)?;
     let report = run_profile_phase(phases, "product_awbc_lower", || {
-        AwbcLowerer::new(plan, dialogue_content, &source_label)
+        AwbcLowerer::new(plan, dialogue_content, source_label.as_str())
             .lower()
             .map_err(|error| {
                 match error {
@@ -243,7 +248,7 @@ pub(in crate::app) fn compile_accepted_project_runtime_plan(
     let character_presentation_catalog = runtime_plan_report.character_presentation_catalog;
     let runtime_plan_stats = runtime_plan_report.stats;
     let product_awbc =
-        profile_lower_product_awbc(selection, &plan, &dialogue_content_catalog, phases)?;
+        profile_lower_product_awbc(sources, &plan, &dialogue_content_catalog, phases)?;
     let aot = run_profile_phase(phases, "aot_lower", || {
         Ok::<AotProgram, ExitCode>(AotProgram::from_runtime_plan(&plan))
     })?;

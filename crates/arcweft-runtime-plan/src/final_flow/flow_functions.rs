@@ -207,10 +207,9 @@ fn invocation(
         ));
     };
     if !parameters.is_empty() || !fact.definition().inputs().is_empty() {
-        return Err(RuntimePlanLowerError::new(format!(
-            "Include target Flow {} requires a zero-input invocation ABI",
-            fact.identity()
-        )));
+        return Err(RuntimePlanLowerError::include_requires_inputs(
+            fact.identity(),
+        ));
     }
     let state = builder
         .reserve_callable_state_seed()

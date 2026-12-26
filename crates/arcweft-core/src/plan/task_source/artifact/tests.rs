@@ -169,3 +169,64 @@ fn awbc_execution_identity_uses_the_checked_e_claim_instead_of_source_wire_spell
         expected
     );
 }
+
+#[test]
+fn preflight_rejects_unknown_thread_handle_tags_before_admission() {
+    use crate::plan::FlowOp;
+    use crate::plan::construction::source::{
+        flow::RuntimeFlowSourceError, function_bodies::RuntimeFunctionBodySourceError,
+        program::RuntimeProgramSourceError,
+    };
+    use crate::plan::task_source::template_tests::thread;
+    use crate::task::ExpectedTaskPlanKey;
+
+    let program = thread();
+    let plan = program.original();
+    let limits = RuntimeTaskSourceArtifactLimits::default();
+    let artifact = plan.task_source_artifact(limits).unwrap();
+    RuntimeTaskSourceArtifact::preflight_encoded(artifact.bytes(), limits).unwrap();
+    let row = plan.task_plans().by_index(RuntimeTaskPlanIndex(0)).unwrap();
+    let source = plan
+        .task_source_by_expected_key(
+            &ExpectedTaskPlanKey::new(*row.key().as_bytes()),
+            limits.seal,
+            &mut TaskSemanticMeter::new(
+                limits.seal.max_semantic_work,
+                limits.seal.max_transcript_bytes,
+            ),
+        )
+        .unwrap();
+    let Some(FlowOp::ProgramTask { template, .. }) = source.request_endpoint().operation() else {
+        panic!("expected Thread operation");
+    };
+    // The carrier byte follows the producer site in the wire definition.
+    let producer = &template.producer;
+    let site = producer.producer_site.as_bytes();
+    let mut locations = artifact
+        .bytes()
+        .windows(site.len() + 1)
+        .enumerate()
+        .filter(|(_, part)| {
+            part.starts_with(site) && part[site.len()] == producer.handle_type.semantic_tag()
+        })
+        .map(|(start, _)| start + site.len());
+    let offset = locations.next().expect("encoded producer");
+    assert_eq!(locations.next(), None);
+
+    let mut bytes = artifact.bytes().to_vec();
+    for tag in [2, u8::MAX] {
+        bytes[offset] = tag;
+        let error = RuntimeTaskSourceArtifact::preflight_encoded(&bytes, limits).unwrap_err();
+        let RuntimeTaskSourceCodecError::Program(program) = error.0.as_ref() else {
+            panic!("unexpected preflight failure: {error:?}");
+        };
+        assert!(
+            matches!(
+                program.as_ref(),
+                RuntimeProgramSourceError::Bodies(RuntimeFunctionBodySourceError::Flow(flow))
+                    if matches!(flow.as_ref(), RuntimeFlowSourceError::Tag { tag: actual, .. } if *actual == tag)
+            ),
+            "{error:?}"
+        );
+    }
+}

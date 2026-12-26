@@ -25,7 +25,7 @@ impl crate::engine::Engine {
             ),
         };
         let wire = serde_json::to_vec(state.as_ref()).unwrap();
-        *state = Box::new(serde_json::from_slice(&wire).unwrap());
+        **state = serde_json::from_slice(&wire).unwrap();
         (Self::from_rollback_image(image, &owner).unwrap(), observing)
     }
 }

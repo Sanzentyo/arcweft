@@ -8,7 +8,7 @@ impl BundleSession {
         &self,
         clock: RuntimeClockStep,
         outcomes: &mut Vec<RuntimeLineHostOutcome>,
-        diagnostics: &mut Vec<String>,
+        diagnostics: &mut Vec<super::BundleStepDiagnostic>,
     ) -> Option<BundleLineStage> {
         if self.options.line_stage != BundleLineStagePolicy::Retained {
             return None;
@@ -16,7 +16,7 @@ impl BundleSession {
         let count = outcomes.len();
         outcomes.retain(|outcome| !matches!(outcome, RuntimeLineHostOutcome::Stage(_)));
         if outcomes.len() != count {
-            diagnostics.push("stage outcomes are owned by the retained Character stage".to_owned());
+            diagnostics.push(super::BundleStepDiagnostic::RetainedStageOwnership);
         }
         let queued = self.executor.queued_stage_outcomes();
         let queued_ids: std::collections::BTreeSet<_> =

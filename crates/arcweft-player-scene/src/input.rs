@@ -1011,13 +1011,13 @@ fn choice_action(
     target: &arcweft_presentation::input::InteractionTarget,
 ) -> Option<Action> {
     let choice = frame.choice_for_target(target)?;
-    let option_id = choice.option_id.as_ref()?;
+    let selection = choice.option.selection()?;
     let kind = PublicId::try_new("action.choice.select").ok()?;
     frame
         .semantics
         .lower_action(target, &kind)
         .ok()
-        .map(|action| action.with_payload(option_id.clone()))
+        .map(|action| action.with_choice(selection))
 }
 
 fn pointer_activation_effects(

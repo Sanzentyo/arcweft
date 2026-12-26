@@ -1,6 +1,5 @@
 //! Borrowed pure execution capabilities retain their admitted body's owner.
 
-use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -84,7 +83,8 @@ impl<'a> RuntimePureFunctionInputRef<'a> {
                 .local_declarations()
                 .get(input.input_local())
                 .and_then(|local| super::pure_scalar_projection(plan, local.ty()))
-                .map_or(RuntimePureInputType::Value, output_as_input),
+                .and_then(RuntimePureOutputType::numeric_input)
+                .unwrap_or(RuntimePureInputType::Value),
         }
     }
 
@@ -361,11 +361,7 @@ impl<'a> RuntimePureFunctionBodyRef<'a> {
                         else {
                             return None;
                         };
-                        if super::pure_scalar_projection(function.plan(), row.result().ty())
-                            .is_none()
-                        {
-                            return None;
-                        }
+                        super::pure_scalar_projection(function.plan(), row.result().ty())?;
                         control.numeric_mut().insert(binding.local(), ());
                     }
                     FlowOp::Noop => {}
@@ -632,6 +628,88 @@ impl<'a> RuntimePureFunctionRef<'a> {
         }
     }
 
+    /// Checks every original formal, including unused ones, before a backend
+    /// can publish output, account work or promote a compiled helper.
+    pub fn validate_numeric_call(
+        self,
+        element: RuntimePureOutputType,
+        arity: usize,
+    ) -> Result<(), RuntimeEvalError> {
+        if arity > super::MAX_SCALAR_ARGUMENTS {
+            return Err(RuntimeEvalError::TooManyPureArgs {
+                helper: self.name.to_owned(),
+                max: super::MAX_SCALAR_ARGUMENTS,
+                found: arity,
+            });
+        }
+        if self.inputs.len() != arity {
+            return Err(RuntimeEvalError::FunctionArgumentCount {
+                expected: self.inputs.len(),
+                found: arity,
+            });
+        }
+        if self.output_type != element
+            || !element
+                .numeric_input()
+                .is_some_and(|expected| self.inputs.iter().all(|input| input.abi() == expected))
+        {
+            return Err(RuntimeEvalError::NumericSignatureMismatch {
+                helper: self.name.to_owned(),
+                element,
+            });
+        }
+        Ok(())
+    }
+
+    /// Validates a rectangular buffer, even for zero rows or nullary helpers.
+    pub fn validate_numeric_batch(
+        self,
+        element: RuntimePureOutputType,
+        inputs: usize,
+        arity: usize,
+        rows: usize,
+    ) -> Result<(), RuntimeEvalError> {
+        self.validate_numeric_call(element, arity)?;
+        Self::validate_row_count(rows)?;
+        if rows.checked_mul(arity) != Some(inputs) {
+            return Err(RuntimeEvalError::BatchShape {
+                inputs,
+                rows,
+                arity,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_row_count(rows: usize) -> Result<(), RuntimeEvalError> {
+        i64::try_from(rows)
+            .map(|_| ())
+            .map_err(|_| RuntimeEvalError::BatchRowCount { rows })
+    }
+
+    /// Validates packed rows as a whole so a bad suffix cannot publish a prefix.
+    pub fn validate_i64_rows(
+        self,
+        rows: &[super::RuntimeI64Args],
+        outputs: usize,
+    ) -> Result<(), RuntimeEvalError> {
+        if rows.len() != outputs {
+            return Err(RuntimeEvalError::BatchOutputCount {
+                rows: rows.len(),
+                outputs,
+            });
+        }
+        let arity = self.inputs.len();
+        self.validate_numeric_call(RuntimePureOutputType::I64, arity)?;
+        if let Some(row) = rows.iter().find(|row| row.len() != arity) {
+            return Err(RuntimeEvalError::FunctionArgumentCount {
+                expected: arity,
+                found: row.len(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn supports_scalar_frame(self) -> bool {
         self.inputs
             .iter()
@@ -732,26 +810,6 @@ impl<'a> Deref for RuntimePureFunctionRef<'a> {
     }
 }
 
-fn output_as_input(output: RuntimePureOutputType) -> RuntimePureInputType {
-    match output {
-        RuntimePureOutputType::I8 => RuntimePureInputType::I8,
-        RuntimePureOutputType::I16 => RuntimePureInputType::I16,
-        RuntimePureOutputType::I32 => RuntimePureInputType::I32,
-        RuntimePureOutputType::I64 => RuntimePureInputType::I64,
-        RuntimePureOutputType::I128 => RuntimePureInputType::I128,
-        RuntimePureOutputType::ISize => RuntimePureInputType::ISize,
-        RuntimePureOutputType::U8 => RuntimePureInputType::U8,
-        RuntimePureOutputType::U16 => RuntimePureInputType::U16,
-        RuntimePureOutputType::U32 => RuntimePureInputType::U32,
-        RuntimePureOutputType::U64 => RuntimePureInputType::U64,
-        RuntimePureOutputType::U128 => RuntimePureInputType::U128,
-        RuntimePureOutputType::USize => RuntimePureInputType::USize,
-        RuntimePureOutputType::F32 => RuntimePureInputType::F32,
-        RuntimePureOutputType::F64 => RuntimePureInputType::F64,
-        RuntimePureOutputType::Bool | RuntimePureOutputType::Value => RuntimePureInputType::Value,
-    }
-}
-
 /// A conservative projection of the already admitted numeric expression.
 /// This is an eligibility check, never a second evaluator or a body recipe.
 fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, depth: usize) -> bool {
@@ -767,6 +825,9 @@ fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, dept
             RuntimeValue::Bool(_)
                 | RuntimeValue::Int(_)
                 | RuntimeValue::UInt(_)
+                | RuntimeValue::F16(_)
+                | RuntimeValue::BF16(_)
+                | RuntimeValue::F128(_)
                 | RuntimeValue::F32(_)
                 | RuntimeValue::F64(_)
         ),
@@ -787,8 +848,7 @@ fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, dept
                             | O::U64
                             | O::U128
                             | O::USize
-                            | O::F32
-                            | O::F64
+                            | O::Float(_)
                             | O::Bool
                     )
                 )
@@ -802,9 +862,7 @@ fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, dept
                 RuntimeUnaryOp::Neg => {
                     matches!(
                         projection,
-                        Some(
-                            O::I8 | O::I16 | O::I32 | O::I64 | O::I128 | O::ISize | O::F32 | O::F64
-                        )
+                        Some(O::I8 | O::I16 | O::I32 | O::I64 | O::I128 | O::ISize | O::Float(_))
                     ) && total(expr)
                 }
             }
@@ -813,7 +871,7 @@ fn scalar_completion_expr_is_total(plan: &RuntimePlan, value: &RuntimeExpr, dept
             (!matches!(op, RuntimeBinaryOp::Div | RuntimeBinaryOp::Rem)
                 || matches!(
                     super::pure_scalar_projection(plan, value.ty()),
-                    Some(O::F32 | O::F64)
+                    Some(O::Float(_))
                 ))
                 && total(lhs)
                 && total(rhs)

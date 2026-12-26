@@ -912,12 +912,9 @@ const fn declaration_kind_label(kind: &ProjectNominalDeclarationKind) -> &'stati
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use crate::test_support::{TestProject, file_uri, open, open_accepted};
 
+    use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
     use arcweft_adapter_context::manifest::{
         AdapterManifest, AdapterNominalDeclaration, AdapterNominalPath, AdapterNominalPathPrefix,
         AdapterNominalPathSegment, AdapterNominalVisibility, AdapterOpaqueTypeProducerId,
@@ -929,22 +926,17 @@ mod tests {
     use arcweft_project_loader::topology::{
         ProfileTopologyLoadRequest, ProfileTopologyOwnerId, load_profile_topology,
     };
-    use arcweft_runtime_host::RuntimeHostRunnerKind;
     use arcweft_rust_abi::{
         ArcweftRustManifest, ArcweftRustPackage, ArcweftRustPackageId, ArcweftRustTypeDecl,
         ArcweftRustTypeKind, ArcweftRustTypeParameter, ArcweftRustTypeParameterIndex,
         ArcweftRustTypeParameterName, ArcweftRustTypePath, ArcweftRustTypePathSegment,
         ArcweftRustTypeRef, ArcweftRustVariant, ArcweftRustVariantPayload,
     };
-    use lsp_types::{
-        DidOpenTextDocumentParams, GotoDefinitionResponse, HoverContents, MarkedString,
-        TextDocumentItem, Uri,
-    };
+    use lsp_types::{GotoDefinitionResponse, HoverContents, MarkedString};
 
     use super::*;
     use crate::{
-        diagnostics::{DocumentAnalysis, publish_diagnostics_from_analysis},
-        documents::AcceptedOpenDocument,
+        diagnostics::DocumentAnalysis,
         positions::PositionEncoding,
         profiles::{
             LspProfile, LspProfileResolver, LspProfileTestHarness, register_loaded_environment,
@@ -1020,16 +1012,13 @@ entry agent @entry.agent.main {
             "{:?}",
             profile.diagnostics()
         );
-        let document = open_accepted(&profile, &main_path, MAIN);
+        let document = open_accepted(&profile, &main_path, MAIN, PositionEncoding::Utf16);
         let analysis = DocumentAnalysis::analyze_snapshot(&document, &profile);
-        let published = publish_diagnostics_from_analysis(&document, &profile, &analysis);
-        assert!(published.diagnostics.iter().all(|diagnostic| {
-            !matches!(
-                diagnostic.code.as_ref(),
-                Some(lsp_types::NumberOrString::String(code))
-                    if code.starts_with("sema.nominal.")
-            )
-        }));
+        let published = analysis.publish_diagnostics();
+        assert!(
+            published.diagnostics.iter().all(|diagnostic| diagnostic.severity != Some(lsp_types::DiagnosticSeverity::ERROR)),
+            "{:?}", published.diagnostics
+        );
         let offset = MAIN.find("value: LocalRecord").expect("alias type use") + "value: ".len() + 1;
 
         let GotoDefinitionResponse::Scalar(location) =
@@ -1037,7 +1026,7 @@ entry agent @entry.agent.main {
         else {
             panic!("expected one nominal definition");
         };
-        assert!(location.uri.as_str().ends_with("/src/models.arcw"));
+        assert_eq!(location.uri, file_uri(&project.path("src/models.arcw")));
         let HoverContents::Scalar(MarkedString::String(text)) = hover(&profile, &document, offset)
             .expect("nominal hover")
             .contents
@@ -1120,7 +1109,7 @@ entry agent @entry.agent.main {
             "{TEST_ID}: accepted project diagnostics: {:?}",
             profile.diagnostics()
         );
-        let document = open_accepted(&profile, &main_path, ALIAS_MAIN);
+        let document = open_accepted(&profile, &main_path, ALIAS_MAIN, PositionEncoding::Utf16);
         let offset = ALIAS_MAIN
             .find("value: ImportedAlias")
             .expect("TOOL-DEFINITION-ALIAS: imported alias type use")
@@ -1139,12 +1128,7 @@ entry agent @entry.agent.main {
         .expect("TOOL-DEFINITION-ALIAS: alias definition") else {
             panic!("TOOL-DEFINITION-ALIAS: expected scalar alias definition");
         };
-        assert!(
-            location.uri.as_str().ends_with("/src/models.arcw"),
-            "TOOL-DEFINITION-ALIAS: definition URI was {:?}",
-            location.uri
-        );
-
+        assert_eq!(location.uri, file_uri(&project.path("src/models.arcw")));
         let HoverContents::Scalar(MarkedString::String(text)) =
             crate::features::hover::hover(&profile, &document, position)
                 .expect("TOOL-HOVER-ALIAS: alias hover")
@@ -1241,7 +1225,7 @@ entry agent @entry.agent.main {
             "accepted project diagnostics: {:?}",
             profile.diagnostics()
         );
-        let document = open_accepted(&profile, &main_path, SOURCE);
+        let document = open_accepted(&profile, &main_path, SOURCE, PositionEncoding::Utf16);
         let ref_offset = SOURCE.find("Ref<Flow>").expect("Ref use") + 1;
         let family_offset = SOURCE.find("Flow>").expect("Flow family") + 1;
 
@@ -1359,7 +1343,7 @@ adapter = "rust-nominal-tooling"
         project.write("src/main.arcw", ACCEPTED_RUST_NOMINAL_SOURCE);
         let manifest_path = project.path("arcw.toml");
         let owner = ProfileTopologyOwnerId::workspace(
-            file_uri(&project.root).to_string(),
+            file_uri(project.root()).to_string(),
             file_uri(&manifest_path).to_string(),
         )
         .expect("workspace owner");
@@ -1388,7 +1372,12 @@ adapter = "rust-nominal-tooling"
             .expect("accepted custom adapter environment");
 
         let main_path = project.path("src/main.arcw");
-        let document = open_accepted(&profile, &main_path, ACCEPTED_RUST_NOMINAL_SOURCE);
+        let document = open_accepted(
+            &profile,
+            &main_path,
+            ACCEPTED_RUST_NOMINAL_SOURCE,
+            PositionEncoding::Utf16,
+        );
         let offset = ACCEPTED_RUST_NOMINAL_SOURCE
             .find("Envelope<Rank>")
             .expect("generic Rust type")
@@ -1566,111 +1555,6 @@ adapter = "rust-nominal-tooling"
                 .any(|item| item.label == "LocalRecord"),
             "{TEST_ID}: stale text must not receive accepted-project nominal completions"
         );
-    }
-
-    fn open(path: &Path, source: &str) -> DocumentSnapshot {
-        let mut store = DocumentStore::default();
-        store
-            .open(
-                DidOpenTextDocumentParams {
-                    text_document: TextDocumentItem {
-                        uri: file_uri(path),
-                        language_id: "arcweft".to_owned(),
-                        version: 1,
-                        text: source.to_owned(),
-                    },
-                },
-                PositionEncoding::Utf16,
-            )
-            .expect("document parse")
-    }
-
-    fn open_accepted(profile: &LspProfile, path: &Path, source: &str) -> DocumentSnapshot {
-        let uri = file_uri(path);
-        let accepted = profile.accepted_environment().expect("accepted profile");
-        let accepted_source = accepted
-            .project()
-            .sources()
-            .by_uri(&uri)
-            .expect("accepted source");
-        let authority = AcceptedOpenDocument::new(Arc::clone(accepted_source.document()), None);
-        let mut store = DocumentStore::default();
-        store
-            .open_with_authority(
-                DidOpenTextDocumentParams {
-                    text_document: TextDocumentItem {
-                        uri,
-                        language_id: "arcweft".to_owned(),
-                        version: 1,
-                        text: source.to_owned(),
-                    },
-                },
-                PositionEncoding::Utf16,
-                Some(&authority),
-            )
-            .expect("accepted document open")
-    }
-
-    fn file_uri(path: &Path) -> Uri {
-        format!(
-            "file:///{}",
-            path.to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        )
-        .parse()
-        .expect("file URI")
-    }
-
-    struct TestProject {
-        root: PathBuf,
-    }
-
-    impl TestProject {
-        fn new(label: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!("{label}-{unique}"));
-            fs::create_dir_all(&root).expect("root");
-            Self { root }
-        }
-
-        fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-            self.root.join(path)
-        }
-
-        fn write_manifest(&self) {
-            self.write(
-                "arcw.toml",
-                r#"schema = 1
-
-[package]
-id = "org.arcweft.tests.nominal-tooling"
-version = "0.1.0"
-
-[profiles.agent]
-kind = "agent"
-entry = "@entry.agent.main"
-source = "src/main.arcw"
-"#,
-            );
-        }
-
-        fn write(&self, path: &str, contents: &str) {
-            let path = self.path(path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("parent");
-            }
-            fs::write(path, contents).expect("write");
-        }
-    }
-
-    impl Drop for TestProject {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
     }
 
     fn rust_nominal_adapter() -> AdapterManifest {

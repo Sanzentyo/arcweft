@@ -16,7 +16,7 @@ use crate::{
     },
     pattern::{
         RuntimeCheckedType, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
-        RuntimeVariantIdentity,
+        RuntimeSemanticTypeTag, RuntimeVariantIdentity,
     },
     program_types::{RuntimeProgramTypeError, RuntimeProgramTypes},
     task::RuntimeProgramOwner,
@@ -92,7 +92,7 @@ impl CharacterNominalType {
         &self,
         encoder: &mut RuntimeSemanticTypeIdentityEncoder,
     ) {
-        encoder.write_tag(73);
+        encoder.write_tag(RuntimeSemanticTypeTag::CharacterNominal);
         match self {
             Self::Look { character } => {
                 encoder.write_u8(0);

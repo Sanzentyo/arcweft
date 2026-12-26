@@ -12,7 +12,7 @@ use arcweft_debug_model::embedding::{
     EmbeddingInput, EmbeddingInputPolicy, EmbeddingModelDescriptor, EmbeddingProvider,
 };
 use arcweft_debug_model::graph::{DebugGraphEdge, DebugGraphSymbol};
-use arcweft_debug_model::rag::{RagContextPack, SearchChannel};
+use arcweft_debug_model::rag::RagContextPack;
 use arcweft_debug_model::repl::DebugReplCell;
 use arcweft_debug_model::script::{DebugScriptRun, DebugScriptRunOutcome};
 use arcweft_debug_model::session::{DebugSession, DebugSessionStatus};
@@ -572,16 +572,44 @@ struct DebugDbSearchModelReport {
 }
 
 #[derive(serde::Serialize)]
-struct DebugDbSearchHitReport {
+pub(in crate::app) struct DebugDbSearchHitReport {
     chunk_id: String,
     title: String,
     body: String,
-    source_kind: String,
+    source_kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_edge: Option<arcweft_debug_sqlite::store::GraphEdgeMatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic_code: Option<String>,
     source_key: String,
     privacy: PrivacyClass,
     channel: String,
     rank: usize,
     score: Option<f64>,
+}
+
+impl From<ChunkSearchResult> for DebugDbSearchHitReport {
+    fn from(result: ChunkSearchResult) -> Self {
+        Self {
+            chunk_id: result.hit.chunk_id.as_str().to_owned(),
+            title: result.title,
+            body: result.body,
+            source_kind: result.source_kind.as_str(),
+            graph_edge: match &result.source_kind {
+                arcweft_debug_sqlite::store::SearchSource::GraphEdge(edge) => Some(edge.clone()),
+                _ => None,
+            },
+            diagnostic_code: match result.source_kind {
+                arcweft_debug_sqlite::store::SearchSource::Diagnostic { code } => code,
+                _ => None,
+            },
+            source_key: result.source_key,
+            privacy: result.privacy,
+            channel: result.hit.channel.as_str().to_owned(),
+            rank: result.hit.rank,
+            score: result.hit.score,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1484,17 +1512,7 @@ fn debug_db_search_report(options: &DebugDbSearchOptions) -> Result<DebugDbSearc
     })?;
     let hits = hits
         .into_iter()
-        .map(|result| DebugDbSearchHitReport {
-            chunk_id: result.hit.chunk_id.as_str().to_owned(),
-            title: result.title,
-            body: result.body,
-            source_kind: result.source_kind,
-            source_key: result.source_key,
-            privacy: result.privacy,
-            channel: debug_search_channel_label(result.hit.channel).to_owned(),
-            rank: result.hit.rank,
-            score: result.hit.score,
-        })
+        .map(DebugDbSearchHitReport::from)
         .collect::<Vec<_>>();
     Ok(DebugDbSearchReport {
         path,
@@ -2255,19 +2273,6 @@ fn debug_retention_duration_parts(value: &str) -> Option<(&str, &str, u128)> {
 fn current_unix_millis() -> Result<i64, std::time::SystemTimeError> {
     let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     Ok(i64::try_from(millis).unwrap_or(i64::MAX))
-}
-
-const fn debug_search_channel_label(channel: SearchChannel) -> &'static str {
-    match channel {
-        SearchChannel::ExactEntity => "exact_entity",
-        SearchChannel::Lexical => "lexical",
-        SearchChannel::Vector => "vector",
-        SearchChannel::Graph => "graph",
-        SearchChannel::History => "history",
-        SearchChannel::Diagnostics => "diagnostics",
-        SearchChannel::Trace => "trace",
-        SearchChannel::Summary => "summary",
-    }
 }
 
 fn foreign_key_violation_report(

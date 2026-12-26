@@ -168,6 +168,14 @@ impl AttachedOuterAttribute {
         &self.path
     }
 
+    /// Returns the parser's directive, including invalid controls undergoing recovery.
+    pub fn lint_directive(&self) -> Option<&crate::lint::SyntaxLintDirective> {
+        self.syntax
+            .syntax_handle()
+            .attribute_projection()?
+            .lint_directive()
+    }
+
     pub const fn form(&self) -> &AttachedOuterAttributeForm {
         &self.form
     }
@@ -215,6 +223,14 @@ impl AttachedInnerAttribute {
 
     pub const fn path(&self) -> &AttachedPath {
         &self.path
+    }
+
+    /// Returns the parser's directive, including invalid controls undergoing recovery.
+    pub fn lint_directive(&self) -> Option<&crate::lint::SyntaxLintDirective> {
+        self.syntax
+            .syntax_handle()
+            .attribute_projection()?
+            .lint_directive()
     }
 
     pub const fn form(&self) -> &AttachedOuterAttributeForm {
@@ -406,9 +422,8 @@ fn attach_attribute<K: ExactAstKind>(
     owner: &AstNode<K>,
 ) -> Result<AttachedAttributeParts, SyntaxAccessError> {
     let pending = owner
-        .syntax()
+        .syntax_handle()
         .attribute_projection()
-        .cloned()
         .ok_or(SyntaxAccessError::MissingAttributeProjection { id: owner.id() })?;
     if !pending.validates_components(owner.range()) {
         return Err(SyntaxAccessError::InvalidAttributeProjection { id: owner.id() });

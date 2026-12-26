@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+arcweft-primitives.workspace = true
 arcweft-id = { workspace = true }
 arcweft-source = { workspace = true }
 blake3.workspace = true
@@ -16,7 +17,7 @@ thiserror.workspace = true
 [dev-dependencies]
 arcweft-presentation = { workspace = true }
 serde.workspace = true
-trybuild.workspace = true
+static_assertions.workspace = true
 
 [lib]
 path = "src/lib.rs"

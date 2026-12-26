@@ -15,6 +15,11 @@ pub(in crate::plan) mod callable_specializations;
 pub(in crate::plan) mod callable_states;
 pub(in crate::plan) mod content_declarations;
 pub(in crate::plan) mod content_plans;
+mod cursor;
+mod encoded;
+use cursor::SourceCursor;
+pub(in crate::plan) use cursor::SourceFramingError;
+use encoded::{EncodedSource, SourceFootprint};
 pub(in crate::plan) mod entries;
 pub(in crate::plan) mod evaluated_effects;
 pub(in crate::plan) mod expression;
@@ -83,7 +88,7 @@ impl RuntimePlanSourceConstruction {
             + size_of::<std::sync::atomic::AtomicBool>()
             + size_of::<Mutex<super::RuntimeLocalDeclarationTableBuilder>>()
             + size_of::<Mutex<Option<Vec<RuntimeTaskPlanDefinition>>>>()
-            + 8 * size_of::<usize>();
+            + usize::BITS as usize;
         types
             .checked_add(locals)?
             .checked_add(controls)?

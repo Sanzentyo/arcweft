@@ -71,7 +71,12 @@ fn image_execution_slots_retain_typed_metadata_keys_and_source_order() {
                 2,
                 &TypeKind::String
             ),
-            (PresentationArgumentRole::Opacity, None, 0, &TypeKind::F64),
+            (
+                PresentationArgumentRole::Opacity,
+                None,
+                0,
+                &TypeKind::Float(arcweft_primitives::float::FloatFormat::F64)
+            ),
             (
                 PresentationArgumentRole::Parameter,
                 Some("channel"),

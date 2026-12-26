@@ -995,8 +995,7 @@ impl<'a> RuntimeProducerArgumentClassifier<'a> {
             TypeKind::USize => copy(RuntimeCheckedType::Unsigned(
                 arcweft_core::value::RuntimeUnsignedIntWidth::USize,
             )),
-            TypeKind::F32 => copy(RuntimeCheckedType::F32),
-            TypeKind::F64 => copy(RuntimeCheckedType::F64),
+            TypeKind::Float(format) => copy(RuntimeCheckedType::Float(*format)),
             TypeKind::String => checked(RuntimeCheckedType::String),
             TypeKind::Char => copy(RuntimeCheckedType::Char),
             TypeKind::Bytes => checked(RuntimeCheckedType::Bytes),
@@ -1596,7 +1595,7 @@ impl<'a> RuntimeProducerArgumentClassifier<'a> {
         depth: u64,
         traversal: &mut OwnershipTraversal,
     ) -> Result<RuntimeProducerArgumentAdmission, RuntimeOwnershipError> {
-        let Some((analysis, world, _)) = self.authority() else {
+        let Some((_, world, _)) = self.authority() else {
             return Err(RuntimeOwnershipError::rejected(
                 path,
                 RuntimeOwnershipRejection::MissingRuntimeSnapshotOwner,
@@ -2009,8 +2008,7 @@ fn validate_variant_cases(
         | RuntimeCheckedType::Bool
         | RuntimeCheckedType::Signed(_)
         | RuntimeCheckedType::Unsigned(_)
-        | RuntimeCheckedType::F32
-        | RuntimeCheckedType::F64
+        | RuntimeCheckedType::Float(_)
         | RuntimeCheckedType::String
         | RuntimeCheckedType::Color
         | RuntimeCheckedType::Char

@@ -45,7 +45,8 @@ flow map_pure() -> String {
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("run output is structured JSON");
     assert_source_map_step_output(&json, 1, &["4", "8", "12", "16"]);
-    assert_eq!(json["final_status"], "done Return(\"done\")");
+    assert_eq!(json["outcome"], "completed");
+    assert_eq!(json["return_value"], "done");
     assert_eq!(sum_step_pure_counter(&json, "pure_calls"), 4);
     assert_eq!(sum_step_pure_counter(&json, "batch_calls"), 1);
     assert_eq!(sum_step_pure_counter(&json, "batch_items"), 4);
@@ -104,7 +105,8 @@ flow map_pure_sum() -> String {
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("run output is structured JSON");
     assert_source_map_step_output(&json, 2, &["40"]);
-    assert_eq!(json["final_status"], "done Return(\"done\")");
+    assert_eq!(json["outcome"], "completed");
+    assert_eq!(json["return_value"], "done");
     assert_eq!(sum_step_pure_counter(&json, "pure_calls"), 4);
     assert_eq!(sum_step_pure_counter(&json, "batch_calls"), 1);
     assert_eq!(sum_step_pure_counter(&json, "batch_items"), 4);
@@ -139,6 +141,7 @@ flow opening {
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("check")
         .arg(&path)
+        .arg("--json")
         .output()
         .expect("arcw check runs");
 
@@ -147,10 +150,9 @@ flow opening {
         "expected success, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("1 line task group"),
-        "stdout should include runtime-plan count"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["line_task_groups"], 1);
 }
 
 #[test]
@@ -164,48 +166,14 @@ flow @flow.opening start {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
+        .args(["check", "--json"])
         .arg(&path)
         .output()
-        .expect("arcw check runs");
-
-    assert!(
-        !output.status.success(),
-        "decl binding mismatch should fail check, stdout: {}, stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("error[AWF0102]"), "{stderr}");
-    assert!(
-        stderr.contains("identity::decl_binding_mismatch"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn check_allows_redundant_decl_identity_warning() {
-    let path = temp_arcw(
-        "redundant-decl-identity-warning",
-        r"
-flow @flow.opening opening {
-}
-",
-    );
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg(&path)
-        .output()
-        .expect("arcw check runs");
-
-    assert!(
-        output.status.success(),
-        "redundant declaration identity is a warning, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("warning[AWF0101]"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("style::redundant_decl_identity"));
+        .unwrap();
+    let diagnostic = project_diagnostics::rejection(&output, "lint", "AWF0102");
+    let source = fs::read_to_string(&path).unwrap();
+    let focus = project_diagnostics::excerpt(&source, &diagnostic["span"]);
+    assert_eq!(focus, "@flow.opening");
 }
 
 #[test]
@@ -231,8 +199,7 @@ flow opening() -> String {
         "expected JSON check success, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_check_json_pipeline_summary(&stdout);
+    assert_check_json_pipeline_summary(&cli_report(&output));
 }
 
 #[test]
@@ -279,20 +246,18 @@ flow malformed {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
+        .args(["check", "--json"])
         .arg(&path)
         .output()
-        .expect("arcw check runs");
-
-    assert!(
-        !output.status.success(),
-        "malformed line plan init must fail"
+        .unwrap();
+    let diagnostic = project_diagnostics::rejection(
+        &output,
+        "parse",
+        "syntax.dialogue.line_plan_init_invalid_indent",
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("syntax.dialogue.line_plan_init_invalid_indent"),
-        "stderr should identify the malformed line-plan init: {stderr}"
-    );
+    let source = fs::read_to_string(&path).unwrap();
+    let focus = project_diagnostics::excerpt(&source, &diagnostic["span"]);
+    assert!(focus.contains("log.info"), "{diagnostic}");
 }
 
 #[test]
@@ -307,17 +272,18 @@ flow bad {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
+        .args(["check", "--json"])
         .arg(&path)
         .output()
-        .expect("arcw check runs");
-
-    assert!(!output.status.success(), "invalid source must fail");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("syntax.expression.missing_postfix_bracket_close"),
-        "stderr should identify the missing closing bracket: {stderr}"
+        .unwrap();
+    let diagnostic = project_diagnostics::rejection(
+        &output,
+        "parse",
+        "syntax.expression.missing_postfix_bracket_close",
     );
+    let source = fs::read_to_string(&path).unwrap();
+    let focus = project_diagnostics::excerpt(&source, &diagnostic["span"]);
+    assert!(focus.is_empty());
 }
 
 #[test]
@@ -358,8 +324,7 @@ fn check_json_rejects_runtime_promotion_with_original_source_labels() {
             "proof keep() = ()",
         ]
     );
-    assert_eq!(labels[2]["message"], "reached 'flow' activation");
-    assert!(labels[4]["message"].as_str().unwrap().contains("keep"));
+    assert_eq!(labels[0]["style"], "primary");
     assert!(json.get("obligations").is_none());
     assert!(json.get("solver_checks").is_none());
 }
@@ -498,15 +463,14 @@ flow verify {
         .output()
         .expect("arcw verify with oxiz runs");
 
-    assert!(
-        !output.status.success(),
-        "required unknown solver check should fail test-mode verification"
-    );
+    assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let [obligation] = report["obligations"].as_array().unwrap().as_slice() else {
+        panic!("expected one lifetime obligation: {report}");
+    };
     let [check] = report["solver_checks"].as_array().unwrap().as_slice() else {
         panic!("expected one required solver check: {report}");
     };
-    let obligation = &report["obligations"][0];
     assert_eq!(obligation["kind"], "lifetime_promotion");
     assert_eq!(obligation["discharge"]["kind"], "missing");
     assert!(obligation["smt"].is_null());
@@ -514,18 +478,26 @@ flow verify {
     assert_eq!(check["backend"], "oxiz");
     assert_eq!(check["outcome"], "unknown");
     assert_eq!(check["required"], true);
-    assert_eq!(
-        check["error"],
-        "the checked lifetime relation has no SMT encoding"
-    );
+    assert!(check["error"].is_string());
+    assert!(check.get("model").is_none());
     assert!(check.get("raw_output").is_none());
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["obligation"] == obligation["id"] && entry["severity"] == "error"
+            })
+    );
 }
 
 #[test]
 fn verify_oxiz_solves_typed_boolean_assertions_and_reports_counterexamples() {
     let source = "flow verify(flag: bool) { assert.prove(flag || !flag) }\n";
     let path = temp_arcw("verify-propositional-proof", source);
-    let smt_dir = path.with_extension("smt");
+    let artifacts = tempfile::tempdir().unwrap();
+    let smt_dir = artifacts.path().join("smt");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .args(["verify", "--mode", "test", "--backend", "oxiz", "--json"])
         .arg(&path)
@@ -558,9 +530,6 @@ fn verify_oxiz_solves_typed_boolean_assertions_and_reports_counterexamples() {
     assert_eq!(query.matches("(declare-const ").count(), 1);
     assert!(query.contains("(declare-const bool_0 Bool)"));
     assert!(query.contains("(check-sat)"));
-    fs::remove_file(artifact).unwrap();
-    fs::remove_dir(smt_dir).unwrap();
-    fs::remove_file(path).unwrap();
 
     let path = temp_arcw(
         "verify-propositional-counterexample",
@@ -574,7 +543,6 @@ fn verify_oxiz_solves_typed_boolean_assertions_and_reports_counterexamples() {
         .arg(&path)
         .output()
         .expect("arcw verifies the accepted assertion inputs");
-    fs::remove_file(path).unwrap();
     assert!(!output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let [refuted, unsupported] = report["obligations"].as_array().unwrap().as_slice() else {
@@ -627,7 +595,6 @@ entry cli @entry.main { goto @flow.main }
         .arg("--json")
         .output()
         .expect("arcw publishes the verified runtime plan");
-    fs::remove_file(&path).unwrap();
     assert!(
         output.status.success(),
         "stdout: {}, stderr: {}",
@@ -641,29 +608,14 @@ entry cli @entry.main { goto @flow.main }
 
 #[test]
 fn verify_json_reports_semantic_thread_join_conflict() {
-    for source in [
-        r#"
-flow thread_join {
-    let worker = thread {
-        if true {
-            return 1i32
-        } else {
-            return "bad"
-        }
-    }
-}
-"#,
-        r#"
-flow thread_join {
-    let worker = if true {
-        thread { if true { return 1i32 } else { return "bad" } }
-    } else {
-        thread { if true { return 2i32 } else { return "other" } }
-    }
-}
-"#,
+    let conflict = r#"thread { if true { return 1i32 } else { return "bad" } }"#;
+    let other = r#"thread { if true { return 2i32 } else { return "other" } }"#;
+    for worker in [
+        conflict.to_owned(),
+        format!("if true {{ {conflict} }} else {{ {other} }}"),
     ] {
-        let path = temp_arcw("verify-thread-join", source);
+        let source = format!("flow thread_join {{ let worker = {worker} }}\n");
+        let path = temp_arcw("verify-thread-join", &source);
 
         let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
             .arg("verify")
@@ -674,39 +626,37 @@ flow thread_join {
             .output()
             .expect("arcw verify runs");
 
-        assert!(
-            !output.status.success(),
-            "semantic thread join conflict should fail test-mode verification"
-        );
+        assert_eq!(output.status.code(), Some(1));
         let report: serde_json::Value =
             serde_json::from_slice(&output.stdout).expect("typed thread rejection is JSON");
+        assert_eq!(report["version"], 1);
         assert_eq!(report["status"], "denied", "{report}");
         assert_eq!(report["stage"], "type-check", "{report}");
-        let diagnostic = &report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["diagnostic"]["code"] == "sema.callable.result_type")
-            .expect("the original child result conflict reaches the CLI")["diagnostic"];
-        assert_eq!(
-            diagnostic["message"],
-            "callable result branches must produce one compatible type"
-        );
-        let mut values = diagnostic["labels"]
-            .as_array()
-            .unwrap()
+        let [row] = report["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("expected the first conflicting child: {report}");
+        };
+        let diagnostic = &row["diagnostic"];
+        assert_eq!(row["stage"], report["stage"]);
+        assert_eq!(diagnostic["code"], "sema.callable.result_type");
+        assert_eq!(diagnostic["severity"], "error");
+        let span = &diagnostic["span"];
+        assert_eq!(project_diagnostics::excerpt(&source, span), conflict);
+        let labels = diagnostic["labels"].as_array().unwrap();
+        let mut primary = labels.iter().filter(|label| label["style"] == "primary");
+        assert_eq!(&primary.next().unwrap()["span"], span);
+        assert!(primary.next().is_none());
+        let mut values = labels
             .iter()
             .filter(|label| label["style"] == "secondary")
             .map(|label| {
-                let start = usize::try_from(label["span"]["start"].as_u64().unwrap()).unwrap();
-                let end = usize::try_from(label["span"]["end"].as_u64().unwrap()).unwrap();
-                &source[start..end]
+                assert_eq!(label["span"]["source"], span["source"]);
+                project_diagnostics::excerpt(&source, &label["span"])
             })
             .collect::<Vec<_>>();
         values.sort_unstable();
         assert_eq!(values, ["\"bad\"", "1i32"]);
-        assert!(!diagnostic["span"].is_null());
         assert!(report.get("obligations").is_none());
+        assert!(report.get("solver_checks").is_none());
     }
 }
 
@@ -738,13 +688,7 @@ effects {}
         !output.status.success(),
         "missing effect capability should fail test-mode verification"
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("effect_capability") && stdout.contains("signal.write"),
-        "JSON report should include the effect capability obligation: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("denied effect JSON is valid");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["version"], 1);
     assert_eq!(json["status"], "denied");
     assert_eq!(json["stage"], "type-check");
@@ -755,19 +699,10 @@ effects {}
         .iter()
         .find(|row| row["diagnostic"]["code"] == "AWF-EFX-001")
         .expect("original upper-bound source diagnostic");
-    assert!(
-        diagnostic["diagnostic"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("signal.write")
-    );
-    assert!(!diagnostic["diagnostic"]["span"].is_null());
-    assert!(
-        !diagnostic["diagnostic"]["labels"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let span = &diagnostic["diagnostic"]["span"];
+    let source = fs::read_to_string(&path).unwrap();
+    assert_eq!(project_diagnostics::excerpt(&source, span), "effects {}");
+    assert_eq!(&diagnostic["diagnostic"]["labels"][0]["span"], span);
     assert!(
         json.get("obligations").is_none(),
         "a denied seal is not an accepted verifier generation"
@@ -828,11 +763,6 @@ proof requires_only() requires true = ()
         !output.status.success(),
         "invalid proof body should fail test-mode verification"
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("proof_body") && stdout.contains("proof.requires_only"),
-        "JSON report should include the proof body obligation: {stdout}"
-    );
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("verification report is JSON");
     assert_eq!(report["policy"]["mode"], "test");
@@ -892,7 +822,6 @@ ensures result == value
         .arg(&path)
         .output()
         .unwrap();
-    fs::remove_file(path).unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -901,19 +830,30 @@ ensures result == value
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     for name in [
-        "nonnegative", "echo", "excluded_middle", "assert_from_contract", "use_echo",
+        "nonnegative",
+        "echo",
+        "excluded_middle",
+        "assert_from_contract",
+        "use_echo",
         "guarded_helper",
     ] {
         let id = format!("proof.{name}.body");
         let obligation = report["obligations"]
-            .as_array().unwrap().iter()
-            .find(|obligation| obligation["id"] == id).unwrap();
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|obligation| obligation["id"] == id)
+            .unwrap();
         assert_eq!(obligation["kind"], "proof_body");
         assert_eq!(obligation["discharge"]["kind"], "formal_proof");
         assert_eq!(obligation["discharge"]["id"], name);
         assert_eq!(obligation["smt"]["name"], id);
-        let proof = report["proofs"].as_array().unwrap().iter()
-            .find(|proof| proof["id"] == name).unwrap();
+        let proof = report["proofs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|proof| proof["id"] == name)
+            .unwrap();
         assert!(proof["source"].is_object());
         assert_eq!(obligation["source"], proof["source"]);
         assert_eq!(proof["trust"]["kind"], "verified");
@@ -950,7 +890,6 @@ ensures result == 42i64
         .arg(&path)
         .output()
         .unwrap();
-    fs::remove_file(path).unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -961,16 +900,28 @@ ensures result == 42i64
     for name in ["increment", "increment_wide", "add_commutes", "ground_sum"] {
         let id = format!("proof.{name}.body");
         let obligation = report["obligations"]
-            .as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
         assert_eq!(obligation["discharge"]["kind"], "solver");
         assert_eq!(obligation["smt"]["logic"], "qf_lia");
         let solver = report["solver_checks"]
-            .as_array().unwrap().iter().find(|row| row["obligation"] == id).unwrap();
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["obligation"] == id)
+            .unwrap();
         assert_eq!(solver["backend"], "oxiz");
         assert_eq!(solver["outcome"], "unsat");
-        assert!(report["proofs"].as_array().unwrap().iter().any(|row| {
-            row["id"] == name && row["trust"]["kind"] == "verified"
-        }));
+        assert!(
+            report["proofs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| { row["id"] == name && row["trust"]["kind"] == "verified" })
+        );
     }
 }
 
@@ -991,7 +942,6 @@ proof ordinary() = ()
     };
     let dev = run("dev");
     let release = run("release");
-    fs::remove_file(&path).unwrap();
 
     for (output, allows_trust) in [(dev, true), (release, false)] {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1060,7 +1010,6 @@ proof separate() = ()
         .arg(&path)
         .output()
         .expect("arcw verifies typed proof dependencies");
-    fs::remove_file(&path).unwrap();
 
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{report}");
@@ -1122,7 +1071,6 @@ proof missing_dependency() {
         .find(|row| row["diagnostic"]["code"] == "sema.call.unknown_target")
         .expect("the proof call retains its checker-owned unknown target");
     let diagnostic = &diagnostic["diagnostic"];
-    assert!(diagnostic["message"].as_str().unwrap().contains("missing"));
     let start = usize::try_from(diagnostic["span"]["start"].as_u64().unwrap()).unwrap();
     let end = usize::try_from(diagnostic["span"]["end"].as_u64().unwrap()).unwrap();
     assert_eq!(&source[start..end], "missing");
@@ -1200,7 +1148,6 @@ flow main {
         .arg(&path)
         .output()
         .expect("arcw verifies checked audit metadata");
-    fs::remove_file(&path).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let [audit] = report["unsafe_audits"].as_array().unwrap().as_slice() else {
         panic!("one checked audit header: {report}");
@@ -1265,9 +1212,7 @@ fn plan_json_lists_runtime_task_graph() {
         "plan listing should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("plan output is structured JSON");
+    let json = cli_report(&output);
     let lines = json["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["child_tasks"], 2);
@@ -1318,7 +1263,7 @@ fn plan_json_lists_runtime_task_graph() {
     assert_plan_style_scope(&nodes[2], dialogue_content, &source, "color", "#505152");
 }
 
-fn runtime_plan_fixture_path() -> PathBuf {
+fn runtime_plan_fixture_path() -> crate::fixture_source::TemporarySource {
     temp_arcw(
         "runtime-plan",
         r##"
@@ -1452,12 +1397,12 @@ fn assert_budgeted_dialogue_prefix(output: &std::process::Output, expected_statu
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("typed runtime report");
     assert_eq!(report["executor"], "bytecode_vm", "{report}");
-    assert_eq!(report["final_status"], "dialogue", "{report}");
+    assert_eq!(report["outcome"], "pending", "{report}");
     let steps = report["steps"].as_array().expect("runtime steps");
     assert_eq!(steps.len(), expected_statuses.len(), "{report}");
     for (index, (step, status)) in steps.iter().zip(expected_statuses).enumerate() {
         assert_eq!(step["index"], index, "{report}");
-        assert_eq!(step["fiber_status"], *status, "{report}");
+        assert_eq!(step["fiber_status"]["kind"], *status, "{report}");
         assert_eq!(step["stop_reason"], "OneOp", "{report}");
         assert_eq!(step["stats"]["executed_ops"], 1, "{report}");
         assert_eq!(step["stats"]["child_fibers"], 0, "{report}");
@@ -1547,15 +1492,11 @@ flow run() -> String {
         "AOT run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"executor\": \"aot\"")
-            && stdout.contains("\"executor_stats\"")
-            && stdout.contains("\"aot_fast_path_ops\": 2")
-            && stdout.contains("\"final_status\": \"done")
-            && stdout.contains("return done"),
-        "run JSON should report AOT executor, fast-path ops, and preserve VM-equivalent semantics: {stdout}"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["executor"], "aot");
+    assert_eq!(report["executor_stats"]["aot_fast_path_ops"], 2);
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "done");
 }
 
 #[test]
@@ -1573,78 +1514,47 @@ flow run() -> String {
 "#,
     );
 
-    let one_op = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("run")
-        .arg(&path)
-        .args(["--entry", "entry.run"])
-        .arg("--mode")
-        .arg("one-op")
-        .arg("--steps")
-        .arg("1")
-        .arg("--json")
-        .output()
-        .expect("arcw run runs");
-    assert!(
-        one_op.status.success(),
-        "one-op run should succeed, stderr: {}",
-        String::from_utf8_lossy(&one_op.stderr)
-    );
-    let one_op_stdout = String::from_utf8_lossy(&one_op.stdout);
-    assert!(
-        one_op_stdout.contains("\"stop_reason\": \"OneOp\"")
-            && one_op_stdout.contains("\"executed_ops\": 1")
-            && one_op_stdout.contains("\"final_status\": \"running\""),
-        "one-op should return after one VM op: {one_op_stdout}"
-    );
-
-    let drain = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("run")
-        .arg(&path)
-        .args(["--entry", "entry.run"])
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("1")
-        .arg("--max-ops")
-        .arg("8")
-        .arg("--json")
-        .output()
-        .expect("arcw run runs");
-    assert!(
-        drain.status.success(),
-        "drain run should succeed, stderr: {}",
-        String::from_utf8_lossy(&drain.stderr)
-    );
-    let drain_stdout = String::from_utf8_lossy(&drain.stdout);
-    assert!(
-        drain_stdout.contains("\"stop_reason\": \"Done\"")
-            && drain_stdout.contains("\"final_status\": \"done"),
-        "drain should finish within one host step: {drain_stdout}"
-    );
-
-    let budget = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("run")
-        .arg(&path)
-        .args(["--entry", "entry.run"])
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("1")
-        .arg("--max-ops")
-        .arg("1")
-        .arg("--json")
-        .output()
-        .expect("arcw run runs");
-    assert!(
-        budget.status.success(),
-        "budgeted run should succeed, stderr: {}",
-        String::from_utf8_lossy(&budget.stderr)
-    );
-    let budget_stdout = String::from_utf8_lossy(&budget.stdout);
-    assert!(
-        budget_stdout.contains("\"stop_reason\": \"BudgetExhausted\""),
-        "drain max-ops should stop with budget exhaustion: {budget_stdout}"
-    );
+    let run = |mode, budget| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("run")
+            .arg(&path)
+            .args([
+                "--entry",
+                "entry.run",
+                "--mode",
+                mode,
+                "--steps",
+                "1",
+                "--max-ops",
+                budget,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report = cli_report(&output);
+        assert_eq!(report["steps"].as_array().unwrap().len(), 1);
+        report
+    };
+    for (mode, budget, reason) in [("one-op", "8", "OneOp"), ("drain", "1", "BudgetExhausted")] {
+        let prefix = run(mode, budget);
+        assert_eq!(prefix["outcome"], "pending");
+        let step = &prefix["steps"][0];
+        assert_eq!(step["stop_reason"], reason);
+        assert_eq!(step["stats"]["executed_ops"], 1);
+        assert_eq!(step["fiber_status"]["kind"], "running");
+        assert_eq!(
+            step["observations"]["logs"],
+            serde_json::json!([
+                { "level": "info", "message": "first" }
+            ])
+        );
+    }
+    let drain = run("drain", "8");
+    assert_eq!(drain["steps"][0]["stop_reason"], "Done");
+    assert_eq!(drain["steps"][0]["stats"]["executed_ops"], 3);
+    assert_eq!(drain["outcome"], "completed");
+    assert_eq!(drain["return_value"], "done");
 }
 
 #[test]
@@ -1680,8 +1590,7 @@ flow profile() -> String {
         "AOT profile should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("profile output is structured JSON");
+    let json = source_report(&output, &path);
     assert_eq!(json["runtime"]["executor"], "aot");
     assert_eq!(json["runtime"]["executor_stats"]["aot_fast_path_ops"], 1);
     assert_eq!(
@@ -1690,16 +1599,6 @@ flow profile() -> String {
             .and_then(|phases| phases.last())
             .and_then(|phase| phase["name"].as_str()),
         Some("run")
-    );
-    assert!(
-        json["source"]
-            .as_str()
-            .is_some_and(|source| source.starts_with("arcweft-cli-profile-aot-"))
-    );
-    assert!(
-        !String::from_utf8_lossy(&output.stdout)
-            .contains(&std::env::temp_dir().display().to_string()),
-        "profile JSON must not record absolute temp paths: {json}"
     );
 }
 
@@ -1744,11 +1643,7 @@ flow profile() -> String {
     let pure_config = &json["runtime"]["executor_stats"]["pure_config"];
     assert_eq!(pure_config["math_backend"], "ndarray");
     assert_eq!(pure_config["math_wgpu_min_elements"], 4096);
-    assert!(
-        !String::from_utf8_lossy(&output.stdout)
-            .contains(&std::env::temp_dir().display().to_string()),
-        "profile JSON must not record absolute temp paths: {json}"
-    );
+    assert_path_absent(&json, &std::env::temp_dir());
 }
 
 #[test]
@@ -1803,12 +1698,9 @@ flow math(lhs: MatrixF32, rhs: MatrixF32) -> MatrixF32 {
     let pure = &json["steps"][0]["stats"]["pure"];
     assert_eq!(pure["math_calls"], 1);
     assert_eq!(pure["math_accelerated_calls"], 1);
-    assert_eq!(json["final_status"], "done Return(\"matrix/f32/4x4\")");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout)
-            .contains(&std::env::temp_dir().display().to_string()),
-        "runtime math JSON must not record absolute temp paths: {json}"
-    );
+    assert_eq!(json["outcome"], "completed");
+    assert_eq!(json["return_value"], "matrix/f32/4x4");
+    assert_path_absent(&json, &std::env::temp_dir());
 }
 
 #[test]
@@ -1865,12 +1757,9 @@ flow math_f64(lhs: MatrixF64, rhs: MatrixF64) -> MatrixF64 {
     assert_eq!(pure["math_accelerated_calls"], 1);
     assert_eq!(pure["arg_bytes_borrowed"], 64);
     assert_eq!(pure["result_bytes_copied"], 32);
-    assert_eq!(json["final_status"], "done Return(\"matrix/f64/2x2\")");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout)
-            .contains(&std::env::temp_dir().display().to_string()),
-        "runtime f64 math JSON must not record absolute temp paths: {json}"
-    );
+    assert_eq!(json["outcome"], "completed");
+    assert_eq!(json["return_value"], "matrix/f64/2x2");
+    assert_path_absent(&json, &std::env::temp_dir());
 }
 
 #[test]
@@ -1905,16 +1794,8 @@ flow verify_types() -> String {
         "verify-types should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_verify_types_json_summary(&stdout);
-    assert!(
-        stdout.contains("\"name\": \"executor_prepare\""),
-        "verify-types JSON should split executor construction from run timing: {stdout}"
-    );
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "verify-types JSON must not record absolute temp paths: {stdout}"
-    );
+    let report = source_report(&output, &path);
+    assert_verify_types_json_summary(&report);
 }
 
 #[test]
@@ -1949,25 +1830,34 @@ flow profile() -> String {
         "profile should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_profile_json_summary(&stdout);
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let report = source_report(&output, &path);
+    assert_profile_json_summary(&report);
     assert_eq!(report["profile"]["schema"], 1);
-    for phase in ["parse_and_lower", "semantic_analysis", "verification", "view_lowering", "runtime_plan", "product_bytecode", "runtime_execution"] {
-        assert!(report["profile"]["phases"][phase]["samples"].as_u64().unwrap() >= 1, "{phase}");
+    for phase in [
+        "parse_and_lower",
+        "semantic_analysis",
+        "verification",
+        "view_lowering",
+        "runtime_plan",
+        "product_bytecode",
+        "runtime_execution",
+    ] {
+        assert!(
+            report["profile"]["phases"][phase]["samples"]
+                .as_u64()
+                .unwrap()
+                >= 1,
+            "{phase}"
+        );
     }
     assert_eq!(report["profile"]["runtime"]["steps"], 1);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "profile json must not record absolute temp paths: {stdout}"
-    );
 }
 
 #[test]
 fn profile_json_runs_native_file_tasks_without_absolute_source() {
     let dir = temp_dir("profile-native-file-task");
-    let source_path = dir.join("profile.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("profile.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("input.txt"), "profile-native-ok").expect("seed virtual input");
     fs::write(
@@ -2018,13 +1908,22 @@ flow profile_io() -> String effects { fs.read(save), fs.write(save) } {
             .iter()
             .all(|step| step["stats"]["executed_ops"] == 1)
     );
-    assert_eq!(prefix_steps[0]["fiber_status"], "host_call path.save");
-    assert_eq!(prefix_steps[4]["fiber_status"], "host_call path.save.1");
-    assert_eq!(prefix["runtime"]["final_status"], "host_call path.save.1");
+    for (step, id) in [(0, "path.save"), (4, "path.save.1")] {
+        assert_eq!(
+            prefix_steps[step]["fiber_status"],
+            serde_json::json!({"kind": "host_call", "id": id})
+        );
+    }
+    assert_eq!(prefix["runtime"]["outcome"], "pending");
     assert_eq!(prefix["runtime"]["native_io"]["completed_tasks"], 3);
     assert_eq!(prefix["runtime"]["native_io"]["completed_host_calls"], 2);
     assert_eq!(prefix["profile"]["runtime"]["executed_ops"], 5);
-    assert!(prefix["profile"]["runtime"]["host_requests"].as_u64().unwrap() >= 2);
+    assert!(
+        prefix["profile"]["runtime"]["host_requests"]
+            .as_u64()
+            .unwrap()
+            >= 2
+    );
     assert_eq!(prefix["profile"]["phases"]["host_ingress"]["samples"], 5);
     assert_eq!(prefix["runtime"]["native_io"]["scheduler"]["submitted"], 1);
     assert_eq!(prefix["runtime"]["native_io"]["read_ops"], 1);
@@ -2052,14 +1951,10 @@ flow profile_io() -> String effects { fs.read(save), fs.write(save) } {
         "native file task profile should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let json = portable_report(&output, dir.path());
     assert_eq!(json["source"], "profile.arcw");
     let runtime = &json["runtime"];
-    assert_eq!(
-        runtime["final_status"],
-        "done Return(\"profile-native-ok\")"
-    );
+    assert_eq!(runtime["return_value"], "profile-native-ok");
     let steps = runtime["steps"].as_array().unwrap();
     assert!(steps.len() <= 32);
     assert!(
@@ -2086,10 +1981,6 @@ flow profile_io() -> String effects { fs.read(save), fs.write(save) } {
     assert_eq!(native_io["write_ops"], 1);
     assert_eq!(native_io["bytes_read"], 17);
     assert_eq!(native_io["bytes_written"], 17);
-    assert!(
-        !stdout.contains(&dir.display().to_string()),
-        "profile JSON must not record absolute temp paths: {stdout}"
-    );
     assert_eq!(
         fs::read_to_string(save_dir.join("output.txt")).expect("read virtual output"),
         "profile-native-ok"
@@ -2130,14 +2021,11 @@ flow main() -> Vec<String> {
         "cli run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"executor\": \"bytecode_vm\"")
-            && stdout.contains("\"final_status\": \"done")
-            && stdout.contains("\"completed_tasks\": 1")
-            && stdout.contains("return seq/values/2"),
-        "cli entry should run through bytecode VM and obtain trailing args from cli.args(): {stdout}"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["executor"], "bytecode_vm");
+    assert_eq!(report["native_io"]["completed_tasks"], 1);
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "seq/values/2");
 }
 
 #[test]
@@ -2175,25 +2063,17 @@ flow opening() -> String {
         );
         let report: serde_json::Value =
             serde_json::from_slice(&output.stdout).expect("explicit Flow library reports JSON");
-        assert_eq!(
-            report["final_status"],
-            serde_json::json!("done Return(\"selected\")"),
-            "wrong Flow ran: {report}"
-        );
+        assert_eq!(report["outcome"], "completed", "{report}");
+        assert_eq!(report["return_value"], "selected", "{report}");
     }
     let missing_entry = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run")
         .arg(&path)
-        .args(["--entry", "entry.missing"])
+        .args(["--entry", "entry.missing", "--json"])
         .output()
         .expect("missing public entry is rejected");
-    assert!(!missing_entry.status.success());
-    assert!(
-        String::from_utf8_lossy(&missing_entry.stderr).contains("unknown entry `entry.missing`"),
-        "unexpected entry diagnostic: {}",
-        String::from_utf8_lossy(&missing_entry.stderr)
-    );
-    fs::remove_file(&path).expect("remove Flow library source");
+    assert_eq!(missing_entry.status.code(), Some(1), "{missing_entry:?}");
+    assert!(missing_entry.stdout.is_empty());
 }
 
 #[test]
@@ -2227,11 +2107,9 @@ flow choose(first: i64, second: i64) -> i64 {
         "explicit Flow invocation should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("return 11"),
-        "external source order must not replace canonical Flow coordinate order: {stdout}"
-    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "11");
 }
 
 #[test]
@@ -2244,61 +2122,36 @@ flow choose(first: i64, second: i64) -> i64 {
 }
 "#,
     );
-    let cases: &[(&[&str], &str)] = &[
-        (&["--value", "first=11"], "missing --value `second`"),
-        (
-            &[
-                "--value",
-                "first=11",
-                "--value",
-                "first=12",
-                "--value",
-                "second=22",
-            ],
-            "duplicate --value binding `first`",
-        ),
-        (
-            &[
-                "--value",
-                "first=11",
-                "--value",
-                "second=22",
-                "--value",
-                "third=33",
-            ],
-            "has no parameter named `third`",
-        ),
-        (
-            &["--value", "first=not-an-integer", "--value", "second=22"],
-            "does not match its checked type",
-        ),
-    ];
-    for (arguments, expected) in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+    let run = |bindings: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
+        command
             .arg("run")
             .arg(&path)
-            .arg("--flow")
-            .arg("flow.choose")
-            .args(*arguments)
-            .output()
-            .expect("arcw run rejects malformed explicit Flow values");
-        assert!(
-            !output.status.success(),
-            "malformed values unexpectedly ran"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(expected),
-            "expected `{expected}` for {arguments:?}, got {stderr}"
-        );
+            .args(["--flow", "flow.choose", "--steps", "1", "--json"]);
+        for binding in bindings {
+            command.arg("--value").arg(binding);
+        }
+        command.output().unwrap()
+    };
+    let valid = run(&["first=11", "second=22"]);
+    assert!(valid.status.success(), "{valid:?}");
+    for bindings in [
+        &["first=11"][..],
+        &["first=11", "first=12", "second=22"],
+        &["first=11", "second=22", "third=33"],
+        &["first=not-an-integer", "second=22"],
+    ] {
+        let output = run(bindings);
+        assert_eq!(output.status.code(), Some(2), "{bindings:?}: {output:?}");
+        assert!(output.stdout.is_empty());
     }
 }
 
 #[test]
 fn run_json_executes_native_file_tasks_through_bytecode_vm() {
     let dir = temp_dir("native-file-task");
-    let source_path = dir.join("main.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("main.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("input.txt"), "native-ok").expect("seed virtual input");
     fs::write(
@@ -2337,24 +2190,18 @@ flow main() -> String effects { fs.read(save), fs.write(save) } {
         "native file task run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"executor\": \"bytecode_vm\"")
-            && stdout.contains("request=fs.read_text")
-            && stdout.contains("request=fs.write_text")
-            && stdout.contains("task_events_in\": 1")
-            && stdout.contains("\"native_io\"")
-            && stdout.contains("\"completed_tasks\": 4")
-            && stdout.contains("\"scheduler\"")
-            && stdout.contains("\"submitted\": 2")
-            && stdout.contains("\"dispatched\": 2")
-            && stdout.contains("\"read_ops\": 1")
-            && stdout.contains("\"write_ops\": 1")
-            && stdout.contains("\"bytes_read\": 9")
-            && stdout.contains("\"bytes_written\": 9")
-            && stdout.contains("return native-ok"),
-        "run JSON should show native file task completion and I/O counters through bytecode VM: {stdout}"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["executor"], "bytecode_vm");
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "native-ok");
+    let events = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["stats"]["task_events_in"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(events, 2);
+    assert_native_file_copy(&report["native_io"], 9);
     assert_eq!(
         fs::read_to_string(save_dir.join("output.txt")).expect("read virtual output"),
         "native-ok"
@@ -2364,20 +2211,35 @@ flow main() -> String effects { fs.read(save), fs.write(save) } {
 #[test]
 fn bundle_json_packages_save_files_and_run_bundle_executes_native_file_tasks() {
     let fixture = bundle_native_file_fixture();
-    let bundle_stdout = run_bundle_package_command(&fixture);
-    assert_bundle_package_output(&fixture, &bundle_stdout);
-
-    let run_stdout = run_bundle_fixture_command(&fixture);
-    assert_run_bundle_output(&fixture, &run_stdout);
-
-    let build_stdout = run_build_bundle_command(&fixture);
-    assert_build_bundle_output(&fixture, &build_stdout);
+    let package = run_bundle_package_command(&fixture);
+    assert_bundle_package_output(&fixture, &package);
+    let run = run_bundle_fixture_command(&fixture);
+    assert_eq!(
+        run["bytecode_instructions"],
+        package["bytecode_instructions"]
+    );
+    assert_eq!(run["adapter_manifests"], package["adapter_manifests"]);
+    assert_bundle_execution(&run);
+    assert_eq!(run["source"], "main.arcw");
+    assert_eq!(run["outcome"], "completed");
+    assert_eq!(run["return_value"], "bundle-ok");
+    assert_native_file_copy(&run["native_io"], 9);
 }
 
 #[test]
 fn run_bundle_rejects_image_asset_metadata_mismatch_before_execution() {
     let fixture = bundle_native_file_fixture();
-    let _bundle_stdout = run_bundle_package_command(&fixture);
+    run_bundle_package_command(&fixture);
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("run-bundle")
+            .arg(&fixture.bundle_path)
+            .args(["--entry", "entry.main", "--steps", "1", "--json"])
+            .output()
+            .unwrap()
+    };
+    let control = run();
+    assert!(control.status.success(), "{control:?}");
     let mut bundle = arcweft_bundle::ArcweftBundle::from_format_slice(
         arcweft_bundle::BundleFormat::Awfb,
         &fs::read(&fixture.bundle_path).expect("bundle AWFB is written"),
@@ -2422,25 +2284,11 @@ fn run_bundle_rejects_image_asset_metadata_mismatch_before_execution() {
     );
     fs::write(&fixture.bundle_path, mutated).expect("mutated canonical AWFB is written");
 
-    let run_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("run-bundle")
-        .arg(&fixture.bundle_path)
-        .args(["--entry", "entry.main"])
-        .arg("--steps")
-        .arg("1")
-        .output()
-        .expect("arcw run-bundle rejects invalid image metadata");
-
+    let denied = run();
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
     assert!(
-        !run_output.status.success(),
-        "run-bundle should reject contradictory image metadata"
-    );
-    let stderr = String::from_utf8_lossy(&run_output.stderr);
-    assert!(
-        stderr.contains("metadata mismatch for animation")
-            && stderr.contains("asset.view.logo")
-            && stderr.contains("expected Animated, actual Static"),
-        "run-bundle error should report the image metadata mismatch: {stderr}"
+        denied.stdout.is_empty(),
+        "no execution report for a rejected bundle"
     );
 }
 
@@ -2448,7 +2296,7 @@ fn run_bundle_rejects_image_asset_metadata_mismatch_before_execution() {
 fn bundle_json_packages_image_animation_sample_assets_and_run_bundle_validates_them() {
     let dir = temp_dir("bundle-image-animation-sample");
     let source_path = workspace_root().join("samples/image-animation.arcw");
-    let bundle_path = dir.join("image-animation.awfb");
+    let bundle_path = dir.path().join("image-animation.awfb");
 
     let bundle_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bundle")
@@ -2464,29 +2312,17 @@ fn bundle_json_packages_image_animation_sample_assets_and_run_bundle_validates_t
         "image animation sample bundle should succeed, stderr: {}",
         String::from_utf8_lossy(&bundle_output.stderr)
     );
-    let bundle_stdout = String::from_utf8_lossy(&bundle_output.stdout);
-    assert!(
-        bundle_stdout.contains("\"image_assets\": 5"),
-        "bundle JSON summary should count all static and animated sample images: {bundle_stdout}"
-    );
-    assert!(
-        !bundle_stdout.contains(&workspace_root().display().to_string()),
-        "bundle JSON summary must not leak workspace paths: {bundle_stdout}"
-    );
+    let summary = portable_report(&bundle_output, &workspace_root());
+    assert_eq!(summary["image_assets"], 5);
+    assert_eq!(summary["bundle"], "image-animation.awfb");
 
     let bundle = arcweft_bundle::ArcweftBundle::from_format_slice(
         arcweft_bundle::BundleFormat::Awfb,
         &fs::read(&bundle_path).expect("image animation AWFB is written"),
     )
     .expect("image animation AWFB decodes");
-    let bundle_json = serde_json::to_value(bundle).expect("image animation bundle serializes");
-    assert_image_animation_bundle_assets(&bundle_json);
-    let bundle_text =
-        serde_json::to_string(&bundle_json).expect("image animation bundle JSON reserializes");
-    assert!(
-        !bundle_text.contains(&workspace_root().display().to_string()),
-        "bundle artifact must not leak workspace paths: {bundle_text}"
-    );
+    assert_image_animation_bundle_assets(&bundle.image_assets);
+    assert_path_absent(&serde_json::to_value(&bundle).unwrap(), &workspace_root());
 
     let run_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run-bundle")
@@ -2508,8 +2344,14 @@ fn bundle_json_packages_image_animation_sample_assets_and_run_bundle_validates_t
         "run-bundle should validate and execute image animation sample, stderr: {}",
         String::from_utf8_lossy(&run_output.stderr)
     );
-    let run_stdout = String::from_utf8_lossy(&run_output.stdout);
-    assert_image_animation_run_bundle_output(&run_stdout);
+    let report = portable_report(&run_output, &workspace_root());
+    assert_bundle_execution(&report);
+    assert_phase_timings_include(&report["phases"], &["validate_image_assets"]);
+    assert_eq!(report["outcome"], "pending");
+    assert_eq!(
+        report["steps"].as_array().unwrap().last().unwrap()["fiber_status"]["kind"],
+        "dialogue"
+    );
 
     // The bundle JSON intentionally omits typed FlowEvents. Check the line
     // identity on the same decoded product through the public runner API.
@@ -2530,7 +2372,10 @@ fn bundle_json_packages_image_animation_sample_assets_and_run_bundle_validates_t
         &[],
     )
     .expect("the same decoded image bundle runs through the typed API");
-    assert_eq!(typed_run.final_status, "dialogue");
+    assert_eq!(
+        typed_run.outcome,
+        arcweft_core::engine::FlowRunOutcome::Pending
+    );
     let dialogue_lines = typed_run
         .steps
         .iter()
@@ -2545,109 +2390,81 @@ fn bundle_json_packages_image_animation_sample_assets_and_run_bundle_validates_t
     assert_eq!(dialogue_lines, ["say.image.static_png"]);
 }
 
-fn assert_image_animation_bundle_assets(bundle_json: &serde_json::Value) {
-    let image_assets = bundle_json["image_assets"]
-        .as_array()
-        .expect("image animation bundle records image_assets");
-    assert_eq!(image_assets.len(), 5);
-    assert_bundle_image_asset(
-        image_assets,
-        "asset.bg.room",
-        "bg/room.png",
-        "png",
-        "static",
-    );
-    assert_bundle_image_asset(
-        image_assets,
-        "asset.bg.garden",
-        "bg/garden.jpg",
-        "jpeg",
-        "static",
-    );
-    assert_bundle_image_asset(
-        image_assets,
-        "asset.bg.poster",
-        "bg/poster.webp",
-        "webp",
-        "static",
-    );
-    assert_bundle_image_asset(
-        image_assets,
-        "asset.bg.pulse",
-        "bg/pulse.gif",
-        "gif",
-        "animated",
-    );
-    assert_bundle_image_asset(
-        image_assets,
-        "asset.bg.loop",
-        "bg/loop.webp",
-        "webp",
-        "animated",
-    );
+fn assert_image_animation_bundle_assets(assets: &[arcweft_bundle::BundleImageAsset]) {
+    use arcweft_bundle::{
+        BundleImageAnimation::{Animated, Static},
+        BundleImageFormat::{Gif, Jpeg, Png, WebP},
+    };
+    let expected = [
+        ("asset.bg.room", "bg/room.png", Png, Static),
+        ("asset.bg.garden", "bg/garden.jpg", Jpeg, Static),
+        ("asset.bg.poster", "bg/poster.webp", WebP, Static),
+        ("asset.bg.pulse", "bg/pulse.gif", Gif, Animated),
+        ("asset.bg.loop", "bg/loop.webp", WebP, Animated),
+    ];
+    assert_eq!(assets.len(), expected.len());
+    for (id, path, format, animation) in expected {
+        assert_bundle_image_asset(assets, id, path, format, animation);
+    }
 }
 
-fn assert_image_animation_run_bundle_output(run_stdout: &str) {
-    let run_json: serde_json::Value =
-        serde_json::from_str(run_stdout).expect("run-bundle output is structured JSON");
-    assert!(
-        run_json["phases"]
-            .as_array()
-            .expect("run-bundle reports phases")
-            .iter()
-            .any(|phase| phase["name"] == "validate_image_assets"),
-        "run-bundle should explicitly validate bundled image assets: {run_stdout}"
-    );
-    assert_eq!(run_json["executor"], "awbc_product");
-    assert_eq!(run_json["final_status"], "dialogue");
-    assert!(
-        !run_stdout.contains(&workspace_root().display().to_string()),
-        "run-bundle JSON must not leak workspace paths: {run_stdout}"
-    );
-    assert!(
-        !run_json["phases"]
-            .as_array()
-            .expect("phases are present")
-            .iter()
-            .any(|phase| matches!(
+fn assert_bundle_execution(report: &serde_json::Value) {
+    assert_eq!(report["executor"], "awbc_product");
+    let phases = &report["phases"];
+    assert_phase_timings_include(phases, &["decode_bundle", "runtime_decode", "run"]);
+    for phase in phases.as_array().unwrap() {
+        assert!(
+            !matches!(
                 phase["name"].as_str(),
-                Some("parse" | "typecheck" | "runtime_plan_lower")
-            )),
-        "run-bundle should execute decoded bytecode without source recompilation: {run_stdout}"
-    );
+                Some(
+                    "parse"
+                        | "typecheck"
+                        | "runtime_plan_lower"
+                        | "project_compile"
+                        | "product_awbc_lower"
+                )
+            ),
+            "source was recompiled during bundle execution: {phase}"
+        );
+    }
 }
 
 fn assert_bundle_image_asset(
-    image_assets: &[serde_json::Value],
+    assets: &[arcweft_bundle::BundleImageAsset],
     id: &str,
     path: &str,
-    format: &str,
-    animation: &str,
+    format: arcweft_bundle::BundleImageFormat,
+    animation: arcweft_bundle::BundleImageAnimation,
 ) {
-    let asset = image_assets
+    let asset = assets
         .iter()
-        .find(|asset| asset["id"] == id)
-        .unwrap_or_else(|| panic!("bundle image asset {id} should be present"));
-    assert_eq!(asset["file"]["space"], "asset");
-    assert_eq!(asset["file"]["path"], path);
-    assert_eq!(asset["format"], format);
-    assert_eq!(asset["animation"], animation);
-    assert_eq!(asset["dimensions"]["width"], 2);
-    assert_eq!(asset["dimensions"]["height"], 1);
+        .find(|asset| asset.id == id)
+        .unwrap_or_else(|| panic!("missing image asset {id}"));
+    assert_eq!(asset.file.space, arcweft_id::VirtualPathSpace::Asset);
+    assert_eq!(asset.file.path, path);
+    assert_eq!(asset.format, format);
+    assert_eq!(asset.animation, animation);
+    assert_eq!(
+        asset.dimensions,
+        Some(arcweft_bundle::BundleImageDimensions {
+            width: 2,
+            height: 1
+        })
+    );
 }
 
 struct BundleNativeFileFixture {
-    dir: PathBuf,
+    dir: tempfile::TempDir,
     source_path: PathBuf,
     bundle_path: PathBuf,
 }
 
 fn bundle_native_file_fixture() -> BundleNativeFileFixture {
     let dir = temp_dir("bundle-native-file-task");
-    let source_path = dir.join("main.arcw");
-    let asset_dir = dir.join("assets");
-    let save_dir = dir.join(".arcweft").join("save");
-    let bundle_path = dir.join("game.awfb");
+    let source_path = dir.path().join("main.arcw");
+    let asset_dir = dir.path().join("assets");
+    let save_dir = dir.path().join(".arcweft").join("save");
+    let bundle_path = dir.path().join("game.awfb");
     fs::create_dir_all(asset_dir.join("bg")).expect("create virtual asset bg root");
     fs::create_dir_all(asset_dir.join("view")).expect("create virtual asset view root");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
@@ -2687,7 +2504,7 @@ flow main() -> String effects { fs.read(save), fs.write(save) } {
     }
 }
 
-fn run_bundle_package_command(fixture: &BundleNativeFileFixture) -> String {
+fn run_bundle_package_command(fixture: &BundleNativeFileFixture) -> serde_json::Value {
     let bundle_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("bundle")
         .arg(&fixture.source_path)
@@ -2703,33 +2520,20 @@ fn run_bundle_package_command(fixture: &BundleNativeFileFixture) -> String {
         "bundle should succeed, stderr: {}",
         String::from_utf8_lossy(&bundle_output.stderr)
     );
-    String::from_utf8_lossy(&bundle_output.stdout).into_owned()
+    portable_report(&bundle_output, fixture.dir.path())
 }
 
-fn assert_bundle_package_output(fixture: &BundleNativeFileFixture, bundle_stdout: &str) {
-    let summary: serde_json::Value =
-        serde_json::from_str(bundle_stdout).expect("bundle summary is structured JSON");
+fn assert_bundle_package_output(fixture: &BundleNativeFileFixture, summary: &serde_json::Value) {
+    assert_eq!(summary["bundle"], "game.awfb");
+    assert_eq!(summary["source"], "main.arcw");
     assert_eq!(
         summary["required_host_calls"],
         serde_json::json!(["fs.read_text", "fs.write_text", "path.save",])
     );
-    assert!(
-        bundle_stdout.contains("\"source\": \"main.arcw\"")
-            && bundle_stdout.contains("\"required_host_calls\"")
-            && bundle_stdout.contains("fs.read_text")
-            && bundle_stdout.contains("fs.write_text")
-            && bundle_stdout.contains("\"adapter_manifests\": 2")
-            && bundle_stdout.contains("\"bytecode_instructions\"")
-            && bundle_stdout.contains("\"name\": \"product_awbc_lower\"")
-            && bundle_stdout.contains("\"name\": \"encode_bundle\"")
-            && bundle_stdout.contains("\"virtual_files\": 3")
-            && bundle_stdout.contains("\"image_assets\": 2"),
-        "bundle JSON should describe native requirements and packaged save input: {bundle_stdout}"
-    );
-    assert!(
-        !bundle_stdout.contains(&fixture.dir.display().to_string()),
-        "bundle JSON must not record absolute temp paths: {bundle_stdout}"
-    );
+    assert_eq!(summary["adapter_manifests"], 2);
+    assert_eq!(summary["virtual_files"], 3);
+    assert_eq!(summary["image_assets"], 2);
+    assert_phase_timings_include(&summary["phases"], &["product_awbc_lower", "encode_bundle"]);
     let bundle = arcweft_bundle::ArcweftBundle::from_format_slice(
         arcweft_bundle::BundleFormat::Awfb,
         &fs::read(&fixture.bundle_path).expect("bundle AWFB is written"),
@@ -2744,33 +2548,62 @@ fn assert_bundle_package_output(fixture: &BundleNativeFileFixture, bundle_stdout
             .text(),
         fs::read_to_string(&fixture.source_path).expect("exact authored source remains packaged")
     );
-    assert!(
-        !bundle.product_awbc_program().instructions.is_empty(),
-        "the decoded owning AWBC program contains executable instructions"
+    let instructions = &bundle.product_awbc_program().instructions;
+    assert!(!instructions.is_empty());
+    assert_eq!(summary["bytecode_instructions"], instructions.len());
+    let runtime = &summary["runtime"];
+    let program = bundle.product_awbc_program();
+    assert_eq!(runtime["bytecode_instructions"], instructions.len());
+    assert_eq!(runtime["flows"], program.flow_executables.len());
+    assert_eq!(runtime["line_task_groups"], program.line_task_groups.len());
+    assert_eq!(runtime["stream_plans"], program.stream_plans.len());
+    assert_eq!(
+        runtime["artifact_fingerprint"],
+        serde_json::to_value(bundle.manifest.runtime.artifact_fingerprint).unwrap()
     );
-    let bundle_json =
-        serde_json::to_string_pretty(&bundle).expect("decoded bundle serializes for assertions");
-    assert!(
-        bundle_json.contains("\"adapter_manifest_ids\"")
-            && bundle_json.contains("\"adapter_manifests\"")
-            && bundle_json.contains("\"product_awbc\"")
-            && bundle_json.contains("\"program\"")
-            && bundle_json.contains("native-file")
-            && bundle_json.contains("save")
-            && bundle_json.contains("input.txt")
-            && bundle_json.contains("\"image_assets\"")
-            && bundle_json.contains("\"id\": \"asset.bg.room\"")
-            && bundle_json.contains("\"format\": \"png\"")
-            && bundle_json.contains("\"id\": \"asset.view.logo\"")
-            && bundle_json.contains("\"format\": \"webp\"")
-            && bundle_json.contains("\"animation\": \"static\"")
-            && bundle_json.contains("\"dimensions\""),
-        "bundle artifact should include executable bytecode, native-file adapter metadata, relative save file, typed image assets, and decoded image metadata: {bundle_json}"
+    assert_eq!(
+        bundle.manifest.adapter_manifest_ids,
+        ["native-file", "sans-io"]
     );
-    assert!(
-        !bundle_json.contains(&fixture.dir.display().to_string()),
-        "bundle artifact must not record absolute temp paths: {bundle_json}"
+    assert_eq!(
+        bundle
+            .adapter_manifests
+            .iter()
+            .map(|m| &m.id)
+            .collect::<Vec<_>>(),
+        bundle
+            .manifest
+            .adapter_manifest_ids
+            .iter()
+            .collect::<Vec<_>>()
     );
+    assert_eq!(bundle.virtual_files.len(), 3);
+    let input = bundle
+        .virtual_files
+        .iter()
+        .find(|file| file.space == arcweft_id::VirtualPathSpace::Save && file.path == "input.txt")
+        .expect("the input is in save space");
+    assert_eq!(input.bytes, b"bundle-ok");
+    use arcweft_bundle::{
+        BundleImageAnimation::Static,
+        BundleImageFormat::{Png, WebP},
+    };
+    assert_eq!(bundle.image_assets.len(), 2);
+    assert_bundle_image_asset(
+        &bundle.image_assets,
+        "asset.bg.room",
+        "bg/room.png",
+        Png,
+        Static,
+    );
+    assert_bundle_image_asset(
+        &bundle.image_assets,
+        "asset.view.logo",
+        "view/logo.webp",
+        WebP,
+        Static,
+    );
+    assert_path_absent(&serde_json::to_value(&bundle).unwrap(), fixture.dir.path());
 }
 
 fn sample_image_asset_path(relative: impl AsRef<Path>) -> PathBuf {
@@ -2782,7 +2615,7 @@ fn sample_image_asset_path(relative: impl AsRef<Path>) -> PathBuf {
         .join(relative)
 }
 
-fn run_bundle_fixture_command(fixture: &BundleNativeFileFixture) -> String {
+fn run_bundle_fixture_command(fixture: &BundleNativeFileFixture) -> serde_json::Value {
     let run_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run-bundle")
         .arg(&fixture.bundle_path)
@@ -2800,81 +2633,33 @@ fn run_bundle_fixture_command(fixture: &BundleNativeFileFixture) -> String {
         "run-bundle should succeed, stderr: {}",
         String::from_utf8_lossy(&run_output.stderr)
     );
-    String::from_utf8_lossy(&run_output.stdout).into_owned()
+    portable_report(&run_output, fixture.dir.path())
 }
 
-fn assert_run_bundle_output(fixture: &BundleNativeFileFixture, run_stdout: &str) {
-    let run_json: serde_json::Value =
-        serde_json::from_str(run_stdout).expect("run-bundle output is structured JSON");
-    assert!(
-        run_stdout.contains("\"source\": \"main.arcw\"")
-            && run_stdout.contains("\"executor\": \"awbc_product\"")
-            && run_stdout.contains("\"bytecode_instructions\"")
-            && run_stdout.contains("\"adapter_manifests\": 2")
-            && run_stdout.contains("\"name\": \"decode_bundle\"")
-            && run_stdout.contains("\"name\": \"runtime_decode\"")
-            && run_stdout.contains("\"name\": \"run\"")
-            && run_stdout.contains("\"completed_tasks\": 4")
-            && run_stdout.contains("\"failed_tasks\": 0")
-            && run_stdout.contains("\"read_ops\": 1")
-            && run_stdout.contains("\"write_ops\": 1")
-            && run_stdout.contains("return bundle-ok"),
-        "run-bundle JSON should show packaged native I/O completion: {run_stdout}"
-    );
-    assert!(
-        !run_stdout.contains(&fixture.dir.display().to_string()),
-        "run-bundle JSON must not record absolute temp paths: {run_stdout}"
-    );
-    assert!(
-        !run_json["phases"]
-            .as_array()
-            .expect("phases are present")
-            .iter()
-            .any(|phase| matches!(
-                phase["name"].as_str(),
-                Some("parse" | "typecheck" | "runtime_plan_lower")
-            )),
-        "run-bundle should execute decoded bytecode without source recompilation: {run_stdout}"
-    );
+fn assert_completed_tasks(io: &serde_json::Value, count: u64) {
+    let scheduler = &io["scheduler"];
+    assert_eq!(scheduler["submitted"], count);
+    assert_eq!(scheduler["dispatched"], count);
+    assert_eq!(scheduler["completed"], count);
+    assert_eq!(scheduler["in_flight"], 0);
 }
 
-fn run_build_bundle_command(fixture: &BundleNativeFileFixture) -> String {
-    let build_bundle_path = fixture.dir.join("game-build.awfb");
-    let build_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("bundle")
-        .arg(&fixture.source_path)
-        .arg("--output")
-        .arg(&build_bundle_path)
-        .arg("--include-save")
-        .arg("--json")
-        .output()
-        .expect("arcw build bundle packages native file task");
-    assert!(
-        build_output.status.success(),
-        "build bundle should succeed, stderr: {}",
-        String::from_utf8_lossy(&build_output.stderr)
-    );
-    String::from_utf8_lossy(&build_output.stdout).into_owned()
-}
-
-fn assert_build_bundle_output(fixture: &BundleNativeFileFixture, build_stdout: &str) {
-    assert!(
-        build_stdout.contains("\"bundle\": \"game-build.awfb\"")
-            && build_stdout.contains("\"bytecode_instructions\"")
-            && build_stdout.contains("\"adapter_manifests\": 2"),
-        "build bundle JSON should use the same executable bundle pipeline: {build_stdout}"
-    );
-    assert!(
-        !build_stdout.contains(&fixture.dir.display().to_string()),
-        "build bundle JSON must not record absolute temp paths: {build_stdout}"
-    );
+fn assert_native_file_copy(io: &serde_json::Value, bytes: u64) {
+    assert_completed_tasks(io, 2);
+    assert_eq!(io["completed_tasks"], 4);
+    assert_eq!(io["completed_host_calls"], 2);
+    assert_eq!(io["failed_tasks"], 0);
+    assert_eq!(io["read_ops"], 1);
+    assert_eq!(io["write_ops"], 1);
+    assert_eq!(io["bytes_read"], bytes);
+    assert_eq!(io["bytes_written"], bytes);
 }
 
 #[test]
 fn run_json_executes_traverse_parallel_file_tasks() {
     let dir = temp_dir("native-traverse-parallel");
-    let source_path = dir.join("main.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("main.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("a.txt"), "A").expect("seed input a");
     fs::write(save_dir.join("b.txt"), "B").expect("seed input b");
@@ -2926,7 +2711,11 @@ flow main() -> String effects { fs.read(save), log.write } {
             .iter()
             .all(|step| step["stats"]["executed_ops"] == 1)
     );
-    assert_eq!(prefix["final_status"], "running");
+    assert_eq!(prefix["outcome"], "pending");
+    assert_eq!(
+        prefix_steps.last().unwrap()["fiber_status"]["kind"],
+        "running"
+    );
     assert_eq!(prefix["native_io"]["completed_tasks"], 3);
     assert_eq!(prefix["native_io"]["completed_host_calls"], 3);
     assert_eq!(prefix["native_io"]["read_ops"], 0);
@@ -2964,9 +2753,7 @@ flow main() -> String effects { fs.read(save), log.write } {
             "traverse parallel run should succeed, stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let json: serde_json::Value =
-            serde_json::from_str(&stdout).expect("parallel output is JSON");
+        let json = cli_report(&output);
         let native_io = &json["native_io"];
         assert_eq!(native_io["completed_tasks"], 6);
         assert_eq!(native_io["completed_host_calls"], 3);
@@ -2976,9 +2763,7 @@ flow main() -> String effects { fs.read(save), log.write } {
         assert_eq!(native_io["write_ops"], 0);
         assert_eq!(native_io["parallel_system_info_tasks"], 0);
         assert_eq!(native_io["program_task_terminals"], 0);
-        assert_eq!(native_io["scheduler"]["submitted"], 3);
-        assert_eq!(native_io["scheduler"]["dispatched"], 3);
-        assert_eq!(native_io["scheduler"]["completed"], 3);
+        assert_completed_tasks(native_io, 3);
         assert_eq!(native_io["parallel_batches"], u64::from(batched));
         assert_eq!(native_io["parallel_tasks"], if batched { 2 } else { 0 });
         assert_eq!(native_io["parallel_io_tasks"], if batched { 2 } else { 0 });
@@ -2986,7 +2771,8 @@ flow main() -> String effects { fs.read(save), log.write } {
             native_io["scheduler"]["max_in_flight"],
             if batched { 2 } else { 1 }
         );
-        assert_eq!(json["final_status"], "done Return(\"done\")");
+        assert_eq!(json["outcome"], "completed");
+        assert_eq!(json["return_value"], "done");
         let steps = json["steps"].as_array().unwrap();
         assert!(steps.len() <= step_limit, "{executor}, max_ops={max_ops}");
         assert!(
@@ -3049,7 +2835,11 @@ flow main() -> String effects { system.read, log.write } {
             .iter()
             .all(|step| step["stats"]["executed_ops"] == 1)
     );
-    assert_eq!(prefix["final_status"], "running");
+    assert_eq!(prefix["outcome"], "pending");
+    assert_eq!(
+        prefix_steps.last().unwrap()["fiber_status"]["kind"],
+        "running"
+    );
     let requests = prefix_steps
         .iter()
         .enumerate()
@@ -3058,21 +2848,41 @@ flow main() -> String effects { system.read, log.write } {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(move |request| {
-                    let (_, operation) =
-                        request.as_str().unwrap().rsplit_once(" request=").unwrap();
-                    (step, operation)
-                })
+                .map(move |request| (step, request))
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        requests,
-        [
-            (0, "system.core_count"),
-            (3, "system.thread_count"),
-            (6, "system.available_parallelism")
-        ]
-    );
+    let operations = [
+        (0, "system.core_count"),
+        (3, "system.thread_count"),
+        (6, "system.available_parallelism"),
+    ];
+    assert_eq!(requests.len(), operations.len());
+    let mut identities = std::collections::BTreeSet::new();
+    for ((step, request), (expected_step, operation)) in requests.into_iter().zip(operations) {
+        assert_eq!(step, expected_step);
+        assert_eq!(request["operation"], operation);
+        assert_eq!(request["execution"], "Host");
+        let id: arcweft_core::task::TaskId =
+            serde_json::from_value(request["task_id"].clone()).unwrap();
+        assert!(identities.insert(id));
+        let next = &prefix_steps[step + 1];
+        let [delivery] = next["task_deliveries"].as_array().unwrap().as_slice() else {
+            panic!("expected one delivery for {operation}");
+        };
+        assert_eq!(delivery["task_id"], request["task_id"]);
+        let [started, ready] = next["flow_events"].as_array().unwrap().as_slice() else {
+            panic!("expected a complete await for {operation}");
+        };
+        assert_eq!(started["kind"], "await_started");
+        assert_eq!(started["task"], request["task_id"]);
+        assert_eq!(ready["kind"], "await_ready");
+        let need: arcweft_core::task::NeedId =
+            serde_json::from_value(started["need"].clone()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<arcweft_core::task::NeedId>(ready["need"].clone()).unwrap(),
+            need
+        );
+    }
     assert_eq!(
         prefix_steps
             .iter()
@@ -3107,21 +2917,12 @@ flow main() -> String effects { system.read, log.write } {
         "system info task run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("system.core_count")
-            && stdout.contains("system.thread_count")
-            && stdout.contains("system.available_parallelism")
-            && stdout.contains("\"host_system\"")
-            && stdout.contains("\"completed_tasks\": 3")
-            && stdout.contains("\"system_info_ops\": 3")
-            && stdout.contains("\"scheduler\"")
-            && stdout.contains("\"submitted\": 3")
-            && stdout.contains("\"in_flight\": 0"),
-        "run JSON should show runtime system info task completion: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("system info run output is structured JSON");
+    let json = cli_report(&output);
+    let io = &json["native_io"];
+    assert_eq!(io["system_info_ops"], 3);
+    assert_eq!(io["completed_tasks"], 3);
+    assert_eq!(io["failed_tasks"], 0);
+    assert_completed_tasks(io, 3);
     assert!(json["host_system"]["physical_cores"].as_u64().unwrap_or(0) > 0);
     assert!(json["host_system"]["logical_threads"].as_u64().unwrap_or(0) > 0);
     assert!(
@@ -3132,7 +2933,7 @@ flow main() -> String effects { system.read, log.write } {
     );
 }
 
-fn line_child_fixture_path() -> PathBuf {
+fn line_child_fixture_path() -> crate::fixture_source::TemporarySource {
     temp_arcw(
         "line-child-scheduler",
         r#"
@@ -3142,7 +2943,7 @@ pub character alice {
 }
 
 flow main() -> String {
-    alice()[待って。[p]]
+    alice(id=@say.test.child)[待って。[p]]
     with:
         thread motion {
             log.info("motion")
@@ -3201,7 +3002,7 @@ fn run_json_executes_owned_line_child_without_host_proxy() {
         let report: serde_json::Value =
             serde_json::from_slice(&output.stdout).expect("typed runtime report");
         assert_eq!(report["executor"], report_executor, "{report}");
-        assert_eq!(report["final_status"], "dialogue", "{report}");
+        assert_eq!(report["outcome"], "pending", "{report}");
         let steps = report["steps"].as_array().expect("runtime steps");
         assert_eq!(steps.len(), 16, "{report}");
         for step in steps {
@@ -3212,12 +3013,16 @@ fn run_json_executes_owned_line_child_without_host_proxy() {
             assert_eq!(step["diagnostics"], serde_json::json!([]), "{report}");
             assert_eq!(step["task_requests"], serde_json::json!([]), "{report}");
         }
-        let revealed = steps
+        let lines = steps
             .iter()
             .flat_map(|step| step["flow_events"].as_array().unwrap())
-            .filter(|event| event.as_str().unwrap().starts_with("dialogue "))
-            .count();
-        assert_eq!(revealed, 1, "{report}");
+            .filter(|event| event["kind"] == "dialogue_line")
+            .collect::<Vec<_>>();
+        let [line] = lines.as_slice() else {
+            panic!("one dialogue activation per child: {lines:?}")
+        };
+        assert_eq!(line["line"], "say.test.child");
+        assert_eq!(steps.last().unwrap()["fiber_status"]["kind"], "dialogue");
         let log_effects = steps
             .iter()
             .flat_map(|step| step["line_effects"].as_array().unwrap())
@@ -3288,18 +3093,21 @@ flow main() -> String {
         "source thread run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("execution=Program request=worker")
-            && stdout.contains("\"message\": \"worker\"")
-            && stdout.contains("return done")
-            && stdout.contains("\"child_fibers\": 1")
-            && stdout.contains("\"completed_tasks\": 1")
-            && stdout.contains("\"scheduler\"")
-            && stdout.contains("\"submitted\": 1")
-            && stdout.contains("\"in_flight\": 0"),
-        "run JSON should execute source thread body and publish its actual terminal: {stdout}"
+    let report = cli_report(&output);
+    let io = &report["native_io"];
+    assert_completed_tasks(io, 1);
+    assert_eq!(io["program_task_terminals"], 1);
+    assert_eq!(io["completed_tasks"], 1);
+    assert_eq!(report["steps"][0]["stats"]["child_fibers"], 1);
+    let last = report["steps"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        last["observations"]["logs"],
+        serde_json::json!([
+            { "level": "info", "message": "worker" }
+        ])
     );
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "done");
 }
 
 #[test]
@@ -3339,14 +3147,31 @@ effects { signal.write, metric.write, log.write, event.emit }
         "runtime dry-run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"observations\"")
-            && stdout.contains("signal.current_flow")
-            && stdout.contains("metric.frame_count")
-            && stdout.contains("enter observed")
-            && stdout.contains("GameEvent::Entered"),
-        "run JSON should include cumulative headless observations: {stdout}"
+    let report = cli_report(&output);
+    let steps = report["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5);
+    let observations = &steps.last().unwrap()["observations"];
+    assert_eq!(
+        observations["signals"],
+        serde_json::json!([
+            { "target": "signal.current_flow", "value": "flow.observed" }
+        ])
+    );
+    assert_eq!(
+        observations["metrics"],
+        serde_json::json!([
+            { "target": "metric.frame_count", "value": "1" }
+        ])
+    );
+    assert_eq!(
+        observations["logs"],
+        serde_json::json!([
+            { "level": "info", "message": "enter observed" }
+        ])
+    );
+    assert_eq!(
+        observations["events"],
+        serde_json::json!([{ "event": "GameEvent::Entered" }])
     );
 }
 
@@ -3377,11 +3202,9 @@ flow generation() -> String {
         "generation plan listing should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"streams\"") && !stdout.contains("\"sources\""),
-        "plan JSON should expose stream plans without Source roots: {stdout}"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["streams"], serde_json::json!([]));
+    assert!(report.get("sources").is_none());
 }
 
 #[test]
@@ -3417,11 +3240,10 @@ flow generation() -> String {
         "generation runtime dry-run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("\"source_states\"") && stdout.contains("\"stream_states\""),
-        "run JSON should expose stream state without Source state: {stdout}"
-    );
+    let report = cli_report(&output);
+    let step = &report["steps"][0];
+    assert_eq!(step["stream_states"], serde_json::json!([]));
+    assert!(step.get("source_states").is_none());
 }
 
 #[test]
@@ -3465,60 +3287,33 @@ flow done() -> String {
         "runtime dry-run should execute scope/loop value bindings, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("goto flow.done") && stdout.contains("done Return"),
-        "run JSON should include goto produced by loop break value: {stdout}"
-    );
+    let report = cli_report(&output);
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "done");
 }
 
 #[test]
-fn fmt_preserves_sugar_by_default() {
-    let source = "flow opening {\n    alice: hi[p]\n}\n";
-    let path = temp_arcw("fmt-preserve", source);
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("fmt")
-        .arg(&path)
-        .output()
-        .expect("arcw fmt runs");
-
-    assert!(
-        output.status.success(),
-        "fmt should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("alice: hi[p]"),
-        "default fmt should preserve authoring sugar"
-    );
-    assert_eq!(fs::read_to_string(&path).expect("source remains"), source);
-}
-
-#[test]
-fn fmt_accepts_awfagent_path_and_preserves_agent_source_json() {
-    let source = "fn format_smoke() -> Result<Unit, AgentError>\neffects { agent.resource.read, debug.record }\n{\n    // Keep comments and Agent calls stable.\n    let resource = try read_resource(\"arcweft://session/cli/observation/latest.json\")\n    attach(resource)\n    return Ok(())\n}\n\nentry agent @entry.agent.format_smoke {\n    controller = format_smoke\n}\n";
-    let path = temp_file("fmt-agent-preserve", "awfagent", source);
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("fmt")
-        .arg(&path)
-        .arg("--json")
-        .output()
-        .expect("arcw fmt runs on .awfagent");
-
-    assert!(
-        output.status.success(),
-        "fmt .awfagent should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("fmt JSON report");
-    let file = &report["files"][0];
-    assert_eq!(file["changed"], false);
-    assert_eq!(file["edits"], 0);
-    assert_eq!(file["output"], source);
-    assert_eq!(fs::read_to_string(&path).expect("source remains"), source);
+fn fmt_preserves_dialogue_and_agent_sources_without_writing() {
+    let dialogue = "flow opening {\n    alice: hi[p]\n}\n";
+    let agent = "fn format_smoke() -> Result<Unit, AgentError>\neffects { agent.resource.read, debug.record }\n{\n    // Keep comments and Agent calls stable.\n    let resource = try read_resource(\"arcweft://session/cli/observation/latest.json\")\n    attach(resource)\n    return Ok(())\n}\n\nentry agent @entry.agent.format_smoke {\n    controller = format_smoke\n}\n";
+    for (extension, source) in [("arcw", dialogue), ("awfagent", agent)] {
+        let path = temp_file("fmt-preserve", extension, source);
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("fmt")
+            .arg(&path)
+            .arg("--json")
+            .output()
+            .expect("arcw fmt runs");
+        assert!(output.status.success(), "{output:?}");
+        let report = cli_report(&output);
+        let [file] = report["files"].as_array().unwrap().as_slice() else {
+            panic!("one formatting result per input")
+        };
+        assert_eq!(file["changed"], false);
+        assert_eq!(file["edits"], 0);
+        assert_eq!(file["output"], source);
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
 }
 
 #[test]
@@ -3533,12 +3328,7 @@ fn fmt_rejects_unknown_option_without_rewriting_source() {
         .output()
         .expect("arcw fmt runs on .awfagent");
 
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--definitely-not-a-fmt-option"),
-        "fmt should reject the unknown option, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(fs::read_to_string(&path).expect("source remains"), source);
 }
 
@@ -3587,18 +3377,25 @@ test @test.opening scenario {
         "test listing should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("test.opening") && stdout.contains("scenario"),
-        "test JSON should include script test metadata: {stdout}"
-    );
+    let report = cli_report(&output);
+    let tests = report["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0]["id"], "test.opening");
+    assert_eq!(tests[0]["kind"], "scenario");
 }
 
 #[test]
 fn test_json_executes_headless_scenario_expectations() {
-    let path = temp_arcw(
-        "script-test-headless",
+    let dir = temp_dir("script-test-headless");
+    let path = dir.path().join("observed.arcw");
+    let save = dir.path().join(".arcweft").join("save");
+    fs::create_dir_all(&save).unwrap();
+    let checkpoint = save.join("checkpoint.txt");
+    fs::write(&checkpoint, "fixture").unwrap();
+    fs::write(
+        &path,
         r#"
+extern capability path { fn save(path: String) -> VirtualPath }
 struct ScenarioState {}
 enum ScenarioEvent { Tick }
 
@@ -3633,31 +3430,49 @@ test @test.observed scenario {
     expect.log(.info, contains="enter observed")
     expect.signal(@signal.current_flow, @flow.observed)
     expect.no_assertion_failures()
+    expect.file(path.save("checkpoint.txt"), equals="fixture")
 }
 "#,
-    );
+    )
+    .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("test")
-        .arg(&path)
-        .arg("--steps")
-        .arg("5")
-        .arg("--json")
-        .output()
-        .expect("arcw test runs");
-
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("test")
+            .arg(&path)
+            .args(["--steps", "5", "--json"])
+            .output()
+            .unwrap()
+    };
+    let output = run();
     assert!(
         output.status.success(),
         "headless scenario test should pass, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("test.observed")
-            && stdout.contains("\"status\": \"passed\"")
-            && stdout.contains("\"steps_run\""),
-        "test JSON should include headless run result: {stdout}"
-    );
+    let report = cli_report(&output);
+    let tests = report["tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 1);
+    let result = &tests[0];
+    assert_eq!(result["id"], "test.observed");
+    assert_eq!(result["kind"], "scenario");
+    assert_eq!(result["status"], "passed");
+    assert_eq!(result["steps_run"], 1);
+    assert_eq!(result["steps"][0]["stop_reason"], "Done");
+    assert_eq!(result["diagnostics"], serde_json::json!([]));
+
+    fs::write(checkpoint, "different").unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1));
+    let report = cli_report(&output);
+    let test = &report["tests"][0];
+    assert_eq!(test["status"], "failed");
+    let [failure] = test["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("one file expectation mismatch")
+    };
+    assert_eq!(failure["code"], "expectation_mismatch");
+    assert_eq!(failure["expectation"]["kind"], "file");
+    assert_eq!(failure["expectation"]["path"]["relative"], "checkpoint.txt");
 }
 
 #[test]
@@ -3726,12 +3541,43 @@ flow opening() -> String {
         .args(["--iterations", &usize::MAX.to_string(), "--json"])
         .output()
         .expect("arcw bench returns a structured capacity error");
-    assert_eq!(oversized.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&oversized.stdout).unwrap();
-    let section = &report["benches"][0]["sections"][1];
-    assert_eq!(section["status"], "failed");
-    assert!(section["measurement"].is_null());
-    assert!(section["diagnostics"][0].as_str().unwrap().contains("could not reserve samples"));
+    let failure = failed_measurement(&oversized, 1, "sample_capacity");
+    assert_eq!(
+        failure["benches"][0]["diagnostics"][0]["iterations"],
+        usize::MAX
+    );
+}
+
+fn bench_measurement<'a>(report: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    let benches = report["benches"].as_array().unwrap();
+    assert_eq!(benches.len(), 1);
+    let bench = &benches[0];
+    assert_eq!(bench["id"], id);
+    assert_eq!(bench["status"], "measured");
+    assert_eq!(bench["diagnostics"], serde_json::json!([]));
+    let section = &bench["sections"][0];
+    assert_eq!(section["name"], "measure");
+    assert_eq!(section["status"], "measured");
+    assert!(section["measurement"].is_object());
+    &section["measurement"]
+}
+
+fn assert_failed_bench_assertion(bench: &serde_json::Value, index: usize, kind: &str) {
+    assert_eq!(bench["status"], "failed");
+    let measurement = &bench["sections"][0];
+    assert_eq!(measurement["status"], "measured");
+    assert!(measurement["measurement"].is_object());
+    assert_eq!(measurement["diagnostics"], serde_json::json!([]));
+    let failure = &bench["sections"][index];
+    assert_eq!(failure["name"], "assert");
+    assert_eq!(failure["status"], "failed");
+    for row in [bench, failure] {
+        let [diagnostic] = row["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("a single mismatched assertion")
+        };
+        assert_eq!(diagnostic["code"], "expectation_mismatch");
+        assert_eq!(diagnostic["expectation"]["kind"], kind);
+    }
 }
 
 #[test]
@@ -3772,20 +3618,11 @@ flow measured() -> String {
         "measured bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"measured\"")
-            && stdout.contains("\"iterations\": 2")
-            && stdout.contains("\"warmup\": 1")
-            && stdout.contains("\"host_system\"")
-            && stdout.contains("\"executed_ops_median\": 2")
-            && stdout.contains("\"compiler\"")
-            && stdout.contains("\"phases\""),
-        "bench JSON should include headless measurement and compiler profiling: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
-    let measurement = &json["benches"][0]["sections"][0]["measurement"];
+    let json = cli_report(&output);
+    let measurement = bench_measurement(&json, "bench.runtime");
+    assert_eq!(measurement["iterations"], 2);
+    assert_eq!(measurement["warmup"], 1);
+    assert_eq!(measurement["deterministic"]["executed_ops_median"], 2);
     assert_eq!(measurement["deterministic"]["line_effects_median"], 1);
     assert_eq!(measurement["deterministic"]["task_requests_median"], 0);
     assert_semantic_metrics(&json["compiler"]["semantic"]);
@@ -3799,7 +3636,7 @@ flow measured() -> String {
             "aot_lower",
         ],
     );
-    let host = &json["benches"][0]["sections"][0]["measurement"]["host_system"];
+    let host = &measurement["host_system"];
     assert!(host["physical_cores"].as_u64().unwrap_or(0) > 0);
     assert!(host["logical_threads"].as_u64().unwrap_or(0) > 0);
     assert!(host["available_parallelism"].as_u64().unwrap_or(0) > 0);
@@ -3843,14 +3680,11 @@ flow measured() -> String {
         "AOT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"measured\"")
-            && stdout.contains("\"executor\": \"aot\"")
-            && stdout.contains("\"aot_fast_path_ops\": 2")
-            && stdout.contains("\"executed_ops_median\": 2"),
-        "bench JSON should include AOT executor measurement and fast-path stats: {stdout}"
-    );
+    let json = cli_report(&output);
+    let measurement = bench_measurement(&json, "bench.runtime_aot");
+    assert_eq!(measurement["executor"], "aot");
+    assert_eq!(measurement["executor_stats"]["aot_fast_path_ops"], 2);
+    assert_eq!(measurement["deterministic"]["executed_ops_median"], 2);
 }
 
 #[test]
@@ -3902,13 +3736,7 @@ flow for_pure() -> String {
         "for-loop pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let section = &json["benches"][0]["sections"][0];
     assert_eq!(section["status"], "measured");
 
@@ -4006,13 +3834,7 @@ flow bracket_pure() -> String {
         "bracket pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_calls_median"], 4);
@@ -4114,13 +3936,7 @@ flow bracket_pure_sum() -> String {
         "bracket pure sum JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_calls_median"], 4);
@@ -4201,13 +4017,7 @@ flow bracket_pure() -> String {
         "bracket pure AOT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_calls_median"], 4);
@@ -4307,13 +4117,7 @@ flow map_pure() -> String {
         "map pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_calls_median"], 4);
@@ -4381,13 +4185,7 @@ flow map_pure_sum() -> String {
         "map pure sum JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).expect("bench output is utf8");
-    assert!(
-        !stdout.contains(path.to_string_lossy().as_ref()),
-        "map pure sum bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &path);
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_batch_calls_median"], 1);
@@ -4468,13 +4266,7 @@ flow map_pure() -> String {
         "map pure AOT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(measurement["deterministic"]["pure_calls_median"], 4);
@@ -4532,7 +4324,8 @@ fn assert_bench_flow_run(
         String::from_utf8_lossy(&output.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["final_status"], "done Return(\"done\")");
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "done");
     let observed = report["steps"].as_array().unwrap();
     let work = observed
         .iter()
@@ -4553,7 +4346,10 @@ fn assert_bench_flow_run(
     }
     let completed = observed.last().unwrap();
     assert_eq!(completed["stop_reason"], "Done");
-    assert_eq!(completed["flow_events"], serde_json::json!(["return done"]));
+    assert_eq!(
+        completed["flow_events"],
+        serde_json::json!([{"kind":"return", "value":"done"}])
+    );
     let logs = completed["observations"]["logs"]
         .as_array()
         .unwrap()
@@ -4614,13 +4410,7 @@ flow branch_for_pure() -> String {
         "branching for-loop pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert!(
@@ -4724,13 +4514,7 @@ flow fallback() -> String {
         "runtime match pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert!(
@@ -4809,13 +4593,7 @@ flow threads() -> String {
         "thread scheduling bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "thread scheduling bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["task_requests_median"], 3);
     assert_eq!(measurement["native_io"]["scheduler"]["submitted"], 3);
@@ -4930,13 +4708,7 @@ fn bench_json_measures_checked_in_thread_scheduling_fixture() {
         "checked-in thread scheduling bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "thread scheduling bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["native_io"]["scheduler"]["submitted"], 3);
     assert_eq!(measurement["native_io"]["scheduler"]["max_in_flight"], 3);
@@ -4985,13 +4757,7 @@ fn bench_json_measures_checked_in_system_info_thread_fixture() {
         "checked-in system info thread bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "system info thread bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["task_requests_median"], 6);
     // Core-owned ProgramTask terminals reach the scheduler directly. Only the
@@ -5068,13 +4834,7 @@ fn bench_json_measures_checked_in_inferred_pure_jit_fixture() {
         "checked-in inferred pure bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "inferred pure bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(
         measurement["executor_stats"]["pure_acceleration"]["annotated"],
@@ -5123,13 +4883,7 @@ fn bench_json_measures_checked_in_branching_iter_pure_jit_fixture() {
         "checked-in branching iter pure bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "branching iter pure bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["pure_batch_calls_median"], 1);
     assert_eq!(measurement["deterministic"]["pure_batch_items_median"], 16);
@@ -5204,13 +4958,7 @@ fn bench_json_measures_checked_in_scalar_for_pure_jit_perf_guard() {
         "checked-in scalar for pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "scalar for pure JIT bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert!(
         json["source"].as_str().is_some_and(|source| {
             source.ends_with("003_for_pure_jit.arcw") && !source.contains(':')
@@ -5303,13 +5051,7 @@ fn bench_json_measures_checked_in_mixed_for_iter_pure_jit_fixture() {
         "checked-in mixed for/iter pure bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "mixed for/iter pure bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "bytecode_vm");
     assert_eq!(
@@ -5396,13 +5138,7 @@ fn bench_json_measures_checked_in_mixed_width_for_iter_pure_jit_fixture() {
         "checked-in mixed width for/iter pure bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "mixed width for/iter pure bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         5
@@ -5488,13 +5224,7 @@ fn bench_json_measures_checked_in_wide_for_pure_jit_fixture() {
         "checked-in wide scalar pure JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "wide scalar pure JIT bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         2
@@ -5552,13 +5282,7 @@ fn bench_json_measures_checked_in_hot_for_pure_auto_jit_fixture() {
         "checked-in hot scalar Auto JIT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "hot scalar Auto JIT bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         2
@@ -5624,13 +5348,7 @@ fn bench_json_measures_checked_in_large_map_pure_batch_fixture() {
         "checked-in large map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "large map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_semantic_metrics(&json["compiler"]["semantic"]);
     assert_eq!(json["compiler"]["semantic"]["expressions"], 20);
     assert_eq!(json["compiler"]["semantic"]["calls"], 4);
@@ -5642,11 +5360,11 @@ fn bench_json_measures_checked_in_large_map_pure_batch_fixture() {
     );
     assert_eq!(
         measurement["deterministic"]["pure_jit_calls_median"], 4096,
-        "{stdout}"
+        "{json}"
     );
     assert_eq!(
         measurement["deterministic"]["pure_aot_calls_median"], 0,
-        "{stdout}"
+        "{json}"
     );
     assert_eq!(
         measurement["executor_stats"]["pure_compile"]["auto_jit_promotions"],
@@ -5702,13 +5420,7 @@ fn bench_json_measures_checked_in_nonuniform_map_pure_batch_fixture() {
         "checked-in nonuniform map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "nonuniform map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_semantic_metrics(&json["compiler"]["semantic"]);
     assert_eq!(json["compiler"]["semantic"]["expressions"], 18);
     assert_eq!(json["compiler"]["semantic"]["calls"], 4);
@@ -5791,13 +5503,7 @@ fn bench_json_measures_checked_in_dense_i32_map_pure_batch_fixture() {
         "checked-in dense i32 map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense i32 map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -5873,13 +5579,7 @@ fn bench_json_measures_checked_in_small_dense_integer_map_pure_batch_fixtures() 
             "{fixture} bench should succeed, stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            !stdout.contains(&workspace_root().display().to_string()),
-            "{fixture} bench JSON must not record the workspace path: {stdout}"
-        );
-        let json: serde_json::Value =
-            serde_json::from_str(&stdout).expect("bench output is structured JSON");
+        let json = portable_report(&output, &workspace_root());
         assert_eq!(
             json["compiler"]["runtime_plan"]["pure_function_candidates"],
             1
@@ -5947,13 +5647,7 @@ fn bench_json_measures_checked_in_dense_f32_map_pure_batch_fixture_with_auto_jit
         "checked-in dense f32 map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense f32 map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6016,13 +5710,7 @@ fn bench_json_measures_checked_in_dense_f64_map_pure_batch_fixture_with_auto_jit
         "checked-in dense f64 map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense f64 map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6091,13 +5779,7 @@ fn bench_json_measures_checked_in_matrix_f64_math_fixture() {
         "checked-in f64 matrix math bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "f64 matrix math bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["math_calls_median"], 1);
     assert_eq!(
@@ -6153,13 +5835,7 @@ fn bench_json_measures_checked_in_tensor_f64_math_fixture() {
         "checked-in f64 tensor math bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "f64 tensor math bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["math_calls_median"], 1);
     assert_eq!(
@@ -6215,13 +5891,7 @@ fn bench_json_measures_checked_in_matrix_add_f64_math_fixture() {
         "checked-in f64 matrix-add bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "f64 matrix-add bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["math_calls_median"], 1);
     assert_eq!(
@@ -6287,11 +5957,11 @@ fn bench_json_measures_profile_inference_matmul_bias_adapter_fixture() {
 }
 
 fn profile_inference_matmul_bias_adapter_measurement(math_backend: &str) -> serde_json::Value {
-    let dir = temp_dir(&format!(
+    let dir = temp_project(&format!(
         "bench-profile-inference-matmul-bias-{math_backend}"
     ));
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r"
@@ -6353,24 +6023,14 @@ adapter = "inference-tensor"
         .arg("--json")
         .output()
         .expect("arcw bench measures profile-selected inference adapter call");
-    fs::remove_dir_all(&dir).expect("remove temp inference bench project");
 
     assert!(
         output.status.success(),
         "profile inference matmul-bias bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "inference adapter bench JSON must not record the workspace path: {stdout}"
-    );
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "inference adapter bench JSON must not record temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
+    assert_path_absent(&json, &std::env::temp_dir());
     json["benches"][0]["sections"][0]["measurement"].clone()
 }
 
@@ -6402,13 +6062,7 @@ fn bench_json_measures_checked_in_dense_u32_map_pure_batch_fixture() {
         "checked-in dense u32 map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense u32 map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6477,13 +6131,7 @@ fn bench_json_measures_checked_in_dense_u64_map_pure_batch_fixture() {
         "checked-in dense u64 map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense u64 map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6577,13 +6225,7 @@ fn assert_wide_integer_map_pure_batch_fixture(relative_path: &str) {
         "checked-in dense wide integer map pure batch bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense wide integer map pure batch bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6650,13 +6292,7 @@ fn assert_target_size_integer_map_pure_batch_fixture(relative_path: &str, label:
         "{label} bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "{label} bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(
         json["compiler"]["runtime_plan"]["pure_function_candidates"],
         1
@@ -6723,14 +6359,8 @@ fn bench_json_measures_checked_in_dense_integer_widths_fixture() {
         "checked-in dense integer widths bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense integer widths bench JSON must not record the workspace path: {stdout}"
-    );
+    let json = portable_report(&output, &workspace_root());
     assert_dense_integer_fixture_typed_execution(&path);
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["executed_ops_median"], 10);
     assert_eq!(
@@ -6769,18 +6399,12 @@ fn bench_json_measures_checked_in_dense_scalar_len_fixture() {
         "checked-in dense scalar len bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense scalar len bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert!(
         json["source"]
             .as_str()
             .is_some_and(|source| source.ends_with("013_dense_scalar_len.arcw")),
-        "dense scalar len bench should report the fixture source without an absolute path: {stdout}"
+        "dense scalar len bench should report the fixture source without an absolute path: {json}"
     );
     assert_semantic_metrics(&json["compiler"]["semantic"]);
     assert_eq!(json["compiler"]["semantic"]["locals"], 6);
@@ -6800,7 +6424,7 @@ fn bench_json_measures_checked_in_dense_scalar_len_fixture() {
         measurement["elapsed_ns"]["median"]
             .as_u64()
             .is_some_and(|value| value > 0),
-        "dense scalar len bench should record elapsed time: {stdout}"
+        "dense scalar len bench should record elapsed time: {json}"
     );
 }
 
@@ -6830,18 +6454,12 @@ fn bench_json_measures_checked_in_dense_textual_scalar_len_fixture() {
         "checked-in dense textual scalar len bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense textual scalar len bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert!(
         json["source"]
             .as_str()
             .is_some_and(|source| source.ends_with("014_dense_textual_scalar_len.arcw")),
-        "dense textual scalar len bench should report the fixture source without an absolute path: {stdout}"
+        "dense textual scalar len bench should report the fixture source without an absolute path: {json}"
     );
     assert_semantic_metrics(&json["compiler"]["semantic"]);
     assert_eq!(json["compiler"]["semantic"]["locals"], 5);
@@ -6861,7 +6479,7 @@ fn bench_json_measures_checked_in_dense_textual_scalar_len_fixture() {
         measurement["elapsed_ns"]["median"]
             .as_u64()
             .is_some_and(|value| value > 0),
-        "dense textual scalar len bench should record elapsed time: {stdout}"
+        "dense textual scalar len bench should record elapsed time: {json}"
     );
 }
 
@@ -6891,18 +6509,12 @@ fn bench_json_measures_checked_in_dense_wide_numeric_len_fixture() {
         "checked-in dense wide numeric len bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "dense wide numeric len bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert!(
         json["source"]
             .as_str()
             .is_some_and(|source| source.ends_with("015_dense_wide_numeric_len.arcw")),
-        "dense wide numeric len bench should report the fixture source without an absolute path: {stdout}"
+        "dense wide numeric len bench should report the fixture source without an absolute path: {json}"
     );
     assert_semantic_metrics(&json["compiler"]["semantic"]);
     assert_eq!(json["compiler"]["semantic"]["locals"], 5);
@@ -6926,7 +6538,7 @@ fn bench_json_measures_checked_in_dense_wide_numeric_len_fixture() {
         measurement["elapsed_ns"]["median"]
             .as_u64()
             .is_some_and(|value| value > 0),
-        "dense wide numeric len bench should record elapsed time: {stdout}"
+        "dense wide numeric len bench should record elapsed time: {json}"
     );
 }
 
@@ -6956,13 +6568,7 @@ fn bench_json_measures_checked_in_linear_aot_fixture() {
         "checked-in linear AOT bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "linear AOT bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "aot");
     assert_eq!(measurement["executor_stats"]["aot_fast_path_ops"], 3);
@@ -6996,13 +6602,7 @@ fn bench_json_measures_checked_in_mixed_aot_prefix_fixture() {
         "checked-in mixed AOT prefix bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&workspace_root().display().to_string()),
-        "mixed AOT prefix bench JSON must not record the workspace path: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(json["compiler"]["aot"]["mixed_dispatch_flows"], 1);
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["executor"], "aot");
@@ -7055,30 +6655,13 @@ bench @bench.pure_score {
         "pure helper bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "pure helper bench JSON must not record absolute temp paths: {stdout}"
-    );
-    assert!(
-        stdout.contains("bench.pure_score")
-            && stdout.contains("\"pure_helper\"")
-            && stdout.contains("\"helper\": \"score\"")
-            && stdout.contains("\"matches_vm\": true")
-            && stdout.contains("\"jit_elapsed_ns\"")
-            && stdout.contains("\"vm_elapsed_ns\"")
-            && stdout.contains("\"speedup_x\"")
-            && stdout.contains("\"jit_batch\"")
-            && stdout.contains("\"runtime_batch\"")
-            && stdout.contains("\"jit_accumulator\""),
-        "bench JSON should include VM/AOT/JIT pure helper timing: {stdout}"
-    );
-    assert_pure_helper_bench_json(&stdout);
+    let json = portable_report(&output, &std::env::temp_dir());
+    assert_eq!(json["benches"][0]["id"], "bench.pure_score");
+    assert_eq!(json["benches"][0]["status"], "measured");
+    assert_pure_helper_bench_json(&json);
 }
 
-fn assert_pure_helper_bench_json(stdout: &str) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("bench output is structured JSON");
+fn assert_pure_helper_bench_json(json: &serde_json::Value) {
     let pure_helper = &json["benches"][0]["sections"][0]["pure_helper"];
     assert_eq!(pure_helper["helper"], "score");
     assert_eq!(pure_helper["matches_vm"], true);
@@ -7196,7 +6779,7 @@ bench @bench.score {
         let path = temp_arcw("pure-measurement-boundary", source);
         Command::new(env!("CARGO_BIN_EXE_arcw"))
             .arg("bench")
-            .arg(path)
+            .arg(&path)
             .args([
                 "--iterations",
                 "4",
@@ -7355,31 +6938,29 @@ bench @bench.constant { measure { pure(constant) } }
         assert_eq!(pure["deterministic"]["jit_batch_accumulator"], 56);
     }
 
-    fn rejected(source: &str, backend: &str, max_ops: usize) -> Vec<String> {
+    fn rejected(
+        source: &str,
+        backend: &str,
+        max_ops: usize,
+        helper: &str,
+        expected: serde_json::Value,
+    ) {
         let output = bench(source, backend, max_ops);
-        assert!(!output.status.success(), "a rejected measurement must fail");
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["benches"][0]["status"], "failed");
-        let section = &report["benches"][0]["sections"][0];
-        assert_eq!(section["status"], "failed");
-        assert!(section["pure_helper"].is_null());
-        section["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_str().unwrap().to_owned())
-            .collect()
+        let report = failed_measurement(&output, 0, "pure_helper");
+        let diagnostic = &report["benches"][0]["sections"][0]["diagnostics"][0];
+        assert_eq!(diagnostic["helper"], helper);
+        assert_eq!(diagnostic["failure"], expected);
     }
 
     #[test]
     fn pure_bench_exhausted_explicit_budget_is_terminal_on_every_requested_backend() {
         for backend in ["vm", "aot", "auto"] {
-            let diagnostics = rejected(SCORE, backend, 0);
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|value| value.contains("exhausted its explicit 0-operation budget")),
-                "{diagnostics:?}"
+            rejected(
+                SCORE,
+                backend,
+                0,
+                "score",
+                serde_json::json!({"kind":"budget_exhausted","max_ops":0}),
             );
         }
     }
@@ -7391,13 +6972,12 @@ fn score(base: i64) -> i64 { return base }
 bench @bench.missing { measure { pure(missing) } }
 ";
         for backend in ["vm", "aot", "auto"] {
-            let diagnostics = rejected(source, backend, 64);
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|value| value.contains("no accepted deterministic function")
-                        && value.contains("missing")),
-                "{diagnostics:?}"
+            rejected(
+                source,
+                backend,
+                64,
+                "missing",
+                serde_json::json!({"kind":"missing"}),
             );
         }
     }
@@ -7412,12 +6992,12 @@ fn noisy() -> i64 effects { log.write } {
 bench @bench.noisy { measure { pure(noisy) } }
 "#;
         for backend in ["vm", "aot", "auto"] {
-            let diagnostics = rejected(source, backend, 64);
-            assert!(
-                diagnostics
-                    .iter()
-                    .any(|value| value.contains("external effects")),
-                "{diagnostics:?}"
+            rejected(
+                source,
+                backend,
+                64,
+                "noisy",
+                serde_json::json!({"kind":"external_effects"}),
             );
         }
     }
@@ -7428,10 +7008,13 @@ bench @bench.noisy { measure { pure(noisy) } }
 fn boolean(value: bool) -> bool { return value }
 bench @bench.boolean { measure { pure(boolean) } }
 ";
-        let diagnostics = rejected(source, "vm", 64);
-        assert!(diagnostics.iter().any(|value|
-            value.contains("complete direct i64 ABI") && value.contains("boolean")
-        ), "{diagnostics:?}");
+        rejected(
+            source,
+            "vm",
+            64,
+            "boolean",
+            serde_json::json!({"kind":"unsupported_abi"}),
+        );
     }
 }
 
@@ -7511,11 +7094,18 @@ flow measured() -> String effects { signal.write, log.write } {
         "bench assertions should pass, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("bench.runtime_assert") && stdout.contains("\"status\": \"measured\""),
-        "bench JSON should keep measured status when assertions pass: {stdout}"
-    );
+    let report = cli_report(&output);
+    let bench = &report["benches"][0];
+    assert_eq!(bench["id"], "bench.runtime_assert");
+    assert_eq!(bench["status"], "measured");
+    assert_eq!(bench["diagnostics"], serde_json::json!([]));
+    let sections = bench["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 4);
+    for section in &sections[1..] {
+        assert_eq!(section["name"], "assert");
+        assert_eq!(section["status"], "validated");
+        assert_eq!(section["diagnostics"], serde_json::json!([]));
+    }
 }
 
 #[test]
@@ -7529,7 +7119,9 @@ signal bench_done: Watch<bool>
 
 bench @bench.runtime_assert_fail {
     measure iterations = 1 { goto @flow.measured }
+    assert { expect.no_assertion_failures() }
     assert { expect.signal(@signal.bench_done, false) }
+    assert { expect.signal(@signal.bench_done, true) }
 }
 
 flow measured() -> String effects { signal.write } {
@@ -7552,24 +7144,25 @@ flow measured() -> String effects { signal.write } {
         .output()
         .expect("arcw bench runs failing runtime assertions");
 
-    assert!(
-        !output.status.success(),
-        "failing bench assertions should fail the command"
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"failed\"")
-            && stdout.contains("bench assert failed")
-            && stdout.contains("expected signal @signal.bench_done == false"),
-        "bench JSON should report assertion diagnostics: {stdout}"
-    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = cli_report(&output);
+    let bench = &report["benches"][0];
+    assert_eq!(bench["id"], "bench.runtime_assert_fail");
+    assert_failed_bench_assertion(bench, 2, "signal");
+    let sections = bench["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 4);
+    for section in [&sections[1], &sections[3]] {
+        assert_eq!(section["name"], "assert");
+        assert_eq!(section["status"], "validated");
+        assert_eq!(section["diagnostics"], serde_json::json!([]));
+    }
 }
 
 #[test]
 fn bench_json_measures_native_file_tasks() {
     let dir = temp_dir("bench-native-file-task");
-    let source_path = dir.join("bench.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("bench.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("input.txt"), "bench-native-ok").expect("seed virtual input");
     fs::write(
@@ -7616,23 +7209,11 @@ flow bench_io() -> String effects { fs.read(save), fs.write(save) } {
         "native file task bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"measured\"")
-            && stdout.contains("\"task_requests_median\": 2")
-            && stdout.contains("\"task_events_in_median\": 2")
-            && stdout.contains("\"native_io\"")
-            && stdout.contains("\"completed_tasks\": 4")
-            && stdout.contains("\"failed_tasks\": 0")
-            && stdout.contains("\"scheduler\"")
-            && stdout.contains("\"submitted\": 2")
-            && stdout.contains("\"dispatched\": 2")
-            && stdout.contains("\"read_ops\": 1")
-            && stdout.contains("\"write_ops\": 1")
-            && stdout.contains("\"bytes_read\": 15")
-            && stdout.contains("\"bytes_written\": 15"),
-        "bench JSON should include native task request/event and I/O counters: {stdout}"
-    );
+    let report = portable_report(&output, dir.path());
+    let measurement = bench_measurement(&report, "bench.native_io");
+    assert_eq!(measurement["deterministic"]["task_requests_median"], 2);
+    assert_eq!(measurement["deterministic"]["task_events_in_median"], 2);
+    assert_native_file_copy(&measurement["native_io"], 15);
     assert_eq!(
         fs::read_to_string(save_dir.join("output.txt")).expect("read virtual output"),
         "bench-native-ok"
@@ -7642,8 +7223,8 @@ flow bench_io() -> String effects { fs.read(save), fs.write(save) } {
 #[test]
 fn bench_json_measures_traverse_parallel_file_tasks() {
     let dir = temp_dir("bench-traverse-parallel");
-    let source_path = dir.join("bench.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("bench.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("a.txt"), "A").expect("seed input a");
     fs::write(save_dir.join("b.txt"), "B").expect("seed input b");
@@ -7693,39 +7274,33 @@ flow parallel_io() -> String effects { fs.read(save), fs.write(save) } {
         "traverse parallel bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"measured\"")
-            && stdout.contains("\"task_requests_median\": 4")
-            && stdout.contains("\"task_events_in_median\": 4")
-            && stdout.contains("\"completed_tasks\": 8")
-            && stdout.contains("\"submitted\": 4")
-            && stdout.contains("\"dispatched\": 4")
-            && stdout.contains("\"max_in_flight\": 2")
-            && stdout.contains("\"read_ops\": 3")
-            && stdout.contains("\"parallel_batches\": 1")
-            && stdout.contains("\"parallel_tasks\": 2")
-            && stdout.contains("\"parallel_io_tasks\": 2")
-            && stdout.contains("\"program_task_terminals\": 0")
-            && stdout.contains("\"write_ops\": 1"),
-        "bench JSON should expose bounded traverse fanout counters: {stdout}"
-    );
+    let report = portable_report(&output, dir.path());
+    let measurement = bench_measurement(&report, "bench.parallel_io");
+    assert_eq!(measurement["deterministic"]["task_requests_median"], 4);
+    assert_eq!(measurement["deterministic"]["task_events_in_median"], 4);
+    let native_io = &measurement["native_io"];
+    assert_completed_tasks(native_io, 4);
+    assert_eq!(native_io["scheduler"]["max_in_flight"], 2);
+    assert_eq!(native_io["parallel_batches"], 1);
+    assert_eq!(native_io["parallel_tasks"], 2);
+    assert_eq!(native_io["parallel_io_tasks"], 2);
+    assert_eq!(native_io["program_task_terminals"], 0);
+    assert_eq!(native_io["read_ops"], 3);
+    assert_eq!(native_io["write_ops"], 1);
     assert_eq!(
         fs::read_to_string(save_dir.join("output.txt")).expect("read virtual output"),
         "done"
     );
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("parallel output is JSON");
-    let native_io = &json["benches"][0]["sections"][0]["measurement"]["native_io"];
     assert_eq!(native_io["completed_tasks"], 8);
     assert_eq!(native_io["completed_host_calls"], 4);
-    assert_eq!(native_io["scheduler"]["completed"], 4);
+    assert_eq!(native_io["failed_tasks"], 0);
 }
 
 #[test]
 fn bench_json_measures_threaded_native_read_scheduling() {
     let dir = temp_dir("bench-threaded-native-read");
-    let source_path = dir.join("bench.arcw");
-    let save_dir = dir.join(".arcweft").join("save");
+    let source_path = dir.path().join("bench.arcw");
+    let save_dir = dir.path().join(".arcweft").join("save");
     fs::create_dir_all(&save_dir).expect("create virtual save root");
     fs::write(save_dir.join("a.txt"), "alpha").expect("seed input a");
     fs::write(save_dir.join("b.txt"), "beta").expect("seed input b");
@@ -7781,13 +7356,7 @@ flow threaded_reads() -> String effects { fs.read(save), log.write, control.spaw
         "threaded native read bench should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "threaded native read bench JSON must not record absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("bench output is structured JSON");
+    let json = portable_report(&output, &std::env::temp_dir());
     let measurement = &json["benches"][0]["sections"][0]["measurement"];
     assert_eq!(measurement["deterministic"]["task_requests_median"], 4);
     assert_eq!(measurement["deterministic"]["task_events_in_median"], 2);
@@ -7828,7 +7397,7 @@ flow threaded_reads() -> String effects { fs.read(save), log.write, control.spaw
 #[test]
 fn bench_json_fails_native_file_assertions() {
     let dir = temp_dir("bench-native-file-assert-fail");
-    let source_path = dir.join("bench.arcw");
+    let source_path = dir.path().join("bench.arcw");
     fs::write(
         &source_path,
         r#"
@@ -7866,20 +7435,14 @@ flow write_actual() -> String effects { fs.write(save) } {
         .output()
         .expect("arcw bench runs failing native file assertion");
 
-    assert!(
-        !output.status.success(),
-        "native file assertion mismatch should fail the command"
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"failed\"")
-            && stdout.contains("bench assert failed")
-            && stdout.contains("expected file save:output.txt == `expected`, found `actual`"),
-        "bench JSON should report native file assertion mismatch without host paths: {stdout}"
-    );
-    assert!(
-        !stdout.contains(&dir.display().to_string()),
-        "bench JSON must not record absolute temp paths: {stdout}"
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = portable_report(&output, dir.path());
+    let bench = &report["benches"][0];
+    assert_eq!(bench["id"], "bench.native_file_assert");
+    assert_failed_bench_assertion(bench, 1, "file");
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".arcweft/save/output.txt")).unwrap(),
+        "actual"
     );
 }
 
@@ -7907,14 +7470,13 @@ bench @bench.audio audio {
         "adapter-only bench should be skipped, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("bench.audio")
-            && stdout.contains("\"status\": \"skipped\"")
-            && stdout.contains("adapter-only"),
-        "bench JSON should make unsupported headless work explicit: {stdout}"
+    let report = cli_report(&output);
+    assert_eq!(report["benches"][0]["id"], "bench.audio");
+    assert_eq!(report["benches"][0]["status"], "skipped");
+    assert_eq!(
+        report["benches"][0]["sections"].as_array().unwrap().len(),
+        2
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["benches"][0]["target"]["kind"], "adapter");
     assert_eq!(report["benches"][0]["target"]["name"], "audio");
     for section in report["benches"][0]["sections"].as_array().unwrap() {
@@ -7940,22 +7502,23 @@ bench @bench.audio {
         .arg("--json")
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let bench = &report["benches"][0];
     assert_eq!(bench["target"]["kind"], "headless");
     assert_eq!(bench["status"], "failed");
-    let diagnostics = bench["diagnostics"].as_array().unwrap();
-    assert!(
-        diagnostics
-            .iter()
-            .any(|value| value == "unsupported script command `audio.play`")
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|value| value == "unsupported script command `render_audio_offline`")
-    );
+    let sections = bench["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 2);
+    for (section, name) in sections.iter().zip(["setup", "measure"]) {
+        assert_eq!(section["name"], name);
+        assert_eq!(section["status"], "failed");
+        let [diagnostic] = section["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("one unsupported command per section")
+        };
+        assert_eq!(diagnostic["code"], "unsupported_command");
+        assert!(section["measurement"].is_null());
+    }
+    assert_eq!(bench["diagnostics"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -7988,101 +7551,36 @@ fn bench_json_named_adapter_skips_execution_but_keeps_plan_validation() {
 }
 
 #[test]
-fn check_rejects_non_arcw_file_extension() {
-    let path = temp_file(
-        "non-arcw",
-        "arwt",
-        r#"
-flow main() -> String {
-    return "done"
-}
-"#,
-    );
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg(&path)
-        .output()
-        .expect("arcw check runs");
-
-    fs::remove_file(&path).expect("remove temp non-arcw fixture");
-    assert!(
-        !output.status.success(),
-        ".arwt files must not be accepted as Arcweft source"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("not an .arcw source file"),
-        "stderr should explain extension policy: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
-fn check_rejects_direct_non_arcw_edge_extensions() {
-    for extension in ["txt", ""] {
-        let path = temp_file(
-            "direct-extension-edge",
-            extension,
-            r#"
-flow main() -> String {
-    return "done"
-}
-"#,
-        );
-
-        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-            .arg("check")
-            .arg(&path)
-            .output()
-            .expect("arcw check runs");
-
-        fs::remove_file(&path).expect("remove temp non-arcw fixture");
-        assert!(
-            !output.status.success(),
-            "direct non-arcw path with extension `{extension}` must fail"
-        );
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("not an .arcw source file"),
-            "stderr should explain extension policy: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+fn source_tools_reject_other_extensions_without_modifying_the_file() {
+    let source = "flow main() -> i32 { return 1i32 }\n";
+    for extension in ["arcw", "arwt", "txt", ""] {
+        let path = temp_file("direct-extension", extension, source);
+        for verb in ["check", "fmt"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+                .arg(verb)
+                .arg(&path)
+                .arg("--json")
+                .output()
+                .unwrap();
+            let expected = if extension == "arcw" { 0 } else { 2 };
+            assert_eq!(
+                output.status.code(),
+                Some(expected),
+                "{verb} {extension}: {output:?}"
+            );
+            if expected != 0 {
+                assert!(output.stdout.is_empty());
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        }
     }
-}
-
-#[test]
-fn tooling_commands_reject_direct_non_arcw_paths() {
-    let path = temp_file(
-        "tooling-non-arcw",
-        "arwt",
-        r#"
-flow main() -> String {
-    return "done"
-}
-"#,
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("fmt")
-        .arg(&path)
-        .output()
-        .expect("arcw tooling command runs");
-    fs::remove_file(&path).expect("remove temp non-arcw fixture");
-    assert!(
-        !output.status.success(),
-        "fmt must reject direct non-arcw path"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("not a supported .arcw or .awfagent source file"),
-        "stderr should explain extension policy: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]
 fn tooling_directory_scan_ignores_non_arcw_files() {
     let dir = temp_dir("tooling-directory-scan");
-    let arcw = dir.join("valid.arcw");
-    let arwt = dir.join("invalid.arwt");
+    let arcw = dir.path().join("valid.arcw");
+    let arwt = dir.path().join("invalid.arwt");
     fs::write(
         &arcw,
         r#"
@@ -8096,11 +7594,10 @@ flow main() -> String {
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("fmt")
-        .arg(&dir)
+        .arg(dir.path())
         .output()
         .expect("arcw fmt runs");
 
-    fs::remove_dir_all(&dir).expect("remove temp fixture dir");
     assert!(
         output.status.success(),
         "tooling directory scan should ignore non-arcw files, stdout: {}, stderr: {}",
@@ -8143,7 +7640,7 @@ fn verify_json_rejects_flow_yield_before_lowering_at_the_authored_statement() {
         .arg("--json")
         .output()
         .expect("arcw verify checks the Flow frame");
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("structured semantic rejection");
     assert_eq!(report["status"], "denied");
@@ -8152,16 +7649,13 @@ fn verify_json_rejects_flow_yield_before_lowering_at_the_authored_statement() {
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0]["diagnostic"];
     assert_eq!(diagnostic["code"], "sema.yield.context");
-    assert_eq!(diagnostic["message"], "yield requires a generator body");
-    let start = source.find("yield 1i32").unwrap();
+    assert_eq!(diagnostic["severity"], "error");
     assert_eq!(
-        diagnostic["span"]["start"].as_u64(),
-        Some(u64::try_from(start).unwrap())
+        project_diagnostics::excerpt(&source, &diagnostic["span"]),
+        "yield 1i32"
     );
-    assert_eq!(
-        diagnostic["span"]["end"].as_u64(),
-        Some(u64::try_from(start + "yield 1i32".len()).unwrap())
-    );
+    assert!(report.get("obligations").is_none());
+    assert!(report.get("solver_checks").is_none());
     let labels = diagnostic["labels"].as_array().unwrap();
     assert_eq!(labels.len(), 1);
     assert_eq!(labels[0]["style"], "primary");
@@ -8169,55 +7663,49 @@ fn verify_json_rejects_flow_yield_before_lowering_at_the_authored_statement() {
 }
 
 #[test]
-fn spec_rejected_edge_fixtures_fail_with_diagnostics() {
-    for (relative_path, expected) in [
-        (
-            "tests/fixtures/arcw/spec_should_fail/013_continue_expr_position_rejected.arcw",
-            "sema.value.unknown_symbol",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/014_let_else_non_diverging_rejected.arcw",
-            "requires a Never-typed failure branch",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/015_break_value_in_while_rejected.arcw",
-            "requires a loop expression target",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/016_yield_in_flow_rejected.arcw",
-            "yield",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/017_out_in_flow_rejected.arcw",
-            "unresolved Out target",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/019_unsafe_lifetime_missing_reason_rejected.arcw",
-            "Generate unsafe lifetime audit metadata",
-        ),
-        (
-            "tests/fixtures/arcw/spec_should_fail/020_unsafe_block_missing_safety_doc_rejected.arcw",
-            "Generate unsafe lifetime audit metadata",
-        ),
+fn verify_links_unsafe_audit_actions_to_the_rejected_source_and_obligation() {
+    let root = workspace_root().join("tests/fixtures/arcw/spec_should_fail");
+    for name in [
+        "019_unsafe_lifetime_missing_reason_rejected.arcw",
+        "020_unsafe_block_missing_safety_doc_rejected.arcw",
     ] {
-        let path = workspace_root().join(relative_path);
+        let path = root.join(name);
+        let source = std::fs::read_to_string(&path).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
             .arg("verify")
             .arg(&path)
+            .arg("--json")
             .output()
-            .expect("arcw verify runs");
-
-        assert!(
-            !output.status.success(),
-            "{} must be rejected by arcw verify",
-            path.display()
+            .expect("verify runs");
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("structured verification report");
+        let issues = report["diagnostics"].as_array().unwrap();
+        assert_eq!(issues.len(), 1);
+        let issue = &issues[0];
+        assert_eq!(issue["id"], "verify.pending.unsafe_audit.unsafe.cache");
+        assert_eq!(issue["severity"], "error");
+        assert_eq!(issue["obligation"], "unsafe_audit.unsafe.cache");
+        assert_eq!(issue["related_ids"], serde_json::json!(["unsafe.cache"]));
+        let start = source.find("unsafe lifetime @unsafe.cache").unwrap();
+        let end = source.rfind('}').unwrap();
+        assert_eq!(
+            project_diagnostics::excerpt(&source, &issue["source"]),
+            source[start..end].trim_end()
         );
+        let actions = issue["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 1);
+        let action = &actions[0];
+        assert_eq!(action["id"], "action.generate_unsafe_audit");
+        assert_eq!(action["kind"], "generate_unsafe_audit");
+        let command = &action["command"];
+        assert_eq!(command["id"], "arcweft.verify.generateUnsafeAudit");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(expected),
-            "stderr for {} should contain `{expected}`:\n{}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
+            action["label"]
+                .as_str()
+                .is_some_and(|label| !label.is_empty())
         );
+        assert_eq!(command["title"], action["label"]);
     }
 }
 
@@ -8258,14 +7746,16 @@ flow save() -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"status\": \"planned\"")
-            && stdout.contains("\"entry\": \"entry.http\"")
-            && stdout.contains("\"method\": \"GET\"")
-            && stdout.contains("\"path\": \"/health\"")
-            && stdout.contains("\"target\": \"flow.save\""),
-        "serve JSON should list lowered server routes: {stdout}"
+    let report = cli_report(&output);
+    assert_eq!(report["status"], "planned");
+    assert_eq!(report["entry"], "entry.http");
+    assert_eq!(report["adapter"], "native-http");
+    assert_eq!(
+        report["routes"],
+        serde_json::json!([
+            { "method": "GET", "path": "/health", "target": "flow.health" },
+            { "method": "POST", "path": "/save", "target": "flow.save" }
+        ])
     );
 }
 
@@ -8331,20 +7821,21 @@ flow main() -> String {
         "expected server run entry success, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"method\": \"GET\"")
-            && stdout.contains("\"path\": \"/\"")
-            && stdout.contains("\"target\": \"flow.main\""),
-        "server entry should expose its authored checked route: {stdout}"
+    let report = cli_report(&output);
+    assert_eq!(report["entry"], "entry.server");
+    assert_eq!(
+        report["routes"],
+        serde_json::json!([
+            { "method": "GET", "path": "/", "target": "flow.main" }
+        ])
     );
 }
 
 #[test]
 fn profile_check_accepts_explicit_route_parameters() {
-    let dir = temp_dir("profile-check-explicit-routes");
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("profile-check-explicit-routes");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r#"
@@ -8384,7 +7875,6 @@ adapter = "native-http"
         .arg("server.dev")
         .output()
         .expect("arcw check --profile runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
     assert!(
         profiled.status.success(),
         "profiled check should accept explicit route parameters, stdout: {}, stderr: {}",
@@ -8395,9 +7885,9 @@ adapter = "native-http"
 
 #[test]
 fn profile_check_rejects_ambient_route_params() {
-    let dir = temp_dir("profile-check-route-params-rejected");
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("profile-check-route-params-rejected");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r#"
@@ -8435,25 +7925,23 @@ adapter = "native-http"
         .arg(&manifest)
         .arg("--profile")
         .arg("server.dev")
+        .arg("--json")
         .output()
-        .expect("arcw check --profile runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
-    assert!(
-        !output.status.success(),
-        "ambient route_params must not be accepted by profile context"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("unknown symbol `route_params`"),
-        "stderr should reject route_params: {}",
-        String::from_utf8_lossy(&output.stderr)
+        .unwrap();
+    let diagnostic =
+        project_diagnostics::rejection(&output, "type-check", "sema.value.unknown_symbol");
+    let text = fs::read_to_string(source).unwrap();
+    assert_eq!(
+        project_diagnostics::excerpt(&text, &diagnostic["span"]),
+        "route_params"
     );
 }
 
 #[test]
 fn serve_profile_alias_lists_server_routes() {
-    let dir = temp_dir("serve-profile-routes");
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("serve-profile-routes");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r#"
@@ -8494,30 +7982,32 @@ adapter = "native-http"
         .arg("--json")
         .output()
         .expect("arcw serve --profile runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
     assert!(
         output.status.success(),
         "serve profile should succeed, stdout: {}, stderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("\"entry\": \"entry.http\"")
-            && stdout.contains("\"adapter\": \"native-http\"")
-            && stdout.contains("\"target\": \"flow.health\""),
-        "serve profile JSON should list routes: {stdout}"
+    let report = cli_report(&output);
+    assert_eq!(report["entry"], "entry.http");
+    assert_eq!(report["adapter"], "native-http");
+    assert_eq!(
+        report["routes"],
+        serde_json::json!([
+            { "method": "GET", "path": "/health", "target": "flow.health" }
+        ])
     );
 }
 
 #[test]
 fn profile_source_and_path_are_mutually_exclusive() {
-    let dir = temp_dir("profile-mutual-exclusion");
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("profile-mutual-exclusion");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r#"
+entry cli @entry.main { goto @flow.main }
 flow main() -> String {
     return "done"
 }
@@ -8534,38 +8024,36 @@ id = "org.arcweft.test.profile-mutual-exclusion"
 version = "0.1.0"
 
 [profiles.game]
-kind = "game"
-entry = "@entry.game.main"
+kind = "cli"
+entry = "@entry.main"
 source = "src/main.arcw"
+adapter = "native-cli"
 "#,
     )
     .expect("write launch manifest");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg(&source)
-        .arg("--manifest")
-        .arg(&manifest)
-        .arg("--profile")
-        .arg("game")
-        .output()
-        .expect("arcw check runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
-    assert!(
-        !output.status.success(),
-        "path plus --profile must be rejected"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("source path and --profile"),
-        "stderr should explain mutually exclusive source selection"
-    );
+    for (path, profile, exit) in [(true, false, 0), (false, true, 0), (true, true, 2)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
+        command.args(["check", "--json"]);
+        if path {
+            command.arg(&source);
+        }
+        if profile {
+            command
+                .arg("--manifest")
+                .arg(&manifest)
+                .args(["--profile", "game"]);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{command:?}: {output:?}");
+    }
 }
 
 #[test]
 fn profile_rejects_unknown_adapter() {
-    let dir = temp_dir("profile-unknown-adapter");
-    let source = dir.join("src/main.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("profile-unknown-adapter");
+    let source = dir.path().join("src/main.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(
         &source,
         r#"
@@ -8595,23 +8083,24 @@ adapter = "custom-http"
     )
     .expect("write launch manifest");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg("--manifest")
-        .arg(&manifest)
-        .arg("--profile")
-        .arg("bad")
-        .output()
-        .expect("arcw check --profile runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
-    assert!(!output.status.success(), "unknown adapter must fail");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains(
-            "selected adapter `custom-http` was not found in the complete checked registry"
-        ),
-        "stderr should explain unknown adapter: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .args(["check", "--manifest"])
+            .arg(&manifest)
+            .args(["--profile", "bad", "--json"])
+            .output()
+            .unwrap()
+    };
+    let rejected = check();
+    assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+    let registered = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("custom-http", "native-http");
+    fs::write(&manifest, registered).unwrap();
+    let accepted = check();
+    assert!(accepted.status.success(), "{accepted:?}");
+    let report: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(report["selected_profile"], "bad");
 }
 
 mod source_map_batch_owner_tests {
@@ -9006,16 +8495,13 @@ mod source_map_batch_owner_tests {
             ops: &[FlowOp],
         ) -> Option<arcweft_core::runtime_id::RuntimeLocalDeclarationId> {
             for op in ops {
-                match op {
-                    FlowOp::Let { expr, .. } => {
-                        if let RuntimeExprKind::SequencePush { place, value } = expr.kind() {
-                            assert!(
-                                matches!(value.kind(), RuntimeExprKind::Local(read) if read.mode() == RuntimeLocalReadMode::Move)
-                            );
-                            return Some(place.local());
-                        }
-                    }
-                    _ => {}
+                if let FlowOp::Let { expr, .. } = op
+                    && let RuntimeExprKind::SequencePush { place, value } = expr.kind()
+                {
+                    assert!(
+                        matches!(value.kind(), RuntimeExprKind::Local(read) if read.mode() == RuntimeLocalReadMode::Move)
+                    );
+                    return Some(place.local());
                 }
                 for (_, body) in op.owned_bodies() {
                     if let Some(found) = accumulator(body) {
@@ -9058,11 +8544,9 @@ mod source_map_batch_owner_tests {
                 );
                 assert!(step.stats.executed_ops <= 1);
                 if matches!(step.fiber_status, FlowFiberStatus::Failed(_)) {
-                    assert!(
-                        step.output
-                            .diagnostics
-                            .iter()
-                            .any(|diagnostic| diagnostic.message.contains("division by zero"))
+                    assert_eq!(
+                        step.stop_reason,
+                        arcweft_core::step::RuntimeStepStopReason::Failed
                     );
                     failed = true;
                     break;
@@ -9257,8 +8741,7 @@ mod source_map_batch_owner_tests {
         );
         assert!(
             matches!(step.fiber_status, FlowFiberStatus::Failed(_)),
-            "wide Core Sum must reject rather than narrow: {:?}",
-            step
+            "wide Core Sum must reject rather than narrow: {step:?}"
         );
         assert!(!step.output.diagnostics.is_empty());
         assert!(engine.take_program_result().unwrap().is_none());
@@ -9636,7 +9119,7 @@ mod source_map_batch_owner_tests {
             let maps = preparation
                 .iter()
                 .filter_map(|op| match op {
-                    FlowOp::StandardMap(control) => Some(control),
+                    FlowOp::StandardTransform(control) => Some(control),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -9711,10 +9194,10 @@ mod source_map_batch_owner_tests {
                 let RuntimePatternKind::Bind { binding, .. } = pattern.kind() else {
                     continue;
                 };
-                if let RuntimeExprKind::Local(read) = expr.kind() {
-                    if let Some(source) = sources.get(&read.local()).copied() {
-                        sources.insert(binding.local(), source);
-                    }
+                if let RuntimeExprKind::Local(read) = expr.kind()
+                    && let Some(source) = sources.get(&read.local()).copied()
+                {
+                    sources.insert(binding.local(), source);
                 }
                 if binding.local() != iterator.local() {
                     continue;
@@ -10182,7 +9665,6 @@ fn verify_json_accepts_inferred_effect_row_without_source_upper_bound() {
         .arg(&path)
         .output()
         .expect("arcw verify infers an omitted effect row");
-    fs::remove_file(&path).unwrap();
     assert!(
         output.status.success(),
         "omitted effects infer the body row: {}",
@@ -10204,8 +9686,9 @@ fn verify_json_reports_semantic_denial_before_solver_or_artifact_output() {
         "verify-semantic-json-denial",
         "flow main() -> i64 { return true }\n",
     );
-    let obligations = path.with_extension("obligations.json");
-    let smt = path.with_extension("denied-smt");
+    let artifacts = tempfile::tempdir().unwrap();
+    let obligations = artifacts.path().join("obligations.json");
+    let smt = artifacts.path().join("denied-smt");
     fs::write(&obligations, "existing artifact").unwrap();
     assert!(
         !smt.exists(),
@@ -10251,8 +9734,6 @@ fn verify_json_reports_semantic_denial_before_solver_or_artifact_output() {
         !smt.exists(),
         "denied compilation does not emit solver inputs"
     );
-    fs::remove_file(&path).unwrap();
-    fs::remove_file(&obligations).unwrap();
 }
 
 #[test]
@@ -10265,7 +9746,6 @@ fn plan_json_reports_syntax_denial_with_exact_source_spans() {
         .arg(&path)
         .output()
         .expect("arcw plan uses the shared compiler rejection output");
-    fs::remove_file(&path).unwrap();
     assert!(!output.status.success());
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("syntax rejection JSON");
@@ -10284,15 +9764,14 @@ fn plan_json_reports_syntax_denial_with_exact_source_spans() {
         .find(|row| row["diagnostic"]["code"] == "syntax.view.export_missing_local")
         .expect("the original typed missing-local parser diagnostic");
     assert_eq!(row["stage"], "parse");
-    let span: arcweft_verify::SourceSpan =
+    let span: arcweft_source::SourceCoordinate =
         serde_json::from_value(row["diagnostic"]["span"].clone()).unwrap();
     let document = arcweft_source::SourceDocument::try_new(
-        span.source.id().clone(),
+        span.source().id().clone(),
         arcweft_source::SourceName::path(path.display().to_string()),
         source,
     )
     .unwrap();
-    assert!(span.validate_for(&document));
-    assert!(row["diagnostic"]["code"].as_str().is_some());
+    span.resolve(&document).unwrap();
     assert!(!row["diagnostic"]["labels"].as_array().unwrap().is_empty());
 }

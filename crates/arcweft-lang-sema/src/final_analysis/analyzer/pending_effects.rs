@@ -481,11 +481,9 @@ impl Analyzer<'_, '_, '_> {
         // A declaration body has its own lexical execution contexts. Inference
         // must not treat its parameter uses as captures of the requesting call.
         let implicit = std::mem::take(&mut self.implicit_callable_stack);
-        let pipes = std::mem::take(&mut self.pipe_stack);
         let function_sites = std::mem::take(&mut self.function_site_stack);
         let prepared = self.prepare_callable_declaration_effects(&checked);
         self.implicit_callable_stack = implicit;
-        self.pipe_stack = pipes;
         self.function_site_stack = function_sites;
         let row = prepared?;
         let result_schema = if needs_result {

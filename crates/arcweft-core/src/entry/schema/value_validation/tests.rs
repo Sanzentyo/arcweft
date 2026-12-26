@@ -312,7 +312,9 @@ fn errors_retain_the_nested_value_location() {
     assert!(
         matches!(schema.validate_value(&wrong, RuntimeSchemaLimits::engine_default()), Err(Error::Type { path, expected: "i8", .. }) if path == "$[0].Ok[0]")
     );
-    let nonfinite = Schema::Tuple(vec![Schema::F32].into_boxed_slice());
+    let nonfinite = Schema::Tuple(
+        vec![Schema::Float(arcweft_primitives::float::FloatFormat::F32)].into_boxed_slice(),
+    );
     assert!(
         matches!(nonfinite.validate_value(&RuntimeValue::Tuple(vec![RuntimeValue::F32(f32::NAN)]), RuntimeSchemaLimits::engine_default()), Err(Error::NonFinite { path, .. }) if path == "$[0]")
     );

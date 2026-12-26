@@ -44,10 +44,9 @@ pub(in crate::plan) enum RuntimeStreamSourceError {
     },
     #[error("Stream source arithmetic overflow")]
     Arithmetic,
-    #[error("Stream source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("Stream source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("Stream source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("Stream source {kind} reference {actual} is outside 1..={maximum}")]
     Reference {
         kind: &'static str,
@@ -66,8 +65,6 @@ pub(in crate::plan) enum RuntimeStreamSourceError {
     Pattern(#[from] RuntimePatternSourceError),
     #[error("Stream source construction failed: {0}")]
     Construction(#[from] RuntimePlanBuildError),
-    #[error("Stream source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeStreamSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -87,12 +84,7 @@ impl Error {
         error
     }
 }
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeStreamSourceLimits,
     footprint: Footprint,
@@ -242,7 +234,7 @@ impl<'a> PreparedRuntimeStreamSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut reader = reading::Cursor::new(bytes);
             let mut counts = Counts::new(limits);
             let rows = reader.header(&mut counts)?;
@@ -287,14 +279,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, n: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(n)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

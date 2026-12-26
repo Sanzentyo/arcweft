@@ -33,14 +33,14 @@ pub(super) fn admit(
     let mut action_owners = BTreeMap::new();
     for definition in &graph.definitions {
         let identity = &definition.identity;
-        if let Some(action) = definition.declaration.action() {
-            if let Some(first) = action_owners.insert(action, identity.semantic_identity) {
-                return Err(Error::ConflictingActionPayload {
-                    public_id: action.clone(),
-                    first,
-                    second: identity.semantic_identity,
-                });
-            }
+        if let Some(action) = definition.declaration.action()
+            && let Some(first) = action_owners.insert(action, identity.semantic_identity)
+        {
+            return Err(Error::ConflictingActionPayload {
+                public_id: action.clone(),
+                first,
+                second: identity.semantic_identity,
+            });
         }
         super::RuntimeNominalTypeId::try_new(identity.nominal.as_str().to_owned()).map_err(
             |source| Error::InvalidIdentity {
@@ -282,8 +282,7 @@ impl Work {
             | RuntimeTypeSchema::U64
             | RuntimeTypeSchema::U128
             | RuntimeTypeSchema::USize
-            | RuntimeTypeSchema::F32
-            | RuntimeTypeSchema::F64
+            | RuntimeTypeSchema::Float(_)
             | RuntimeTypeSchema::String
             | RuntimeTypeSchema::Color
             | RuntimeTypeSchema::Char

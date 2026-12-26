@@ -27,7 +27,7 @@ fn literal_source_retains_exact_entity_segments_public_labels_and_imported_targe
     let mut entities = vec![
         RuntimeEntityReference::StructuralFlow(checked_flow.clone()),
         RuntimeEntityReference::StructuralFlow(
-            FlowRuntimeId::from_runtime_contract("main.branch", "public.selector").unwrap(),
+            FlowRuntimeId::fixture_with_label("main.branch", "public.selector").unwrap(),
         ),
         RuntimeEntityReference::StructuralFlow(
             FlowRuntimeId::from_source_entity_body("flow.flow.main").unwrap(),
@@ -228,7 +228,7 @@ fn literal_source_rejects_runtime_carriers_empty_predicates_and_malformed_dense_
 #[test]
 fn literal_source_bounds_aggregate_path_label_strings_and_framing_depth_before_retention() {
     let value = Value::EntityRef(RuntimeEntityReference::StructuralFlow(
-        crate::plan::FlowRuntimeId::from_runtime_contract("a.b.c", "label").unwrap(),
+        crate::plan::FlowRuntimeId::fixture_with_label("a.b.c", "label").unwrap(),
     ));
     let bytes = encode(&value);
     let bank = |maximum| {
@@ -287,7 +287,7 @@ fn literal_source_rejects_invalid_numeric_shape_and_noncanonical_effect_rows_in_
     };
     let ty = RuntimeDenseNumericType::ALL
         .into_iter()
-        .find(|ty| !ty.accepts_rank(3) && ty.scalar_width() == crate::math::RuntimeFloatWidth::F32)
+        .find(|ty| !ty.accepts_rank(3) && ty.scalar_format() == crate::math::FloatFormat::F32)
         .unwrap();
     let value = Value::DenseNumeric(
         RuntimeDenseNumericPayload::try_new(

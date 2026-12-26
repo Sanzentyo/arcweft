@@ -7,6 +7,7 @@
 use super::super::cursor::{DocumentParser, is_trivia_kind};
 use super::super::expression::is_expression_continuation_token;
 use super::super::shadow_recovery::token_text;
+use super::StatementEnd;
 use crate::grammar::kinds::SyntaxKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,7 +91,7 @@ struct ContentLine {
 }
 
 /// Finds the first top-level braced or indentation body introducer on the
-/// current physical head line.
+/// current physical head line, up to the next statement separator.
 pub(super) fn head_body_introducer(
     parser: &DocumentParser<'_, '_>,
     start: usize,
@@ -103,8 +104,12 @@ pub(super) fn head_body_introducer(
             return None;
         }
         let text = parser.text_of(token);
-        if delimiters.is_empty() && matches!(text, "{" | ":") {
-            return Some(index);
+        if delimiters.is_empty() {
+            match text {
+                "{" | ":" => return Some(index),
+                ";" => return None,
+                _ => {}
+            }
         }
         match text {
             "(" | "[" => delimiters.push(text),
@@ -352,24 +357,26 @@ pub(super) fn indented_suite_interval(
     }
 }
 
-/// Finds the exclusive token boundary of one source-ordered suite item.
+/// Keep a nested suite's semicolons inside that suite. A separator at the
+/// current depth belongs to the enclosing list, outside its item's content.
 pub(super) fn indented_item_end(
     parser: &DocumentParser<'_, '_>,
     start: usize,
     suite_end: usize,
     suite_indent: usize,
     is_sibling_head: impl Fn(Option<SyntaxKind>, Option<&str>) -> bool,
-    is_continuation_head: impl Fn(Option<SyntaxKind>, Option<&str>) -> bool,
-) -> usize {
+    is_continuation_head: impl Fn(usize, Option<&str>) -> bool,
+) -> StatementEnd {
     let mut delimiters = Vec::<&str>::new();
     let mut index = start;
+    let mut line_indent = suite_indent;
     while index < suite_end {
         let Some(token) = parser.token_at(index) else {
-            return suite_end;
+            return StatementEnd::Boundary(suite_end);
         };
         let text = parser.text_of(token);
-        if delimiters.is_empty() && text == ";" {
-            return index;
+        if delimiters.is_empty() && line_indent <= suite_indent && text == ";" {
+            return StatementEnd::Semicolon(index);
         }
         if token.kind() == SyntaxKind::NewlineToken
             && let Some(next) = next_content_line(parser, index.saturating_add(1), suite_end)
@@ -379,13 +386,8 @@ pub(super) fn indented_item_end(
                 (delimiters.last().copied(), next_text),
                 (Some("("), Some(")")) | (Some("["), Some("]")) | (Some("{"), Some("}"))
             );
-            let continues_current = next.indent == suite_indent
-                && is_continuation_head(
-                    parser
-                        .token_at(next.content)
-                        .map(super::super::lexer::LexToken::kind),
-                    next_text,
-                );
+            let continues_current =
+                next.indent == suite_indent && is_continuation_head(next.content, next_text);
             if !closes_current
                 && !continues_current
                 && next.indent <= suite_indent
@@ -401,17 +403,18 @@ pub(super) fn indented_item_end(
                 // Preserve the terminating newline for a nested `:` owner,
                 // while leaving all later buffered trivia with the outer
                 // suite. Callers trim it for non-suite items.
-                return index.saturating_add(1).min(suite_end);
+                return StatementEnd::Boundary(index + 1);
             }
 
             // `next_content_line` has already classified every intervening
             // blank/comment-only row.  Jump to its content instead of
             // rescanning the same trivia after every newline; each token is
             // therefore visited only a constant number of times.
+            line_indent = next.indent;
             index = next.content;
             continue;
         } else if token.kind() == SyntaxKind::NewlineToken {
-            return suite_end;
+            return StatementEnd::Boundary(suite_end);
         }
         match text {
             "(" | "[" | "{" => delimiters.push(text),
@@ -428,7 +431,7 @@ pub(super) fn indented_item_end(
         }
         index += 1;
     }
-    suite_end
+    StatementEnd::Boundary(suite_end)
 }
 
 fn next_content_line(

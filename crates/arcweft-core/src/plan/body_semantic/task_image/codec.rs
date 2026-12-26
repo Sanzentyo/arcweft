@@ -18,7 +18,7 @@ use crate::plan::{
     RuntimeTaskPlanIndex, RuntimeTaskPlanSealLimits, RuntimeTaskRequestTemplate,
 };
 use crate::runtime_id::{RuntimeFunctionSiteId, RuntimeLineTaskGroupId, RuntimeLineTaskNodeId};
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter, TaskSourceFrame};
 use crate::task::{NeedProducerFamily, TaskClass};
 use std::num::NonZeroU32;
 
@@ -200,7 +200,7 @@ impl RuntimePlan {
             let length = overhead
                 .checked_add(program.bytes().len())
                 .ok_or(RuntimeTaskSourceCodecError::Arithmetic)?;
-            charge_passes(meter, length, 2)?;
+            meter.charge_source_passes(length, 2)?;
             let mut bytes = Vec::with_capacity(length);
             let mut writer = Writer::new(Some(&mut bytes), None, limits, references);
             writer.header()?;
@@ -226,6 +226,7 @@ impl RuntimePlan {
 impl UnsealedRuntimePlanImage {
     /// Complete original Source enters once and reserves its own genuine
     /// namespace. Expected bytes are assertions checked only by the common seal.
+    #[cfg(test)]
     pub(in crate::plan) fn decode_task_sources(
         bytes: &[u8],
         limits: RuntimeTaskSourceCodecLimits,
@@ -274,7 +275,7 @@ impl<'bytes, 'resources> PreparedRuntimeTaskSource<'bytes, 'resources> {
         };
         let checked = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_passes(&mut meter, bytes.len(), 3)?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             // These zero counts are cursor initialization only. No task row is
             // read until its assertions come from the complete Source header.
             let mut count = Reader::new(
@@ -344,6 +345,7 @@ impl<'bytes, 'resources> PreparedRuntimeTaskSource<'bytes, 'resources> {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::plan) const fn bytes(&self) -> &'bytes [u8] {
         self.bytes
     }
@@ -363,7 +365,7 @@ impl<'bytes, 'resources> PreparedRuntimeTaskSource<'bytes, 'resources> {
             meter,
             resources,
         } = self;
-        let mut original = program.materialize(meter, resources)?;
+        let (mut original, _) = program.materialize(meter, resources)?;
         let retained = (|| {
             let mut reader = Reader::new(bytes, limits, references, task_count);
             reader.offset = row_offset;
@@ -428,19 +430,6 @@ impl<'bytes, 'resources> PreparedRuntimeTaskSource<'bytes, 'resources> {
         image.expected_task_plan_keys = Some(expected);
         Ok(image)
     }
-}
-
-fn charge_passes(
-    meter: &mut TaskSemanticMeter,
-    bytes: usize,
-    passes: u64,
-) -> Result<(), RuntimeTaskSourceCodecError> {
-    let units = u64::try_from(bytes)
-        .ok()
-        .and_then(|bytes| bytes.checked_mul(passes))
-        .ok_or(RuntimeTaskSourceCodecError::Arithmetic)?;
-    meter.charge_work(units)?;
-    Ok(())
 }
 
 fn limit(
@@ -522,7 +511,7 @@ fn reference(
 
 struct Writer<'a> {
     bytes: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     length: usize,
     storage: usize,
     limits: RuntimeTaskSourceCodecLimits,
@@ -538,7 +527,7 @@ impl<'a> Writer<'a> {
     ) -> Self {
         Self {
             bytes,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(1)),
             length: 0,
             storage: 0,
             limits,
@@ -632,11 +621,9 @@ impl<'a> Writer<'a> {
         definition: &RuntimeTaskRequestTemplate,
     ) -> Result<(), RuntimeTaskSourceCodecError> {
         let limits = self.references.request(self.limits);
-        let prepared = match &mut self.meter {
-            Some(meter) => definition.prepare_encoding_with_meter(limits, meter),
-            None => definition.prepare_encoding(limits),
-        }
-        .map_err(|source| request_error(ordinal, source))?;
+        let prepared = definition
+            .prepare_encoding(limits, self.meter.as_mut())
+            .map_err(|source| request_error(ordinal, source))?;
         storage(
             &mut self.storage,
             1,
@@ -668,13 +655,13 @@ impl<'a> Writer<'a> {
         self.put(&value.to_le_bytes())
     }
     fn extent(&mut self, length: usize) -> Result<(), RuntimeTaskSourceCodecError> {
-        if let Some(meter) = &mut self.meter {
-            meter.charge_work(length as u64)?;
-        }
         let next = self
             .length
             .checked_add(length)
             .ok_or(RuntimeTaskSourceCodecError::Arithmetic)?;
+        if let Some(meter) = &mut self.meter {
+            meter.advance(length)?;
+        }
         limit("encoded bytes", next, self.limits.encoded_bytes)?;
         self.length = next;
         Ok(())

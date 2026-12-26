@@ -5,9 +5,8 @@
 use super::{
     ArrayLength, CallableGroupIndex, CheckedCallableCatalog,
     CheckedProjectFunctionInstanceProjectionError, CheckedProjectFunctionInstanceSolution,
-    CheckedProjectFunctionRootRuntimeSelection, CheckedProjectFunctionRuntimeOutcome,
-    CheckedProjectFunctionRuntimeSelection, CheckedProjectFunctionRuntimeSelectionError,
-    ClosedTypeInstantiation, TypeKind,
+    CheckedProjectFunctionRootRuntimeSelection, CheckedProjectFunctionRuntimeSelection,
+    CheckedProjectFunctionRuntimeSelectionError, ClosedTypeInstantiation, TypeKind,
     source::{
         CheckedProjectFunctionCallableOrigin, CheckedProjectFunctionCallableSource,
         CheckedProjectFunctionCallableSourceDigest,

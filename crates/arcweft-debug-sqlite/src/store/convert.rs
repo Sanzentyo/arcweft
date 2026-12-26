@@ -1,6 +1,6 @@
 use arcweft_agent_protocol::ids::{AgentRunId, PublicId, SessionId, StableHash};
 use arcweft_debug_model::{
-    chunk::{ChunkId, DebugChunk, PrivacyClass, SourceAnchor},
+    chunk::{ChunkId, ChunkSourceKind, DebugChunk, PrivacyClass, SourceAnchor},
     graph::{DebugGraphEdge, DebugGraphSymbol},
     script::{DebugScriptRun, DebugScriptRunOutcome},
     session::{DebugSession, DebugSessionStatus},
@@ -9,7 +9,6 @@ use arcweft_debug_model::{
 
 use super::{
     DebugStoreError,
-    helpers::parse_chunk_source_kind,
     raw::{
         RawDebugChunk, RawDebugGraphEdge, RawDebugGraphSymbol, RawDebugScriptRun, RawDebugSession,
         RawDebugSourceFile,
@@ -141,7 +140,7 @@ pub(crate) fn raw_debug_script_run_from_row(
 }
 
 pub(crate) fn debug_chunk_from_raw(raw: RawDebugChunk) -> Result<DebugChunk, DebugStoreError> {
-    let source_kind = parse_chunk_source_kind(&raw.source_kind)
+    let source_kind = ChunkSourceKind::parse(&raw.source_kind)
         .ok_or_else(|| DebugStoreError::InvalidChunkSourceKind(raw.source_kind.clone()))?;
     let privacy = PrivacyClass::parse(&raw.privacy_class)
         .ok_or_else(|| DebugStoreError::InvalidPrivacyClass(raw.privacy_class.clone()))?;
@@ -276,17 +275,6 @@ pub(crate) fn debug_script_run_from_raw(
             .transpose()?,
         metadata: serde_json::from_str(&raw.metadata_json)?,
     })
-}
-
-pub(crate) fn truncate_utf8(value: &str, max_bytes: usize) -> (String, bool) {
-    if value.len() <= max_bytes {
-        return (value.to_owned(), false);
-    }
-    let mut end = max_bytes.min(value.len());
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    (value[..end].to_owned(), true)
 }
 
 pub(crate) fn sqlite_i64(value: u64, column: &'static str) -> Result<i64, DebugStoreError> {

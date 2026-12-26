@@ -51,7 +51,7 @@ impl DebugStore {
     ) -> Result<Vec<StoredEmbedding>, DebugStoreError> {
         let max_privacy_filter = max_privacy.map(|privacy| privacy.as_str().to_owned());
         let mut statement = self.connection.prepare(
-            "SELECT e.chunk_id, e.original_norm, e.vector_le_f32, e.content_hash, e.created_unix_ms\n             FROM embeddings AS e\n             JOIN chunks AS c ON c.chunk_id = e.chunk_id\n             WHERE e.model_id = ?1 AND e.model_revision = ?2 AND e.dimensions = ?3\n               AND (\n                 ?4 IS NULL\n                 OR c.privacy_class = 'public'\n                 OR (?4 IN ('project', 'sensitive', 'secret') AND c.privacy_class = 'project')\n                 OR (?4 IN ('sensitive', 'secret') AND c.privacy_class = 'sensitive')\n                 OR (?4 = 'secret' AND c.privacy_class = 'secret')\n               )\n             ORDER BY e.chunk_id",
+            "SELECT e.chunk_id, e.original_norm, e.vector_le_f32, e.content_hash, e.created_unix_ms\n             FROM embeddings AS e\n             JOIN chunks AS c ON c.chunk_id = e.chunk_id AND c.content_hash = e.content_hash\n             WHERE e.model_id = ?1 AND e.model_revision = ?2 AND e.dimensions = ?3\n               AND (\n                 ?4 IS NULL\n                 OR c.privacy_class = 'public'\n                 OR (?4 IN ('project', 'sensitive', 'secret') AND c.privacy_class = 'project')\n                 OR (?4 IN ('sensitive', 'secret') AND c.privacy_class = 'sensitive')\n                 OR (?4 = 'secret' AND c.privacy_class = 'secret')\n               )\n             ORDER BY e.chunk_id",
         )?;
         let rows = statement.query_map(
             params![

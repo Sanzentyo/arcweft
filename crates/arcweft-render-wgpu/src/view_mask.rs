@@ -5,6 +5,7 @@ use crate::view_scene::{
     ViewElementMaskSource, ViewGradientStop, ViewLength, ViewMask, ViewMaskGradient, ViewMaskImage,
     ViewMaskPosition, ViewMaskRepeat, ViewMaskSize, ViewPoint,
 };
+use arcweft_presentation::hit::HitRect;
 use num_traits::ToPrimitive;
 use thiserror::Error;
 
@@ -49,7 +50,7 @@ pub struct ViewMaskPassPlan {
     pub channel: ViewMaskChannel,
 }
 
-/// Pixel-space sampling contract for one mask pass.
+/// A mask tile in the scene's logical pixel coordinates, before target cropping.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewMaskSamplingPlan {
     pub tile_size_px: [f32; 2],
@@ -58,10 +59,6 @@ pub struct ViewMaskSamplingPlan {
     pub tile_count: [u32; 2],
     pub repeat_mode_x: ViewMaskAxisRepeat,
     pub repeat_mode_y: ViewMaskAxisRepeat,
-    /// Convenience compatibility field for callers that only need old repeat/no-repeat behavior.
-    pub repeat_x: bool,
-    /// Convenience compatibility field for callers that only need old repeat/no-repeat behavior.
-    pub repeat_y: bool,
 }
 
 /// Packed gradient coverage plan consumed by the compositor uniform contract.
@@ -74,7 +71,7 @@ pub struct ViewMaskGradientPlan {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ViewMaskGradientKind {
     Linear {
-        angle_degrees: f32,
+        slope: [f32; 2],
     },
     Radial {
         center_px: [f32; 2],
@@ -95,6 +92,8 @@ pub struct ViewMaskGradientStopPlan {
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum ViewMaskPlanError {
+    #[error("an external mask requires its intrinsic texture dimensions")]
+    MissingIntrinsicSize,
     #[error("unsupported mask image: {0}")]
     UnsupportedImage(Box<str>),
     #[error("unsupported mask-size: {0}")]
@@ -170,32 +169,33 @@ impl ViewMaskPassPlan {
         matches!(self.image, ViewMaskImagePlan::Texture { .. })
     }
 
+    /// Generated masks take their intrinsic size from the group. External
+    /// textures use their natural image extent, independent of display scale.
     pub fn sampling_plan(
         &self,
-        source_extent: ViewTextureExtent,
-        mask_extent: ViewTextureExtent,
+        bounds: HitRect,
+        texture_extent: Option<ViewTextureExtent>,
     ) -> Result<ViewMaskSamplingPlan, ViewMaskPlanError> {
         self.validate_image_for_sampling()?;
-        let source_width = dimension_to_f32(source_extent.width);
-        let source_height = dimension_to_f32(source_extent.height);
-        let mask_width = dimension_to_f32(mask_extent.width);
-        let mask_height = dimension_to_f32(mask_extent.height);
-        let tile_size_px = resolve_size(
-            &self.size,
-            source_width,
-            source_height,
-            mask_width,
-            mask_height,
-        )?;
-        let tile_origin_px =
-            resolve_position(&self.position, source_width, source_height, tile_size_px)?;
-        let (repeat_mode_x, repeat_mode_y) = repeat_modes(&self.repeat)?;
-        Ok(resolve_sampling_plan(
-            [source_width, source_height],
-            tile_size_px,
-            tile_origin_px,
-            [repeat_mode_x, repeat_mode_y],
-        ))
+        let width = bounds.width.max(1.0);
+        let height = bounds.height.max(1.0);
+        let [mask_width, mask_height] = match &self.image {
+            ViewMaskImagePlan::Texture { .. } => {
+                let texture = texture_extent.ok_or(ViewMaskPlanError::MissingIntrinsicSize)?;
+                [
+                    dimension_to_f32(texture.width),
+                    dimension_to_f32(texture.height),
+                ]
+            }
+            _ => [width, height],
+        };
+        let size = resolve_size(&self.size, width, height, mask_width, mask_height)?;
+        let position = resolve_position(&self.position, width, height, size)?;
+        let mut plan =
+            resolve_sampling_plan([width, height], size, position, repeat_modes(&self.repeat)?);
+        plan.tile_origin_px[0] += bounds.x;
+        plan.tile_origin_px[1] += bounds.y;
+        Ok(plan)
     }
 
     pub fn gradient_plan(
@@ -275,7 +275,7 @@ impl ViewMaskGradientPlan {
                 stops,
             } => Ok(Self {
                 kind: ViewMaskGradientKind::Linear {
-                    angle_degrees: *angle_degrees,
+                    slope: crate::view_scene::linear_gradient_slope(*angle_degrees, tile_size_px),
                 },
                 stops: canonical_gradient_stops(stops)?,
             }),
@@ -337,8 +337,6 @@ fn resolve_sampling_plan(
         tile_count: [x.tile_count, y.tile_count],
         repeat_mode_x: repeat_modes[0],
         repeat_mode_y: repeat_modes[1],
-        repeat_x: repeat_modes[0] != ViewMaskAxisRepeat::NoRepeat,
-        repeat_y: repeat_modes[1] != ViewMaskAxisRepeat::NoRepeat,
     }
 }
 
@@ -375,7 +373,7 @@ fn resolve_axis(
             if count <= 1 {
                 AxisSampling {
                     tile_size_px,
-                    origin_px: (source_size_px - tile_size_px) * 0.5,
+                    origin_px,
                     stride_px: tile_size_px,
                     tile_count: 1,
                 }
@@ -448,8 +446,8 @@ fn resolve_position(
     source_height: f32,
     tile_size_px: [f32; 2],
 ) -> Result<[f32; 2], ViewMaskPlanError> {
-    let available_width = (source_width - tile_size_px[0]).max(0.0);
-    let available_height = (source_height - tile_size_px[1]).max(0.0);
+    let available_width = source_width - tile_size_px[0];
+    let available_height = source_height - tile_size_px[1];
     let x = position
         .anchor
         .x
@@ -463,24 +461,19 @@ fn resolve_position(
     Ok([x, y])
 }
 
-fn repeat_modes(
-    repeat: &ViewMaskRepeat,
-) -> Result<(ViewMaskAxisRepeat, ViewMaskAxisRepeat), ViewMaskPlanError> {
-    match repeat {
-        ViewMaskRepeat::Unspecified | ViewMaskRepeat::Repeat => {
-            Ok((ViewMaskAxisRepeat::Repeat, ViewMaskAxisRepeat::Repeat))
-        }
-        ViewMaskRepeat::NoRepeat => {
-            Ok((ViewMaskAxisRepeat::NoRepeat, ViewMaskAxisRepeat::NoRepeat))
-        }
-        ViewMaskRepeat::RepeatX => Ok((ViewMaskAxisRepeat::Repeat, ViewMaskAxisRepeat::NoRepeat)),
-        ViewMaskRepeat::RepeatY => Ok((ViewMaskAxisRepeat::NoRepeat, ViewMaskAxisRepeat::Repeat)),
-        ViewMaskRepeat::Space => Ok((ViewMaskAxisRepeat::Space, ViewMaskAxisRepeat::Space)),
-        ViewMaskRepeat::Round => Ok((ViewMaskAxisRepeat::Round, ViewMaskAxisRepeat::Round)),
+fn repeat_modes(repeat: &ViewMaskRepeat) -> Result<[ViewMaskAxisRepeat; 2], ViewMaskPlanError> {
+    use ViewMaskAxisRepeat::{NoRepeat, Repeat, Round, Space};
+    Ok(match repeat {
+        ViewMaskRepeat::Unspecified | ViewMaskRepeat::Repeat => [Repeat; 2],
+        ViewMaskRepeat::NoRepeat => [NoRepeat; 2],
+        ViewMaskRepeat::RepeatX => [Repeat, NoRepeat],
+        ViewMaskRepeat::RepeatY => [NoRepeat, Repeat],
+        ViewMaskRepeat::Space => [Space; 2],
+        ViewMaskRepeat::Round => [Round; 2],
         ViewMaskRepeat::Unsupported(reason) => {
-            Err(ViewMaskPlanError::UnsupportedRepeat(reason.clone()))
+            return Err(ViewMaskPlanError::UnsupportedRepeat(reason.clone()));
         }
-    }
+    })
 }
 
 fn canonical_gradient_stops(
@@ -573,8 +566,8 @@ mod tests {
         );
         let sampling = space
             .sampling_plan(
-                ViewTextureExtent::new(100, 60),
-                ViewTextureExtent::new(10, 10),
+                HitRect::new(0.0, 0.0, 100.0, 60.0),
+                Some(ViewTextureExtent::new(10, 10)),
             )
             .expect("space repeat resolves");
         assert_eq!(sampling.repeat_mode_x, ViewMaskAxisRepeat::Space);
@@ -596,8 +589,8 @@ mod tests {
         );
         let sampling = round
             .sampling_plan(
-                ViewTextureExtent::new(100, 60),
-                ViewTextureExtent::new(10, 10),
+                HitRect::new(0.0, 0.0, 100.0, 60.0),
+                Some(ViewTextureExtent::new(10, 10)),
             )
             .expect("round repeat resolves");
         assert_eq!(sampling.tile_count[0], 3);
@@ -650,10 +643,7 @@ mod tests {
             ViewMaskChannel::Alpha,
         );
         assert_eq!(
-            pass.sampling_plan(
-                ViewTextureExtent::new(64, 64),
-                ViewTextureExtent::new(64, 64)
-            ),
+            pass.sampling_plan(HitRect::new(0.0, 0.0, 64.0, 64.0), None),
             Err(ViewMaskPlanError::ElementMaskCaptureUnavailable {
                 element_id: "dialogue-mask".into(),
             })

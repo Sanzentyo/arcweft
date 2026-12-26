@@ -145,12 +145,12 @@ impl Resolver<'_, '_> {
         units: u64,
         context: &SourceContext<'_>,
         node: TypeId,
-        child_causes: Vec<TypePoisonId>,
+        child_causes: &[TypePoisonId],
     ) -> Option<super::NameResult> {
         let (attempted, maximum) = self.charge(units).err()?;
         let poison = self.emit_work_overflow(context.evidence(node, true), attempted, maximum);
         Some(super::NameResult {
-            value: NodeValue::error(poison, child_causes),
+            value: NodeValue::error(poison, child_causes.iter().copied()),
             outcome: TypeNameResolution::Failed(TypeResolutionFailure::WorkOverflow {
                 attempted,
                 maximum,

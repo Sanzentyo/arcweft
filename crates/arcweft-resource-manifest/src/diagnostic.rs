@@ -55,6 +55,7 @@ pub struct ResourceManifestRelatedSpan {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceManifestDiagnostic {
     code: ResourceManifestDiagnosticCode,
+    registry_issue: Option<Box<arcweft_resource_model::registry::ResourceRegistryIssue>>,
     message: String,
     primary: SourceSpan,
     related: Box<[ResourceManifestRelatedSpan]>,
@@ -155,11 +156,34 @@ impl ResourceManifestDiagnostic {
     ) -> Self {
         Self {
             code,
+            registry_issue: None,
             message: message.into(),
             primary,
             related: related.into_iter().collect(),
         }
     }
+    pub(crate) fn from_registry(
+        code: ResourceManifestDiagnosticCode,
+        issue: arcweft_resource_model::registry::ResourceRegistryIssue,
+        primary: SourceSpan,
+        related: impl IntoIterator<Item = ResourceManifestRelatedSpan>,
+    ) -> Self {
+        Self {
+            code,
+            message: issue.to_string(),
+            registry_issue: Some(Box::new(issue)),
+            primary,
+            related: related.into_iter().collect(),
+        }
+    }
+
+    /// Original structured publication failure, including any nested field path.
+    pub fn registry_issue(
+        &self,
+    ) -> Option<&arcweft_resource_model::registry::ResourceRegistryIssue> {
+        self.registry_issue.as_deref()
+    }
+
     pub const fn code(&self) -> ResourceManifestDiagnosticCode {
         self.code
     }

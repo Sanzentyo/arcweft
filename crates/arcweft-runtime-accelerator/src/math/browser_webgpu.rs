@@ -1,6 +1,7 @@
 mod auto_adapter;
 mod context;
 
+use super::browser_webgpu_policy;
 pub use super::browser_webgpu_policy::{
     BrowserMatmulCapacity, BrowserWebGpuCapacityGrowth, BrowserWebGpuLimits,
     BrowserWebGpuMathAutoPolicy, BrowserWebGpuMathAutoReason, BrowserWebGpuMathMode,
@@ -61,12 +62,24 @@ impl BrowserWebGpuError {
         }
     }
 
+    fn shape_overflow() -> Self {
+        Self::fallback(
+            BrowserWebGpuFallbackReason::BufferSizeTooLarge,
+            "matrix/tensor shape multiplication overflowed",
+        )
+    }
+
     pub const fn reason(&self) -> Option<BrowserWebGpuFallbackReason> {
         match self {
             Self::Fallback { reason, .. } => Some(*reason),
             Self::Math(_) => None,
         }
     }
+}
+
+fn checked_len_mul(lhs: usize, rhs: usize) -> Result<usize, BrowserWebGpuError> {
+    lhs.checked_mul(rhs)
+        .ok_or_else(BrowserWebGpuError::shape_overflow)
 }
 
 /// Browser-side WebGPU transfer counters.

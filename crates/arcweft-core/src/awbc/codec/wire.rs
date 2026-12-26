@@ -54,6 +54,10 @@ impl Writer {
         self.write_bytes(&value.to_le_bytes());
     }
 
+    pub(super) fn write_u128_le(&mut self, value: u128) {
+        self.write_bytes(&value.to_le_bytes());
+    }
+
     pub(super) fn write_f32_bits(&mut self, value: u32) {
         self.write_bytes(&value.to_le_bytes());
     }
@@ -442,6 +446,14 @@ impl<'a> Reader<'a> {
     pub(super) fn read_u16_le(&mut self) -> Result<u16, AwbcCodecError> {
         Ok(u16::from_le_bytes(
             self.read_exact(2)?
+                .try_into()
+                .expect("fixed wire width checked"),
+        ))
+    }
+
+    pub(super) fn read_u128_le(&mut self) -> Result<u128, AwbcCodecError> {
+        Ok(u128::from_le_bytes(
+            self.read_exact(16)?
                 .try_into()
                 .expect("fixed wire width checked"),
         ))

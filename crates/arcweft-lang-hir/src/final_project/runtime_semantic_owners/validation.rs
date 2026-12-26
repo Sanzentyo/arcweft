@@ -6,11 +6,11 @@ use super::{
 };
 use crate::{
     expr::HirExprKind,
-    identity::{ExprId, ItemId, StmtId},
-    item::{HirImplMember, HirItemKind},
+    identity::{ExprId, StmtId},
+    item::HirItemKind,
     project::HirAnalysisProjectView,
     stmt::HirStmtKind,
-    symbol::{CallableDeclarationOwner, ImplMethodDeclarationId, ImplMethodKind},
+    symbol::{CallableDeclarationOwner, ImplMethodKind},
 };
 
 pub(super) fn validate_roots_and_edges(
@@ -25,7 +25,9 @@ pub(super) fn validate_roots_and_edges(
             }
         })?;
         if !root_kind_matches(project, root) {
-            return Err(HirRuntimeReachabilityError::InvalidRootKind { root: root.clone() });
+            return Err(HirRuntimeReachabilityError::InvalidRootKind {
+                root: Box::new(root.clone()),
+            });
         }
     }
     for edge in &input.edges {
@@ -171,7 +173,10 @@ fn edge_kind_matches_target(
             HirRuntimeExecutableOwner::ImplMethod(target),
         ) => {
             method == target
-                && impl_method_implementation_owner(project, method) == Some(*implementation)
+                && project
+                    .module(method.implementation().module())
+                    .and_then(|module| method.resolve_in(module))
+                    .is_some_and(|(owner, _)| owner == *implementation)
         }
         (
             HirRuntimeReachabilityEdgeKind::CheckedSelectedTraitMethod {
@@ -179,14 +184,8 @@ fn edge_kind_matches_target(
                 member,
                 method,
                 ..
-            },
-            HirRuntimeExecutableOwner::ImplMethod(target),
-        ) => {
-            method == target
-                && selected_trait_method_matches(project, *implementation, *member, method)
-        }
-        (
-            HirRuntimeReachabilityEdgeKind::CheckedIteratorWitnessMethod {
+            }
+            | HirRuntimeReachabilityEdgeKind::CheckedIteratorWitnessMethod {
                 implementation,
                 member,
                 method,
@@ -195,7 +194,11 @@ fn edge_kind_matches_target(
             HirRuntimeExecutableOwner::ImplMethod(target),
         ) => {
             method == target
-                && selected_trait_method_matches(project, *implementation, *member, method)
+                && method.kind() == ImplMethodKind::Trait
+                && project
+                    .module(method.implementation().module())
+                    .and_then(|module| method.resolve_at(module, *implementation, *member))
+                    .is_some_and(|function| function.body().is_some())
         }
         (
             HirRuntimeReachabilityEdgeKind::CheckedTraitMethodCall { .. }
@@ -212,74 +215,16 @@ fn edge_kind_matches_target(
     }
 }
 
-fn selected_trait_method_matches(
-    project: HirAnalysisProjectView<'_>,
-    implementation_owner: ItemId,
-    member: u16,
-    method: &ImplMethodDeclarationId,
-) -> bool {
-    if method.kind() != ImplMethodKind::Trait {
-        return false;
-    }
-    let declaration = method.implementation();
-    let Some(module) = project
-        .modules()
-        .find_map(|(path, module)| (path == declaration.module()).then_some(module.as_ref()))
-    else {
-        return false;
-    };
-    let Ok(ordinal) = usize::try_from(declaration.source_ordinal()) else {
-        return false;
-    };
-    let Some((actual_owner, implementation)) = module
-        .items()
-        .filter_map(|(owner, item)| match item.kind() {
-            HirItemKind::Impl(implementation) => Some((owner, implementation)),
-            _ => None,
-        })
-        .nth(ordinal)
-    else {
-        return false;
-    };
-    if actual_owner != implementation_owner {
-        return false;
-    }
-    let Some(HirImplMember::Function(function)) = implementation.members().get(usize::from(member))
-    else {
-        return false;
-    };
-    if function
-        .name()
-        .resolved()
-        .is_none_or(|name| name.as_str() != method.method().as_str())
-        || function.body().is_none()
-    {
-        return false;
-    }
-    true
-}
-
-fn impl_method_implementation_owner(
-    project: HirAnalysisProjectView<'_>,
-    method: &ImplMethodDeclarationId,
-) -> Option<ItemId> {
-    let implementation = method.implementation();
-    let module = project
-        .modules()
-        .find_map(|(path, module)| (path == implementation.module()).then_some(module.as_ref()))?;
-    let ordinal = usize::try_from(implementation.source_ordinal()).ok()?;
-    module
-        .items()
-        .filter(|(_, item)| matches!(item.kind(), HirItemKind::Impl(_)))
-        .nth(ordinal)
-        .map(|(owner, _)| owner)
-}
-
 fn root_kind_matches(
     project: HirAnalysisProjectView<'_>,
     root: &HirRuntimeReachabilityRoot,
 ) -> bool {
     match (root.kind, &root.owner) {
+        (HirRuntimeReachabilityRootKind::ConstEval, HirRuntimeExecutableOwner::Value(owner)) => {
+            matches!(resolve_expression_kind(project, *owner),
+                Some(crate::expr::HirExprKind::ComputationBlock(block))
+                    if block.kind() == crate::expr::HirComputationBlockKind::Const)
+        }
         (
             HirRuntimeReachabilityRootKind::CheckedProgram,
             HirRuntimeExecutableOwner::IterationBindings(owner),

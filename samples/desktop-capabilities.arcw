@@ -1,15 +1,11 @@
-extern capability desktop.platform {
-    type DesktopError
-    fn capabilities() -> Need<String, DesktopError> effects { desktop.platform.read }
-}
-
 entry cli @entry.main {
     goto @flow.main
 }
 
-flow main effects { desktop.platform.read } {
-    let caps = try await desktop.platform.capabilities() with {
-        error _ => return "desktop_failed"
+flow main() -> String effects { desktop.platform.read } {
+    let caps = match (await desktop.platform.capabilities()) {
+        .Ok(value) => value
+        .Err(_) => "desktop_failed"
     }
     return caps
 }

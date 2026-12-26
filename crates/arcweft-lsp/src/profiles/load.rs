@@ -7,12 +7,12 @@ use super::{
     state::{AcceptedProfileEnvironment, LspProfileState},
     uri::file_path_from_uri,
 };
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_compiler::project::ProjectCompilationSession;
 use arcweft_lang_syntax::incremental::SyntaxDatabase;
 use arcweft_launch::{LaunchProfileSelection, accepted::SourceBackedManifest};
 use arcweft_manifest_model::ProfileId;
 use arcweft_project_loader::topology::LoadedProfileTopology;
-use arcweft_runtime_host::RuntimeHostRunnerKind;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,

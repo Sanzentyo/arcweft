@@ -1,10 +1,10 @@
 //! Expression type projection and source type preparation.
 
 use super::{
-    CheckedTypeSelection, CheckedValueResolution, HirFloatLiteral, HirFloatWidth,
-    HirIntegerLiteral, HirLiteral, RegisteredSemanticWorld, TypeKind,
+    CheckedTypeSelection, CheckedValueResolution, HirFloatLiteral, HirIntegerLiteral, HirLiteral,
+    RegisteredSemanticWorld, TypeKind,
 };
-use crate::final_analysis::type_rules::{integer_suffix_type, is_integer};
+use crate::final_analysis::type_rules::integer_suffix_type;
 use crate::types::{CompileTimeScalarKind, TypeEffectDomain};
 use arcweft_lang_hir::leaf::{HirUnitNumberLiteral, HirUnitNumberUnit};
 
@@ -416,7 +416,7 @@ impl<'a> SourceTypePreparation<'a> {
     pub(super) fn environment_variant(
         &self,
         owner: impl Into<arcweft_lang_hir::project::HirSemanticPathOwnerId>,
-        schema: &super::EnvironmentEnumSchema,
+        schema: &super::RegisteredEnumSchema<'_>,
         ty: &TypeKind,
     ) -> Result<
         (
@@ -444,7 +444,7 @@ impl<'a> SourceTypePreparation<'a> {
     pub(super) fn environment_variant_owner(
         &self,
         owner: super::PatternId,
-        schema: &super::EnvironmentEnumSchema,
+        schema: &super::RegisteredEnumSchema<'_>,
         ty: TypeKind<crate::types::PreparedEffects>,
     ) -> Result<
         super::PreparedVariantOwnerSeed<crate::types::PreparedEffects>,
@@ -459,7 +459,7 @@ impl<'a> SourceTypePreparation<'a> {
     fn prepare_environment_variant_owner(
         owner: arcweft_lang_hir::project::HirSemanticPathOwnerId,
         source: &crate::callable::CheckedConstraintSourceOwner,
-        schema: &super::EnvironmentEnumSchema,
+        schema: &super::RegisteredEnumSchema<'_>,
         ty: TypeKind<crate::types::PreparedEffects>,
         work: &mut super::preparation_work::AnalyzerPreparationWork<'_>,
     ) -> Result<
@@ -617,7 +617,7 @@ impl super::Analyzer<'_, '_, '_> {
         &self,
         context: &super::expression_error::AnalyzerExpressionContext<'_>,
         owner: super::ExprId,
-        schema: &super::EnvironmentEnumSchema,
+        schema: &super::RegisteredEnumSchema<'_>,
         ty: &TypeKind,
     ) -> Result<
         (
@@ -667,6 +667,26 @@ pub(super) fn literal_type<E: TypeEffectDomain>(
     expected: Option<&TypeKind<E>>,
 ) -> Option<(TypeKind<E>, CheckedTypeSelection)> {
     let inferred = match literal {
+        HirLiteral::String(_)
+            if let Some(ty @ TypeKind::CompileTimeScalar(scalar)) = expected
+                && matches!(
+                    scalar.kind(),
+                    crate::types::CompileTimeScalarKind::Color
+                        | crate::types::CompileTimeScalarKind::FontFamily
+                ) =>
+        {
+            use crate::checked_compile_time::{CheckedCompileTimeScalar, reduce_scalar_literal};
+            let value = reduce_scalar_literal(literal, &scalar.kind().into()).ok()?;
+            if matches!(
+                value,
+                CheckedCompileTimeScalar::Color(crate::checked_rich_text::CheckedColor::Resource(
+                    _
+                ))
+            ) {
+                return None;
+            }
+            (ty.clone(), CheckedTypeSelection::Expected)
+        }
         HirLiteral::String(_) => (TypeKind::String, CheckedTypeSelection::Inferred),
         HirLiteral::Character(_) => (TypeKind::Char, CheckedTypeSelection::Inferred),
         HirLiteral::Boolean(_) => (TypeKind::Bool, CheckedTypeSelection::Inferred),
@@ -676,18 +696,22 @@ pub(super) fn literal_type<E: TypeEffectDomain>(
                 integer_suffix_type(Some(*suffix))?,
                 CheckedTypeSelection::Explicit,
             ),
-            None if expected.is_some_and(is_integer) => {
+            None if expected.is_some_and(TypeKind::is_integer) => {
                 (expected?.clone(), CheckedTypeSelection::Expected)
             }
             None => (TypeKind::I32, CheckedTypeSelection::DefaultNumericFallback),
         },
-        HirLiteral::Float(HirFloatLiteral::Value { explicit_width, .. }) => match explicit_width {
-            Some(HirFloatWidth::F32) => (TypeKind::F32, CheckedTypeSelection::Explicit),
-            Some(HirFloatWidth::F64) => (TypeKind::F64, CheckedTypeSelection::Explicit),
-            None if matches!(expected, Some(TypeKind::F32 | TypeKind::F64)) => {
+        HirLiteral::Float(HirFloatLiteral::Value {
+            explicit_format, ..
+        }) => match explicit_format {
+            Some(width) => (TypeKind::Float(*width), CheckedTypeSelection::Explicit),
+            None if expected.is_some_and(TypeKind::is_float) => {
                 (expected?.clone(), CheckedTypeSelection::Expected)
             }
-            None => (TypeKind::F64, CheckedTypeSelection::DefaultNumericFallback),
+            None => (
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
+                CheckedTypeSelection::DefaultNumericFallback,
+            ),
         },
         HirLiteral::UnitNumber(HirUnitNumberLiteral::Value { unit, .. }) => {
             if let Some(kind) = unit_scalar_kind(*unit, expected) {
@@ -699,7 +723,10 @@ pub(super) fn literal_type<E: TypeEffectDomain>(
                 };
                 (ty.clone(), CheckedTypeSelection::Expected)
             } else {
-                (TypeKind::F64, CheckedTypeSelection::DefaultNumericFallback)
+                (
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
+                    CheckedTypeSelection::DefaultNumericFallback,
+                )
             }
         }
         HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(_))
@@ -785,6 +812,7 @@ pub(super) fn value_resolution_type(
                 .to_owned(),
         )),
         CheckedValueResolution::Entry(entry) => Some(entry.ty()),
+        CheckedValueResolution::StandardFloat(value) => Some(TypeKind::Float(value.format())),
         CheckedValueResolution::Constant(literal) => literal_type(literal, None).map(|(ty, _)| ty),
     }
 }

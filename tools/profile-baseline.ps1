@@ -27,7 +27,10 @@ function Write-JsonFile([string] $Path, $Data) {
 function Assert-Equal($Left, $Right, [string] $Label) {
     $leftJson = ConvertTo-Json -InputObject $Left -Depth 100 -Compress
     $rightJson = ConvertTo-Json -InputObject $Right -Depth 100 -Compress
-    if ($leftJson -cne $rightJson) { throw "$Label differs: $leftJson vs $rightJson" }
+    if (![System.Text.Json.Nodes.JsonNode]::DeepEquals(
+        [System.Text.Json.Nodes.JsonNode]::Parse($leftJson),
+        [System.Text.Json.Nodes.JsonNode]::Parse($rightJson)
+    )) { throw "$Label differs: $leftJson vs $rightJson" }
 }
 
 function Measure-Arcweft([string] $Case, [int] $Index, [string[]] $Arguments) {
@@ -75,6 +78,10 @@ function Measure-Arcweft([string] $Case, [int] $Index, [string[]] $Arguments) {
             report = $report
         }
         if ($Index -ge 0) {
+            if ($Index -ne [int]$metadata.trial_counts[$Case]) {
+                throw "Unexpected trial index $Index for $Case"
+            }
+            $metadata.trial_counts[$Case] = $Index + 1
             $path = Join-Path $Output "$Case-$Index.json"
             Write-JsonFile $path $sample
             Write-Host ('{0,-28} {1,2} {2,9:N2} ms' -f $Case, $Index, $elapsed)
@@ -122,6 +129,13 @@ function Invoke-NativeBaseline {
             if ($null -eq $reference) { $reference = $result }
             foreach ($key in $keys) { Assert-Equal $reference[$key] $result[$key] "Native $key" }
             Assert-Equal ($mode -eq 'profile') $result.Contains('cpu') 'Native profile presence'
+            if ($mode -eq 'profile') {
+                Assert-Equal 32 ($result.marks[1].cpu.unchanged_frames - $result.marks[0].cpu.unchanged_frames) 'Unchanged frames'
+                Assert-Equal 32 ($result.marks[1].logical_tick - $result.marks[0].logical_tick) 'Idle tick count'
+                if ($result.marks[4].cpu.revealing_frames -le $result.marks[3].cpu.revealing_frames) {
+                    throw 'The typewriter interval did not publish a revealing frame'
+                }
+            }
             $expectedCaptures = if ($mode -eq 'capture') { 8 } else { 0 }
             Assert-Equal $expectedCaptures $result.captures 'Native capture count'
             Assert-Equal ($reference.marks | ForEach-Object logical_tick) ($result.marks | ForEach-Object logical_tick) 'Native mark ticks'
@@ -152,6 +166,12 @@ function Invoke-NativeBaseline {
     }
 }
 
+function Assert-CompletedFlow($Runtime, [string] $Value) {
+    Assert-Equal 'completed' $Runtime.outcome 'Flow outcome'
+    Assert-Equal $Value $Runtime.return_value 'Flow return value'
+    if ($Runtime.steps.Count -eq 0) { throw 'Missing executor work' }
+}
+
 function Compare-Compiler([int] $Index) {
     $mini = Join-Path $Workspace 'samples/visual-novel-mini/arcw.toml'
     $calibrated = @{}
@@ -161,10 +181,11 @@ function Compare-Compiler([int] $Index) {
         if ($mode -eq 'coarse') { $cli += '--coarse-only' }
         $report = Measure-Arcweft "compiler-$mode" $Index $cli
         Assert-Equal ($mode -eq 'profile') $report.Contains('profile') 'Language profile presence'
+        Assert-Equal 'pending' $report.runtime.outcome 'Visual Novel Mini outcome'
+        Assert-Equal 'dialogue' $report.runtime.steps[-1].fiber_status.kind 'Visual Novel Mini checkpoint'
         $calibrated[$mode] = $report
     }
     Assert-Equal $calibrated.coarse.compiler $calibrated.profile.compiler 'Compiler counters'
-    Assert-Equal $calibrated.coarse.runtime.final_status $calibrated.profile.runtime.final_status 'Compiler workload result'
     Assert-Equal $calibrated.coarse.runtime.steps $calibrated.profile.runtime.steps 'Compiler operation trace'
 }
 
@@ -178,7 +199,6 @@ function Invoke-LanguageBaseline {
     $hostPath = Join-Path $hostDirectory 'profile-host.arcw'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/profile-host.arcw') -Destination $hostPath
     [IO.File]::WriteAllText((Join-Path $saveDirectory 'input.txt'), 'profile-native-ok', $Utf8)
-    $plainStatus = $null
     $proofRoot = Join-Path $Workspace 'tests/fixtures/arcw/structural_proof'
     $proofCounts = [ordered]@{ list = 4; tree = 1; sort = 5; mini_compiler = 3 }
     $complete = @('--steps', '32', '--mode', 'one-op', '--max-ops', '1', '--json')
@@ -196,16 +216,20 @@ function Invoke-LanguageBaseline {
             $cli = @('profile', $calls, '--entry', 'entry.main', '--executor', $executor,
                 '--steps', '128', '--mode', 'one-op', '--max-ops', '1', '--json')
             $report = Measure-Arcweft "executor-$executor" $index $cli
-            if ($null -eq $plainStatus) { $plainStatus = $report.runtime.final_status }
-            Assert-Equal $plainStatus $report.runtime.final_status 'Cross-executor output'
-            Assert-Equal 'done Return("42")' $plainStatus 'Cross-executor work result'
             if ($report.runtime.steps.Where({ $_.stats.executed_ops -gt 1 }).Count) { throw 'Runtime operation budget exceeded' }
+            # The trace above verifies the one-op budget. Compare execution
+            # times separately with a generous safety bound and a typed exit.
+            $drain = @('profile', $calls, '--entry', 'entry.main', '--executor', $executor,
+                '--steps', '64', '--mode', 'drain', '--max-ops', '4096', '--json')
+            $completeRun = Measure-Arcweft "complete-$executor" $index $drain
+            Assert-CompletedFlow $report.runtime '42'
+            Assert-CompletedFlow $completeRun.runtime '42'
         }
 
         foreach ($variant in (Case-Order $index @('file_round_trip', 'immediate'))) {
             $cli = @('profile', $hostPath, '--entry', "entry.$variant", '--executor', 'bytecode-vm') + $complete
             $report = Measure-Arcweft "host-$variant" $index $cli
-            Assert-Equal 'done Return("profile-native-ok")' $report.runtime.final_status 'Host output'
+            Assert-CompletedFlow $report.runtime 'profile-native-ok'
             if ($variant -eq 'file_round_trip') {
                 $expected = [IO.File]::ReadAllText((Join-Path $saveDirectory 'output.txt'))
                 Assert-Equal 'profile-native-ok' $expected 'Host write contents'
@@ -221,7 +245,11 @@ function Invoke-LanguageBaseline {
         $restore = Measure-Arcweft 'session-restore-resave' $index ($base + @('--executor', 'aot', '--steps', '0', '--session-load', $checkpoint, '--session-save-out', $resaved))
         $resume = Measure-Arcweft 'session-restore-resume' $index ($base + @('--executor', 'aot', '--steps', '32', '--session-load', $checkpoint))
         Assert-Equal (Get-FileHash -LiteralPath $checkpoint).Hash (Get-FileHash -LiteralPath $resaved).Hash 'Save bytes after zero-step restoration'
-        Assert-Equal $plainStatus $resume.runtime.final_status 'Restored continuation outcome'
+        Assert-Equal 'pending' $save.runtime.outcome 'Checkpoint is live'
+        Assert-Equal 1 $save.runtime.steps.Count 'Checkpoint operation count'
+        Assert-Equal 'pending' $restore.runtime.outcome 'Restored checkpoint is live'
+        Assert-Equal 0 $restore.runtime.steps.Count 'Restore without advancing'
+        Assert-CompletedFlow $resume.runtime '42'
         Assert-Equal 1 $save.profile.phases.session_capture.samples 'Capture timing'
         Assert-Equal 1 $restore.profile.phases.session_restore.samples 'Restore timing'
     }
@@ -259,6 +287,7 @@ $metadata = [ordered]@{
     bundle_sha256 = (Get-FileHash -LiteralPath $PublicBundle).Hash
     trials = $Trials
     warmups = $Warmups
+    trial_counts = [ordered]@{}
 }
 Write-JsonFile (Join-Path $Output 'metadata.json') $metadata
 switch ($Phase) {
@@ -266,3 +295,6 @@ switch ($Phase) {
     'Language' { Invoke-LanguageBaseline }
     'Compiler' { for ($index = -$Warmups; $index -lt $Trials; $index++) { Compare-Compiler $index } }
 }
+
+# The initial empty inventory makes a stopped run ineligible for aggregation.
+Write-JsonFile (Join-Path $Output 'metadata.json') $metadata

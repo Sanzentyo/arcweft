@@ -24,11 +24,11 @@ impl AvroCodec {
 
 impl Codec for AvroCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("avro")
+        FormatId::new(arcweft_data::DataFormat::Avro.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/avro", "application/vnd.apache.avro"]
+        arcweft_data::DataFormat::Avro.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -201,8 +201,19 @@ pub(super) fn validate_schema(
             "Avro int or long",
         ),
         TypeShape::U32 => expect_schema(schema, matches!(schema, Schema::Long), "Avro long"),
-        TypeShape::F32 => expect_schema(schema, matches!(schema, Schema::Float), "Avro float"),
-        TypeShape::F64 => expect_schema(schema, matches!(schema, Schema::Double), "Avro double"),
+        TypeShape::Float(
+            arcweft_data::FloatFormat::F16
+            | arcweft_data::FloatFormat::BF16
+            | arcweft_data::FloatFormat::F32,
+        ) => expect_schema(schema, matches!(schema, Schema::Float), "Avro float"),
+        TypeShape::Float(arcweft_data::FloatFormat::F128) => expect_schema(
+            schema,
+            matches!(schema, Schema::Fixed(fixed) if fixed.size == 16),
+            "Avro fixed(16) for f128",
+        ),
+        TypeShape::Float(arcweft_data::FloatFormat::F64) => {
+            expect_schema(schema, matches!(schema, Schema::Double), "Avro double")
+        }
         TypeShape::String | TypeShape::Char => {
             expect_schema(schema, matches!(schema, Schema::String), "Avro string")
         }
@@ -475,7 +486,7 @@ fn avro_to_value_inner(
         | TypeShape::U8
         | TypeShape::U16
         | TypeShape::U32 => avro_to_value_integer(value, shape.as_ref()),
-        TypeShape::F32 | TypeShape::F64 => avro_to_value_float(value, shape.as_ref()),
+        TypeShape::Float(_) => avro_to_value_float(value, shape.as_ref()),
         unsupported => Err(DataError::unsupported(format!(
             "Avro shape {} is not supported",
             unsupported.type_name()
@@ -664,21 +675,30 @@ fn avro_to_value_integer(value: &AvroValue, shape: &TypeShape) -> Result<Value> 
 }
 
 fn avro_to_value_float(value: &AvroValue, shape: &TypeShape) -> Result<Value> {
-    match (shape, value) {
-        (TypeShape::F32, AvroValue::Float(value)) if value.is_finite() => {
-            Ok(Value::Number(Number::F32(*value)))
+    use arcweft_data::{FloatFormat, RawValue};
+    let raw = match (shape, value) {
+        (
+            TypeShape::Float(FloatFormat::F16 | FloatFormat::BF16 | FloatFormat::F32),
+            AvroValue::Float(n),
+        ) => RawValue::F32(*n),
+        (TypeShape::Float(FloatFormat::F64), AvroValue::Double(n)) => RawValue::F64(*n),
+        (TypeShape::Float(FloatFormat::F128), AvroValue::Fixed(16, bytes)) => {
+            let bytes = bytes.as_slice().try_into().map_err(|_| {
+                DataError::new(
+                    DataErrorKind::InvalidEncoding,
+                    "expected 16 bytes for Avro f128",
+                )
+            })?;
+            RawValue::F128(arcweft_data::F128::from_le_bytes(bytes))
         }
-        (TypeShape::F64, AvroValue::Double(value)) if value.is_finite() => {
-            Ok(Value::Number(Number::F64(*value)))
+        _ => {
+            return Err(DataError::invalid_type(
+                shape.type_name(),
+                avro_value_label(value),
+            ));
         }
-        (TypeShape::F32 | TypeShape::F64, AvroValue::Float(_) | AvroValue::Double(_)) => Err(
-            DataError::new(DataErrorKind::InvalidEncoding, "Avro floats must be finite"),
-        ),
-        _ => Err(DataError::invalid_type(
-            shape.type_name(),
-            avro_value_label(value),
-        )),
-    }
+    };
+    arcweft_data::decode_with_shape(&raw, shape)
 }
 
 fn parse_char(value: &str) -> Result<Value> {

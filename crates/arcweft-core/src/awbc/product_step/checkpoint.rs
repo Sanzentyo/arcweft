@@ -5,10 +5,12 @@ use super::{
     AwbcProductProgram, AwbcProductStepExecutor, ProductChildFiberOwner, ProductStepError,
 };
 use crate::awbc::fiber::{
-    AwbcFiberStateSnapshot, FiberInstructionProjection, FiberInstructionSite,
-    FiberRetainedProjection, FiberState, FiberStateError,
+    FiberInstructionProjection, FiberInstructionSite, FiberRetainedProjection, FiberState,
+    FiberStateError, InstructionRollback,
 };
-use crate::awbc::vm::{VmError, VmPresentationSlotRemoval};
+use crate::awbc::vm::{
+    VmError, VmExecutionContext, VmExecutionResources, VmPresentationSlotRemoval,
+};
 use crate::presentation::RuntimePresentationScopeBinding;
 use crate::presentation::resources::{
     PresentationBanks, PresentationBody, PresentationScopeExit, PresentationScopeTarget,
@@ -77,7 +79,7 @@ impl<'a> ProductCheckpointTarget<'a> {
 /// No Clone or wire reader: the complete original admission is consumed by a
 /// single restore. The inert images use the existing owning grammar.
 pub(super) struct ProductExecutionCheckpoint {
-    fiber: AwbcFiberStateSnapshot,
+    fiber: InstructionRollback,
     presentation: Option<PresentationBanks<PresentationBody<AwbcRuntimeValueSnapshot>>>,
     actions: crate::action::RuntimeActionMailbox<AwbcRuntimeValueSnapshot>,
     admission: RuntimeRetainedValueAdmission,
@@ -203,22 +205,32 @@ impl ProductExecutionCheckpoint {
         self.line_presentation.take()
     }
 
-    pub(super) fn presentation_custody(
-        &self,
-    ) -> Option<crate::awbc::vm::VmPresentationCustody<'_>> {
-        crate::awbc::vm::VmPresentationCustody::from_admitted_checkpoint(
-            &self.admission,
-            &self.fiber,
-            self.slot_removal.as_ref(),
-        )
-    }
-
-    pub(super) fn instruction(&self) -> crate::awbc::vm::VmProductInstruction<'_> {
-        crate::awbc::vm::VmProductInstruction::from_admitted_checkpoint(
-            &self.admission,
-            self.instruction.as_ref(),
-            self.flow_defer,
-        )
+    /// Attach both forms of custody to the instruction selected at capture.
+    /// A child or dialogue can additionally borrow its own registry and scopes.
+    pub(super) fn resources<'step>(
+        &'step self,
+        context: &'step VmExecutionContext,
+        presentation: &'step mut Option<PresentationBanks<PresentationBody<RuntimePayload>>>,
+        actions: &'step mut crate::action::RuntimeActionMailbox,
+    ) -> VmExecutionResources<'step> {
+        VmExecutionResources {
+            context: Some(context),
+            presentation: Some(presentation),
+            actions: Some(actions),
+            presentation_custody: crate::awbc::vm::VmPresentationCustody::from_admitted_checkpoint(
+                &self.admission,
+                &self.fiber,
+                self.slot_removal.as_ref(),
+            ),
+            instruction: Some(
+                crate::awbc::vm::VmProductInstruction::from_admitted_checkpoint(
+                    &self.admission,
+                    self.instruction.as_ref(),
+                    self.flow_defer,
+                ),
+            ),
+            ..VmExecutionResources::default()
+        }
     }
 
     pub(super) fn restore(
@@ -323,11 +335,11 @@ impl AwbcProductStepExecutor {
         let owner = admission
             .program_owner()
             .expect("Product admission retains its original program");
-        let fiber = AwbcFiberStateSnapshot::from_admitted_live(fiber, owner)?;
+        let fiber = InstructionRollback::from_admitted_live(fiber, owner)?;
         let presentation = self
             .presentation
             .as_ref()
-            .map(|banks| banks.snapshot_admitted())
+            .map(PresentationBanks::snapshot_admitted)
             .transpose()?;
         Ok(ProductExecutionCheckpoint {
             fiber,

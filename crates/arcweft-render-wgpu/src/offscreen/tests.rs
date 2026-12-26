@@ -658,8 +658,10 @@ fn logical_regions_scale_to_physical_pixels() {
         capture
             .attachment_rgba(CaptureAttachment::Mask)
             .expect("mask exists")
-            .chunks_exact(4)
-            .all(|pixel| pixel == [u8::MAX; 4])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == [u8::MAX; 4])
     );
 }
 

@@ -137,7 +137,7 @@ fn native_presentation_grants_restore_at_their_original_lexical_slots() {
     forged.fiber.frame.env = serde_json::from_value(invalid).unwrap();
     assert_eq!(
         Engine::from_rollback_image(forged, &owner).unwrap_err(),
-        crate::presentation::RuntimePresentationError::Owner.to_string(),
+        crate::presentation::RuntimePresentationError::Owner.into(),
     );
 
     let mut restored = Engine::from_rollback_image(image.clone(), &owner).unwrap();
@@ -259,8 +259,14 @@ fn native_presentation_handle_custody_roundtrips_the_actual_frame_and_rejects_du
         .body
         .value = crate::value::AwbcRuntimeValueSnapshot::from_standalone_value(&value).unwrap();
     let error = Engine::from_rollback_image(duplicate, &owner).unwrap_err();
-    assert!(error.contains("invalid retained custody"), "{error}");
-    assert!(error.contains("duplicate: true"), "{error}");
+    assert!(
+        matches!(
+            error.schema_error(),
+            Some(crate::entry::RuntimeSchemaError::PresentationHandleCustody { token: rejected, duplicate: true, .. })
+                if **rejected == token
+        ),
+        "{error:?}"
+    );
     assert_eq!(fixture.engine.inert_rollback_image().unwrap(), image);
     fixture.bind(1, &token);
     assert!(fixture.engine.inert_rollback_image().is_err());
@@ -298,7 +304,14 @@ fn native_presentation_handle_requires_the_issuing_ledger_and_current_lease() {
         .release(&owner, &token, Some(bound))
         .unwrap();
     let error = fixture.engine.inert_rollback_image().unwrap_err();
-    assert!(error.contains("invalid retained custody"), "{error}");
+    assert!(
+        matches!(
+            error.schema_error(),
+            Some(crate::entry::RuntimeSchemaError::PresentationHandleCustody { token: rejected, duplicate: false, .. })
+                if **rejected == token
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]

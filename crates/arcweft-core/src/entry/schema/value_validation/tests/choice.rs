@@ -48,10 +48,10 @@ fn unique_choice_emits_one_value_and_charges_every_alternative() {
 
 #[test]
 fn dense_choice_charges_logical_elements_once_and_preserves_exact_byte_limit() {
-    use crate::math::{DenseMatrixF32, RuntimeDenseNumericType, RuntimeFloatWidth};
-    let value = RuntimeValue::MatrixF32(DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
+    use crate::math::{DenseMatrixF32, FloatFormat, RuntimeDenseNumericType};
+    let value = RuntimeValue::matrix_f32(DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
     let schema = choice(vec![
-        Schema::DenseNumeric(RuntimeDenseNumericType::Matrix(RuntimeFloatWidth::F32)),
+        Schema::DenseNumeric(RuntimeDenseNumericType::Matrix(FloatFormat::F32)),
         Schema::Bool,
     ]);
     let limits = RuntimeSchemaLimits {

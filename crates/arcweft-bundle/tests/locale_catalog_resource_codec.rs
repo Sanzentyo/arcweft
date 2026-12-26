@@ -4,7 +4,7 @@ use arcweft_bundle::resource_codec::{
     product_catalog::migrated_product_catalog_section_compatibility,
 };
 use arcweft_bundle::{
-    ArcweftBundle, BundleManifest, BundleRuntimeSummary, container::BundleSectionKind,
+    ArcweftBundle, BundleManifest, BundleRuntimeBinding, container::BundleSectionKind,
     patch::PatchCompatibility,
 };
 use arcweft_character::{
@@ -40,14 +40,10 @@ fn bundle_logical_identity_binds_project_locale_without_reencoding_character_cat
             locale: ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x53; 32])
                     .unwrap(),
                 entry_flow: None,
-                flows: 0,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         map,

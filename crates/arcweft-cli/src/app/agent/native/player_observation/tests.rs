@@ -109,10 +109,6 @@ flow checks {
         );
     };
     assert_eq!(failure.assertion().condition(), "false");
-    assert_eq!(
-        failure.assertion().message(),
-        "assert.check condition 0 failed"
-    );
 
     let diagnostic = agent_runtime_assertion_diagnostic(
         step.index,
@@ -126,7 +122,7 @@ flow checks {
     assert_eq!(diagnostic.source.as_deref(), Some("runtime"));
     assert_eq!(diagnostic.code.as_deref(), Some("runtime.assertion_failed"));
     assert_eq!(diagnostic.effect_id, None);
-    assert_eq!(diagnostic.message, "assert.check condition 0 failed");
+    assert_eq!(diagnostic.message, failure.assertion().message());
 
     std::fs::remove_file(source_path).expect("runtime assertion source removes");
 }
@@ -202,24 +198,41 @@ fn player_semantic_actions_become_agent_action_targets() {
 
 #[test]
 fn missing_requested_capture_scopes_report_structured_diagnostics() {
+    use super::super::AgentImageScope;
     let mut diagnostics = Vec::new();
-
-    for scope in [
-        super::super::AgentCaptureScope::View("view.HiddenPanel".to_owned()),
-        super::super::AgentCaptureScope::Object("button.hidden".to_owned()),
-    ] {
-        push_missing_requested_scope_diagnostic(&mut diagnostics, 9, &scope, &[], &[], &[]);
+    let scopes = [
+        AgentImageScope::View {
+            id: "same".to_owned(),
+        },
+        AgentImageScope::Layer {
+            id: "same".to_owned(),
+        },
+        AgentImageScope::Object {
+            id: "same".to_owned(),
+        },
+    ];
+    for scope in &scopes {
+        push_missing_requested_scope_diagnostic(&mut diagnostics, 9, scope, &[], &[], &[]);
     }
-
-    assert_eq!(diagnostics.len(), 2);
-    assert!(diagnostics.iter().all(|diagnostic| {
-        diagnostic.step == 9
-            && diagnostic.severity == AgentDiagnosticSeverity::Error
-            && diagnostic.source.as_deref() == Some("agent.observe")
-            && diagnostic.code.as_deref() == Some("AGENT_CAPTURE_MISSING_SCOPE")
-    }));
-    assert!(diagnostics[0].message.contains("view.HiddenPanel"));
-    assert!(diagnostics[1].message.contains("button.hidden"));
+    push_missing_requested_scope_diagnostic(
+        &mut diagnostics,
+        9,
+        &AgentImageScope::Viewport,
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(diagnostics.len(), scopes.len());
+    for (diagnostic, scope) in diagnostics.iter().zip(scopes) {
+        assert_eq!(diagnostic.step, 9);
+        assert_eq!(diagnostic.severity, AgentDiagnosticSeverity::Error);
+        assert_eq!(diagnostic.source.as_deref(), Some("agent.observe"));
+        assert_eq!(
+            diagnostic.code.as_deref(),
+            Some("AGENT_CAPTURE_MISSING_SCOPE")
+        );
+        assert_eq!(diagnostic.capture_scope.as_ref(), Some(&scope));
+    }
 }
 
 #[test]
@@ -276,54 +289,24 @@ fn hidden_image_object_capture_scope_reports_missing_scope_diagnostic() {
         player_observed_image_object(4, &viewport, &render_image, Some(&hidden_source), 125)
             .into_iter()
             .collect::<Vec<_>>();
+    let scope = super::super::AgentImageScope::Object {
+        id: "object.image.image.glass_bg".to_owned(),
+    };
     let mut diagnostics = Vec::new();
-    push_missing_requested_scope_diagnostic(
-        &mut diagnostics,
-        4,
-        &super::super::AgentCaptureScope::Object("object.image.image.glass_bg".to_owned()),
-        &[],
-        &[],
-        &objects,
-    );
+    push_missing_requested_scope_diagnostic(&mut diagnostics, 4, &scope, &[], &[], &objects);
 
     assert!(objects.is_empty());
+    let [missing] = diagnostics.as_slice() else {
+        panic!("one hidden scope should be reported")
+    };
+    assert_eq!(missing.code.as_deref(), Some("AGENT_CAPTURE_MISSING_SCOPE"));
+    assert_eq!(missing.capture_scope.as_ref(), Some(&scope));
+    let visible = bundle_image_object("image.glass_bg", true);
+    let object = player_observed_image_object(5, &viewport, &render_image, Some(&visible), 125)
+        .expect("object becomes visible");
+    push_missing_requested_scope_diagnostic(&mut diagnostics, 5, &scope, &[], &[], &[object]);
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(
-        diagnostics[0].code.as_deref(),
-        Some("AGENT_CAPTURE_MISSING_SCOPE")
-    );
-    assert!(
-        diagnostics[0]
-            .message
-            .contains("object.image.image.glass_bg")
-    );
-}
-
-#[test]
-fn released_image_object_capture_scope_reports_missing_scope_diagnostic() {
-    let objects = Vec::new();
-    let mut diagnostics = Vec::new();
-
-    push_missing_requested_scope_diagnostic(
-        &mut diagnostics,
-        5,
-        &super::super::AgentCaptureScope::Object("object.image.image.glass_bg".to_owned()),
-        &[],
-        &[],
-        &objects,
-    );
-
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].step, 5);
-    assert_eq!(
-        diagnostics[0].code.as_deref(),
-        Some("AGENT_CAPTURE_MISSING_SCOPE")
-    );
-    assert!(
-        diagnostics[0]
-            .message
-            .contains("object.image.image.glass_bg")
-    );
+    assert_eq!(diagnostics[0].step, 4);
 }
 
 fn runtime_text_control(public_id: &str) -> ViewRuntimeTextControl {

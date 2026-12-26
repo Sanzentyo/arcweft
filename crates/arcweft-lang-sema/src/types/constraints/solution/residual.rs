@@ -33,23 +33,23 @@ impl ResidualGenericBinder {
         let scope = application.parameters();
         let type_origins = scope
             .iter()
-            .filter_map(|(parameter, eligibility)| {
-                (*eligibility == TypeConstraintParameterEligibility::FutureEligible
+            .filter(|&(parameter, eligibility)| {
+                *eligibility == TypeConstraintParameterEligibility::FutureEligible
                     && scope
                         .type_reference(parameter)
-                        .is_some_and(|reference| !path.bindings.contains_key(&reference)))
-                .then(|| parameter.clone())
+                        .is_some_and(|reference| !path.bindings.contains_key(&reference))
             })
+            .map(|(parameter, _)| parameter.clone())
             .collect::<Box<[_]>>();
         let const_origins = scope
             .const_iter()
-            .filter_map(|(parameter, eligibility)| {
-                (*eligibility == TypeConstraintConstEligibility::FutureEligible
+            .filter(|&(parameter, eligibility)| {
+                *eligibility == TypeConstraintConstEligibility::FutureEligible
                     && scope
                         .const_reference(parameter)
-                        .is_some_and(|reference| !path.const_bindings.contains_key(&reference)))
-                .then(|| parameter.clone())
+                        .is_some_and(|reference| !path.const_bindings.contains_key(&reference))
             })
+            .map(|(parameter, _)| parameter.clone())
             .collect::<Box<[_]>>();
         let types = u16::try_from(type_origins.len()).map_err(|_| {
             GenericScopeError::BinderArityOverflow {
@@ -133,10 +133,6 @@ impl ResidualGenericBinder {
             .binary_search(parameter)
             .ok()
             .and_then(|slot| u16::try_from(slot).ok())
-    }
-
-    pub(super) fn contains_effect(&self, parameter: &GenericEffectReference) -> bool {
-        self.effect_origins.binary_search(parameter).is_ok()
     }
 
     pub(super) fn effect_slot(&self, parameter: &GenericEffectReference) -> Option<u32> {

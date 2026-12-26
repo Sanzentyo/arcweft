@@ -1,3 +1,6 @@
+#[path = "support/diagnostics.rs"]
+mod project_diagnostics;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -148,12 +151,8 @@ fn typed_virtual_paths_read_and_write_through_native_and_awbc() {
         .unwrap();
         assert_success(&fixture.command("check").output().unwrap());
         let report = run_file_fixture(&fixture, executor);
-        assert!(
-            report["final_status"]
-                .as_str()
-                .is_some_and(|status| status.contains("typed-native-path")),
-            "execution did not return the read text: {report}"
-        );
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["return_value"], "typed-native-path");
         assert_eq!(
             fs::read_to_string(fixture.root.join(".arcweft/save/output.txt")).unwrap(),
             "typed-native-path"
@@ -168,12 +167,8 @@ fn sequential_awaited_file_matches_share_the_following_flow() {
         let fixture = round_trip_file_fixture(bytes);
         assert_success(&fixture.command("check").output().unwrap());
         let report = run_file_fixture(&fixture, executor);
-        assert!(
-            report["final_status"]
-                .as_str()
-                .is_some_and(|status| status.contains("file tasks complete")),
-            "execution did not reach the file outcome branch: {report}"
-        );
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["return_value"], "file tasks complete");
         assert_eq!(
             fs::read_to_string(fixture.root.join(".arcweft/save/out.txt")).unwrap(),
             "typed-native-path"
@@ -212,7 +207,6 @@ fn native_file_save_checks_the_original_opaque_request_and_resumes_once() {
     let original = fs::read(&save).unwrap();
     let rejected = native_source_session(&fixture, "bytecode-vm", 10, "--session-save-out", &save);
     assert_eq!(rejected.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("task events and 0 host results"));
     assert_eq!(fs::read(&save).unwrap(), original);
 
     let envelope = SaveEnvelope::decode_bytes(&original, &SaveDecodeOptions::default()).unwrap();
@@ -235,9 +229,7 @@ fn native_file_save_checks_the_original_opaque_request_and_resumes_once() {
     .unwrap();
     let rejected = native_source_session(&fixture, "aot", 169, "--session-load", &forged);
     assert_eq!(rejected.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("differs from its admitted original")
-    );
+    assert_eq!(fs::read(&save).unwrap(), original);
     let output_bytes = fixture.root.join(".arcweft/save/out.bin");
     assert!(!output_bytes.exists());
 
@@ -250,10 +242,8 @@ fn native_file_save_checks_the_original_opaque_request_and_resumes_once() {
     assert_eq!(report["native_io"]["completed_host_calls"], 2);
     assert_eq!(report["native_io"]["completed_tasks"], 4);
     assert_eq!(report["native_io"]["failed_tasks"], 0);
-    assert_eq!(
-        report["final_status"],
-        "done Return(\"file tasks complete\")"
-    );
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "file tasks complete");
     assert_eq!(
         fs::read_to_string(output_text).unwrap(),
         "completed before restore"
@@ -294,7 +284,7 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
     use arcweft_adapter_context::standard;
     use arcweft_bundle::BundleArtifact;
     use arcweft_core::awbc::{product_step::AwbcProductExecutorSaveSnapshot, schema::AwbcEntryId};
-    use arcweft_core::engine::{FlowFiberStatus, FlowStatusLabelStyle};
+    use arcweft_core::engine::FlowFiberStatus;
     use arcweft_core::executor::{
         ArcweftRuntimeExecutor, ArcweftRuntimeExecutorSnapshot, RuntimeExecutor,
     };
@@ -412,12 +402,8 @@ fn awbc_file_tasks_cold_restore_from_the_decoded_product() {
         }
     }
     assert_eq!(
-        executor
-            .fiber()
-            .frame
-            .status
-            .status_label(FlowStatusLabelStyle::Runtime),
-        "done return file tasks complete"
+        executor.fiber().frame.status.returned(),
+        Some("file tasks complete")
     );
     assert_eq!(host.stats().completed_host_calls, 2);
     assert_eq!(host.stats().completed_tasks, 4);
@@ -457,7 +443,7 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
     use arcweft_adapter_context::standard;
     use arcweft_bundle::BundleArtifact;
     use arcweft_core::awbc::schema::AwbcEntryId;
-    use arcweft_core::engine::{FlowExit, FlowFiberStatus, FlowStatusLabelStyle};
+    use arcweft_core::engine::{FlowExit, FlowFiberStatus};
     use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutor, RuntimeExecutor};
     use arcweft_core::plan::{EntryRuntimeId, FlowEvent, RuntimeTaskSourceArtifactLimits};
     use arcweft_core::step::{
@@ -701,7 +687,7 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
             );
             if race == Race::FaultSource {
                 assert!(
-                    matches!(&executor.fiber().frame.status, FlowFiberStatus::Failed(message) if message.contains("original timeout source fault")),
+                    matches!(executor.fiber().frame.status, FlowFiberStatus::Failed(_)),
                     "{tier:?}: {:?}",
                     executor.fiber().frame.status
                 );
@@ -725,12 +711,8 @@ fn logical_need_timeout_races_the_actual_selected_host_task_in_all_executors() {
                 "deadline expired"
             };
             assert_eq!(
-                executor
-                    .fiber()
-                    .frame
-                    .status
-                    .status_label(FlowStatusLabelStyle::Runtime),
-                format!("done return {expected}"),
+                executor.fiber().frame.status.returned(),
+                Some(expected),
                 "{tier:?}"
             );
             if tier == ArcweftExecutionTier::AwbcProduct {
@@ -864,7 +846,7 @@ flow main() -> String effects { system.read } {
                 }
                 expired = step(&mut session, 1);
             }
-            assert_eq!(expired.status_label, "done return deadline expired");
+            assert_eq!(expired.fiber_status.returned(), Some("deadline expired"));
         }
         assert!(
             session
@@ -939,18 +921,24 @@ fn run_file_fixture(fixture: &NativeHostFixture, executor: &str) -> serde_json::
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+#[track_caller]
+fn assert_denied_call(fixture: &NativeHostFixture, source: &str, code: &str, call: &str) {
+    let output = fixture.command("check").arg("--json").output().unwrap();
+    let diagnostic = project_diagnostics::rejection(&output, "type-check", code);
+    assert_eq!(
+        project_diagnostics::excerpt(source, &diagnostic["span"]),
+        call
+    );
+}
+
 #[test]
 fn host_calls_require_the_selected_target_effects() {
     let fixture = NativeHostFixture::new(FILE_SOURCE, "sans-io");
-    let output = fixture.command("check").output().unwrap();
-    assert!(
-        !output.status.success(),
-        "Sans I/O must reject file effects"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("AWF-EFX-007"),
-        "wrong target diagnostic: {stderr}"
+    assert_denied_call(
+        &fixture,
+        FILE_SOURCE,
+        "AWF-EFX-007",
+        r#"fs.read_text(path.save("input.txt"))"#,
     );
 }
 
@@ -959,19 +947,20 @@ fn pure_host_calls_require_membership_in_the_selected_manifest() {
     let source = r#"
 extern capability path { fn save(path: String) -> VirtualPath }
 entry cli @entry.main { goto @flow.main }
-flow main() -> VirtualPath { return path.save("unused.txt") }
+flow main() -> String {
+    let saved = path.save("unused.txt")
+    return "checked"
+}
 "#;
+    let admitted = NativeHostFixture::new(source, "native-file");
+    assert_success(&admitted.command("check").output().unwrap());
     for adapter in ["sans-io", "native-cli"] {
         let fixture = NativeHostFixture::new(source, adapter);
-        let output = fixture.command("check").output().unwrap();
-        assert!(
-            !output.status.success(),
-            "{adapter} must not provide path.save implicitly"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("AWF-EFX-007") && stderr.contains("does not provide this host call"),
-            "wrong host membership diagnostic: {stderr}"
+        assert_denied_call(
+            &fixture,
+            source,
+            "AWF-EFX-007",
+            r#"path.save("unused.txt")"#,
         );
     }
 }
@@ -991,12 +980,8 @@ flow main() -> Vec<String> { return cli.args() }
         .unwrap();
     assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["final_status"]
-            .as_str()
-            .is_some_and(|status| status.contains("seq/values/1")),
-        "selected CLI adapter lost the supplied argument: {report}"
-    );
+    assert_eq!(report["outcome"], "completed");
+    assert_eq!(report["return_value"], "seq/values/1");
     let direct = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("cli")
         .arg(fixture.root.join("src/main.arcw"))
@@ -1012,6 +997,8 @@ flow main() -> Vec<String> { return cli.args() }
         .output()
         .unwrap();
     assert_success(&direct);
+    let direct: serde_json::Value = serde_json::from_slice(&direct.stdout).unwrap();
+    assert_eq!(direct["return_value"], report["return_value"]);
 }
 
 #[test]
@@ -1024,15 +1011,15 @@ fn authored_externs_cannot_change_manifest_types_or_omit_manifest_effects() {
         FILE_SOURCE.replace(" effects { fs.read }", ""),
     ] {
         let fixture = NativeHostFixture::new(&source, "native-file");
-        let output = fixture.command("check").output().unwrap();
-        assert!(
-            !output.status.success(),
-            "mismatched host contract was admitted"
+        let output = fixture.command("check").arg("--json").output().unwrap();
+        let error = project_diagnostics::rejection(
+            &output,
+            "registration",
+            "aw.callable.catalog.registration",
         );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("aw.callable.catalog.registration"),
-            "wrong contract diagnostic: {stderr}"
+        assert_eq!(
+            project_diagnostics::excerpt(&source, &error["span"]),
+            source
         );
     }
 }
@@ -1110,47 +1097,50 @@ flow main() -> Never effects { process.exit } { return cli.exit(7i32) }
             ])
             .output()
             .unwrap();
-        assert_ne!(
-            output.status.code(),
+        assert_eq!(output.status.code(), Some(1), "{executor}: {output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "failed");
+        assert!(report.get("return_value").is_none());
+
+        let explicitly_selected = fixture
+            .command("run")
+            .args([
+                "--executor",
+                executor,
+                "--mode",
+                "drain",
+                "--steps",
+                "8",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            explicitly_selected.status.code(),
             Some(7),
-            "unselected adapter exited {executor}"
-        );
-        let diagnostic = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            diagnostic.contains("host call is not admitted by the active adapter manifests"),
-            "wrong unselected host diagnostic for {executor}: {diagnostic}"
+            "{executor}: {explicitly_selected:?}"
         );
     }
 }
 
 #[test]
 fn cli_process_calls_require_matching_arguments_and_selected_manifest() {
-    for source in [
-        CLI_EXIT_SOURCE.replace("EXIT_CODE", "\"seven\""),
-        CLI_EXIT_SOURCE
-            .replace("EXIT_CODE", "7i32")
-            .replace("cli.stdout(\"hello\")", "cli.stdout(7i32)"),
-    ] {
-        let fixture = NativeHostFixture::new(&source, "native-cli");
-        let output = fixture.command("check").output().unwrap();
-        assert!(
-            !output.status.success(),
-            "invalid CLI argument was accepted"
-        );
-    }
     let source = CLI_EXIT_SOURCE.replace("EXIT_CODE", "7i32");
+    for (invalid, call) in [
+        (
+            CLI_EXIT_SOURCE.replace("EXIT_CODE", r#""seven""#),
+            r#"cli.exit(code = "seven")"#,
+        ),
+        (
+            source.replace(r#"cli.stdout("hello")"#, "cli.stdout(7i32)"),
+            "cli.stdout(7i32)",
+        ),
+    ] {
+        let fixture = NativeHostFixture::new(&invalid, "native-cli");
+        assert_denied_call(&fixture, &invalid, "sema.call.no_viable_signature", call);
+    }
     for adapter in ["sans-io", "native-file"] {
         let fixture = NativeHostFixture::new(&source, adapter);
-        let output = fixture.command("check").output().unwrap();
-        assert!(
-            !output.status.success(),
-            "{adapter} admitted CLI process calls"
-        );
-        let diagnostic = String::from_utf8_lossy(&output.stderr);
-        assert!(diagnostic.contains("AWF-EFX-007"), "{diagnostic}");
+        assert_denied_call(&fixture, &source, "AWF-EFX-007", r#"cli.stdout("hello")"#);
     }
 }

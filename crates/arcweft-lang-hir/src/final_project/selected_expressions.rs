@@ -92,11 +92,12 @@ impl HirSelectedDeclarationExpressionGraph {
     }
 }
 
-/// Exact semantic child inventory selected for one accepted Call. Raw HIR
+/// Exact semantic child inventory issued for one Call. Raw HIR
 /// edges remain the sole evaluation-ownership authority; metadata rows also
 /// name the enclosing semantic owner that must be selected in the same graph.
-/// `None` is the closed representation for a static namespace/type spelling,
-/// not permission to rediscover a callee from syntax.
+/// The callee names the checked value or receiver, if any. An unselected
+/// application may still have an independently checked producer, while a
+/// static name alone does not authorize a callee edge.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HirSelectedCallExpressionInventory {
     arguments: Box<[HirSelectedCallArgument]>,
@@ -137,16 +138,16 @@ impl HirSelectedCallArgument {
 /// Call-shaped expression (for example a scoped effect operand) follows its
 /// ordinary HIR edges and is not required to own a callable graph node.
 /// Callable applications must provide their closed mapper/callee inventory.
-/// Non-callable targets retain operands checked independently of a candidate;
-/// this source inventory does not admit the application for runtime execution.
-/// Unselected applications retain their validated source inventory without
-/// selecting operands that the failed contextual application did not admit.
+/// When no candidate is available, independently checked operands may be
+/// followed without granting execution to the application. A rejected or
+/// ambiguous candidate set can retain an independent callee, but its
+/// contextual arguments are validated only for source ownership.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HirSelectedCallExpressionDisposition {
     Structural,
     LifetimeReceiver { receiver: ExprId },
     Callable(HirSelectedCallExpressionInventory),
-    NonCallable(HirSelectedCallExpressionInventory),
+    IndependentOperands(HirSelectedCallExpressionInventory),
     Unselected(HirSelectedCallExpressionInventory),
 }
 
@@ -1028,7 +1029,13 @@ impl HirAnalysisProjectView<'_> {
             {
                 continue;
             }
-            let kind = resolve_expression(&modules, owner)?;
+            let module = modules.get(&owner.module()).copied().ok_or(
+                HirSelectedExpressionInventoryError::UnknownModule {
+                    module: owner.module(),
+                },
+            )?;
+            let source = SelectedExpressionSource::resolve(module, owner)?;
+            let kind = source.kind;
             type_roots.extend(
                 kind.direct_type_roots()
                     .into_iter()
@@ -1037,8 +1044,7 @@ impl HirAnalysisProjectView<'_> {
             if domain == SelectedExpressionDomain::SemanticAnalysis {
                 let followed_edges = selected_semantic_expression_edges(
                     topology,
-                    owner,
-                    kind,
+                    source,
                     if matches!(kind, HirExprKind::PostfixBracket(_)) {
                         selected_postfix(owner)
                     } else {
@@ -1148,8 +1154,7 @@ impl HirAnalysisProjectView<'_> {
                     }
                     let followed = selected_semantic_expression_edges(
                         topology,
-                        owner,
-                        kind,
+                        source,
                         None,
                         Some(HirSelectedCallExpressionDisposition::LifetimeReceiver { receiver }),
                         None,
@@ -1365,16 +1370,9 @@ impl HirProjectEvaluationTopology {
         {
             return Err(HirSelectedExpressionInventoryError::TopologyMismatch);
         }
-        let kind = module
-            .resolve_expr(owner)
-            .map(crate::expr::HirExpr::kind)
-            .map_err(
-                |_| HirSelectedExpressionInventoryError::UnresolvedExpression { expression: owner },
-            )?;
         selected_semantic_expression_edges(
             self,
-            owner,
-            kind,
+            SelectedExpressionSource::resolve(module, owner)?,
             selected_postfix,
             selected_call,
             selected_select_target,
@@ -1385,74 +1383,55 @@ impl HirProjectEvaluationTopology {
 
 fn selected_semantic_expression_edges(
     topology: &HirProjectEvaluationTopology,
-    owner: ExprId,
-    kind: &HirExprKind,
+    source: SelectedExpressionSource<'_>,
     selected_postfix: Option<ExprId>,
     selected_call: Option<HirSelectedCallExpressionDisposition>,
     selected_select_target: Option<HirSelectedSelectTargetDisposition>,
     required_semantic_owners: &mut BTreeSet<ExprId>,
 ) -> Result<Box<[HirExpressionEvaluationEdge]>, HirSelectedExpressionInventoryError> {
+    let SelectedExpressionSource { owner, kind, .. } = source;
     let mut pending = VecDeque::new();
     let mut followed_edges = Vec::new();
     if let HirExprKind::Call(invocation) = kind {
-        let disposition = selected_call.ok_or(
+        match selected_call.ok_or(
             HirSelectedExpressionInventoryError::MissingSelectedCallEdges { expression: owner },
-        )?;
-        let (call, admitted) = match disposition {
-            HirSelectedCallExpressionDisposition::Structural => (None, true),
+        )? {
+            HirSelectedCallExpressionDisposition::Structural => {}
             HirSelectedCallExpressionDisposition::LifetimeReceiver { receiver } => {
-                let callee = invocation.callee().value_expression().ok_or(
-                    HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
-                        expression: owner,
-                        callee: receiver,
+                return Ok(Box::new([
+                    source.receiver_edge(topology, invocation, receiver)?
+                ]));
+            }
+            HirSelectedCallExpressionDisposition::Callable(inventory)
+            | HirSelectedCallExpressionDisposition::IndependentOperands(inventory) => {
+                visit_call_arguments(
+                    topology,
+                    owner,
+                    invocation,
+                    Some(inventory.arguments()),
+                    |edge, semantic_owner| {
+                        required_semantic_owners.extend(semantic_owner);
+                        followed_edges.push(edge.clone());
                     },
                 )?;
-                let owns_receiver = callee == receiver
-                    || topology.expression_edges(callee).iter().any(|edge| {
-                        matches!(edge, HirExpressionEvaluationEdge::Expression {
-                        role: HirExpressionChildRole::Target,
-                        child,
-                        ownership: HirExpressionChildOwnership::Owning,
-                    } if *child == receiver)
-                    });
-                if !owns_receiver {
-                    return Err(
-                        HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
-                            expression: owner,
-                            callee: receiver,
-                        },
-                    );
+                if let Some(callee) = inventory.callee() {
+                    followed_edges.push(source.callee_edge(topology, callee)?);
                 }
-                return Ok(Box::new([HirExpressionEvaluationEdge::Expression {
-                    role: HirExpressionChildRole::Callee,
-                    ownership: HirExpressionChildOwnership::Owning,
-                    child: receiver,
-                }]));
+                return Ok(followed_edges.into_boxed_slice());
             }
-            HirSelectedCallExpressionDisposition::Callable(call)
-            | HirSelectedCallExpressionDisposition::NonCallable(call) => (Some(call), true),
-            HirSelectedCallExpressionDisposition::Unselected(call) => (Some(call), false),
-        };
-        if let Some(call) = call {
-            let mut semantic_owners = BTreeSet::new();
-            append_selected_call_expression_edges(
-                topology,
-                owner,
-                invocation,
-                call.arguments(),
-                call.callee(),
-                &mut pending,
-                &mut followed_edges,
-                &mut semantic_owners,
-            )?;
-            if admitted {
-                required_semantic_owners.extend(semantic_owners);
-            } else {
-                // Rejection validates source ownership without admitting its
-                // operands or callback bodies for active evaluation.
-                followed_edges.clear();
+            HirSelectedCallExpressionDisposition::Unselected(inventory) => {
+                visit_call_arguments(
+                    topology,
+                    owner,
+                    invocation,
+                    Some(inventory.arguments()),
+                    |_, _| {},
+                )?;
+                if let Some(callee) = inventory.callee() {
+                    followed_edges.push(source.receiver_edge(topology, invocation, callee)?);
+                }
+                return Ok(followed_edges.into_boxed_slice());
             }
-            return Ok(followed_edges.into_boxed_slice());
         }
     }
     if let HirExprKind::AttachedContentApplication(application) = kind
@@ -1598,83 +1577,44 @@ impl SelectedPostfixContext<'_> {
     }
 }
 
-fn append_selected_call_expression_edges(
+/// The raw edge order is the invocation's source order. The mapper may
+/// identify a separate semantic owner for dialogue metadata, but may not
+/// change an ordinal, add an argument, or omit even an empty spread.
+fn visit_call_arguments(
     topology: &HirProjectEvaluationTopology,
     owner: ExprId,
     invocation: &HirCallInvocation,
-    arguments: &[HirSelectedCallArgument],
-    callee: Option<ExprId>,
-    pending: &mut VecDeque<ExprId>,
-    followed: &mut Vec<HirExpressionEvaluationEdge>,
-    required_semantic_owners: &mut BTreeSet<ExprId>,
+    selected: Option<&[HirSelectedCallArgument]>,
+    mut visit: impl FnMut(&HirExpressionEvaluationEdge, Option<ExprId>),
 ) -> Result<(), HirSelectedExpressionInventoryError> {
-    let argument_edges = topology
-        .expression_edges(owner)
-        .iter()
-        .filter(|edge| {
-            matches!(
-                edge,
-                HirExpressionEvaluationEdge::Expression {
-                    role: HirExpressionChildRole::Argument { .. },
-                    ..
-                }
-            )
-        })
-        .collect::<Vec<_>>();
-    if invocation.arguments().len() != arguments.len() {
-        return Err(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner },
-        );
+    let invalid =
+        || HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner };
+    if selected.is_some_and(|args| args.len() != invocation.arguments().len()) {
+        return Err(invalid());
     }
-    let mut consumed_edges = BTreeSet::new();
-    for (ordinal, (authored, selected)) in invocation.arguments().iter().zip(arguments).enumerate()
-    {
-        if authored.value() != selected.expression() {
-            return Err(
-                HirSelectedExpressionInventoryError::InvalidSelectedCallArguments {
-                    expression: owner,
-                },
-            );
-        }
-        let matching = argument_edges
-            .iter()
-            .enumerate()
-            .filter(|(_, edge)| {
-                edge.child() == selected.expression()
-                    && matches!(
-                        edge,
-                        HirExpressionEvaluationEdge::Expression {
-                            role: HirExpressionChildRole::Argument { ordinal: actual },
-                            ..
-                        } if usize::try_from(*actual).ok() == Some(ordinal)
-                    )
-            })
-            .collect::<Vec<_>>();
-        if matching.len() != 1 {
-            return Err(
-                HirSelectedExpressionInventoryError::InvalidSelectedCallArguments {
-                    expression: owner,
-                },
-            );
-        }
-        let (edge_index, edge) = matching.first().copied().ok_or(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner },
-        )?;
-        consumed_edges.insert(edge_index);
-        if selected.semantic_owner().is_none()
-            && !matches!(
-                edge,
-                HirExpressionEvaluationEdge::Expression {
-                    ownership: HirExpressionChildOwnership::Owning,
-                    ..
-                }
-            )
+    let mut edges = topology.expression_edges(owner).iter().filter_map(|edge| {
+        if let HirExpressionEvaluationEdge::Expression {
+            role: HirExpressionChildRole::Argument { ordinal },
+            ownership,
+            ..
+        } = edge
         {
-            return Err(
-                HirSelectedExpressionInventoryError::InvalidSelectedCallArguments {
-                    expression: owner,
-                },
-            );
+            Some((edge, *ordinal, *ownership))
+        } else {
+            None
+        }
+    });
+    for (ordinal, authored) in invocation.arguments().iter().enumerate() {
+        let (edge, actual, ownership) = edges.next().ok_or_else(invalid)?;
+        let selected = selected.map_or_else(
+            || HirSelectedCallArgument::new(authored.value()),
+            |args| args[ordinal],
+        );
+        if usize::try_from(actual).ok() != Some(ordinal)
+            || edge.child() != authored.value()
+            || selected.expression() != authored.value()
+        {
+            return Err(invalid());
         }
         if let Some(semantic_owner) = selected.semantic_owner() {
             let semantic_edges = topology.expression_edges(semantic_owner);
@@ -1714,60 +1654,14 @@ fn append_selected_call_expression_edges(
                     },
                 );
             }
-            required_semantic_owners.insert(semantic_owner);
+        } else if ownership != HirExpressionChildOwnership::Owning {
+            return Err(invalid());
         }
-        match edge {
-            HirExpressionEvaluationEdge::Expression {
-                ownership: HirExpressionChildOwnership::Owning,
-                ..
-            } => {
-                let edge = *edge;
-                pending.push_back(edge.child());
-                followed.push(edge.clone());
-            }
-            HirExpressionEvaluationEdge::Expression {
-                ownership: HirExpressionChildOwnership::ReferenceOnly,
-                ..
-            } => followed.push((*edge).clone()),
-            _ => {
-                return Err(
-                    HirSelectedExpressionInventoryError::InvalidSelectedCallArguments {
-                        expression: owner,
-                    },
-                );
-            }
-        }
+        visit(edge, selected.semantic_owner());
     }
-    if consumed_edges.len() != argument_edges.len() {
-        return Err(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner },
-        );
+    if edges.next().is_some() {
+        return Err(invalid());
     }
-    let Some(callee) = callee else {
-        return Ok(());
-    };
-    let callee_edge = topology
-        .expression_edges(owner)
-        .iter()
-        .find(|edge| {
-            matches!(
-                edge,
-                HirExpressionEvaluationEdge::Expression {
-                    role: HirExpressionChildRole::Callee,
-                    ownership: HirExpressionChildOwnership::Owning,
-                    child,
-                } if *child == callee
-            )
-        })
-        .cloned()
-        .ok_or(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
-                expression: owner,
-                callee,
-            },
-        )?;
-    pending.push_back(callee);
-    followed.push(callee_edge);
     Ok(())
 }
 
@@ -1780,44 +1674,10 @@ fn append_selected_invocation_operands(
     pending: &mut VecDeque<ExprId>,
     followed: &mut Vec<HirExpressionEvaluationEdge>,
 ) -> Result<(), HirSelectedExpressionInventoryError> {
-    let argument_edges = topology
-        .expression_edges(owner)
-        .iter()
-        .filter(|edge| {
-            matches!(
-                edge,
-                HirExpressionEvaluationEdge::Expression {
-                    role: HirExpressionChildRole::Argument { .. },
-                    ownership: HirExpressionChildOwnership::Owning,
-                    ..
-                }
-            )
-        })
-        .collect::<Vec<_>>();
-    if argument_edges.len() != invocation.arguments().len()
-        || argument_edges
-            .iter()
-            .zip(invocation.arguments())
-            .enumerate()
-            .any(|(ordinal, (edge, expected))| {
-                edge.child() != expected.value()
-                    || !matches!(
-                        edge,
-                        HirExpressionEvaluationEdge::Expression {
-                            role: HirExpressionChildRole::Argument { ordinal: actual },
-                            ..
-                        } if usize::try_from(*actual).ok() == Some(ordinal)
-                    )
-            })
-    {
-        return Err(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner },
-        );
-    }
-    for edge in argument_edges {
+    visit_call_arguments(topology, owner, invocation, None, |edge, _| {
         pending.push_back(edge.child());
         followed.push(edge.clone());
-    }
+    })?;
     append_runtime_call_callee_operand(
         topology, modules, owner, invocation, callee, pending, followed,
     )
@@ -1834,15 +1694,24 @@ fn append_selected_call_invocation_operands(
     followed: &mut Vec<HirExpressionEvaluationEdge>,
     required_semantic_owners: &mut BTreeSet<ExprId>,
 ) -> Result<(), HirSelectedExpressionInventoryError> {
-    append_selected_call_expression_edges(
+    visit_call_arguments(
         topology,
         owner,
         invocation,
-        selected_call.arguments(),
-        None,
-        pending,
-        followed,
-        required_semantic_owners,
+        Some(selected_call.arguments()),
+        |edge, semantic_owner| {
+            if matches!(
+                edge,
+                HirExpressionEvaluationEdge::Expression {
+                    ownership: HirExpressionChildOwnership::Owning,
+                    ..
+                }
+            ) {
+                pending.push_back(edge.child());
+            }
+            required_semantic_owners.extend(semantic_owner);
+            followed.push(edge.clone());
+        },
     )?;
     append_runtime_call_callee_operand(
         topology, modules, owner, invocation, callee, pending, followed,
@@ -2041,44 +1910,10 @@ fn append_selected_language_content_operands(
     pending: &mut VecDeque<ExprId>,
     followed: &mut Vec<HirExpressionEvaluationEdge>,
 ) -> Result<(), HirSelectedExpressionInventoryError> {
-    let argument_edges = topology
-        .expression_edges(owner)
-        .iter()
-        .filter(|edge| {
-            matches!(
-                edge,
-                HirExpressionEvaluationEdge::Expression {
-                    role: HirExpressionChildRole::Argument { .. },
-                    ownership: HirExpressionChildOwnership::Owning,
-                    ..
-                }
-            )
-        })
-        .collect::<Vec<_>>();
-    if argument_edges.len() != invocation.arguments().len()
-        || argument_edges
-            .iter()
-            .zip(invocation.arguments())
-            .enumerate()
-            .any(|(ordinal, (edge, expected))| {
-                edge.child() != expected.value()
-                    || !matches!(
-                        edge,
-                        HirExpressionEvaluationEdge::Expression {
-                            role: HirExpressionChildRole::Argument { ordinal: actual },
-                            ..
-                        } if usize::try_from(*actual).ok() == Some(ordinal)
-                    )
-            })
-    {
-        return Err(
-            HirSelectedExpressionInventoryError::InvalidSelectedCallArguments { expression: owner },
-        );
-    }
-    for edge in argument_edges {
+    visit_call_arguments(topology, owner, invocation, None, |edge, _| {
         pending.push_back(edge.child());
         followed.push(edge.clone());
-    }
+    })?;
     enqueue_attached_content_body_edges(topology, owner, pending, followed);
     Ok(())
 }
@@ -2128,17 +1963,95 @@ fn validate_selection_topology(
     Ok(())
 }
 
-fn resolve_expression<'project>(
-    modules: &BTreeMap<HirModuleId, &'project HirModule>,
-    expression: ExprId,
-) -> Result<&'project HirExprKind, HirSelectedExpressionInventoryError> {
-    modules
-        .get(&expression.module())
-        .copied()
-        .ok_or(HirSelectedExpressionInventoryError::UnknownModule {
-            module: expression.module(),
-        })?
-        .resolve_expr(expression)
-        .map(crate::expr::HirExpr::kind)
-        .map_err(|_| HirSelectedExpressionInventoryError::UnresolvedExpression { expression })
+#[derive(Clone, Copy)]
+struct SelectedExpressionSource<'module> {
+    module: &'module HirModule,
+    owner: ExprId,
+    kind: &'module HirExprKind,
+}
+
+impl<'module> SelectedExpressionSource<'module> {
+    fn resolve(
+        module: &'module HirModule,
+        owner: ExprId,
+    ) -> Result<Self, HirSelectedExpressionInventoryError> {
+        let kind = module
+            .resolve_expr(owner)
+            .map(crate::expr::HirExpr::kind)
+            .map_err(
+                |_| HirSelectedExpressionInventoryError::UnresolvedExpression { expression: owner },
+            )?;
+        Ok(Self {
+            module,
+            owner,
+            kind,
+        })
+    }
+
+    fn callee_edge(
+        self,
+        topology: &HirProjectEvaluationTopology,
+        callee: ExprId,
+    ) -> Result<HirExpressionEvaluationEdge, HirSelectedExpressionInventoryError> {
+        topology
+            .expression_edges(self.owner)
+            .iter()
+            .find(|edge| {
+                matches!(edge,
+                    HirExpressionEvaluationEdge::Expression {
+                        role: HirExpressionChildRole::Callee,
+                        ownership: HirExpressionChildOwnership::Owning,
+                        child,
+                    } if *child == callee
+                )
+            })
+            .cloned()
+            .ok_or(
+                HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
+                    expression: self.owner,
+                    callee,
+                },
+            )
+    }
+
+    /// An independently checked operand is the direct callee or the value
+    /// behind its Select. A failed method must not synthesize a method value.
+    fn receiver_edge(
+        self,
+        topology: &HirProjectEvaluationTopology,
+        invocation: &HirCallInvocation,
+        receiver: ExprId,
+    ) -> Result<HirExpressionEvaluationEdge, HirSelectedExpressionInventoryError> {
+        let invalid = || HirSelectedExpressionInventoryError::InvalidSelectedCallCallee {
+            expression: self.owner,
+            callee: receiver,
+        };
+        let callee = invocation.callee().value_expression().ok_or_else(invalid)?;
+        let direct = self.callee_edge(topology, callee)?;
+        if callee == receiver {
+            return Ok(direct);
+        }
+        if self
+            .module
+            .resolve_call_value_receiver(invocation)
+            .map_err(|_| invalid())?
+            != Some(receiver)
+            || !topology.expression_edges(callee).iter().any(|edge| {
+                matches!(edge,
+                    HirExpressionEvaluationEdge::Expression {
+                        role: HirExpressionChildRole::Target,
+                        child,
+                        ownership: HirExpressionChildOwnership::Owning,
+                    } if *child == receiver
+                )
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(HirExpressionEvaluationEdge::Expression {
+            role: HirExpressionChildRole::Callee,
+            ownership: HirExpressionChildOwnership::Owning,
+            child: receiver,
+        })
+    }
 }

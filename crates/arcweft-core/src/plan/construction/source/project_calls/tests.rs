@@ -555,12 +555,14 @@ fn project_call_sources_reject_every_truncated_prefix_bad_tags_refs_source_order
                 &resources(),
                 &mut meter()
             ),
-            Err(Error::Trailing { .. })
+            Err(Error::Framing(
+                crate::plan::construction::source::SourceFramingError::Trailing { .. }
+            ))
         ));
     }
     let row = plan.project_call_sites().iter().nth(3).unwrap();
     let bytes = encode(row, &plan);
-    let mut cursor = cursor::Cursor::new(&bytes, limits(&plan));
+    let mut cursor = cursor::Cursor::with_limits(&bytes, limits(&plan));
     let row = cursor.row().unwrap();
     let operand = row.operands.as_ptr() as usize - bytes.as_ptr() as usize;
     let ordinary = row.ordinary.as_ptr() as usize - bytes.as_ptr() as usize;
@@ -592,7 +594,7 @@ fn project_call_source_coordinates_are_checked_against_the_actual_callee_state()
     let row = plan.project_call_sites().iter().nth(3).unwrap();
     let mut bytes = encode(row, &plan);
     let ordinary = {
-        let mut cursor = cursor::Cursor::new(&bytes, limits(&plan));
+        let mut cursor = cursor::Cursor::with_limits(&bytes, limits(&plan));
         cursor.row().unwrap().ordinary.as_ptr() as usize - bytes.as_ptr() as usize
     };
     // A nonzero first coordinate is valid syntax for a remaining group. This
@@ -625,7 +627,7 @@ fn project_call_source_coordinates_are_checked_against_the_actual_callee_state()
     );
 
     let bytes = encode(plan.project_call_sites().iter().next().unwrap(), &plan);
-    let mut cursor = cursor::Cursor::new(&bytes, limits(&plan));
+    let mut cursor = cursor::Cursor::with_limits(&bytes, limits(&plan));
     let row = cursor.row().unwrap();
     let ordinary = row.ordinary.as_ptr() as usize - bytes.as_ptr() as usize;
     for second in [0, 2] {
@@ -652,7 +654,7 @@ fn project_call_sources_reject_invalid_attached_presence_flags_and_operand_refer
         .filter(|row| row.plan().attached().is_some())
     {
         let bytes = encode(row, &plan);
-        let mut cursor = cursor::Cursor::new(&bytes, limits(&plan));
+        let mut cursor = cursor::Cursor::with_limits(&bytes, limits(&plan));
         let view = cursor.row().unwrap();
         let at = view.ordinary.as_ptr() as usize - bytes.as_ptr() as usize + view.ordinary.len();
         for (offset, value) in [(at, 2), (at + 9, 255), (at + 10, 2)] {
@@ -771,7 +773,9 @@ fn project_call_sources_preserve_the_original_finite_work_bank_and_reserved_outp
     output.push(83);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [83]);
 }

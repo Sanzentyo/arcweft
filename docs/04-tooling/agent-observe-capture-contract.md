@@ -193,7 +193,7 @@ policy decision. Identical pixels with different metadata receive distinct
 publication URIs so a retained read cannot substitute another descriptor.
 
 View-scoped image metadata carries a `view` reference in addition to
-`scope.view.id`. The reference preserves the view id, optional parent id, object
+`scope.id`. The reference preserves the view id, optional parent id, object
 count, member object refs, bbox, and view capture refs so clients can inspect
 the captured view without deriving membership from URI or object name
 conventions.
@@ -220,9 +220,9 @@ identity is exposed by frame lowering. The view descriptor lists its available
 objects are normal object scopes with additional rich-text metadata, not a
 separate URI grammar. The object descriptor lists its available `capture_refs`.
 
-Missing scopes are reported as diagnostics or failed capture results. Adapters
-must not return a visually similar synthetic image under the requested native
-capture URI.
+The requested scope, selected-capture metadata and source identity must
+identify the same target. Missing scopes produce a diagnostic or a failed
+capture. A client can retry with an ID from the current frame's references.
 
 ---
 
@@ -232,10 +232,10 @@ URI syntax is a transport detail, but stable families are required so MCP,
 CLI, and LSP clients can discover resources before reading bytes:
 
 ```text
-arcweft://session/{session}/frame/{frame}/observation.json
+arcweft://session/{session}/observation/latest.json
 arcweft://session/{session}/frame/{frame}/presentation-tree.json
-arcweft://session/{session}/frame/{frame}/viewport.png
-arcweft://session/{session}/frame/{frame}/viewport.rgba
+arcweft://session/{session}/frame/{frame}/color.png
+arcweft://session/{session}/frame/{frame}/color.rgba
 arcweft://session/{session}/frame/{frame}/view.{id}.png
 arcweft://session/{session}/frame/{frame}/view.{id}.rgba
 arcweft://session/{session}/frame/{frame}/view.{id}.object-id.png
@@ -247,6 +247,14 @@ arcweft://session/{session}/frame/{frame}/layer.{id}.mask.png
 arcweft://session/{session}/frame/{frame}/object.{id}.png
 arcweft://session/{session}/frame/{frame}/object.{id}.mask.rgba
 ```
+
+The forms above use the session ID and the frame tick. Every view, layer
+and object supplies color, object-ID and mask references in both PNG and
+raw RGBA. The producer percent-encodes UTF-8 ID bytes outside ASCII letters,
+digits, dot, underscore and hyphen. A final ID segment equal to `mask` or
+`object-id` also escapes its first byte to distinguish it from an attachment.
+Use each issued reference verbatim. A reader decodes the ID exactly once.
+Repeated page parameters are invalid.
 
 Paged rich-text child captures append `?page=N` when the object is only visible
 on a non-zero rendered page. The `page` value is also present in metadata.
@@ -508,16 +516,16 @@ a new window.
 
 ## Diagnostics
 
-Observation diagnostics keep the human-readable `message`, and may also expose
-structured debugger fields:
+Observation diagnostics carry a step, severity and human-readable message.
+Use the following optional fields to route diagnostics.
 
-- `source` identifies the subsystem that produced the diagnostic, such as
-  `runtime`, `runtime_plan`, `render_text`, or `native_rich_text`.
-- `code` is a stable subsystem-local diagnostic id, such as
-  `missing_shader`, `missing_custom_effect`, or
-  `unsupported_custom_effect_phase`.
-- `effect_id` identifies the rich-text effect, shader, or motion function when
-  the diagnostic is tied to one presentation descriptor.
+- `source` identifies the subsystem, including `runtime`, `fx` and `agent.observe`.
+- `code` identifies the reason within that subsystem, for example
+  `missing_provider` or `unsupported_capability`.
+- `effect_id` identifies the effect definition when one applies.
+- `capture_scope` identifies the missing view, layer or object on
+  `AGENT_CAPTURE_MISSING_SCOPE`. Its `kind` and `id` preserve the original
+  request even when several scopes have the same ID.
 
 Native rich-text capture diagnostics must use these structured fields when a
 registered custom effect, shader, or motion function is missing or uses an
@@ -534,13 +542,13 @@ observation's top-level `diagnostics` array and in that image resource's
 CLI examples:
 
 ```bash
-arcw agent observe game/routes/opening.arcw --json
-arcw agent observe game/routes/opening.arcw --image png --out viewport.png --json
-arcw agent observe game/routes/opening.arcw --image png --view.login_form --out view.png --json
-arcw agent observe game/routes/opening.arcw --image png --layer dialogue --out dialogue.png --json
-arcw agent observe game/routes/opening.arcw --image raw-rgba --object object.dialogue.0.0 --out object.rgba --json
-arcw agent observe game/routes/opening.arcw --read-uri arcweft://session/cli/frame/0/object.object.dialogue.0.0.png
-arcw agent hit-test game/routes/opening.arcw --x 520 --y 540 --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --image png --out viewport.png --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --image png --view view.login_form --out view.png --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --image png --layer dialogue --out dialogue.png --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --image raw-rgba --object object.dialogue.0.0 --out object.rgba --json
+arcw agent observe game/routes/opening.arcw --entry entry.main --read-uri arcweft://session/cli/frame/0/object.object.dialogue.0.0.png
+arcw agent hit-test game/routes/opening.arcw --entry entry.main --x 520 --y 540 --json
 ```
 
 MCP exposes the same contract through:
@@ -564,7 +572,7 @@ body and metadata. They are not a separate capture model.
 A conforming adapter must:
 
 - preserve `arcweft-agent-protocol` field names and enum values
-- return full-frame captures and discoverable layer/object capture refs
+- return full-frame captures and discoverable view, layer and object capture refs
 - report raw RGBA stride and pixel format for raw captures
 - report renderer, scope, composition, dimensions, crop origin, content bbox,
   and content viewport bbox for image captures

@@ -401,7 +401,7 @@ fn reference_mapping_builds_ordered_branches_directly_and_normalizes_other_mappi
         atom(5).conditional(&atom(4), &atom(3), &mut Meter::default()),
     );
     assert_eq!(
-        source.map_references(&mut setup, &mut |variable, _| Ok((*variable == 2) as u8)),
+        source.map_references(&mut setup, &mut |variable, _| Ok(u8::from(*variable == 2))),
         atom(0).or(&atom(1), &mut Meter::default()),
     );
 }
@@ -1311,7 +1311,9 @@ fn least_witnesses_for_disjoint_cofactors_fit_the_work_limit() {
     for selector in 0..selectors {
         let bit = atom(selector);
         frontier = frontier
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| bit.conditional(&pair[1], &pair[0], &mut setup).unwrap())
             .collect();
     }

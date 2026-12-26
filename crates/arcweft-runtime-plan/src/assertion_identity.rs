@@ -7,7 +7,7 @@ use arcweft_core::effect::{
     RuntimeAssertionProfile,
 };
 use arcweft_lang_hir::{
-    identity::StmtId,
+    identity::{ExprId, ItemId, StmtId},
     symbol::{CallableDeclarationId, CallablePackageId},
 };
 use arcweft_lang_syntax::{assertion::AssertionMode, ast::module_path::CanonicalModulePath};
@@ -144,11 +144,33 @@ impl AssertionPresentation {
     }
 }
 
+/// Authored HIR node whose checked condition produced a guard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeAssertionSource {
+    Statement(StmtId),
+    Contract { owner: ItemId, condition: ExprId },
+}
+
+impl RuntimeAssertionSource {
+    pub const fn profile(self, mode: RuntimeAssertionMode) -> RuntimeAssertionProfile {
+        match (self, mode) {
+            (Self::Statement(_), RuntimeAssertionMode::Check) => RuntimeAssertionProfile::Always,
+            (Self::Statement(_), RuntimeAssertionMode::Debug) => RuntimeAssertionProfile::DebugOnly,
+            (Self::Contract { .. }, RuntimeAssertionMode::Check) => {
+                RuntimeAssertionProfile::Contract
+            }
+            (Self::Contract { .. }, RuntimeAssertionMode::Debug) => {
+                RuntimeAssertionProfile::DebugContract
+            }
+        }
+    }
+}
+
 /// Exact fresh-session owner for one executable assertion condition.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeAssertionSite {
     guard: RuntimeAssertionGuardId,
-    statement: StmtId,
+    source: RuntimeAssertionSource,
     condition: AssertionConditionIndex,
     mode: RuntimeAssertionMode,
     condition_span: SourceSpan,
@@ -158,7 +180,7 @@ pub struct RuntimeAssertionSite {
 impl RuntimeAssertionSite {
     pub(crate) fn new(
         guard: RuntimeAssertionGuardId,
-        statement: StmtId,
+        source: RuntimeAssertionSource,
         condition: AssertionConditionIndex,
         mode: RuntimeAssertionMode,
         condition_span: SourceSpan,
@@ -166,7 +188,7 @@ impl RuntimeAssertionSite {
     ) -> Self {
         Self {
             guard,
-            statement,
+            source,
             condition,
             mode,
             condition_span,
@@ -178,8 +200,8 @@ impl RuntimeAssertionSite {
         self.guard
     }
 
-    pub const fn statement(&self) -> StmtId {
-        self.statement
+    pub const fn source(&self) -> RuntimeAssertionSource {
+        self.source
     }
 
     pub const fn condition(&self) -> AssertionConditionIndex {
@@ -250,7 +272,7 @@ pub(crate) enum RuntimeAssertionInventoryError {
 /// Exact HIR identity projected from a fresh-session assertion inventory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeAssertionFaultIdentity {
-    statement: StmtId,
+    source: RuntimeAssertionSource,
     condition: AssertionConditionIndex,
     mode: RuntimeAssertionMode,
     span: SourceSpan,
@@ -258,21 +280,21 @@ pub struct RuntimeAssertionFaultIdentity {
 
 impl RuntimeAssertionFaultIdentity {
     pub(crate) fn new(
-        statement: StmtId,
+        source: RuntimeAssertionSource,
         condition: AssertionConditionIndex,
         mode: RuntimeAssertionMode,
         span: SourceSpan,
     ) -> Self {
         Self {
-            statement,
+            source,
             condition,
             mode,
             span,
         }
     }
 
-    pub const fn statement(&self) -> StmtId {
-        self.statement
+    pub const fn source(&self) -> RuntimeAssertionSource {
+        self.source
     }
 
     pub const fn condition(&self) -> AssertionConditionIndex {
@@ -345,8 +367,6 @@ pub enum RuntimeAssertionProjectionError {
         profile: RuntimeAssertionProfile,
         mode: RuntimeAssertionMode,
     },
-    #[error(transparent)]
-    InvalidConditionIndex(#[from] AssertionConditionIndexError),
 }
 
 #[cfg(test)]
@@ -354,7 +374,7 @@ mod tests {
     use super::{
         AssertionConditionIndex, AssertionPresentation, RuntimeAssertionInventory,
         RuntimeAssertionInventoryError, RuntimeAssertionMode, RuntimeAssertionModeError,
-        RuntimeAssertionSite,
+        RuntimeAssertionSite, RuntimeAssertionSource,
     };
     use arcweft_core::effect::{RuntimeArtifactFingerprint, RuntimeAssertionGuardId};
     use arcweft_lang_hir::{
@@ -468,7 +488,7 @@ mod tests {
             .expect("condition span");
         RuntimeAssertionSite::new(
             RuntimeAssertionGuardId::try_from_bytes([guard_byte; 16]).expect("nonzero guard"),
-            statement,
+            RuntimeAssertionSource::Statement(statement),
             AssertionConditionIndex::try_new(0, 1).expect("condition index"),
             mode,
             span.clone(),

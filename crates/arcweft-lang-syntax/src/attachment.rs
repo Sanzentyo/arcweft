@@ -63,13 +63,14 @@ pub use activity::{
 };
 pub use callable::{
     AttachedAssertionMode, AttachedAssertionStatement, AttachedCallableContentParameter,
-    AttachedCallableContractClause, AttachedCallableParameter, AttachedCallableParameterDefault,
-    AttachedCallableParameterKind, AttachedCallableReturn, AttachedContentPresenceSyntax,
-    AttachedContentRoleSyntax, AttachedFixedParameterGroup, AttachedFunctionBody,
-    AttachedFunctionDeclaration, AttachedMethodParameter, AttachedMethodParameterGroup,
-    AttachedMethodReceiver, AttachedMethodReceiverKind, AttachedPredicateBody,
-    AttachedPredicateDeclaration, AttachedPredicateReturnRecovery, AttachedProofBody,
-    AttachedProofDeclaration, ProofTrustSyntax, TrustReasonSyntax, TrustReasonSyntaxError,
+    AttachedCallableContractClause, AttachedCallableContractKind, AttachedCallableParameter,
+    AttachedCallableParameterDefault, AttachedCallableParameterKind, AttachedCallableReturn,
+    AttachedContentPresenceSyntax, AttachedContentRoleSyntax, AttachedFixedParameterGroup,
+    AttachedFunctionBody, AttachedFunctionDeclaration, AttachedMethodParameter,
+    AttachedMethodParameterGroup, AttachedMethodReceiver, AttachedMethodReceiverKind,
+    AttachedPredicateBody, AttachedPredicateDeclaration, AttachedPredicateReturnRecovery,
+    AttachedProofBody, AttachedProofDeclaration, ProofTrustSyntax, TrustReasonSyntax,
+    TrustReasonSyntaxError,
 };
 pub use choice::{
     AttachedChoiceBody, AttachedChoiceCompactAction, AttachedChoiceCompactArm,
@@ -81,10 +82,9 @@ pub use choice::{
     AttachedChoicePlanCancel, AttachedChoicePlanItem, AttachedChoicePlanKey,
     AttachedChoicePlanOnSelect, AttachedChoicePlanTimeout, AttachedChoiceSelect,
     AttachedChoiceStatement, AttachedChoiceSuiteSource, AttachedChoiceView, AttachedChoiceViewBody,
-    AttachedChoiceViewEntry, AttachedLetChoiceStatement, AttachedRequiredChoiceBody,
-    AttachedRequiredChoiceEntityReference, AttachedRequiredChoiceMatchBody,
-    AttachedRequiredChoiceOptionBody, AttachedRequiredChoicePlanBody,
-    AttachedRequiredChoiceViewBody,
+    AttachedChoiceViewEntry, AttachedRequiredChoiceBody, AttachedRequiredChoiceEntityReference,
+    AttachedRequiredChoiceMatchBody, AttachedRequiredChoiceOptionBody,
+    AttachedRequiredChoicePlanBody, AttachedRequiredChoiceViewBody,
 };
 pub use declaration::{
     AttachedCharacterAssignment, AttachedCharacterBody, AttachedCharacterDeclaration,
@@ -135,8 +135,8 @@ pub use family::{
     PathNode, PatternNode, RecoveryNode, RichTextNode, StatementNode, TypeNode,
 };
 pub use flow::{
-    AttachedFlowContractClause, AttachedFlowContractCondition, AttachedFlowContractList,
-    AttachedFlowContractMode, AttachedFlowContractOperands, AttachedFlowDeclaration,
+    AttachedContractMode, AttachedFlowContractClause, AttachedFlowContractCondition,
+    AttachedFlowContractList, AttachedFlowContractOperands, AttachedFlowDeclaration,
     AttachedFlowIdComponent, AttachedFlowIdSyntax, AttachedFlowIdentity, AttachedFlowName,
     AttachedFlowPublicId, AttachedFlowReturnSyntax, AttachedFlowSignature,
     AttachedFlowSignatureRecovery, AttachedRequiredFlowBody,
@@ -567,7 +567,7 @@ struct PendingAttachment {
     method_receiver_projection:
         Option<crate::grammar::callable_projection::PendingMethodReceiverProjection>,
     contract_clause_projection:
-        Option<crate::grammar::contract_projection::PendingFlowContractClauseProjection>,
+        Option<crate::grammar::contract_projection::PendingContractClauseProjection>,
     flow_declaration_projection:
         Option<crate::grammar::flow_projection::PendingFlowDeclarationProjection>,
     view_export_projection: Option<crate::grammar::view_projection::PendingViewExportProjection>,
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(
             conditions
                 .iter()
-                .map(|condition| condition.rowan().text().to_string())
+                .map(super::SyntaxNodeHandle::source_text)
                 .collect::<Vec<_>>(),
             ["true", "false"]
         );
@@ -1082,9 +1082,9 @@ mod tests {
         else {
             panic!("statement-form if let must keep its pattern head");
         };
-        assert_eq!(pattern.syntax().rowan().text().to_string(), ".Some(value)");
-        assert_eq!(scrutinee.syntax().rowan().text().to_string(), "input");
-        assert_eq!(guard.unwrap().syntax().rowan().text().to_string(), "ready");
+        assert_eq!(pattern.syntax().source_text(), ".Some(value)");
+        assert_eq!(scrutinee.syntax().source_text(), "input");
+        assert_eq!(guard.unwrap().syntax().source_text(), "ready");
         assert_eq!(
             conditional
                 .then_branch()
@@ -1101,7 +1101,7 @@ mod tests {
         assert!(matches!(
             nested.head().unwrap(),
             IfStatementHeadNode::Condition(condition)
-                if condition.syntax().rowan().text() == "ready"
+                if condition.syntax_handle().source_text() == "ready"
         ));
         assert!(matches!(
             nested.else_branch().unwrap(),
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(reason.source_text(), "\"bounded lifetime\"");
         assert_eq!(audit.safety_documentation().unwrap().len(), 1);
         let anchor = audit.audit_insertion_anchor().unwrap();
-        assert_eq!(anchor.syntax().rowan().text().to_string(), "{");
+        assert_eq!(anchor.syntax().source_text(), "{");
         assert_eq!(anchor.snapshot_id(), snapshot.snapshot_id());
         assert_eq!(
             anchor.syntax().parent(),
@@ -1144,9 +1144,7 @@ mod tests {
                 .close_delimiter()
                 .unwrap()
                 .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+                .source_text(),
             "}"
         );
     }
@@ -1274,9 +1272,7 @@ mod tests {
                 .audit_insertion_anchor()
                 .unwrap()
                 .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+                .source_text(),
             "{"
         );
         assert!(body.close_delimiter().unwrap().range().is_empty());
@@ -1336,9 +1332,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+                .source_text(),
             "/// externally reviewed\n"
         );
         assert_eq!(items[0].attributes().unwrap().len(), 1);
@@ -1348,20 +1342,11 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+                .source_text(),
             "pub"
         );
         assert_eq!(
-            items[0]
-                .name()
-                .unwrap()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            items[0].name().unwrap().unwrap().syntax().source_text(),
             "ordered"
         );
         assert!(items[0].declaration_header().unwrap().is_none());
@@ -1392,14 +1377,8 @@ mod tests {
         let expression_body = expression_body.cast::<ExpressionBodyKind>().unwrap();
         let expression = expression_body.expression().unwrap();
         let binary = expression.cast::<BinaryExpressionKind>().unwrap();
-        assert_eq!(
-            binary.left().unwrap().syntax().rowan().text().to_string(),
-            "left"
-        );
-        assert_eq!(
-            binary.right().unwrap().syntax().rowan().text().to_string(),
-            "right"
-        );
+        assert_eq!(binary.left().unwrap().syntax().source_text(), "left");
+        assert_eq!(binary.right().unwrap().syntax().source_text(), "right");
     }
 
     #[test]
@@ -1420,43 +1399,21 @@ mod tests {
             .unwrap()
             .cast::<CallExpressionKind>()
             .unwrap();
-        assert_eq!(
-            call.callee().unwrap().syntax().rowan().text().to_string(),
-            "outer"
-        );
+        assert_eq!(call.callee().unwrap().syntax().source_text(), "outer");
         let arguments = call.arguments().unwrap();
         assert_eq!(arguments.len(), 2);
         assert_eq!(arguments[0].role(), SyntaxRole::Argument(0));
         assert_eq!(arguments[1].role(), SyntaxRole::Argument(1));
         assert_eq!(
-            arguments[0]
-                .name()
-                .unwrap()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            arguments[0].name().unwrap().unwrap().syntax().source_text(),
             "named"
         );
         assert_eq!(
-            arguments[0]
-                .operand()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            arguments[0].operand().unwrap().syntax().source_text(),
             "inner(value)"
         );
         assert_eq!(
-            arguments[1]
-                .operand()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            arguments[1].operand().unwrap().syntax().source_text(),
             "value"
         );
         assert!(arguments[0].range().end() <= arguments[1].range().start());
@@ -1486,21 +1443,12 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+                .source_text(),
             "/// authored character\n"
         );
         assert_eq!(header.attributes().unwrap().len(), 1);
         assert_eq!(
-            header
-                .name()
-                .unwrap()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            header.name().unwrap().unwrap().syntax().source_text(),
             "alice"
         );
         assert!(header.visibility().unwrap().is_some());
@@ -1574,7 +1522,7 @@ mod tests {
         assert_eq!(
             conditions
                 .iter()
-                .map(|condition| condition.syntax().rowan().text().to_string())
+                .map(|condition| condition.syntax_handle().source_text())
                 .collect::<Vec<_>>(),
             ["current > 0", "is_valid(current)"]
         );
@@ -1585,13 +1533,7 @@ mod tests {
 
         let proof_call = statements[2].cast::<ProofCallStatementKind>().unwrap();
         assert_eq!(
-            proof_call
-                .callee()
-                .unwrap()
-                .syntax()
-                .rowan()
-                .text()
-                .to_string(),
+            proof_call.callee().unwrap().syntax().source_text(),
             "verify_nested(current)"
         );
         let BlockTailNode::Omitted(tail) = block.tail().unwrap() else {

@@ -27,7 +27,7 @@ mod style_environment;
 mod text_input;
 
 use arcweft_bundle::{
-    ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary,
+    ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding,
     resource_codec::{
         SourceMapSection, ValidatedViewProduct, ViewProductValidationLimits,
         view::{
@@ -256,7 +256,6 @@ fn compiler_lowers_checked_on_click_to_typed_bundle_handler_without_fx_conflatio
     .lower()
     .expect("typed project lowers to verified Product AWBC")
     .program;
-    let instruction_count = awbc.instructions.len();
     let bundle = ArcweftBundle::try_new(
         BundleManifest {
             profile_id: None,
@@ -266,14 +265,10 @@ fn compiler_lowers_checked_on_click_to_typed_bundle_handler_without_fx_conflatio
             adapter: None,
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x7d; 32])
                     .expect("fixture artifact fingerprint is non-zero"),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: compiled.runtime_plan().plan.flows().len(),
-                bytecode_instructions: instruction_count,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         SourceMapSection::try_from_documents(&[fixture.document.as_ref()])
@@ -331,6 +326,7 @@ fn compiler_lowers_checked_on_click_to_typed_bundle_handler_without_fx_conflatio
         view: &authored_view,
         frame: &display_frame,
         state: DialogueViewState {
+            read: false,
             occurrence: DialogueViewOccurrence {
                 presentation: DialoguePresentationId::new(11),
                 entry: DialogueEntryId::new(12),
@@ -348,7 +344,8 @@ fn compiler_lowers_checked_on_click_to_typed_bundle_handler_without_fx_conflatio
             },
         },
     };
-    let mounted = runtime.evaluate_with_dialogue(&[], &[dialogue_input.clone()], &[], false);
+    let mounted =
+        runtime.evaluate_with_dialogue(&[], std::slice::from_ref(&dialogue_input), &[], false);
     assert!(mounted.diagnostics.is_empty(), "{mounted:#?}");
     let [mount] = mounted.mounts.as_slice() else {
         panic!("compiled handler must publish exactly one View mount")
@@ -389,8 +386,12 @@ fn compiler_lowers_checked_on_click_to_typed_bundle_handler_without_fx_conflatio
         name: "enabled".to_owned(),
         value: arcweft_core::value::RuntimeValue::Bool(false),
     }];
-    let disabled_frame =
-        runtime.evaluate_with_dialogue(&[], &[dialogue_input.clone()], &disabled, false);
+    let disabled_frame = runtime.evaluate_with_dialogue(
+        &[],
+        std::slice::from_ref(&dialogue_input),
+        &disabled,
+        false,
+    );
     assert!(disabled_frame.diagnostics.is_empty(), "{disabled_frame:?}");
     assert!(!disabled_frame.mounts[0].action_buttons[0].value.enabled);
     assert!(disabled_frame.mounts[0].events.is_empty());
@@ -717,6 +718,105 @@ view Main(accent: Color) {
 }
 
 #[test]
+fn composed_sampler_uses_outer_slots_and_callee_defaults() {
+    use arcweft_presentation::fx::{
+        FxColor, FxEvaluationBudget, FxNode, FxRuntimeValue, FxSampleContext, FxStaticValue,
+        Length, Seconds, ValueProgramInputs,
+    };
+    let fixture = project_view_fixture(
+        r##"
+#[fx]
+fn shift(amplitude: Length, speed: f32 = 1.0) -> Fx {
+  Fx.transform(
+      target = .glyph,
+      sample = |ctx| Transform2D {
+          translate_y: sin(ctx.time * speed + ctx.ordinal_phase()) * amplitude,
+      },
+  )
+}
+#[fx]
+fn wrap(accent: Color, size: Length) -> Fx {
+  Fx.stack([
+    Fx.text(color = accent),
+    shift(amplitude = size),
+  ])
+}
+view Main() {
+  Text("project").fx(wrap(accent = rgb("#888888"), size = 4px))
+}
+"##,
+        "arcweft-test://compiler-view-composed-sampler",
+    );
+    let compiled = fixture
+        .compile()
+        .expect("compose the sampler with a different layout");
+    let program = compiled
+        .view_product()
+        .product()
+        .program()
+        .expect("view")
+        .resource();
+    let applied = program
+        .instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            ViewProgramInstruction::ApplyFx { fx, .. } => Some(fx),
+            _ => None,
+        })
+        .expect("applied outer Fx");
+    let outer = compiled
+        .fx_definitions()
+        .iter()
+        .find(|d| d.id() == applied)
+        .expect("outer definition");
+    let [FxNode::Stack { children }] = outer.graph().nodes() else {
+        panic!("expected a stack")
+    };
+    let sampler = children[1]
+        .nodes()
+        .iter()
+        .filter_map(FxNode::properties)
+        .flatten()
+        .find_map(|property| match property.value() {
+            FxStaticValue::Sampler(sampler) => Some(sampler),
+            _ => None,
+        })
+        .expect("glyph transform");
+    let loaded = sampler
+        .program()
+        .instructions()
+        .iter()
+        .filter_map(|instruction| match instruction {
+            ValueInstruction::LoadParameter { parameter } => Some(parameter.slot().get()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // speed is a callee default and the caller's first slot is a Color.
+    assert_eq!(loaded, [1]);
+    for size in [2.0, 7.0] {
+        let parameters = [
+            FxRuntimeValue::Color(FxColor::WHITE),
+            FxRuntimeValue::Length(Length::try_pixels(size).expect("length")),
+        ];
+        let time = Seconds::try_seconds(std::f32::consts::FRAC_PI_2).expect("time");
+        let sampled = sampler
+            .evaluate(
+                ValueProgramInputs {
+                    parameters: &parameters,
+                    state: &[],
+                },
+                FxSampleContext::from_elapsed(time, 0, 0, false),
+                &mut FxEvaluationBudget::default(),
+            )
+            .expect("composed transform");
+        let FxRuntimeValue::Transform2D(transform) = sampled else {
+            panic!("transform sampler")
+        };
+        assert!((transform.translate_y.value().get() - size).abs() < 0.0001);
+    }
+}
+
+#[test]
 fn compiler_qualifies_view_fx_parameter_slots_by_definition() {
     let fixture = project_view_fixture(
         r#"
@@ -834,37 +934,6 @@ fn handler_capture_abi_uses_canonical_inputs_instead_of_first_use_order() {
     )
     .lower()
     .expect("both capture types verify through the ordinary AWBC function ABI");
-}
-
-#[test]
-fn compiler_rejects_affine_view_handler_capture_before_bundle_publication() {
-    let fixture = project_view_fixture(
-        "view Main(dialogue: DialogueView, pending: Need<i64>) {\n\
-           Button().on_click { let observed = pending; dialogue.primary_action }\n\
-         }\n",
-        "arcweft-test://compiler-view-affine-handler-capture",
-    );
-    let error = fixture
-        .compile()
-        .expect_err("an affine Need capture cannot enter a retained View handler snapshot");
-    let [diagnostic] = error.diagnostics() else {
-        panic!("affine handler capture must have one owning diagnostic: {error:?}")
-    };
-    assert_eq!(diagnostic.stage(), ProjectCompileStage::ViewLower);
-    assert_eq!(
-        diagnostic
-            .diagnostic()
-            .code()
-            .map(arcweft_source::DiagnosticCode::as_str),
-        Some("compiler.view.lower")
-    );
-    assert!(
-        diagnostic
-            .diagnostic()
-            .message()
-            .contains("is not snapshot-retainable"),
-        "the final compiler ownership boundary must own this rejection: {error:?}"
-    );
 }
 
 #[test]
@@ -1165,7 +1234,7 @@ view Main(first: Slot<i64 -> i64> = .Full(|input: i64| input + 1), value: Slot<i
             2 => assert_eq!(*value, RuntimeValue::Tuple(vec![RuntimeValue::String("hello".to_owned()), RuntimeValue::String("world".to_owned())])),
             3 => { let RuntimeValue::NominalRecord(record) = value else { panic!("expected nominal record: {value:?}") }; assert_eq!(record.fields(), [RuntimeValue::String("hello".to_owned())]); }
             4 => assert!(matches!(value, RuntimeValue::Variant(variant) if variant.name() == "On" && variant.ordinal() == 0)),
-            5 | 6 | 7 => assert!(matches!(value, RuntimeValue::Callable(_))),
+            5..=7 => assert!(matches!(value, RuntimeValue::Callable(_))),
             8 | 9 => { let RuntimeValue::Seq(values) = value else { panic!("expected callback container: {value:?}") }; assert_eq!(values.len(), 1); assert!(matches!(values.value_at(0), RuntimeValue::Callable(_))); }
             10 | 11 => {
                 let RuntimeValue::NominalRecord(record) = value else { panic!("expected callback record: {value:?}") };
@@ -2336,7 +2405,7 @@ fn authored_element_geometry_refuses_units_without_a_layout_conversion() {
         let error = project_view_fixture_with_entry(&source, "arcweft-test://view-geometry-unit")
             .compile()
             .unwrap_err();
-        assert_eq!(error.stage(), "view-lower");
+        assert_eq!(error.stage(), ProjectCompileStage::ViewLower);
     }
 }
 
@@ -2816,15 +2885,13 @@ view Main(label: String, callback: String -> String effects {}) { Text(callback(
         project_view_fixture_with_entry(source, "arcweft-test://view-text-unproven-callback")
             .compile()
             .expect_err("a dynamic callback has no non-suspending execution proof");
+    let [failure] = error.diagnostics() else {
+        panic!("one callback failure: {error:?}")
+    };
+    assert_eq!(failure.stage(), ProjectCompileStage::ViewLower);
     assert_eq!(
-        error.diagnostics()[0].stage(),
-        ProjectCompileStage::ViewLower
-    );
-    assert!(
-        error.diagnostics()[0]
-            .diagnostic()
-            .message()
-            .contains("may suspend")
+        failure.diagnostic().code().unwrap().as_str(),
+        "compiler.view.expression_may_suspend"
     );
 }
 
@@ -2899,16 +2966,30 @@ view Main(zero: i64) {{ {head} }}
         }];
         let frame = runtime.evaluate(&handles, &bindings, false);
         assert!(frame.mounts.is_empty(), "failed control publishes no mount");
-        assert!(
-            frame.diagnostics[0]
-                .message
-                .contains("did not complete purely"),
-            "{frame:?}"
+        let [diagnostic] = frame.diagnostics.as_slice() else {
+            panic!("one failed argument: {frame:?}")
+        };
+        assert_eq!(
+            diagnostic.code,
+            arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCode::InvalidValueProgram
         );
-        assert_eq!(frame.diagnostics.len(), 1, "{frame:?}");
-        assert!(
-            frame.diagnostics[0].message.contains(&first.to_string()),
-            "{head}: {frame:?}"
+        assert_eq!(
+            diagnostic.cause,
+            Some(
+                arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::Expression {
+                    program: first,
+                    trap: Some(arcweft_core::awbc::schema::AwbcTrapCode::DivisionByZero)
+                }
+            ),
+            "{head}"
+        );
+        let encoded = serde_json::to_vec(diagnostic).unwrap();
+        assert_eq!(
+            &serde_json::from_slice::<arcweft_runtime_driver::view_runtime::BundleViewDiagnostic>(
+                &encoded
+            )
+            .unwrap(),
+            diagnostic
         );
     }
 }
@@ -3432,12 +3513,18 @@ view Main(active: bool, label: String = "yes", divisor: i64 = 0i64) {
     cold.restore(&saved, std::slice::from_ref(&handle)).unwrap();
     let failure = runtime.evaluate(std::slice::from_ref(&handle), &inputs(false), false);
     assert!(failure.mounts.is_empty());
-    assert!(
-        failure.diagnostics[0]
-            .message
-            .contains("did not complete purely"),
-        "{failure:?}"
-    );
+    let [diagnostic] = failure.diagnostics.as_slice() else {
+        panic!("one failed expression: {failure:?}")
+    };
+    assert!(matches!(
+        diagnostic.cause,
+        Some(
+            arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::Expression {
+                trap: Some(arcweft_core::awbc::schema::AwbcTrapCode::DivisionByZero),
+                ..
+            }
+        )
+    ));
     assert_eq!(
         failure,
         cold.evaluate(std::slice::from_ref(&handle), &inputs(false), false)
@@ -3756,6 +3843,7 @@ view Main(dialogue: DialogueView, label: String) {
         view: &view,
         frame: &display,
         state: DialogueViewState {
+            read: false,
             occurrence: DialogueViewOccurrence {
                 presentation: DialoguePresentationId::new(11),
                 entry: DialogueEntryId::new(12),
@@ -4039,7 +4127,7 @@ fn authored_view_matches_select_core_patterns_and_export_arm_bindings() {
                 .unwrap()
             );
             let expected_tag = if active {
-                if guarded && !enabled { 1 } else { 0 }
+                u32::from(guarded && !enabled)
             } else if guarded {
                 2
             } else {
@@ -4332,8 +4420,19 @@ view Main(value: (bool, String, String) = (false, "ignored", "other")) {
     let error = project_view_fixture_with_entry(source, "arcweft-test://view-or-layout")
         .compile()
         .expect_err("Or alternatives retain the same binding positions");
-    assert_eq!(error.stage(), "hir-lower");
-    assert!(format!("{error:?}").contains("PositionMismatch"));
+    assert_eq!(error.stage(), ProjectCompileStage::HirLower);
+    let [failure] = error.diagnostics() else {
+        panic!("one or-pattern rejection: {error:?}")
+    };
+    assert_eq!(
+        failure.diagnostic().code().unwrap().as_str(),
+        "hir.pattern.or_binding_position"
+    );
+
+    let valid = source.replace("(false, right, left)", "(false, left, right)");
+    project_view_fixture_with_entry(&valid, "arcweft-test://view-or-layout")
+        .compile()
+        .expect("same positions in both alternatives");
 }
 
 #[test]
@@ -5917,6 +6016,7 @@ view Main() {
 #[test]
 fn affine_view_parameter_is_rejected_even_when_its_initial_value_is_empty_or_unused() {
     for source in [
+        "view Main(dialogue: DialogueView, pending: Need<i64>) { Button().on_click { let observed = pending; dialogue.primary_action } }",
         "view Main(value: Need<i64>) { Text(\"static\") }",
         "view Main(value: Vec<Need<i64>> = []) { Text(\"static\") }",
         "struct Holder { items: Vec<Need<i64>> }\nview Main(value: Holder) { Text(\"static\") }",
@@ -5934,12 +6034,10 @@ fn affine_view_parameter_is_rejected_even_when_its_initial_value_is_empty_or_unu
             panic!("one retained ownership rejection: {error:?}");
         };
         assert_eq!(diagnostic.stage(), ProjectCompileStage::ViewLower);
-        assert!(
-            diagnostic
-                .diagnostic()
-                .message()
-                .contains("is not snapshot-retainable"),
-            "{error:?}"
+        assert_eq!(
+            diagnostic.diagnostic().code().unwrap().as_str(),
+            "compiler.view.retained_type",
+            "{source}"
         );
     }
 }
@@ -6093,18 +6191,12 @@ fn compiler_source_maps_reject_a_file_outside_the_accepted_project_root() {
     let root = prefix.join("accepted-view-checkout");
     let fixture = portable_view_fixture(root, prefix.join("foreign/opening.arcw"));
     let error = fixture.compile().unwrap_err();
-    assert_eq!(error.stage(), "view-lower");
+    assert_eq!(error.stage(), ProjectCompileStage::ViewLower);
     let diagnostic = &error.diagnostics()[0];
     assert_eq!(diagnostic.stage(), ProjectCompileStage::ViewLower);
     assert_eq!(
-        diagnostic.diagnostic().code().map(|code| code.as_str()),
-        Some("compiler.view.lower")
-    );
-    assert!(
-        diagnostic
-            .diagnostic()
-            .message()
-            .contains("outside its project root")
+        diagnostic.diagnostic().code().unwrap().as_str(),
+        "compiler.view.source_outside_root"
     );
 }
 

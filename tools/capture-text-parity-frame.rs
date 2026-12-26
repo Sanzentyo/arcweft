@@ -126,7 +126,7 @@ fn prepare_text_parity_frame(
     for font_bytes in font_resources {
         planner.register_font_bytes(font_bytes.clone())?;
     }
-    let mut input = InputController::default();
+    let mut input = InputController::for_player();
     let mut previous_page = None;
     let mut activation_tick = None;
     let quantum = u64::from(LOGICAL_STEP_MILLIS);

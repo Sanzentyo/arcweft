@@ -10,7 +10,7 @@ use super::super::shadow_recovery::{
     find_top_level_boundary, first_significant, token_text,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TriggerCallKind {
@@ -121,7 +121,12 @@ fn emit_unary_expression_call(
     emit_trigger_call_open(parser);
     let close = close.unwrap_or(end);
     parser.bump_trivia();
-    let argument_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ")"]);
+    let argument_end = crate::parser::expression::find_expression_boundary(
+        parser,
+        parser.cursor(),
+        close,
+        &[",", ")"],
+    );
     if parser.cursor() < argument_end {
         emit_expression(parser, argument_end, SyntaxRole::Operand);
     } else {
@@ -147,7 +152,12 @@ fn emit_signal_call(
     emit_trigger_call_open(parser);
     let close = close.unwrap_or(end);
     parser.bump_trivia();
-    let target_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ")"]);
+    let target_end = crate::parser::expression::find_expression_boundary(
+        parser,
+        parser.cursor(),
+        close,
+        &[",", ")"],
+    );
     if parser.cursor() < target_end {
         emit_expression(parser, target_end, SyntaxRole::Target);
     } else {
@@ -178,7 +188,7 @@ fn emit_signal_call(
 fn emit_trigger_call_open(parser: &mut DocumentParser<'_, '_>) {
     parser.bump();
     parser.bump_trivia();
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
 }
 
 fn emit_extra_arguments_recovery(parser: &mut DocumentParser<'_, '_>, close: usize) {
@@ -201,8 +211,7 @@ fn finish_trigger_call(parser: &mut DocumentParser<'_, '_>, end: usize, close: u
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.trigger.missing_close",
     );
     if let Some(trailing) = first_significant(parser, parser.cursor(), end) {

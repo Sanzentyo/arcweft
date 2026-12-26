@@ -8,13 +8,13 @@ use super::declaration::emit_outer_prefixes;
 use super::expression::{emit_entity_reference, emit_expression, emit_named_plan_block};
 use super::lexer::{LexToken, typed_literal};
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter, expected,
     find_matching_close, find_statement_terminator, find_top_level_boundary, first_significant,
     token_count, trimmed_end,
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::grammar::test_projection::{KnownTestKind, PendingTestKindProjection};
 use crate::literal::SyntaxLiteralValue;
 use crate::name::SyntaxName;
@@ -178,7 +178,7 @@ fn emit_plan_body(parser: &mut DocumentParser<'_, '_>, keyword: &'static str) {
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -191,7 +191,7 @@ fn emit_plan_body(parser: &mut DocumentParser<'_, '_>, keyword: &'static str) {
     }
 
     parser.start(SyntaxKind::Block, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     parser.start(SyntaxKind::StatementList, SyntaxRole::Element(0));
@@ -202,14 +202,13 @@ fn emit_plan_body(parser: &mut DocumentParser<'_, '_>, keyword: &'static str) {
     if parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             missing_body_code(keyword),
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -280,7 +279,6 @@ fn emit_plan_statement(
         let projection = super::statement::keyword::emit_keyword_statement(
             parser,
             child_end,
-            SyntaxKind::TestItem,
             SyntaxKind::GotoStatement,
         );
         parser.set_keyword_statement_projection(owner, projection);

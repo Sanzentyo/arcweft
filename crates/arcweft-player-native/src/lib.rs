@@ -161,15 +161,17 @@ pub(crate) fn test_step_until_dialogue_stage(
         assert!(
             !step.finished,
             "dialogue finished before a stage appeared: status={}, diagnostics={:?}, events={:?}",
-            step.status_label, step.diagnostics, step.flow_events,
+            step.status_label(),
+            step.diagnostics,
+            step.flow_events,
         );
         last_step = Some(step);
     }
     let last_step = last_step.expect("at least one fixture step runs");
     panic!(
-        "dialogue stage did not appear within 8 steps: status={}, stop_reason={}, diagnostics={:?}, events={:?}",
-        last_step.status_label,
-        last_step.stop_reason_label,
+        "dialogue stage did not appear within 8 steps: status={}, stop_reason={:?}, diagnostics={:?}, events={:?}",
+        last_step.status_label(),
+        last_step.stop_reason,
         last_step.diagnostics,
         last_step.flow_events,
     );
@@ -183,7 +185,7 @@ use thiserror::Error;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HeadlessPlayerReport {
     pub frames: Vec<LineDisplayFrame>,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<arcweft_core::step::RuntimeDiagnostic>,
     pub steps: usize,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -320,7 +322,7 @@ mod tests {
 
     #[test]
     fn bundle_headless_rejects_dialogue_without_checked_presentation_projection() {
-        use arcweft_bundle::{BundleManifest, BundleRuntimeSummary};
+        use arcweft_bundle::{BundleManifest, BundleRuntimeBinding};
         use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
         use arcweft_core::plan::{
             FlowRuntimeId, RuntimeDialogueContentPlanSeed, RuntimeFlowOpSeed, RuntimeFlowSeed,
@@ -488,6 +490,7 @@ mod tests {
             .product_source_ref();
         let spec = DialogueContentSpec::try_new(
             line,
+            arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
             TextKey::try_new("text.bundle.opening").expect("text key"),
             &template,
             crate::test_character_plan(),
@@ -514,13 +517,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 2,
-                    line_task_groups: 1,
-                    stream_plans: 0,
                 },
             },
             source_map,
@@ -553,7 +552,7 @@ mod tests {
 
     #[cfg(not(feature = "dev-capture"))]
     fn return_only_bundle() -> ArcweftBundle {
-        use arcweft_bundle::{BundleManifest, BundleRuntimeSummary};
+        use arcweft_bundle::{BundleManifest, BundleRuntimeBinding};
         use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
         use arcweft_core::plan::{
             FlowRuntimeId, RuntimeFlowOpSeed, RuntimeFlowSeed, RuntimePlanBuilder,
@@ -618,13 +617,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 1,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("return-only.arcw", "flow main { return \"done\" }"),

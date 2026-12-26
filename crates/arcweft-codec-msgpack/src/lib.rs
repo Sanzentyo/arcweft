@@ -15,11 +15,11 @@ pub struct MessagePackCodec;
 
 impl Codec for MessagePackCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("msgpack")
+        FormatId::new(arcweft_data::DataFormat::MessagePack.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/msgpack"]
+        arcweft_data::DataFormat::MessagePack.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -62,6 +62,8 @@ impl Codec for MessagePackCodec {
     }
 }
 
+const BINARY128_EXT: i8 = 1;
+
 fn raw_to_message_pack(raw: RawValue) -> Result<MessagePackValue> {
     Ok(match raw {
         RawValue::Null => MessagePackValue::Nil,
@@ -72,6 +74,9 @@ fn raw_to_message_pack(raw: RawValue) -> Result<MessagePackValue> {
         RawValue::Unsigned(value) => u64::try_from(value)
             .map(MessagePackValue::from)
             .map_err(|_| integer_range_error("unsigned integer"))?,
+        RawValue::F16(value) => MessagePackValue::F32(value.to_f32()),
+        RawValue::BF16(value) => MessagePackValue::F32(value.to_f32()),
+        RawValue::F128(value) => MessagePackValue::Ext(BINARY128_EXT, value.to_le_bytes().to_vec()),
         RawValue::F32(value) => MessagePackValue::F32(value),
         RawValue::F64(value) => MessagePackValue::F64(value),
         RawValue::String(value) => MessagePackValue::String(value.into()),
@@ -194,16 +199,28 @@ fn read_message_pack_raw_inner<R: RmpRead>(
                 "reserved MessagePack marker",
             ));
         }
+        Marker::FixExt16 => {
+            if reader.read_data_i8().map_err(msgpack_error)? != BINARY128_EXT {
+                return Err(DataError::unsupported(
+                    "unknown Arcweft MessagePack extension",
+                ));
+            }
+            budget.bytes_len(16)?;
+            let mut bytes = [0; 16];
+            reader.read_exact_buf(&mut bytes).map_err(|error| {
+                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
+            })?;
+            RawValue::F128(arcweft_data::F128::from_le_bytes(bytes))
+        }
         Marker::Ext8
         | Marker::Ext16
         | Marker::Ext32
         | Marker::FixExt1
         | Marker::FixExt2
         | Marker::FixExt4
-        | Marker::FixExt8
-        | Marker::FixExt16 => {
+        | Marker::FixExt8 => {
             return Err(DataError::unsupported(
-                "MessagePack extension values are not supported by Arcweft data",
+                "unknown Arcweft MessagePack extension",
             ));
         }
     })

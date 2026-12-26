@@ -1,10 +1,15 @@
 use super::{
-    AgentPublicId, AgentRagCandidate, AgentTraceRecord, BTreeMap, BTreeSet, ChunkId,
-    ChunkSourceKind, DebugChunk, DebugGraphEdge, DebugGraphSymbol, DebugSourceAnchor,
-    DebugSourceFile, EntitySymbol, Path, PathBuf, PrivacyClass, ProjectCallableSymbol,
-    ProjectSemanticIndex, RagQuery, SearchChannel, SearchHit, SemaPublicId, SessionId,
-    SourceAnchor, StableHash, agent_graph_edge_kind_counts, agent_graph_symbol_has_dynamic_control,
-    agent_graph_symbol_kind_counts, agent_program_graph_summary, agent_trace_kind_name, fs,
+    AgentPublicId, BTreeMap, BTreeSet, ChunkId, ChunkSourceKind, DebugChunk, DebugGraphEdge,
+    DebugGraphSymbol, DebugSourceAnchor, DebugSourceFile, EntitySymbol, Path, PathBuf,
+    PrivacyClass, ProjectCallableSymbol, ProjectSemanticIndex, RagCandidate, SearchChannel,
+    SemaPublicId, SourceAnchor, StableHash, agent_graph_edge_kind_counts,
+    agent_graph_symbol_has_dynamic_control, agent_graph_symbol_kind_counts,
+    agent_program_graph_summary, fs,
+};
+use arcweft_agent_protocol::ids::AgentProjectGraphSymbolId;
+use arcweft_compiler::agent_project::{
+    agent_project_callable_symbol_id, agent_project_entity_symbol_id,
+    agent_project_graph_from_project,
 };
 use arcweft_lang_hir::symbol::CallableDeclarationKey;
 use arcweft_lang_sema::callable::{
@@ -15,11 +20,9 @@ use arcweft_lang_sema::project_index::ProjectEntityId;
 use arcweft_source::SourceSpan;
 
 pub(in crate::app::agent) struct AgentSourceRagIndex {
-    pub(in crate::app::agent) seed: String,
-    pub(in crate::app::agent) source_hash: String,
     pub(in crate::app::agent) source_key_prefix: String,
     pub(in crate::app::agent) source_file: DebugSourceFile,
-    pub(in crate::app::agent) candidates: Vec<AgentRagCandidate>,
+    pub(in crate::app::agent) candidates: Vec<RagCandidate>,
     pub(in crate::app::agent) graph_symbols: Vec<DebugGraphSymbol>,
     pub(in crate::app::agent) graph_edges: Vec<DebugGraphEdge>,
 }
@@ -85,9 +88,36 @@ pub(in crate::app::agent) fn is_arcw_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("arcw"))
 }
 
-pub(in crate::app::agent) fn agent_source_rag_index(
-    path: &Path,
-) -> Result<AgentSourceRagIndex, String> {
+/// Assign all source-derived rows to one program while retaining author-facing IDs.
+pub(in crate::app::agent) fn agent_rag_sources(
+    inputs: &[PathBuf],
+) -> Result<Vec<AgentSourceRagIndex>, String> {
+    let mut indexes = agent_rag_source_paths(inputs)?
+        .iter()
+        .map(|path| agent_source_rag_index(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    if indexes.is_empty() {
+        return Ok(indexes);
+    }
+    let program = agent_rag_program_hash(&indexes)?;
+    for index in &mut indexes {
+        index.source_file.program_hash.clone_from(&program);
+        for candidate in &mut index.candidates {
+            let chunk = &mut candidate.chunk;
+            chunk.id = ChunkId::new(format!("{}:{}", program.as_str(), chunk.id.as_str()));
+            chunk.program_hash = Some(program.clone());
+        }
+        for symbol in &mut index.graph_symbols {
+            symbol.program_hash.clone_from(&program);
+        }
+        for edge in &mut index.graph_edges {
+            edge.program_hash.clone_from(&program);
+        }
+    }
+    Ok(indexes)
+}
+
+fn agent_source_rag_index(path: &Path) -> Result<AgentSourceRagIndex, String> {
     let checked = crate::app::project::load_and_check_with_env(
         path,
         &TypeCheckEnv::standard(),
@@ -103,7 +133,7 @@ pub(in crate::app::agent) fn agent_source_rag_index(
             .map_err(|error| format!("invalid source file program hash: {error}"))?,
         path: path.display().to_string(),
         language: "arcw".to_owned(),
-        content_hash: StableHash::new(source_hash.clone())
+        content_hash: StableHash::new(source_hash)
             .map_err(|error| format!("invalid source file content hash: {error}"))?,
         byte_len: u64::try_from(source.len())
             .map_err(|_| "source file byte length overflowed u64".to_owned())?,
@@ -116,20 +146,69 @@ pub(in crate::app::agent) fn agent_source_rag_index(
         project,
         &source_key_prefix,
     )?);
-    let mut graph_symbols = agent_project_graph_symbols(project, &source_key_prefix)?;
+    let graph = agent_project_graph_from_project(project).map_err(|error| error.to_string())?;
+    let mut graph_symbols = graph
+        .symbols
+        .into_iter()
+        .map(|symbol| {
+            let semantic_hash = symbol
+                .semantic_hash
+                .map(StableHash::new)
+                .transpose()
+                .map_err(|error| format!("invalid project graph semantic hash: {error}"))?;
+            let mut metadata = BTreeMap::new();
+            if let Some(flow_control) = symbol.flow_control {
+                metadata.insert(
+                    "flow_control".to_owned(),
+                    serde_json::to_value(flow_control)
+                        .map_err(|error| format!("failed to project flow control: {error}"))?,
+                );
+            }
+            if let Some(summary) = symbol.project_summary {
+                metadata.insert(
+                    "project_summary".to_owned(),
+                    serde_json::to_value(summary)
+                        .map_err(|error| format!("failed to project project summary: {error}"))?,
+                );
+            }
+            Ok(DebugGraphSymbol {
+                symbol_id: source_symbol_id(&source_key_prefix, &symbol.symbol_id),
+                program_hash: source_file.program_hash.clone(),
+                public_id: symbol.public_id,
+                qualified_name: symbol.qualified_name,
+                kind: symbol.kind,
+                type_json: None,
+                source_path: Some(source_file.path.clone()),
+                source_content_hash: Some(source_file.content_hash.clone()),
+                start_byte: None,
+                end_byte: None,
+                semantic_hash,
+                summary: symbol.summary,
+                metadata,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     graph_symbols.push(agent_source_file_graph_symbol(
         &source_file,
         &source_key_prefix,
     ));
-    agent_attach_source_file_to_graph_symbols(&mut graph_symbols, &source_file);
-    let mut graph_edges = agent_project_graph_edges(project, &source_key_prefix)?;
+    let mut graph_edges = graph
+        .edges
+        .into_iter()
+        .map(|edge| DebugGraphEdge {
+            program_hash: source_file.program_hash.clone(),
+            from_symbol_id: source_symbol_id(&source_key_prefix, &edge.from_symbol_id),
+            to_symbol_id: source_symbol_id(&source_key_prefix, &edge.to_symbol_id),
+            edge_kind: edge.edge_kind,
+            weight: 0.9,
+            metadata: BTreeMap::new(),
+        })
+        .collect::<Vec<_>>();
     graph_edges.push(agent_source_file_project_graph_edge(
         &source_file,
         &source_key_prefix,
     ));
     Ok(AgentSourceRagIndex {
-        seed: format!("source:{}:{source_hash}", path.display()),
-        source_hash,
         source_key_prefix,
         source_file,
         candidates,
@@ -191,7 +270,7 @@ pub(in crate::app::agent) fn agent_source_file_project_graph_edge(
     DebugGraphEdge {
         program_hash: source_file.program_hash.clone(),
         from_symbol_id: agent_source_file_graph_symbol_id(source_key_prefix),
-        to_symbol_id: agent_project_summary_graph_symbol_id(source_key_prefix),
+        to_symbol_id: source_symbol_id(source_key_prefix, &AgentProjectGraphSymbolId::summary()),
         edge_kind: "contains_project_graph".to_owned(),
         weight: 1.0,
         metadata: BTreeMap::from([
@@ -303,16 +382,6 @@ pub(in crate::app::agent) fn agent_program_source_file_graph_edge(
     }
 }
 
-pub(in crate::app::agent) fn agent_attach_source_file_to_graph_symbols(
-    symbols: &mut [DebugGraphSymbol],
-    source_file: &DebugSourceFile,
-) {
-    for symbol in symbols {
-        symbol.source_path = Some(source_file.path.clone());
-        symbol.source_content_hash = Some(source_file.content_hash.clone());
-    }
-}
-
 pub(in crate::app::agent) fn agent_source_rag_key_prefix(path: &Path) -> String {
     format!("source.{}", agent_content_hash(path.display().to_string()))
 }
@@ -321,7 +390,7 @@ pub(in crate::app::agent) fn agent_source_text_rag_candidates(
     path: &Path,
     source: &str,
     source_key_prefix: &str,
-) -> Result<Vec<AgentRagCandidate>, String> {
+) -> Result<Vec<RagCandidate>, String> {
     agent_source_text_ranges(source)
         .into_iter()
         .enumerate()
@@ -414,7 +483,7 @@ pub(in crate::app::agent) fn agent_project_semantic_rag_candidates(
     path: &Path,
     project: &ProjectSemanticIndex,
     source_key_prefix: &str,
-) -> Result<Vec<AgentRagCandidate>, String> {
+) -> Result<Vec<RagCandidate>, String> {
     let mut candidates = Vec::new();
     candidates.push(agent_project_summary_rag_candidate(
         path,
@@ -446,83 +515,8 @@ pub(in crate::app::agent) fn agent_project_semantic_rag_candidates(
     Ok(candidates)
 }
 
-pub(in crate::app::agent) fn agent_project_graph_symbols(
-    project: &ProjectSemanticIndex,
-    _source_key_prefix: &str,
-) -> Result<Vec<DebugGraphSymbol>, String> {
-    let program_hash = StableHash::new(project.program_hash().as_str())
-        .map_err(|error| format!("invalid project graph program hash: {error}"))?;
-    arcweft_compiler::agent_project::agent_project_graph_from_project(project)
-        .map_err(|error| error.to_string())?
-        .symbols
-        .into_iter()
-        .map(|symbol| {
-            let semantic_hash = symbol
-                .semantic_hash
-                .map(StableHash::new)
-                .transpose()
-                .map_err(|error| format!("invalid project graph semantic hash: {error}"))?;
-            let mut metadata = BTreeMap::new();
-            if let Some(flow_control) = symbol.flow_control {
-                metadata.insert(
-                    "flow_control".to_owned(),
-                    serde_json::to_value(flow_control)
-                        .map_err(|error| format!("failed to project flow control: {error}"))?,
-                );
-            }
-            if let Some(project_summary) = symbol.project_summary {
-                metadata.insert(
-                    "project_summary".to_owned(),
-                    serde_json::to_value(project_summary)
-                        .map_err(|error| format!("failed to project project summary: {error}"))?,
-                );
-            }
-            Ok(DebugGraphSymbol {
-                symbol_id: symbol.symbol_id.to_string(),
-                program_hash: program_hash.clone(),
-                public_id: symbol.public_id,
-                qualified_name: symbol.qualified_name,
-                kind: symbol.kind,
-                type_json: None,
-                source_path: None,
-                source_content_hash: None,
-                start_byte: None,
-                end_byte: None,
-                semantic_hash,
-                summary: symbol.summary,
-                metadata,
-            })
-        })
-        .collect()
-}
-
-pub(in crate::app::agent) fn agent_project_graph_edges(
-    project: &ProjectSemanticIndex,
-    _source_key_prefix: &str,
-) -> Result<Vec<DebugGraphEdge>, String> {
-    let program_hash = StableHash::new(project.program_hash().as_str())
-        .map_err(|error| format!("invalid project graph program hash: {error}"))?;
-    Ok(
-        arcweft_compiler::agent_project::agent_project_graph_from_project(project)
-            .map_err(|error| error.to_string())?
-            .edges
-            .into_iter()
-            .map(|edge| DebugGraphEdge {
-                program_hash: program_hash.clone(),
-                from_symbol_id: edge.from_symbol_id.to_string(),
-                to_symbol_id: edge.to_symbol_id.to_string(),
-                edge_kind: edge.edge_kind,
-                weight: 0.9,
-                metadata: BTreeMap::new(),
-            })
-            .collect(),
-    )
-}
-
-pub(in crate::app::agent) fn agent_project_summary_graph_symbol_id(
-    _source_key_prefix: &str,
-) -> String {
-    "project:summary".to_owned()
+fn source_symbol_id(prefix: &str, symbol: &AgentProjectGraphSymbolId) -> String {
+    format!("{prefix}/{}", symbol.as_str())
 }
 
 pub(in crate::app::agent) fn agent_program_graph_symbol_id(program_hash: &StableHash) -> String {
@@ -617,7 +611,7 @@ pub(in crate::app::agent) fn project_flow_control_summary_json(
 pub(in crate::app::agent) fn agent_program_summary_rag_candidate(
     program_hash: &StableHash,
     source_indexes: &[&AgentSourceRagIndex],
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let summary = agent_program_graph_summary(source_indexes);
     let sources = source_indexes
         .iter()
@@ -824,7 +818,7 @@ pub(in crate::app::agent) fn agent_project_summary_rag_candidate(
     path: &Path,
     project: &ProjectSemanticIndex,
     source_key_prefix: &str,
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let summary = arcweft_compiler::agent_project::agent_project_graph_summary(project)
         .map_err(|error| error.to_string())?;
     let flow_control_counts = agent_project_flow_control_counts_json(project);
@@ -861,7 +855,7 @@ pub(in crate::app::agent) fn agent_project_summary_rag_candidate(
         agent_project_flow_control_counts_json(project),
     );
     Ok(agent_rag_candidate(
-        &format!("{source_key_prefix}.project.summary"),
+        &source_symbol_id(source_key_prefix, &AgentProjectGraphSymbolId::summary()),
         "Project semantic index summary",
         ChunkSourceKind::GraphSummary,
         SearchChannel::Summary,
@@ -883,7 +877,7 @@ pub(in crate::app::agent) fn agent_project_entity_rag_candidate(
     entity: &EntitySymbol,
     source_key_prefix: &str,
     project: &ProjectSemanticIndex,
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let identity = entity.identity();
     let identity_key = identity.canonical_key();
     let entity_id = agent_public_id_from_sema(entity.public_id())?;
@@ -924,10 +918,7 @@ pub(in crate::app::agent) fn agent_project_entity_rag_candidate(
     );
     metadata.insert("flow_control".to_owned(), flow_control);
     Ok(agent_rag_candidate(
-        &format!(
-            "{source_key_prefix}.project.entity.{}",
-            identity.canonical_key()
-        ),
+        &source_symbol_id(source_key_prefix, &agent_project_entity_symbol_id(identity)),
         &format!(
             "Project entity {} {}{}",
             entity.public_id().as_str(),
@@ -955,12 +946,11 @@ pub(in crate::app::agent) fn agent_project_callable_rag_candidate(
     declaration: &CallableDeclarationKey,
     callable: &ProjectCallableSymbol,
     source_key_prefix: &str,
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let facts = checked_project_callable(project, declaration, callable)?;
     let name = declaration.qualified_name();
     let source = facts.source().and_then(|source| source.signature());
     let interface_digest = digest_hex(callable.interface_digest().as_bytes());
-    let declaration_digest = digest_hex(declaration.semantic_digest().as_bytes());
     let body = serde_json::to_string_pretty(&serde_json::json!({
         "kind": "project_callable",
         "name": name.as_str(),
@@ -976,7 +966,10 @@ pub(in crate::app::agent) fn agent_project_callable_rag_candidate(
         serde_json::Value::String(callable.kind().as_str().to_owned()),
     );
     Ok(agent_rag_candidate(
-        &format!("{source_key_prefix}.project.callable.v1.{declaration_digest}"),
+        &source_symbol_id(
+            source_key_prefix,
+            &agent_project_callable_symbol_id(declaration),
+        ),
         &format!("Project {} callable {}", callable.kind().as_str(), name),
         ChunkSourceKind::Symbol,
         SearchChannel::Graph,
@@ -1064,7 +1057,7 @@ pub(in crate::app::agent) fn agent_project_debug_query_rag_candidate(
     name: &arcweft_lang_sema::project_index::QualifiedName,
     query: &arcweft_lang_sema::project_index::DebugQuerySymbol,
     source_key_prefix: &str,
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let body = serde_json::to_string_pretty(&serde_json::json!({
         "kind": "project_debug_query",
         "name": name.as_str(),
@@ -1072,7 +1065,10 @@ pub(in crate::app::agent) fn agent_project_debug_query_rag_candidate(
     }))
     .map_err(|error| format!("failed to serialize project debug query RAG chunk: {error}"))?;
     Ok(agent_rag_candidate(
-        &format!("{source_key_prefix}.project.debug_query.{}", name.as_str()),
+        &source_symbol_id(
+            source_key_prefix,
+            &AgentProjectGraphSymbolId::debug_query(name.as_str()),
+        ),
         &format!("Project debug query {}", name.as_str()),
         ChunkSourceKind::Symbol,
         SearchChannel::Graph,
@@ -1105,11 +1101,11 @@ pub(in crate::app::agent) fn agent_rag_candidate(
     preferred_channel: SearchChannel,
     body: String,
     meta: AgentRagCandidateMeta,
-) -> AgentRagCandidate {
+) -> RagCandidate {
     let content_hash = agent_content_hash(&body);
-    AgentRagCandidate {
-        chunk: DebugChunk {
-            id: ChunkId::new(format!("cli:{source_key}:{content_hash}")),
+    RagCandidate::new(
+        DebugChunk {
+            id: ChunkId::new(format!("rag:{source_key}:{content_hash}")),
             program_hash: None,
             source_kind,
             source_key: source_key.to_owned(),
@@ -1125,7 +1121,7 @@ pub(in crate::app::agent) fn agent_rag_candidate(
             created_unix_ms: 0,
         },
         preferred_channel,
-    }
+    )
 }
 
 pub(in crate::app::agent) fn agent_public_id_from_sema(
@@ -1168,206 +1164,20 @@ pub(in crate::app::agent) fn source_anchor_json(anchor: &SourceAnchor) -> serde_
     })
 }
 
-pub(in crate::app::agent) fn agent_trace_record_privacy(record: &AgentTraceRecord) -> PrivacyClass {
-    record
-        .payload
-        .get("privacy_class")
-        .or_else(|| record.payload.get("privacy"))
-        .or_else(|| {
-            record
-                .payload
-                .get("payload")
-                .and_then(|payload| payload.get("privacy_class"))
-        })
-        .or_else(|| {
-            record
-                .payload
-                .get("payload")
-                .and_then(|payload| payload.get("privacy"))
-        })
-        .and_then(serde_json::Value::as_str)
-        .and_then(PrivacyClass::parse)
-        .unwrap_or(PrivacyClass::Project)
-}
-
 pub(in crate::app::agent) fn agent_trace_record_entity_ids(
-    record: &AgentTraceRecord,
+    run_id: Option<&str>,
+    session_id: Option<&str>,
+    kind: Option<&str>,
 ) -> Vec<AgentPublicId> {
-    [
-        Some(record.run_id.as_str()),
-        record.session_id.as_ref().map(SessionId::as_str),
-        Some(agent_trace_kind_name(record.kind)),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|value| AgentPublicId::new(value.to_owned()).ok())
-    .collect()
-}
-
-pub(in crate::app::agent) fn agent_trace_rag_ranked_lists(
-    candidates: &[AgentRagCandidate],
-    query: &RagQuery,
-) -> Vec<Vec<SearchHit>> {
-    [
-        SearchChannel::ExactEntity,
-        SearchChannel::Lexical,
-        SearchChannel::Vector,
-        SearchChannel::Graph,
-        SearchChannel::History,
-        SearchChannel::Diagnostics,
-        SearchChannel::Trace,
-        SearchChannel::Summary,
-    ]
-    .into_iter()
-    .filter_map(|channel| {
-        let mut scored = candidates
-            .iter()
-            .filter_map(|candidate| {
-                agent_trace_rag_score(candidate, query, channel).map(|score| (candidate, score))
-            })
-            .collect::<Vec<_>>();
-        scored.sort_by(|left, right| {
-            right
-                .1
-                .total_cmp(&left.1)
-                .then_with(|| left.0.chunk.id.cmp(&right.0.chunk.id))
-        });
-        (!scored.is_empty()).then(|| {
-            scored
-                .into_iter()
-                .enumerate()
-                .map(|(index, (candidate, score))| SearchHit {
-                    chunk_id: candidate.chunk.id.clone(),
-                    channel,
-                    rank: index + 1,
-                    score: Some(score),
-                })
-                .collect()
-        })
-    })
-    .collect()
-}
-
-pub(in crate::app::agent) fn agent_trace_rag_score(
-    candidate: &AgentRagCandidate,
-    query: &RagQuery,
-    channel: SearchChannel,
-) -> Option<f64> {
-    let haystack = agent_trace_rag_haystack(candidate);
-    match channel {
-        SearchChannel::ExactEntity => {
-            let root_match = query.roots.iter().any(|root| {
-                candidate
-                    .chunk
-                    .entity_ids
-                    .iter()
-                    .any(|entity| entity == root)
-                    || candidate.chunk.source_key == root.as_str()
-                    || candidate.chunk.title.contains(root.as_str())
-            });
-            let query_match = candidate
-                .chunk
-                .entity_ids
-                .iter()
-                .any(|entity| entity.as_str() == query.text)
-                || candidate.chunk.source_key == query.text
-                || candidate.chunk.title == query.text;
-            (root_match || query_match).then_some(1.0)
-        }
-        SearchChannel::Lexical => {
-            let query_lower = query.text.to_lowercase();
-            let phrase = f64::from(u8::from(haystack.contains(&query_lower)));
-            let token_score = agent_count_as_f64(
-                agent_rag_tokens(&query.text)
-                    .into_iter()
-                    .filter(|token| haystack.contains(token))
-                    .count(),
-            );
-            (phrase + token_score > 0.0).then_some(phrase.mul_add(4.0, token_score))
-        }
-        SearchChannel::Graph => {
-            let root_score = if query.graph_depth > 0 {
-                agent_count_as_f64(
-                    query
-                        .roots
-                        .iter()
-                        .filter(|root| haystack.contains(&root.as_str().to_lowercase()))
-                        .count(),
-                )
-            } else {
-                0.0
-            };
-            let channel_score = f64::from(u8::from(
-                candidate.preferred_channel == SearchChannel::Graph,
-            ));
-            (root_score + channel_score > 0.0).then_some(root_score + channel_score)
-        }
-        SearchChannel::History
-        | SearchChannel::Diagnostics
-        | SearchChannel::Trace
-        | SearchChannel::Summary => {
-            if candidate.preferred_channel != channel {
-                return None;
-            }
-            let token_score = agent_count_as_f64(
-                agent_rag_tokens(&query.text)
-                    .into_iter()
-                    .filter(|token| haystack.contains(token))
-                    .count(),
-            );
-            (token_score > 0.0).then_some(token_score)
-        }
-        SearchChannel::Vector => {
-            if candidate.preferred_channel != SearchChannel::Vector {
-                return None;
-            }
-            candidate
-                .chunk
-                .metadata
-                .get("search_score")
-                .and_then(serde_json::Value::as_f64)
-                .filter(|score| score.is_finite())
-        }
-    }
-}
-
-pub(in crate::app::agent) const fn search_channel_label(channel: SearchChannel) -> &'static str {
-    match channel {
-        SearchChannel::ExactEntity => "exact_entity",
-        SearchChannel::Lexical => "lexical",
-        SearchChannel::Vector => "vector",
-        SearchChannel::Graph => "graph",
-        SearchChannel::History => "history",
-        SearchChannel::Diagnostics => "diagnostics",
-        SearchChannel::Trace => "trace",
-        SearchChannel::Summary => "summary",
-    }
-}
-
-pub(in crate::app::agent) fn agent_trace_rag_haystack(candidate: &AgentRagCandidate) -> String {
-    let mut haystack = format!(
-        "{}\n{}\n{}",
-        candidate.chunk.source_key, candidate.chunk.title, candidate.chunk.body
-    )
-    .to_lowercase();
-    for entity in &candidate.chunk.entity_ids {
-        haystack.push('\n');
-        haystack.push_str(&entity.as_str().to_lowercase());
-    }
-    haystack
-}
-
-pub(in crate::app::agent) fn agent_rag_roots(
-    values: &[String],
-) -> Result<Vec<AgentPublicId>, String> {
-    values
-        .iter()
-        .map(|root| {
-            let root = root.trim();
-            AgentPublicId::new(root.to_owned())
-                .map_err(|_| "agent rag query --root values must not be empty".to_owned())
-        })
+    [run_id, session_id, kind]
+        .into_iter()
+        .flatten()
+        .filter_map(|value| AgentPublicId::new(value).ok())
         .collect()
+}
+
+pub(in crate::app::agent) fn agent_rag_root(value: &str) -> Result<AgentPublicId, String> {
+    AgentPublicId::new(value.trim()).map_err(|_| "RAG roots must not be empty".to_owned())
 }
 
 pub(in crate::app::agent) fn parse_agent_privacy_class(
@@ -1378,50 +1188,19 @@ pub(in crate::app::agent) fn parse_agent_privacy_class(
     })
 }
 
-pub(in crate::app::agent) fn agent_rag_tokens(text: &str) -> BTreeSet<String> {
-    text.split(|character: char| {
-        !(character.is_alphanumeric() || character == '.' || character == '_' || character == '-')
-    })
-    .map(str::trim)
-    .filter(|token| !token.is_empty())
-    .map(str::to_lowercase)
-    .collect()
-}
-
-pub(in crate::app::agent) fn agent_trace_rag_seed(
-    path: &Path,
-    records: &[AgentTraceRecord],
-) -> String {
-    let seed = records
+fn agent_rag_program_hash(source_indexes: &[AgentSourceRagIndex]) -> Result<StableHash, String> {
+    let sources = source_indexes
         .iter()
-        .map(|record| record.payload_hash.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("trace:{}:{seed}", path.display())
-}
-
-pub(in crate::app::agent) fn agent_rag_program_hash(
-    seed_parts: &[String],
-) -> Result<StableHash, String> {
-    StableHash::new(agent_content_hash(seed_parts.join("\n")))
-        .map_err(|_| "failed to build Agent RAG program hash".to_owned())
+        .map(|index| {
+            let file = &index.source_file;
+            (&file.path, &file.content_hash, &file.program_hash)
+        })
+        .collect::<Vec<_>>();
+    let seed = serde_json::to_vec(&("arcweft.rag.sources.v1", sources))
+        .map_err(|error| format!("failed to serialize RAG source identity: {error}"))?;
+    Ok(StableHash::from_blake3_bytes(blake3::hash(&seed).into()))
 }
 
 pub(in crate::app::agent) fn agent_content_hash(bytes: impl AsRef<[u8]>) -> String {
     format!("blake3:{}", blake3::hash(bytes.as_ref()).to_hex())
-}
-
-pub(in crate::app::agent) fn agent_count_as_f64(value: usize) -> f64 {
-    f64::from(u32::try_from(value).unwrap_or(u32::MAX))
-}
-
-pub(in crate::app::agent) fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_owned(), false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_owned(), true)
 }

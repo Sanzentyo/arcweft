@@ -19,7 +19,7 @@ use arcweft_lang_hir::{
 };
 use arcweft_lang_sema::{
     entry::{BoundNominalKind, BoundNominalTypeKey, CheckedEntryId, CheckedFlowId},
-    project_index::{ProjectEntryRoleTarget, ProjectSemanticIndex},
+    project_index::{ProjectEntryRoleEdge, ProjectEntryRoleTarget, ProjectSemanticIndex},
 };
 use arcweft_source::{SourceDocumentIdentity, SourceRange, SourceSpan};
 use arcweft_verify_lsp::LspPositionMapper;
@@ -30,7 +30,6 @@ use crate::{documents::DocumentSnapshot, profiles::LspProfile};
 mod presentation;
 mod rename;
 
-use presentation::binding_annotations;
 #[cfg(test)]
 pub(crate) use presentation::workspace_symbols;
 pub(crate) use presentation::{
@@ -44,6 +43,29 @@ enum EntryToolSymbol {
     Nominal(BoundNominalTypeKey),
     Flow(CheckedFlowId),
     Entry(CheckedEntryId),
+}
+
+impl EntryToolSymbol {
+    /// Navigation, renaming and annotations share the same declaration identity.
+    fn bindings<'a>(
+        &'a self,
+        index: &'a ProjectSemanticIndex,
+    ) -> impl Iterator<Item = &'a ProjectEntryRoleEdge> {
+        index
+            .entry_role_edges()
+            .iter()
+            .filter(move |edge| match (self, edge.target()) {
+                (
+                    Self::Callable(CallableDeclarationKey::Existing(expected)),
+                    ProjectEntryRoleTarget::Callable { declaration, .. },
+                ) => expected == declaration,
+                (Self::Nominal(expected), ProjectEntryRoleTarget::Nominal { key, .. }) => {
+                    expected == key
+                }
+                (Self::Flow(expected), ProjectEntryRoleTarget::Flow { id, .. }) => expected == id,
+                _ => false,
+            })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,19 +104,14 @@ pub(crate) fn references(
     let mut locations = declaration_location(project, &cursor.symbol, encoding)
         .into_iter()
         .collect::<Vec<_>>();
+    locations.extend(
+        cursor
+            .symbol
+            .bindings(index)
+            .filter_map(|edge| source_location(project, edge.source(), encoding)),
+    );
     match &cursor.symbol {
         EntryToolSymbol::Callable(declaration) => {
-            locations.extend(
-                index
-                    .entry_role_edges()
-                    .iter()
-                    .filter(|edge| {
-                        edge.target().callable().is_some_and(|(candidate, _)| {
-                            &CallableDeclarationKey::Existing(candidate.clone()) == declaration
-                        })
-                    })
-                    .filter_map(|edge| source_location(project, edge.source(), encoding)),
-            );
             locations.extend(
                 project
                     .callable_references()
@@ -103,31 +120,8 @@ pub(crate) fn references(
                     .filter_map(|reference| source_location(project, reference.source(), encoding)),
             );
         }
-        EntryToolSymbol::Nominal(key) => {
-            locations.extend(
-                index
-                    .entry_role_edges()
-                    .iter()
-                    .filter(|edge| {
-                        edge.target()
-                            .nominal()
-                            .is_some_and(|(candidate, _)| candidate == key)
-                    })
-                    .filter_map(|edge| source_location(project, edge.source(), encoding)),
-            );
-        }
+        EntryToolSymbol::Nominal(_) => {}
         EntryToolSymbol::Flow(id) => {
-            locations.extend(
-                index
-                    .entry_role_edges()
-                    .iter()
-                    .filter(|edge| {
-                        edge.target()
-                            .flow()
-                            .is_some_and(|(candidate, _)| candidate == id)
-                    })
-                    .filter_map(|edge| source_location(project, edge.source(), encoding)),
-            );
             locations.extend(
                 project
                     .callable_references()
@@ -200,14 +194,17 @@ pub(crate) fn hover(
         EntryToolSymbol::Flow(id) => format!("flow `@{}`", id.public_id()),
         EntryToolSymbol::Entry(id) => format!("entry `@{}`", id.public_id()),
     };
-    let bindings = binding_annotations(index, &cursor.symbol);
-    if !bindings.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(&bindings.join("\n"));
+    for (position, edge) in cursor.symbol.bindings(index).enumerate() {
+        text.push_str(if position == 0 { "\n\n" } else { "\n" });
+        presentation::append_annotation(&mut text, edge);
     }
     Some(Hover {
         contents: HoverContents::Scalar(MarkedString::String(text)),
-        range: None,
+        range: Some(
+            document
+                .line_index()
+                .range_from_byte_span(cursor.source_range.start, cursor.source_range.end),
+        ),
     })
 }
 

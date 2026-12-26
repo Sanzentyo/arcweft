@@ -261,6 +261,26 @@ fn entry_sources_restore_all_kinds_targets_roles_schemas_routes_and_budgets_in_t
 }
 
 #[test]
+fn payload_schemas_share_the_enclosing_source_block_budget() {
+    let plan = adapter_fixture();
+    let bytes = encode(&plan);
+    let work = (bytes.len() as u64).div_ceil(32);
+    let mut bank = TaskSemanticMeter::new(work, u64::MAX);
+    let encoding = plan
+        .prepare_entry_sources_encoding(limits(), &mut bank)
+        .unwrap();
+    assert_eq!(encoding.encoded_bytes(), bytes.len());
+    assert_eq!(bank.totals(), (work, 0));
+
+    let mut bank = TaskSemanticMeter::new(work - 1, u64::MAX);
+    assert!(
+        plan.prepare_entry_sources_encoding(limits(), &mut bank)
+            .is_err()
+    );
+    assert_eq!(bank.status(), Err(TaskSemanticEncodingError::SemanticWork));
+}
+
+#[test]
 fn entry_sources_admit_exact_cumulative_schema_and_metadata_resources_and_keep_the_real_bank_failed()
  {
     let plan = adapter_fixture();
@@ -361,7 +381,9 @@ fn entry_sources_reject_all_truncations_versions_tags_utf8_and_noncanonical_rout
     bad.push(0);
     assert!(matches!(
         PreparedRuntimeEntrySources::preflight(&bad, limits(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     let mut bad = bytes.clone();
     let text = "独自アダプター".as_bytes();

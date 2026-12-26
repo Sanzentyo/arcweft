@@ -251,7 +251,7 @@ impl<'a, T: Clone> RuntimePureControlBindings<'a, T> {
     }
 }
 
-impl<'a, V: Clone> RuntimePureControlBindings<'a, BTreeMap<RuntimeLocalDeclarationId, V>> {
+impl<V: Clone> RuntimePureControlBindings<'_, BTreeMap<RuntimeLocalDeclarationId, V>> {
     /// Checks physical numeric place reads in source evaluation order. Hidden
     /// or dynamically conditional Move operands retain native control; no
     /// evaluator, scalar value, source body or execution capability is created.

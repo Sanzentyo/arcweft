@@ -201,9 +201,8 @@ impl AttachedPatternNode {
     pub fn components(&self) -> Vec<AttachedPatternComponent> {
         self.authored
             .source()
-            .components()
+            .components_at(&self.path)
             .iter()
-            .filter(|component| component.owner() == &self.path)
             .map(|component| AttachedPatternComponent {
                 role: component.role(),
                 source: self.syntax.source_span_for_range(*component.range()),

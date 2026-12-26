@@ -127,38 +127,42 @@ pub(super) fn matching_close(
     None
 }
 
+/// A grammar part and the exact separator that introduced it, if any.
+#[derive(Clone, Copy)]
+pub(super) struct TypePart {
+    pub start: usize,
+    pub end: usize,
+    pub separator: Option<usize>,
+}
+
 pub(super) fn split_top_level(
     tokens: &[TypeToken<'_>],
     start: usize,
     end: usize,
-    matches: impl FnMut(TypeTokenKind<'_>) -> bool,
-) -> Vec<(usize, usize)> {
-    split_top_level_with_separators(tokens, start, end, matches)
-        .into_iter()
-        .map(|(part_start, part_end, _)| (part_start, part_end))
-        .collect()
-}
-
-pub(super) fn split_top_level_with_separators(
-    tokens: &[TypeToken<'_>],
-    start: usize,
-    end: usize,
     mut matches: impl FnMut(TypeTokenKind<'_>) -> bool,
-) -> Vec<(usize, usize, Option<usize>)> {
+) -> Vec<TypePart> {
     let mut parts = Vec::new();
     let mut part_start = start;
-    let mut preceding_separator = None;
+    let mut separator = None;
     let mut depth = DelimiterDepth::default();
     for (index, token) in tokens.iter().enumerate().take(end).skip(start) {
         if depth.is_top_level() && matches(token.kind) {
-            parts.push((part_start, index, preceding_separator));
+            parts.push(TypePart {
+                start: part_start,
+                end: index,
+                separator,
+            });
             part_start = index + 1;
-            preceding_separator = Some(index);
+            separator = Some(index);
         } else if !depth.advance(token.kind) {
             break;
         }
     }
-    parts.push((part_start, end, preceding_separator));
+    parts.push(TypePart {
+        start: part_start,
+        end,
+        separator,
+    });
     parts
 }
 

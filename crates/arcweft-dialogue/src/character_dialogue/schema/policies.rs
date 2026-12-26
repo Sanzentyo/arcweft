@@ -1093,7 +1093,7 @@ mod tests {
         assert!(type_seeds.iter().any(|seed| {
             seed.semantic_identity() == style_choice.semantic_identity_digest()
                 && matches!(seed.projection(), Projection::Choice(items)
-                if items.as_ref() == &[
+                if items.as_ref() == [
                     RuntimeCheckedType::EntityReference(arcweft_core::value::RuntimeEntityReferenceType::family_only(arcweft_id::ProjectEntityReferenceFamily::Style)).semantic_identity_digest(),
                     rich_text.semantic_identity(),
                 ])

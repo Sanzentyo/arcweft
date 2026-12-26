@@ -501,7 +501,7 @@ impl RuntimePresentationViewCall {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimePresentationViewCallError {
     #[error("View value requires {expected} supplied arguments, found {actual}")]
     Arguments { expected: usize, actual: usize },

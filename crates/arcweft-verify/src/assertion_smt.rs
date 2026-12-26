@@ -1,11 +1,12 @@
 //! Bounded counterexample queries from checked assertions and proof contracts.
 
+use arcweft_lang_sema::final_analysis::CheckedExpressionExecutionPlan;
 use std::collections::BTreeMap;
 
 use arcweft_lang_hir::{
     expr::{HirBinaryOp, HirExprKind, HirUnaryOp},
     identity::{ExprId, LocalId},
-    leaf::{HirIntegerLiteral, HirLiteral},
+    leaf::HirLiteral,
     module::HirModule,
 };
 use arcweft_lang_sema::{
@@ -17,7 +18,7 @@ use crate::smt::{ProofExpr, SmtProblem, SmtSort, SmtSymbol, SmtSymbolId};
 
 mod proof_body;
 
-pub(crate) use proof_body::proof_body_counterexample;
+pub(crate) use proof_body::{ContractCalls, ProofSource, proof_body_counterexample};
 
 // Bound both recursive query traversal and solver input size. An expression
 // outside this fragment or budget remains an unresolved proof obligation.
@@ -86,6 +87,16 @@ impl ScalarProjection<'_> {
             return None;
         }
 
+        if let Some(integer) = checked
+            .execution_plan()
+            .and_then(CheckedExpressionExecutionPlan::integer)
+        {
+            use arcweft_lang_sema::final_analysis::CheckedInteger;
+            return Some(match integer {
+                CheckedInteger::Signed(value) => ProofExpr::Int(value.as_i128().into()),
+                CheckedInteger::Unsigned(value) => ProofExpr::natural(value.as_u128()),
+            });
+        }
         let expression = self.module.resolve_expr(owner).ok()?;
         match (expression.kind(), checked.resolution()) {
             (HirExprKind::Unit, CheckedExpressionResolution::Structural)
@@ -97,15 +108,12 @@ impl ScalarProjection<'_> {
                 HirExprKind::Literal(HirLiteral::Boolean(authored)),
                 CheckedExpressionResolution::Literal(HirLiteral::Boolean(value)),
             ) if authored == value => Some(ProofExpr::bool(*value)),
-            (
-                HirExprKind::Literal(HirLiteral::Integer(authored)),
-                CheckedExpressionResolution::Literal(HirLiteral::Integer(value)),
-            ) if authored == value => integer_constant(value),
             (HirExprKind::Path(_), _) => self.local(checked.execution_local_use()?, ty, depth),
             (HirExprKind::Unary(unary), CheckedExpressionResolution::Structural) => {
                 let operand = self.expression(unary.operand(), child_depth)?;
                 match unary.operator() {
                     HirUnaryOp::Not => Some(ProofExpr::negated(operand)),
+                    HirUnaryOp::Old => Some(operand),
                     HirUnaryOp::Negate => self.checked_integer(
                         ty,
                         ProofExpr::Neg {
@@ -142,6 +150,17 @@ impl ScalarProjection<'_> {
                     }
                     _ => self.expression(binary.right(), child_depth)?,
                 };
+                if matches!(
+                    binary.operator(),
+                    HirBinaryOp::Equal
+                        | HirBinaryOp::NotEqual
+                        | HirBinaryOp::GreaterOrEqual
+                        | HirBinaryOp::LessOrEqual
+                        | HirBinaryOp::Greater
+                        | HirBinaryOp::Less
+                ) {
+                    return self.checked_comparison(operation, lhs, rhs, child_depth);
+                }
                 let value = operation(lhs, rhs);
                 match binary.operator() {
                     HirBinaryOp::Add | HirBinaryOp::Subtract | HirBinaryOp::Multiply => {
@@ -167,6 +186,52 @@ impl ScalarProjection<'_> {
             }
             (HirExprKind::Call(_), _) if self.proof.is_some() => self.call(owner, child_depth),
             _ => None,
+        }
+    }
+
+    /// Keep branch guards outside arithmetic atoms. Copying the opposite
+    /// operand is charged to the same budget as lexical substitution.
+    fn checked_comparison(
+        &mut self,
+        compare: fn(ProofExpr, ProofExpr) -> ProofExpr,
+        lhs: ProofExpr,
+        rhs: ProofExpr,
+        depth: usize,
+    ) -> Option<ProofExpr> {
+        match (lhs, rhs) {
+            (
+                ProofExpr::Ite {
+                    condition,
+                    then_expr,
+                    else_expr,
+                },
+                rhs,
+            ) => {
+                let next = depth.checked_sub(1)?;
+                let other = self.copy_proof_expression(&rhs)?;
+                Some(ProofExpr::if_then_else(
+                    *condition,
+                    self.checked_comparison(compare, *then_expr, other, next)?,
+                    self.checked_comparison(compare, *else_expr, rhs, next)?,
+                ))
+            }
+            (
+                lhs,
+                ProofExpr::Ite {
+                    condition,
+                    then_expr,
+                    else_expr,
+                },
+            ) => {
+                let next = depth.checked_sub(1)?;
+                let other = self.copy_proof_expression(&lhs)?;
+                Some(ProofExpr::if_then_else(
+                    *condition,
+                    self.checked_comparison(compare, other, *then_expr, next)?,
+                    self.checked_comparison(compare, lhs, *else_expr, next)?,
+                ))
+            }
+            (lhs, rhs) => Some(compare(lhs, rhs)),
         }
     }
 
@@ -271,20 +336,6 @@ fn proof_expression_footprint(expression: &ProofExpr) -> (usize, usize) {
         }
     }
     (nodes, depth)
-}
-
-fn integer_constant(literal: &HirIntegerLiteral) -> Option<ProofExpr> {
-    let HirIntegerLiteral::Value { magnitude, .. } = literal else {
-        return None;
-    };
-    let limbs = magnitude.limbs_le();
-    (limbs.len() <= 4).then(|| {
-        let value = limbs
-            .iter()
-            .rev()
-            .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb));
-        ProofExpr::natural(value)
-    })
 }
 
 fn integer_bounds(ty: &TypeKind) -> Option<(i128, u128)> {

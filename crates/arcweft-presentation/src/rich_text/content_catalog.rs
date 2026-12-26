@@ -14,8 +14,8 @@ pub use reusable_style::{
 use arcweft_rich_text_schema::{
     CheckedOutputKind, PropertyPresence, RichTextCallableParameterPassing,
     RichTextCallableParameterPresence, RichTextCallableParameterSpec, RichTextCallableSchemaDigest,
-    RichTextDefaultValue, RichTextEnumDomain, RichTextEnumValueConstraint, RichTextNumericLimits,
-    RichTextPropertyPredicate, RichTextUnit, RichTextValueKind, RichTextValueLimits,
+    RichTextDefaultValue, RichTextEnumDomain, RichTextEnumValueConstraint,
+    RichTextPropertyPredicate, RichTextValueKind, RichTextValueLimits,
 };
 
 use super::{

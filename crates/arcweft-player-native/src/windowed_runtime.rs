@@ -14,12 +14,12 @@ use arcweft_bundle::container::BundleDigest;
 use arcweft_bundle::patch::PatchCompatibility;
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterManifest, BundleArtifact, BundleFormat, BundleVirtualFile,
-    BundleVirtualFileSpace,
 };
 use arcweft_core::step::RuntimeHostCallResult;
 use arcweft_core::task::{GenerationId, LogicalEpoch, RuntimeTaskIngress};
 use arcweft_desktop_native::NativeDesktopBackend;
 use arcweft_host_adapter::{HostAdapterError, HostAdapterRegistryBuilder, HostCallPolicy};
+use arcweft_id::VirtualPathSpace;
 use arcweft_interaction_model::audio::AudioEvent;
 use arcweft_player_scene::images::{
     BundleFrameImages, BundleImageCatalogError, BundleImageCatalogs, PreparedBundleImageCatalog,
@@ -40,7 +40,7 @@ use arcweft_runtime_host::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -1024,9 +1024,10 @@ fn materialize_bundle_virtual_files(
     files: &[BundleVirtualFile],
 ) -> Result<(), WindowedRuntimeOwnerError> {
     for file in files {
+        arcweft_id::RelativeVirtualPath::validate(&file.path)
+            .map_err(|_| WindowedRuntimeOwnerError::InvalidVirtualFilePath)?;
         let relative = Path::new(&file.path);
-        validate_relative_virtual_path(relative)?;
-        if file.space == BundleVirtualFileSpace::Asset {
+        if file.space == VirtualPathSpace::Asset {
             continue;
         }
         let path = root
@@ -1042,13 +1043,6 @@ fn materialize_bundle_virtual_files(
     Ok(())
 }
 
-fn validate_relative_virtual_path(path: &Path) -> Result<(), WindowedRuntimeOwnerError> {
-    path.components()
-        .all(|component| matches!(component, Component::Normal(_)))
-        .then_some(())
-        .ok_or(WindowedRuntimeOwnerError::InvalidVirtualFilePath)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,8 +1052,7 @@ mod tests {
     use arcweft_bundle::resource_codec::SourceMapSection;
     use arcweft_bundle::{
         BundleImageAnimation, BundleImageAsset, BundleImageDimensions, BundleImageFormat,
-        BundleManifest, BundleRuntimeSummary, BundleVirtualFile, BundleVirtualFileRef,
-        BundleVirtualFileSpace,
+        BundleManifest, BundleRuntimeBinding, BundleVirtualFile, BundleVirtualFileRef,
     };
     use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
     use arcweft_core::plan::{
@@ -1418,6 +1411,7 @@ mod tests {
         let source_map = source_map("windowed-runtime-owner.arcw", "flow main { ... }");
         let spec = DialogueContentSpec::try_new(
             line,
+            arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
             TextKey::try_new("text.opening").expect("text key"),
             &template,
             crate::test_character_plan(),
@@ -1448,13 +1442,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: product_awbc.flow_executables.len(),
-                    bytecode_instructions: product_awbc.instructions.len(),
-                    line_task_groups: product_awbc.line_task_groups.len(),
-                    stream_plans: product_awbc.stream_plans.len(),
                 },
             },
             source_map,
@@ -1464,14 +1454,14 @@ mod tests {
         .expect("standard dialogue source joins source map")
         .with_character_presentation_catalog(crate::test_character_catalog())
         .with_virtual_files([BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "sprite.png".to_owned(),
             bytes: image_bytes.to_vec(),
         }])
         .with_image_assets([BundleImageAsset {
             id: "sprite".to_owned(),
             file: BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "sprite.png".to_owned(),
             },
             format: BundleImageFormat::Png,

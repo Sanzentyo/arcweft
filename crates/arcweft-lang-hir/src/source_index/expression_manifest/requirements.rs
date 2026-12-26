@@ -323,15 +323,14 @@ pub(super) fn expression_requirements(
                     ..
                 } => {}
             }
-            if target_is_call {
-                if let crate::dialogue_application::HirAttachedContentApplicationFamily::ContentCall {
+            if target_is_call
+                && let crate::dialogue_application::HirAttachedContentApplicationFamily::ContentCall {
                     invocation,
                     ..
                 } = application.family()
                 {
                     add_call_requirements(&mut requirements, invocation);
                 }
-            }
             add_dialogue_content_requirements(&mut requirements, projection.content());
         }
         HirExprKind::PostfixBracket(_) => {
@@ -552,30 +551,37 @@ pub(super) fn expression_requirements(
                     Optional
                 },
             );
-            for (ordinal, item) in choice.body().items().iter().enumerate() {
-                let crate::expr::HirChoiceItem::CompactArm(candidate) = item else {
-                    continue;
-                };
+            if matches!(
+                choice.body().items().last(),
+                Some(crate::expr::HirChoiceItem::Fallback(_))
+            ) {
+                add_expression_requirement(
+                    &mut requirements,
+                    HirExprSourceRole::ChoiceFallbackTarget,
+                    Required,
+                );
+            }
+            for (ordinal, item) in choice.candidate_items().into_iter().enumerate() {
                 let arm = u32::try_from(ordinal).expect("bounded Choice arm ordinal fits u32");
                 for part in [
-                    crate::source_index::HirChoiceCompactArmSourcePart::Whole,
-                    crate::source_index::HirChoiceCompactArmSourcePart::Identity,
+                    crate::source_index::HirChoiceOptionSourcePart::Whole,
+                    crate::source_index::HirChoiceOptionSourcePart::Identity,
                 ] {
                     add_expression_requirement(
                         &mut requirements,
-                        HirExprSourceRole::ChoiceCompactArm { arm, part },
+                        HirExprSourceRole::ChoiceOption { arm, part },
                         Required,
                     );
                 }
                 if matches!(
-                    candidate.action(),
-                    crate::expr::HirChoiceCompactAction::Goto(_)
+                    item,
+                    crate::expr::HirChoiceItem::CompactArm(candidate) if matches!(candidate.action(), crate::expr::HirChoiceCompactAction::Goto(_))
                 ) {
                     add_expression_requirement(
                         &mut requirements,
-                        HirExprSourceRole::ChoiceCompactArm {
+                        HirExprSourceRole::ChoiceOption {
                             arm,
-                            part: crate::source_index::HirChoiceCompactArmSourcePart::GotoTarget,
+                            part: crate::source_index::HirChoiceOptionSourcePart::GotoTarget,
                         },
                         Required,
                     );

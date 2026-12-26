@@ -902,9 +902,8 @@ impl<'a> AttachedCandidateNode<'a> {
             projection
                 .authored()
                 .source()
-                .components()
+                .components_at(projection.path())
                 .iter()
-                .filter(|component| component.owner() == projection.path())
                 .map(|component| {
                     super::AttachedTypeComponent::new(
                         component.role(),

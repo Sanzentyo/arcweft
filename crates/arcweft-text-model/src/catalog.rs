@@ -14,6 +14,7 @@ use arcweft_dialogue::{
     DialoguePresentationProfile, DialogueProfileRevision,
     character_presentation::CheckedCharacterPresentationPlan,
 };
+use arcweft_id::dialogue::DialogueLineIdOrigin;
 use arcweft_id::{DialogueVoiceLocation, TextKey};
 use arcweft_source::ProductSourceRef;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -26,6 +27,7 @@ use thiserror::Error;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DialogueContentSpec {
     line: RuntimeLineId,
+    id_origin: DialogueLineIdOrigin,
     text_key: TextKey,
     voice_location: Option<DialogueVoiceLocation>,
     template: RuntimeDialogueContentTemplateId,
@@ -63,6 +65,7 @@ impl DialogueContentSpec {
     /// Creates a line record around the immutable template authority.
     pub fn try_new(
         line: RuntimeLineId,
+        id_origin: DialogueLineIdOrigin,
         text_key: TextKey,
         template: &DialogueContentFragmentTemplate,
         character: CheckedCharacterPresentationPlan,
@@ -77,6 +80,7 @@ impl DialogueContentSpec {
         })?;
         Ok(Self {
             line,
+            id_origin,
             text_key,
             voice_location: None,
             template: template.id(),
@@ -87,29 +91,18 @@ impl DialogueContentSpec {
         })
     }
 
-    fn from_identity(
-        line: RuntimeLineId,
-        text_key: TextKey,
-        template: RuntimeDialogueContentTemplateId,
-        template_digest: RuntimeDialogueContentTemplateDigest,
-        character: CheckedCharacterPresentationPlan,
-        presentation: DialoguePresentationSnapshot,
-        source: ProductSourceRef,
-    ) -> Self {
-        Self {
-            line,
-            text_key,
-            voice_location: None,
-            template,
-            template_digest,
-            character,
-            presentation,
-            source,
-        }
-    }
-
     pub const fn line(&self) -> &RuntimeLineId {
         &self.line
+    }
+
+    pub const fn id_origin(&self) -> DialogueLineIdOrigin {
+        self.id_origin
+    }
+
+    /// A durable read marker may only refer to an authored ID. The text key
+    /// and current speaker can change without changing this identity.
+    pub fn read_key(&self) -> Option<&RuntimeLineId> {
+        self.id_origin.is_stable().then_some(&self.line)
     }
 
     pub const fn text_key(&self) -> &TextKey {
@@ -185,6 +178,8 @@ pub enum DialogueContentCatalogError {
     DuplicateApplication {
         key: RuntimeDialogueContentApplicationKey,
     },
+    #[error("inconsistent source identity across templates for line `{line}`")]
+    InconsistentLine { line: RuntimeLineId },
     #[error("dialogue content catalog is not in canonical (line, template, text_key) order")]
     NonCanonicalOrder,
     #[error("dialogue content catalog repeats template `{template}`")]
@@ -227,6 +222,18 @@ impl DialogueContentCatalog {
             .any(|pair| (pair[0].key(), pair[0].text_key()) > (pair[1].key(), pair[1].text_key()))
         {
             return Err(DialogueContentCatalogError::NonCanonicalOrder);
+        }
+        for pair in records.windows(2) {
+            let (first, next) = (&pair[0], &pair[1]);
+            if first.line == next.line
+                && (first.id_origin != next.id_origin
+                    || first.text_key != next.text_key
+                    || first.voice_location != next.voice_location)
+            {
+                return Err(DialogueContentCatalogError::InconsistentLine {
+                    line: first.line.clone(),
+                });
+            }
         }
         let mut by_application = BTreeMap::new();
         for (index, record) in records.iter().enumerate() {
@@ -292,6 +299,14 @@ impl DialogueContentCatalog {
         })
     }
 
+    /// Templates of the same line share one checked identity. This lookup
+    /// deliberately ignores template order, display text and dynamic speaker.
+    pub fn accepts_read_key(&self, line: &RuntimeLineId) -> bool {
+        self.records
+            .binary_search_by(|record| record.line.cmp(line))
+            .is_ok_and(|index| self.records[index].id_origin.is_stable())
+    }
+
     pub fn records(&self) -> &[DialogueContentSpec] {
         &self.records
     }
@@ -335,6 +350,7 @@ impl Default for DialogueContentCatalog {
 #[serde(deny_unknown_fields)]
 struct DialogueContentSpecWire {
     line: RuntimeLineId,
+    id_origin: DialogueLineIdOrigin,
     text_key: String,
     voice_location: Option<DialogueVoiceLocation>,
     template: RuntimeDialogueContentTemplateId,
@@ -352,6 +368,7 @@ impl Serialize for DialogueContentSpec {
     {
         DialogueContentSpecWire {
             line: self.line.clone(),
+            id_origin: self.id_origin,
             text_key: self.text_key.as_str().to_owned(),
             voice_location: self.voice_location.clone(),
             template: self.template,
@@ -371,16 +388,20 @@ impl<'de> Deserialize<'de> for DialogueContentSpec {
         D: Deserializer<'de>,
     {
         let wire = DialogueContentSpecWire::deserialize(deserializer)?;
-        Ok(Self::from_identity(
-            wire.line,
-            TextKey::try_new(wire.text_key).map_err(serde::de::Error::custom)?,
-            wire.template,
-            wire.template_digest,
-            wire.character,
-            DialoguePresentationSnapshot::new(wire.presentation, wire.presentation_revision),
-            wire.source,
-        )
-        .with_voice_location(wire.voice_location))
+        Ok(Self {
+            line: wire.line,
+            id_origin: wire.id_origin,
+            text_key: TextKey::try_new(wire.text_key).map_err(serde::de::Error::custom)?,
+            template: wire.template,
+            template_digest: wire.template_digest,
+            character: wire.character,
+            presentation: DialoguePresentationSnapshot::new(
+                wire.presentation,
+                wire.presentation_revision,
+            ),
+            source: wire.source,
+            voice_location: wire.voice_location,
+        })
     }
 }
 

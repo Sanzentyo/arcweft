@@ -345,7 +345,7 @@ fn nonexhaustive_statement_match_cannot_publish_statement_or_enclosing_match_sem
         "flow exhausted(value: bool) { match value { true => { match value {} }, false => {} } }",
     ] {
         let world = fixture(source, None);
-        let report = analyze(&world).unwrap();
+        let report = super::rejected_match_inputs(&world);
         let project = world.project.analysis_view().unwrap();
         let module = project.modules().next().unwrap().1;
         let owners = module

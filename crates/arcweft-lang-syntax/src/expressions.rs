@@ -351,6 +351,20 @@ pub enum SyntaxComputationBlockKind {
     Option,
     Seq,
     Stream,
+    Const,
+}
+
+impl SyntaxComputationBlockKind {
+    pub(crate) fn from_head(text: &str) -> Option<Self> {
+        Some(match text {
+            "result" => Self::Result,
+            "option" => Self::Option,
+            "seq" => Self::Seq,
+            "stream" => Self::Stream,
+            "const" => Self::Const,
+            _ => return None,
+        })
+    }
 }
 
 /// Execution mode selected by the Thread expression header.
@@ -873,6 +887,8 @@ pub enum SyntaxBorrowKind {
 pub enum SyntaxUnaryOperator {
     Not,
     Negate,
+    /// The entry value observed by a postcondition.
+    Old,
 }
 
 /// Parser-selected binary operation independent of the detached expression model.
@@ -894,6 +910,95 @@ pub enum SyntaxBinaryOperator {
     Multiply,
     Divide,
     Remainder,
+}
+
+/// The complete infix grammar, including the two operators whose syntax
+/// needs a different operand shape from a regular binary expression.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SyntaxInfixOperator {
+    Binary(SyntaxBinaryOperator),
+    Pipe,
+    Range { inclusive: bool },
+}
+
+impl SyntaxInfixOperator {
+    /// Classifies one whole lexer token.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "|>" => Self::Pipe,
+            ".." | "..=" => Self::Range {
+                inclusive: token == "..=",
+            },
+            "=>" => Self::Binary(SyntaxBinaryOperator::Implies),
+            "||" => Self::Binary(SyntaxBinaryOperator::Or),
+            "&&" => Self::Binary(SyntaxBinaryOperator::And),
+            "in" => Self::Binary(SyntaxBinaryOperator::In),
+            "==" => Self::Binary(SyntaxBinaryOperator::Equal),
+            "!=" => Self::Binary(SyntaxBinaryOperator::NotEqual),
+            ">=" => Self::Binary(SyntaxBinaryOperator::GreaterOrEqual),
+            "<=" => Self::Binary(SyntaxBinaryOperator::LessOrEqual),
+            ">" => Self::Binary(SyntaxBinaryOperator::Greater),
+            "<" => Self::Binary(SyntaxBinaryOperator::Less),
+            "&" => Self::Binary(SyntaxBinaryOperator::Merge),
+            "+" => Self::Binary(SyntaxBinaryOperator::Add),
+            "-" => Self::Binary(SyntaxBinaryOperator::Subtract),
+            "*" => Self::Binary(SyntaxBinaryOperator::Multiply),
+            "/" => Self::Binary(SyntaxBinaryOperator::Divide),
+            "%" => Self::Binary(SyntaxBinaryOperator::Remainder),
+            _ => return None,
+        })
+    }
+
+    /// Left and right Pratt powers. Equal powers associate to the right.
+    pub const fn binding_powers(self) -> (u8, u8) {
+        use SyntaxBinaryOperator as Op;
+        let left = match self {
+            Self::Binary(Op::Implies) => return (0, 0),
+            Self::Pipe => 1,
+            Self::Binary(Op::Or) => 3,
+            Self::Binary(Op::And) => 5,
+            Self::Binary(Op::Equal | Op::NotEqual) => 7,
+            Self::Binary(
+                Op::Greater | Op::Less | Op::GreaterOrEqual | Op::LessOrEqual | Op::In,
+            ) => 9,
+            Self::Range { .. } => 11,
+            Self::Binary(Op::Merge) => 12,
+            Self::Binary(Op::Add | Op::Subtract) => 13,
+            Self::Binary(Op::Multiply | Op::Divide | Op::Remainder) => 15,
+        };
+        (left, left + 1)
+    }
+
+    pub const fn needs_spacing(self) -> bool {
+        !matches!(self, Self::Range { .. })
+    }
+
+    pub const fn kind(self) -> crate::grammar::SyntaxKind {
+        use crate::grammar::SyntaxKind;
+        match self {
+            Self::Binary(_) => SyntaxKind::BinaryExpression,
+            Self::Pipe => SyntaxKind::PipeExpression,
+            Self::Range { .. } => SyntaxKind::RangeExpression,
+        }
+    }
+}
+
+impl ExpressionProjection {
+    /// An infix operation with both operand boundaries retained.
+    pub const fn infix_operator(&self) -> Option<SyntaxInfixOperator> {
+        Some(match self {
+            Self::Binary { operator, .. } => SyntaxInfixOperator::Binary(*operator),
+            Self::Pipe(_) => SyntaxInfixOperator::Pipe,
+            Self::Range {
+                start: Some(_),
+                inclusive,
+                ..
+            } => SyntaxInfixOperator::Range {
+                inclusive: *inclusive,
+            },
+            _ => return None,
+        })
+    }
 }
 
 /// Parser-selected semantic shape of one record field.

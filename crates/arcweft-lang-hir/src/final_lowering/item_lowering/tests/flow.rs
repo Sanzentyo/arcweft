@@ -334,7 +334,7 @@ fn dialogue_mark_on_blocks_keep_one_statement_owner_and_ordered_body() {
             panic!("On owns its trigger and ordered handler statements");
         };
         assert_eq!(body.len(), 2);
-        for statement in body.iter() {
+        for statement in body {
             assert_eq!(module.resolve_stmt(*statement).unwrap().scope(), *scope);
         }
     }

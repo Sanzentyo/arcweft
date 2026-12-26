@@ -338,7 +338,6 @@ impl HirStmtKind {
                 annotation,
                 initializer,
                 else_body,
-                locals: _,
                 ..
             } => {
                 push_pattern(&mut edges, *pattern, HirStatementChildRole::Pattern);

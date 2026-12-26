@@ -3,7 +3,7 @@ use arcweft_agent_protocol::ids::{
     CallableId as ArtifactCallableId, PublicId as ArtifactPublicId, StableHash,
 };
 use arcweft_bundle::resource_codec::SourceMapSection;
-use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeBinding};
 use arcweft_core::entry::RuntimeAgentEntryRoles;
 use arcweft_core::plan::{EntryRuntimeId, RuntimeEntryTarget};
 use arcweft_id::PublicId;
@@ -144,13 +144,9 @@ pub fn compile_checked_agent_bundle(
             adapter: None,
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: execution_diagnostics.artifact(),
                 entry_flow: Some(controller_flow.public_label().into_string()),
-                flows: awbc.stats.flow_bindings,
-                bytecode_instructions: awbc.stats.instructions,
-                line_task_groups: awbc.stats.line_task_groups,
-                stream_plans: awbc.stats.stream_plans,
             },
         },
         source_map,

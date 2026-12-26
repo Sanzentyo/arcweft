@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use arcweft_lang_hir::{identity::HirModuleId, project::HirAnalysisProjectView};
 use serde::{Deserialize, Serialize};
 
-use crate::{ProofObligation, ProofObligationKind, SourceSpan, ToolActionApplicability};
+use crate::{ProofObligation, ProofObligationKind, ToolActionApplicability};
+use arcweft_source::SourceCoordinate;
 
 /// Exact source insertion/replacement location owned by a verifier obligation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct VerifierInsertionTarget {
-    span: SourceSpan,
+    span: SourceCoordinate,
     policy: VerifierInsertionPolicy,
 }
 
@@ -33,15 +34,15 @@ pub(crate) struct VerifierInsertionInventory {
 }
 
 impl VerifierInsertionTarget {
-    pub const fn new(span: SourceSpan, policy: VerifierInsertionPolicy) -> Self {
+    pub const fn new(span: SourceCoordinate, policy: VerifierInsertionPolicy) -> Self {
         Self { span, policy }
     }
 
-    pub const fn top_level_proof_item(span: SourceSpan) -> Self {
+    pub const fn top_level_proof_item(span: SourceCoordinate) -> Self {
         Self::new(span, VerifierInsertionPolicy::TopLevelProofItem)
     }
 
-    pub const fn span(&self) -> &SourceSpan {
+    pub const fn span(&self) -> &SourceCoordinate {
         &self.span
     }
 
@@ -55,9 +56,9 @@ impl VerifierInsertionInventory {
         let proof_items = project
             .modules()
             .map(|(_, module)| {
-                let target = VerifierInsertionTarget::top_level_proof_item(SourceSpan::from_exact(
-                    &module.provenance().document().end_span(),
-                ));
+                let target = VerifierInsertionTarget::top_level_proof_item(
+                    SourceCoordinate::from_span(&module.provenance().document().end_span()),
+                );
                 (module.module_id(), target)
             })
             .collect();
@@ -78,7 +79,7 @@ impl VerifierInsertionInventory {
 /// Builds a verifier source edit replacement for a proof stub.
 pub(crate) fn proof_stub_edit(
     obligation: &ProofObligation,
-) -> Option<(SourceSpan, String, ToolActionApplicability)> {
+) -> Option<(SourceCoordinate, String, ToolActionApplicability)> {
     let target = obligation.insertion_target.as_ref()?;
     matches!(target.policy(), VerifierInsertionPolicy::TopLevelProofItem).then(|| {
         (

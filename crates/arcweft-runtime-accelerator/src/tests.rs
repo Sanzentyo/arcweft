@@ -1,3 +1,6 @@
+use arcweft_core::value::DenseSeq;
+#[cfg(all(feature = "math-wgpu", not(target_arch = "wasm32")))]
+use arcweft_core::value::RuntimeDenseNumericValue as DenseValue;
 use std::sync::Arc;
 
 mod external_context;
@@ -218,8 +221,21 @@ fn default_helper_input(input: RuntimePureInputType) -> RuntimeValue {
         RuntimePureInputType::U64 => RuntimeValue::u64(0),
         RuntimePureInputType::U128 => RuntimeValue::u128(0),
         RuntimePureInputType::USize => RuntimeValue::usize(0),
-        RuntimePureInputType::F32 => RuntimeValue::f32(0.0),
-        RuntimePureInputType::F64 => RuntimeValue::f64(0.0),
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F16) => {
+            RuntimeValue::f16(arcweft_core::value::F16::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::BF16) => {
+            RuntimeValue::bf16(arcweft_core::value::BF16::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F128) => {
+            RuntimeValue::f128(arcweft_core::value::F128::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32) => {
+            RuntimeValue::f32(0.0)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64) => {
+            RuntimeValue::f64(0.0)
+        }
         RuntimePureInputType::Value => RuntimeValue::String(String::new()),
     }
 }
@@ -238,8 +254,11 @@ fn helper_type_identity(abi: RuntimePureInputType) -> RuntimeSemanticTypeId {
         RuntimePureInputType::U64 => 10,
         RuntimePureInputType::U128 => 11,
         RuntimePureInputType::USize => 12,
-        RuntimePureInputType::F32 => 13,
-        RuntimePureInputType::F64 => 14,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F16) => 17,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::BF16) => 18,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F128) => 19,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32) => 13,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64) => 14,
         RuntimePureInputType::Value => 15,
     };
     RuntimeSemanticTypeId::from_bytes([marker; 32])
@@ -275,8 +294,7 @@ fn helper_type_seed(abi: RuntimePureInputType) -> RuntimePlanTypeSeed {
         RuntimePureInputType::USize => {
             RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::USize)
         }
-        RuntimePureInputType::F32 => RuntimePlanTypeProjection::F32,
-        RuntimePureInputType::F64 => RuntimePlanTypeProjection::F64,
+        RuntimePureInputType::Float(format) => RuntimePlanTypeProjection::Float(format),
         RuntimePureInputType::Value => RuntimePlanTypeProjection::String,
     };
     RuntimePlanTypeSeed::new(helper_type_identity(abi), projection)
@@ -297,8 +315,7 @@ fn output_input_abi(abi: RuntimePureOutputType) -> RuntimePureInputType {
         RuntimePureOutputType::U64 => RuntimePureInputType::U64,
         RuntimePureOutputType::U128 => RuntimePureInputType::U128,
         RuntimePureOutputType::USize => RuntimePureInputType::USize,
-        RuntimePureOutputType::F32 => RuntimePureInputType::F32,
-        RuntimePureOutputType::F64 => RuntimePureInputType::F64,
+        RuntimePureOutputType::Float(format) => RuntimePureInputType::Float(format),
     }
 }
 
@@ -526,7 +543,7 @@ fn aot_source_function_cache_refuses_foreign_plan_leases_with_colliding_site_ids
     );
     let mut accelerator = RuntimePureAccelerator::new(RuntimePureBackendMode::Aot, owner.plan());
     assert_eq!(accelerator.summary().aot, 1);
-    let arguments = RuntimeI64Args::new([4, 999, 0, 0], 2);
+    let arguments = RuntimeI64Args::from_slice(&[4, 999]).unwrap();
     assert_eq!(accelerator.call_i64(cloned, arguments).unwrap(), Some(5));
     assert_eq!(accelerator.stats().vm_calls, 1);
     assert_eq!(accelerator.stats().aot_calls, 0);
@@ -580,7 +597,7 @@ fn awbc_accelerator_retains_the_actual_executable_without_native_cache_authority
         accelerator
             .call_i64(
                 native.function_ref(),
-                RuntimeI64Args::new([4, 999, 0, 0], 2)
+                RuntimeI64Args::from_slice(&[4, 999]).unwrap()
             )
             .unwrap(),
         Some(5)
@@ -614,7 +631,7 @@ fn auto_source_function_promotion_refuses_foreign_leases_and_promotes_the_owner(
             accelerator
                 .call_i64(
                     foreign.function_ref(),
-                    RuntimeI64Args::new([4, 999, 0, 0], 2)
+                    RuntimeI64Args::from_slice(&[4, 999]).unwrap()
                 )
                 .unwrap(),
             Some(14)
@@ -937,6 +954,37 @@ fn external_inference_call_sequence_uses_adapter_boundary() {
     ));
 }
 
+#[test]
+fn software_float_math_reports_the_actual_backend_and_borrowed_bytes() {
+    use arcweft_core::math::{DenseMatrix, DenseTensor};
+    use arcweft_core::value::{BF16, F16, F128};
+
+    let mut backend = empty_plan_accelerator_with_mode(RuntimePureBackendMode::Auto);
+    let selection = backend.math.elementwise_backend_selection(1);
+    backend.math.record_backend_selection(selection);
+    let left = DenseMatrix::new(1, 2, vec![BF16::ONE, BF16::ONE]).unwrap();
+    let right = DenseMatrix::new(2, 1, vec![BF16::ONE, BF16::EPSILON]).unwrap();
+    let result = backend.call_math_matmul_bf16(&left, &right).unwrap();
+    assert_eq!(result.values()[0].to_bits(), 0x3f81);
+    let half = DenseTensor::new(vec![1], vec![F16::ONE]).unwrap();
+    let result = backend.call_math_tensor_add_f16(&half, &half).unwrap();
+    assert_eq!(result.values()[0].to_bits(), 0x4000);
+    let one = DenseMatrix::new(1, 1, vec![F128::ONE]).unwrap();
+    let epsilon = DenseMatrix::new(1, 1, vec![F128::EPSILON]).unwrap();
+    let result = backend.call_math_matrix_add_f128(&one, &epsilon).unwrap();
+    assert_eq!(result.values()[0].to_bits(), F128::ONE.to_bits() + 1);
+    let math = backend.math_stats();
+    let stats = backend.stats();
+    assert_eq!(math.last_backend, Some(math::RuntimeMathBackend::Scalar));
+    assert_eq!(math.last_auto_reason, None);
+    assert_eq!(math.scalar_calls, 3);
+    assert_eq!(stats.math_calls, math.scalar_calls);
+    assert_eq!(stats.math_accelerated_calls, 0);
+    assert_eq!(math.bytes_borrowed, 4 * 2 + 2 * 2 + 2 * 16);
+    assert_eq!(stats.arg_bytes_borrowed, math.bytes_borrowed);
+    assert_eq!(stats.result_bytes_copied, 2 + 2 + 16);
+}
+
 #[cfg(feature = "math-glam")]
 #[test]
 fn math_intrinsic_uses_adapter_math_accelerator() {
@@ -1121,7 +1169,7 @@ fn runtime_external_infer_matmul_bias_add_reuses_prepared_wgpu_buffers() {
     ) else {
         return;
     };
-    let RuntimeValue::TensorF32(first) = first else {
+    let RuntimeValue::DenseNumeric(DenseValue::TensorF32(first)) = first else {
         panic!("matmul-bias external call returns a tensor");
     };
     assert_eq!(first.shape().dims(), &[16, 16]);
@@ -1142,7 +1190,7 @@ fn runtime_external_infer_matmul_bias_add_reuses_prepared_wgpu_buffers() {
     ) else {
         panic!("prepared matmul-bias external call cache is reusable");
     };
-    let RuntimeValue::TensorF32(second) = second else {
+    let RuntimeValue::DenseNumeric(DenseValue::TensorF32(second)) = second else {
         panic!("matmul-bias external call returns a tensor");
     };
 
@@ -1557,7 +1605,10 @@ fn auto_accelerator_uses_aot_for_cold_scalar_calls_without_value_vec_allocation(
     let mut accelerator = RuntimePureAccelerator::new(RuntimePureBackendMode::Auto, helper.plan());
 
     let value = accelerator
-        .call_i64(helper.function_ref(), RuntimeI64Args::new([3, 4, 0, 0], 2))
+        .call_i64(
+            helper.function_ref(),
+            RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        )
         .expect("accelerated call succeeds");
 
     assert_eq!(value, Some(18));
@@ -1588,8 +1639,8 @@ fn aot_scalar_preserves_i32_and_f32_without_vm_fallback() {
     );
     let f32_helper = mul_add_helper(
         "f32_score",
-        RuntimePureInputType::F32,
-        RuntimePureOutputType::F32,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
         RuntimeValue::f32(0.0),
         RuntimePureHelperOrigin::Annotated,
     );
@@ -1616,7 +1667,7 @@ fn aot_scalar_preserves_i32_and_f32_without_vm_fallback() {
         .call_i32_slice(i32_helper.function_ref(), &[7, 9])
         .expect("i32 AOT scalar succeeds");
     let f32_value = f32_accelerator
-        .call_f32_slice(f32_helper.function_ref(), &[3.5, 2.0])
+        .call_float_slice::<f32>(f32_helper.function_ref(), &[3.5, 2.0])
         .expect("f32 AOT scalar succeeds");
     let mut i32_out = [0; 3];
     i32_accelerator
@@ -1849,8 +1900,8 @@ fn explicit_jit_uses_native_u64_for_slice_and_flat_batch() {
 fn explicit_jit_uses_native_f32_for_slice_and_flat_batch() {
     let helper = mul_add_helper(
         "f32_score_jit",
-        RuntimePureInputType::F32,
-        RuntimePureOutputType::F32,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
         RuntimeValue::f32(2.0),
         RuntimePureHelperOrigin::Annotated,
     );
@@ -1865,11 +1916,11 @@ fn explicit_jit_uses_native_f32_for_slice_and_flat_batch() {
     );
 
     let value = accelerator
-        .call_f32_slice(helper.function_ref(), &[3.0, 4.0])
+        .call_float_slice::<f32>(helper.function_ref(), &[3.0, 4.0])
         .expect("native f32 JIT slice call succeeds");
     let mut out = [0.0; 3];
     accelerator
-        .call_f32_flat_batch(
+        .call_float_flat_batch::<f32>(
             helper.function_ref(),
             &[3.0, 4.0, 2.0, 99.0, 7.0, 1.0],
             2,
@@ -1901,8 +1952,8 @@ fn explicit_jit_uses_native_f32_for_slice_and_flat_batch() {
 fn explicit_jit_uses_native_f64_for_slice_and_flat_batch() {
     let helper = mul_add_helper(
         "f64_score_jit",
-        RuntimePureInputType::F64,
-        RuntimePureOutputType::F64,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64),
         RuntimeValue::f64(2.0),
         RuntimePureHelperOrigin::Annotated,
     );
@@ -1917,11 +1968,11 @@ fn explicit_jit_uses_native_f64_for_slice_and_flat_batch() {
     );
 
     let value = accelerator
-        .call_f64_slice(helper.function_ref(), &[3.0, 4.0])
+        .call_float_slice::<f64>(helper.function_ref(), &[3.0, 4.0])
         .expect("native f64 JIT slice call succeeds");
     let mut out = [0.0; 3];
     accelerator
-        .call_f64_flat_batch(
+        .call_float_flat_batch::<f64>(
             helper.function_ref(),
             &[3.0, 4.0, 2.0, 99.0, 7.0, 1.0],
             2,
@@ -2134,8 +2185,8 @@ fn auto_promotes_hot_scalar_exact_int_calls_to_native_jit() {
 fn auto_promotes_hot_scalar_float_calls_to_native_jit() {
     let helper = scalar_add_helper(
         "f32_hot_scalar_auto_jit",
-        RuntimePureInputType::F32,
-        RuntimePureOutputType::F32,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
         RuntimeValue::f32(1.0),
     );
     let mut accelerator = RuntimePureAccelerator::new(RuntimePureBackendMode::Auto, helper.plan());
@@ -2143,7 +2194,7 @@ fn auto_promotes_hot_scalar_float_calls_to_native_jit() {
     for value in 0_u16..160 {
         let base = f32::from(value);
         let actual = accelerator
-            .call_f32_slice(helper.function_ref(), &[base, 11.0])
+            .call_float_slice::<f32>(helper.function_ref(), &[base, 11.0])
             .expect("hot scalar f32 call succeeds");
         assert_eq!(actual, Some(base + 12.0));
     }
@@ -2346,8 +2397,8 @@ fn auto_promotes_wide_integer_flat_batches_to_native_jit() {
 fn auto_promotes_large_f32_flat_batch_to_native_jit() {
     let helper = mul_add_helper(
         "f32_score_auto_jit",
-        RuntimePureInputType::F32,
-        RuntimePureOutputType::F32,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
         RuntimeValue::f32(2.0),
         RuntimePureHelperOrigin::Annotated,
     );
@@ -2366,7 +2417,7 @@ fn auto_promotes_large_f32_flat_batch_to_native_jit() {
     let mut out = [0.0; 128];
 
     accelerator
-        .call_f32_flat_batch(helper.function_ref(), &flat_inputs, 2, &mut out)
+        .call_float_flat_batch::<f32>(helper.function_ref(), &flat_inputs, 2, &mut out)
         .expect("auto promotes large f32 flat batch");
 
     assert_eq!(out[0].to_bits(), 4.0f32.to_bits());
@@ -2382,8 +2433,8 @@ fn auto_promotes_large_f32_flat_batch_to_native_jit() {
 fn auto_promotes_large_f64_flat_batch_to_native_jit() {
     let helper = mul_add_helper(
         "f64_score_auto_jit",
-        RuntimePureInputType::F64,
-        RuntimePureOutputType::F64,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64),
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64),
         RuntimeValue::f64(2.0),
         RuntimePureHelperOrigin::Annotated,
     );
@@ -2402,7 +2453,7 @@ fn auto_promotes_large_f64_flat_batch_to_native_jit() {
     let mut out = [0.0; 128];
 
     accelerator
-        .call_f64_flat_batch(helper.function_ref(), &flat_inputs, 2, &mut out)
+        .call_float_flat_batch::<f64>(helper.function_ref(), &flat_inputs, 2, &mut out)
         .expect("auto promotes large f64 flat batch");
 
     assert_eq!(out[0].to_bits(), 4.0f64.to_bits());
@@ -2473,13 +2524,13 @@ fn aot_accelerates_exact_width_scalar_calls_without_i64_widening() {
         ),
         (
             "f32_add",
-            RuntimePureInputType::F32,
-            RuntimePureOutputType::F32,
+            RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+            RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
         ),
         (
             "f64_add",
-            RuntimePureInputType::F64,
-            RuntimePureOutputType::F64,
+            RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64),
+            RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64),
         ),
         (
             "isize_add",
@@ -2502,10 +2553,10 @@ fn aot_accelerates_exact_width_scalar_calls_without_i64_widening() {
         .call_exact_int_slice::<u32>(helpers[1].function_ref(), &[13, 17])
         .expect("u32 AOT call succeeds");
     let f32_value = accelerator
-        .call_f32_slice(helpers[2].function_ref(), &[1.25, 2.5])
+        .call_float_slice::<f32>(helpers[2].function_ref(), &[1.25, 2.5])
         .expect("f32 AOT call succeeds");
     let f64_value = accelerator
-        .call_f64_slice(helpers[3].function_ref(), &[3.0, 4.5])
+        .call_float_slice::<f64>(helpers[3].function_ref(), &[3.0, 4.5])
         .expect("f64 AOT call succeeds");
     let isize_value = accelerator
         .call_exact_int_slice::<RuntimeISizeValue>(
@@ -2589,10 +2640,10 @@ fn aot_batch_matches_scalar_results_and_records_parallel_stats() {
         helper.plan(),
     );
     let rows = [
-        RuntimeI64Args::new([3, 4, 0, 0], 2),
-        RuntimeI64Args::new([5, 1, 0, 0], 2),
-        RuntimeI64Args::new([2, 8, 0, 0], 2),
-        RuntimeI64Args::new([7, 0, 0, 0], 2),
+        RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        RuntimeI64Args::from_slice(&[5, 1]).unwrap(),
+        RuntimeI64Args::from_slice(&[2, 8]).unwrap(),
+        RuntimeI64Args::from_slice(&[7, 0]).unwrap(),
     ];
     let mut out = [0; 4];
 
@@ -2634,8 +2685,8 @@ fn aot_worker_pool_is_created_only_for_parallel_batches() {
         helper.plan(),
     );
     let small_rows = [
-        RuntimeI64Args::new([3, 4, 0, 0], 2),
-        RuntimeI64Args::new([5, 1, 0, 0], 2),
+        RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        RuntimeI64Args::from_slice(&[5, 1]).unwrap(),
     ];
     let mut small_out = [0; 2];
 
@@ -2661,11 +2712,11 @@ fn aot_worker_pool_is_created_only_for_parallel_batches() {
     assert_eq!(accelerator.stats().thread_pool_jobs, 0);
 
     let large_rows = [
-        RuntimeI64Args::new([3, 4, 0, 0], 2),
-        RuntimeI64Args::new([5, 1, 0, 0], 2),
-        RuntimeI64Args::new([2, 8, 0, 0], 2),
-        RuntimeI64Args::new([7, 0, 0, 0], 2),
-        RuntimeI64Args::new([9, 1, 0, 0], 2),
+        RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        RuntimeI64Args::from_slice(&[5, 1]).unwrap(),
+        RuntimeI64Args::from_slice(&[2, 8]).unwrap(),
+        RuntimeI64Args::from_slice(&[7, 0]).unwrap(),
+        RuntimeI64Args::from_slice(&[9, 1]).unwrap(),
     ];
     let mut large_out = [0; 5];
 
@@ -2701,9 +2752,9 @@ fn jit_batch_matches_scalar_results_without_value_vec_allocation() {
         helper.plan(),
     );
     let rows = [
-        RuntimeI64Args::new([3, 4, 0, 0], 2),
-        RuntimeI64Args::new([5, 1, 0, 0], 2),
-        RuntimeI64Args::new([2, 8, 0, 0], 2),
+        RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        RuntimeI64Args::from_slice(&[5, 1]).unwrap(),
+        RuntimeI64Args::from_slice(&[2, 8]).unwrap(),
     ];
     let mut out = [0; 3];
 
@@ -2797,9 +2848,9 @@ fn vm_batch_uses_i64_args_without_value_vec_allocation() {
         helper.plan(),
     );
     let rows = [
-        RuntimeI64Args::new([3, 4, 0, 0], 2),
-        RuntimeI64Args::new([5, 1, 0, 0], 2),
-        RuntimeI64Args::new([2, 8, 0, 0], 2),
+        RuntimeI64Args::from_slice(&[3, 4]).unwrap(),
+        RuntimeI64Args::from_slice(&[5, 1]).unwrap(),
+        RuntimeI64Args::from_slice(&[2, 8]).unwrap(),
     ];
     let mut out = [0; 3];
 
@@ -2895,7 +2946,7 @@ fn executable_source_function_foreign_capabilities_decline_without_bypassing_vm_
     assert_eq!(owner.function_ref().id(), changed.function_ref().id());
     assert_eq!(owner.function_ref().id(), cloned.id());
     let mut accelerator = RuntimePureAccelerator::new(RuntimePureBackendMode::Aot, owner.plan());
-    let arguments = RuntimeI64Args::new([4, 999, 0, 0], 2);
+    let arguments = RuntimeI64Args::from_slice(&[4, 999]).unwrap();
     assert_eq!(accelerator.call_i64(cloned, arguments).unwrap(), None);
     assert_eq!(
         accelerator
@@ -2952,7 +3003,7 @@ fn executable_source_function_auto_promotion_keeps_the_exact_plan_lease() {
             accelerator
                 .call_i64(
                     foreign.function_ref(),
-                    RuntimeI64Args::new([4, 999, 0, 0], 2)
+                    RuntimeI64Args::from_slice(&[4, 999]).unwrap()
                 )
                 .unwrap(),
             None
@@ -3163,9 +3214,11 @@ fn checked_native_unsigned_sum_keeps_wide_refusal_and_wrapping_fold_parity() {
             2,
             3,
         );
-        assert!(
-            matches!(result,Err(RuntimeEvalError::UnsupportedPure {reason,..})
-            if reason.contains(&u64::MAX.to_string()) && reason.contains("i64 sum"))
+        assert_eq!(
+            result,
+            Err(RuntimeEvalError::UnsignedSumOutOfRange(
+                arcweft_core::value::RuntimeUInt::U64(u64::MAX)
+            ))
         );
         assert_eq!(
             accelerator.call_u64_slice(helper.function_ref(), &[u64::MAX, 0]),
@@ -3255,10 +3308,11 @@ fn exact_integer_native_faults_keep_the_owned_error_channel_and_target_width() {
             size(20),
             size(1),
         ];
-        assert!(
-            matches!(backend.call_exact_int_flat_batch_sum(helper.function_ref(), &sum_inputs, 2, 3),
-            Err(RuntimeEvalError::UnsupportedPure {reason, ..})
-                if reason.contains(&u64::MAX.to_string()) && reason.contains("i64 sum"))
+        assert_eq!(
+            backend.call_exact_int_flat_batch_sum(helper.function_ref(), &sum_inputs, 2, 3),
+            Err(RuntimeEvalError::UnsignedSumOutOfRange(
+                arcweft_core::value::RuntimeUInt::USize(u64::MAX)
+            ))
         );
         if mode == RuntimePureBackendMode::Jit {
             assert_eq!(backend.stats().jit_calls, 6);
@@ -3352,3 +3406,97 @@ fn ordinary_function_repeated_and_flat_sums_match_wrapping_core_reduction() {
 #[cfg(all(feature = "native-jit", not(target_arch = "wasm32")))]
 #[path = "tests/signed_division.rs"]
 mod signed_division;
+
+#[test]
+fn software_float_calls_preserve_format_and_reject_wrong_batch_layout_before_execution() {
+    use arcweft_core::value::{BF16, F16, F128};
+    check_software_float_batch("half", F16::from_f32_const, RuntimeValue::F16);
+    check_software_float_batch("bfloat", BF16::from_f32_const, RuntimeValue::BF16);
+    check_software_float_batch("quad", F128::from, RuntimeValue::F128);
+}
+
+fn check_software_float_batch<T: RuntimePureFloat + PartialEq + std::fmt::Debug>(
+    name: &str,
+    h: fn(f32) -> T,
+    wrap: fn(T) -> RuntimeValue,
+) {
+    let helper = mul_add_helper(
+        name,
+        T::INPUT,
+        T::OUTPUT,
+        wrap(h(2.0)),
+        RuntimePureHelperOrigin::Annotated,
+    );
+    for mode in [
+        RuntimePureBackendMode::Vm,
+        RuntimePureBackendMode::Aot,
+        RuntimePureBackendMode::Auto,
+        RuntimePureBackendMode::Jit,
+    ] {
+        let mut backend = RuntimePureAccelerator::with_config(
+            RuntimePureAcceleratorConfig {
+                backend: mode,
+                workers: RuntimePureWorkerCount::Fixed(1),
+                ..RuntimePureAcceleratorConfig::default()
+            },
+            helper.plan(),
+        );
+        let f = helper.function_ref();
+        let mut out = [h(-1.0); 3];
+        let values = [3.0, 4.0, 2.0, 99.0, 7.0, 1.0].map(h);
+        assert!(
+            backend
+                .call_float_flat_batch(f, &values[..3], 1, &mut out)
+                .is_err()
+        );
+        assert!(
+            backend
+                .call_float_flat_batch(f, &values[..4], 2, &mut out)
+                .is_err()
+        );
+        assert!(backend.call_float_slice::<f32>(f, &[3.0, 4.0]).is_err());
+        assert_eq!(out, [h(-1.0); 3]);
+        assert_eq!(backend.stats().pure_calls, 0);
+        assert_eq!(
+            backend.call_float_slice(f, &values[..2]).unwrap(),
+            Some(h(18.0))
+        );
+        backend
+            .call_float_flat_batch(f, &values, 2, &mut out)
+            .unwrap();
+        assert_eq!(out, [18.0, 202.0, 21.0].map(h));
+        assert_eq!(
+            backend.stats().flat_batch_bytes_borrowed,
+            std::mem::size_of_val(&values)
+        );
+        if mode == RuntimePureBackendMode::Aot {
+            assert_eq!(backend.stats().aot_calls, 4);
+        }
+    }
+}
+
+#[test]
+fn empty_float_inputs_still_evaluate_every_requested_row() {
+    use arcweft_core::value::F16;
+    let helper = admit_helper(
+        "half_constant",
+        vec![],
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F16),
+        true,
+        RuntimePureHelperOrigin::Annotated,
+        |_, ty| value_expr(ty, RuntimeValue::f16(F16::NEG_ZERO)),
+    );
+    let mut backend = RuntimePureAccelerator::with_config(
+        RuntimePureAcceleratorConfig {
+            backend: RuntimePureBackendMode::Aot,
+            workers: RuntimePureWorkerCount::Fixed(1),
+            ..RuntimePureAcceleratorConfig::default()
+        },
+        helper.plan(),
+    );
+    let mut values = [F16::ONE; 4];
+    backend
+        .call_float_flat_batch(helper.function_ref(), &[], 0, &mut values)
+        .unwrap();
+    assert_eq!(values.map(F16::to_bits), [0x8000; 4]);
+}

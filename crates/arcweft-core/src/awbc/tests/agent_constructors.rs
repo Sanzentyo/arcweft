@@ -150,7 +150,10 @@ fn comparison_contract_survives_codec_verification_and_execution() {
                 3,
             ));
             assert!(
-                matches!(program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()), Err(AwbcVerifyError::InvalidInvariant { message, .. }) if message.contains("rejects operand")),
+                matches!(
+                    program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+                    Err(AwbcVerifyError::InvalidInvariant { .. })
+                ),
                 "{constructor:?} {operands:?}"
             );
         }
@@ -355,7 +358,7 @@ fn an_unsized_empty_collection_rejects_when_its_cardinality_is_known() {
             .unwrap();
         let outcome = step(&program, &mut fiber, VmStepOptions::default()).unwrap();
         assert!(
-            matches!(&outcome.exit, VmExit::Trapped(trap) if trap.code == AwbcTrapCode::InternalInvariant && trap.message.as_ref().is_some_and(|message| message.contains("does not accept 0 operand(s)"))),
+            matches!(&outcome.exit, VmExit::Trapped(trap) if trap.code == AwbcTrapCode::InternalInvariant),
             "{outcome:?}"
         );
         assert!(

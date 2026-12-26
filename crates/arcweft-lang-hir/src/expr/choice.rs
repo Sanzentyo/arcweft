@@ -48,12 +48,38 @@ impl HirChoiceExpr {
     /// semantic preorder. Authored and recovered values occupy the same slot;
     /// an invalid assignment key retains an explicit unretained slot so later
     /// recovery identities cannot shift.
+    pub(crate) fn required_expression_slots(&self) -> Vec<HirChoiceRequiredExpressionSlot> {
+        let mut slots = Vec::new();
+        self.visit_owned(|slot| slots.push(slot), |_| {});
+        slots
+    }
+
+    /// Static candidate sites in lexical preorder, including nested suites.
+    pub(crate) fn candidate_items(&self) -> Vec<&HirChoiceItem> {
+        let mut candidates = Vec::new();
+        self.visit_owned(
+            |_| {},
+            |item| {
+                if matches!(
+                    item,
+                    HirChoiceItem::CompactArm(_) | HirChoiceItem::Option(_)
+                ) {
+                    candidates.push(item);
+                }
+            },
+        );
+        candidates
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the iterative visitor is one closed preorder over the complete Choice payload family"
     )]
-    pub(crate) fn required_expression_slots(&self) -> Vec<HirChoiceRequiredExpressionSlot> {
-        let mut slots = Vec::new();
+    fn visit_owned<'a>(
+        &'a self,
+        mut on_slot: impl FnMut(HirChoiceRequiredExpressionSlot),
+        mut on_item: impl FnMut(&'a HirChoiceItem),
+    ) {
         let mut work = Vec::new();
         if let Some(plan) = self.plan() {
             work.push(HirChoiceRequiredExpressionWork::Plan(plan));
@@ -62,7 +88,7 @@ impl HirChoiceExpr {
 
         while let Some(next) = work.pop() {
             match next {
-                HirChoiceRequiredExpressionWork::Slot(slot) => slots.push(slot),
+                HirChoiceRequiredExpressionWork::Slot(slot) => on_slot(slot),
                 HirChoiceRequiredExpressionWork::Body(body) => {
                     work.extend(
                         body.items()
@@ -71,59 +97,64 @@ impl HirChoiceExpr {
                             .map(HirChoiceRequiredExpressionWork::Item),
                     );
                 }
-                HirChoiceRequiredExpressionWork::Item(item) => match item {
-                    HirChoiceItem::Let(_) | HirChoiceItem::Error => {}
-                    HirChoiceItem::If(expression) => {
-                        if let Some(body) = expression.else_body() {
-                            work.push(HirChoiceRequiredExpressionWork::Body(body));
+                HirChoiceRequiredExpressionWork::Item(item) => {
+                    on_item(item);
+                    match item {
+                        HirChoiceItem::Let(_)
+                        | HirChoiceItem::Fallback(_)
+                        | HirChoiceItem::Error => {}
+                        HirChoiceItem::If(expression) => {
+                            if let Some(body) = expression.else_body() {
+                                work.push(HirChoiceRequiredExpressionWork::Body(body));
+                            }
+                            for branch in expression.branches().iter().rev() {
+                                work.push(HirChoiceRequiredExpressionWork::Body(branch.body()));
+                                work.push(HirChoiceRequiredExpressionWork::retained(
+                                    branch.condition(),
+                                ));
+                            }
                         }
-                        for branch in expression.branches().iter().rev() {
-                            work.push(HirChoiceRequiredExpressionWork::Body(branch.body()));
+                        HirChoiceItem::For(expression) => {
+                            work.push(HirChoiceRequiredExpressionWork::Body(expression.body()));
                             work.push(HirChoiceRequiredExpressionWork::retained(
-                                branch.condition(),
+                                expression.source(),
+                            ));
+                        }
+                        HirChoiceItem::Match(expression) => {
+                            for arm in expression.arms().iter().rev() {
+                                work.push(HirChoiceRequiredExpressionWork::Body(arm.body()));
+                            }
+                            work.push(HirChoiceRequiredExpressionWork::retained(
+                                expression.scrutinee(),
+                            ));
+                        }
+                        HirChoiceItem::Option(expression) => {
+                            work.push(HirChoiceRequiredExpressionWork::OptionBody(
+                                expression.body(),
+                            ));
+                            work.push(HirChoiceRequiredExpressionWork::retained(expression.id()));
+                        }
+                        HirChoiceItem::OptionFor(expression) => {
+                            work.push(HirChoiceRequiredExpressionWork::OptionBody(
+                                expression.body(),
+                            ));
+                            work.push(HirChoiceRequiredExpressionWork::retained(
+                                expression.source(),
+                            ));
+                        }
+                        HirChoiceItem::CompactArm(expression) => {
+                            if let HirChoiceCompactAction::Out(value) = expression.action() {
+                                work.push(HirChoiceRequiredExpressionWork::retained(*value));
+                            }
+                            if let Some(condition) = expression.condition() {
+                                work.push(HirChoiceRequiredExpressionWork::retained(condition));
+                            }
+                            work.push(HirChoiceRequiredExpressionWork::retained(
+                                expression.label(),
                             ));
                         }
                     }
-                    HirChoiceItem::For(expression) => {
-                        work.push(HirChoiceRequiredExpressionWork::Body(expression.body()));
-                        work.push(HirChoiceRequiredExpressionWork::retained(
-                            expression.source(),
-                        ));
-                    }
-                    HirChoiceItem::Match(expression) => {
-                        for arm in expression.arms().iter().rev() {
-                            work.push(HirChoiceRequiredExpressionWork::Body(arm.body()));
-                        }
-                        work.push(HirChoiceRequiredExpressionWork::retained(
-                            expression.scrutinee(),
-                        ));
-                    }
-                    HirChoiceItem::Option(expression) => {
-                        work.push(HirChoiceRequiredExpressionWork::OptionBody(
-                            expression.body(),
-                        ));
-                        work.push(HirChoiceRequiredExpressionWork::retained(expression.id()));
-                    }
-                    HirChoiceItem::OptionFor(expression) => {
-                        work.push(HirChoiceRequiredExpressionWork::OptionBody(
-                            expression.body(),
-                        ));
-                        work.push(HirChoiceRequiredExpressionWork::retained(
-                            expression.source(),
-                        ));
-                    }
-                    HirChoiceItem::CompactArm(expression) => {
-                        if let HirChoiceCompactAction::Out(value) = expression.action() {
-                            work.push(HirChoiceRequiredExpressionWork::retained(*value));
-                        }
-                        if let Some(condition) = expression.condition() {
-                            work.push(HirChoiceRequiredExpressionWork::retained(condition));
-                        }
-                        work.push(HirChoiceRequiredExpressionWork::retained(
-                            expression.label(),
-                        ));
-                    }
-                },
+                }
                 HirChoiceRequiredExpressionWork::OptionBody(body) => {
                     for field in body.fields().iter().rev() {
                         match field {
@@ -193,7 +224,6 @@ impl HirChoiceExpr {
                 },
             }
         }
-        slots
     }
 
     pub(super) fn validate_module(
@@ -291,6 +321,8 @@ pub enum HirChoiceItem {
     Option(HirChoiceOption),
     OptionFor(HirChoiceOptionFor),
     CompactArm(HirChoiceCompactArm),
+    /// Final transfer when every candidate is absent, hidden, or disabled.
+    Fallback(HirIdRefValue),
     /// A recovered source row with no executable semantic child.
     Error,
 }
@@ -305,7 +337,7 @@ impl HirChoiceItem {
             Self::Option(value) => value.validate_module(expected),
             Self::OptionFor(value) => value.validate_module(expected),
             Self::CompactArm(value) => value.validate_module(expected),
-            Self::Error => Ok(()),
+            Self::Fallback(_) | Self::Error => Ok(()),
         }
     }
 
@@ -317,6 +349,7 @@ impl HirChoiceItem {
             Self::Option(value) => value.body().has_recovery(),
             Self::OptionFor(value) => value.body().has_recovery(),
             Self::CompactArm(value) => value.has_recovery(),
+            Self::Fallback(target) => target.is_recovered(),
             Self::Error => true,
             Self::Let(_) => false,
         }
@@ -329,7 +362,7 @@ impl HirChoiceItem {
             Self::Match(value) => value.thread_body_for_scope(scope),
             Self::Option(value) => value.body().thread_body_for_scope(scope),
             Self::OptionFor(value) => value.body().thread_body_for_scope(scope),
-            Self::Let(_) | Self::CompactArm(_) | Self::Error => None,
+            Self::Let(_) | Self::CompactArm(_) | Self::Fallback(_) | Self::Error => None,
         }
     }
 }

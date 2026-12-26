@@ -24,9 +24,9 @@ use crate::{
 };
 
 use super::{
-    AliasBinding, AliasExpansionFact, BuiltinTypeConstructor, DetachedNominalEvidence,
-    DetachedNominalReason, ExternalNominalResolution, GenericContext, NameResult, NodeValue,
-    NominalDiagnosticRelated, NominalRelatedMessage, NominalResolutionLimitKind, ProjectNameLookup,
+    AliasExpansionFact, BuiltinTypeConstructor, DetachedNominalEvidence, DetachedNominalReason,
+    ExternalNominalResolution, NameResult, NameStep, NodeValue, NominalDiagnosticRelated,
+    NominalRelatedMessage, NominalResolutionLimitKind, PendingAlias, ProjectNameLookup,
     ProjectSelection, ResolvedAliasReference, ResolvedOpenNominal, Resolver, SelfTypeScope,
     SourceContext, TypeArgumentExpectation, TypeArgumentKind, TypeArityExpectation,
     TypeArityTarget, TypeNameResolution, TypePoisonOrigin, TypeResolutionFailure,
@@ -34,8 +34,8 @@ use super::{
     evidence_from_project, hir_path_matches_type_path, open_expectation, open_rule_matches_hir,
 };
 
-enum ExternalRecordLookup {
-    Record(AcceptedNominalRecord),
+enum ExternalRecordLookup<'a> {
+    Record(&'a AcceptedNominalRecord),
     BudgetExceeded(Box<NameResult>),
 }
 
@@ -47,15 +47,14 @@ struct ExternalResolutionSite<'a, 'source> {
     external: &'a ExternalSymbol,
 }
 
-impl Resolver<'_, '_> {
+impl<'world> Resolver<'_, 'world> {
     pub(super) fn resolve_name(
         &mut self,
         context: &SourceContext<'_>,
         node: TypeId,
         path: &HirPath,
         arguments: Vec<(TypeId, NodeValue)>,
-        depth: u16,
-    ) -> Result<NameResult, TypeResolutionInputError> {
+    ) -> Result<NameStep<'world>, TypeResolutionInputError> {
         let actual = u16::try_from(arguments.len()).expect("parser generic-argument cap fits u16");
         let child_causes = arguments
             .iter()
@@ -63,13 +62,13 @@ impl Resolver<'_, '_> {
             .collect::<Vec<_>>();
 
         if let Some(scoped) = self.resolve_scoped_name(context, node, path, actual, &child_causes) {
-            return Ok(scoped);
+            return Ok(NameStep::Break(scoped));
         }
 
         if let Some(builtin) = BuiltinTypeConstructor::from_hir_path(path) {
             let expected = TypeArityExpectation::Exact(builtin.arity());
             if !expected.contains(actual) {
-                return Ok(self.failed_name(
+                return Ok(NameStep::Break(self.failed_name(
                     context,
                     node,
                     TypeResolutionFailure::WrongArity {
@@ -79,28 +78,27 @@ impl Resolver<'_, '_> {
                     },
                     child_causes,
                     Vec::new(),
-                ));
+                )));
             }
             let value = self.apply_builtin(context, builtin, arguments, child_causes);
-            return Ok(NameResult {
+            return Ok(NameStep::Break(NameResult {
                 value,
                 outcome: TypeNameResolution::Builtin(builtin),
-            });
+            }));
         }
 
         if matches!(self.input.world(), TypeResolutionWorld::Accepted { .. }) {
             match self.lookup_project_name(context, node, path, &child_causes) {
                 ProjectNameLookup::Absent => {}
-                ProjectNameLookup::Failed(failed) => return Ok(*failed),
+                ProjectNameLookup::Failed(failed) => return Ok(NameStep::Break(*failed)),
                 ProjectNameLookup::Selected(ProjectSelection::Nominal(declaration)) => {
-                    return self.resolve_project_nominal(
+                    return Ok(self.resolve_project_nominal(
                         context,
                         node,
                         &declaration,
                         arguments,
                         child_causes,
-                        depth,
-                    );
+                    ));
                 }
                 ProjectNameLookup::Selected(ProjectSelection::External(external)) => {
                     let TypeResolutionWorld::Accepted {
@@ -111,22 +109,42 @@ impl Resolver<'_, '_> {
                     else {
                         unreachable!("project lookup only selects externals in accepted worlds")
                     };
-                    return self.resolve_external(
-                        &ExternalResolutionSite {
-                            context,
-                            node,
-                            symbols,
-                            environment,
-                            external: &external,
-                        },
-                        arguments,
-                        child_causes,
-                    );
+                    return self
+                        .resolve_external(
+                            &ExternalResolutionSite {
+                                context,
+                                node,
+                                symbols,
+                                environment,
+                                external: &external,
+                            },
+                            arguments,
+                            child_causes,
+                        )
+                        .map(NameStep::Break);
                 }
             }
         }
 
-        Ok(self.resolve_environment_name(context, node, path, arguments, child_causes, actual))
+        Ok(NameStep::Break(self.resolve_environment_name(
+            context,
+            node,
+            path,
+            arguments,
+            child_causes,
+            actual,
+        )))
+    }
+
+    fn generic(&self, path: &HirPath) -> Option<(GenericTypeParameterId, TypeKind)> {
+        let name = ModuleSegment::new(direct_name(path)?).ok()?;
+        if let Some(alias) = self.alias_stack.last() {
+            let index = *alias.parameters.get(&name)?;
+            return Some(alias.substitution[index].clone());
+        }
+        let binding = self.input.generics().binding(&name)?;
+        let id = binding.id().clone();
+        Some((id.clone(), TypeKind::generic_parameter(id)))
     }
 
     fn resolve_scoped_name(
@@ -168,13 +186,13 @@ impl Resolver<'_, '_> {
             };
             return Some(resolved);
         }
-        if let Some((id, ty)) = context.generic(path) {
+        if let Some((id, ty)) = self.generic(path) {
             return (actual == 0).then(|| NameResult {
                 value: NodeValue::typed(ty, child_causes.iter().copied()),
                 outcome: TypeNameResolution::Generic(id),
             });
         }
-        let associated = context.associated?;
+        let associated = self.input.associated()?;
         let name = direct_name(path).and_then(|name| ModuleSegment::new(name).ok())?;
         let TypeKind::AcceptedNominal(nominal) = associated.binding(&name)?.clone() else {
             return None;
@@ -288,7 +306,7 @@ impl Resolver<'_, '_> {
         child_causes: &[TypePoisonId],
         selection: ProjectSelection,
     ) -> ProjectNameLookup {
-        self.charge_name_work(1, context, node, child_causes.to_vec())
+        self.charge_name_work(1, context, node, child_causes)
             .map_or(ProjectNameLookup::Selected(selection), |failed| {
                 ProjectNameLookup::Failed(Box::new(failed))
             })
@@ -303,7 +321,7 @@ impl Resolver<'_, '_> {
         failure: TypeResolutionFailure,
         related: Vec<NominalDiagnosticRelated>,
     ) -> ProjectNameLookup {
-        if let Some(failed) = self.charge_name_work(work, context, node, child_causes.to_vec()) {
+        if let Some(failed) = self.charge_name_work(work, context, node, child_causes) {
             return ProjectNameLookup::Failed(Box::new(failed));
         }
         ProjectNameLookup::Failed(Box::new(self.failed_name(
@@ -328,12 +346,11 @@ impl Resolver<'_, '_> {
         if let Some(record) = catalog
             .exact_records()
             .find(|record| hir_path_matches_type_path(path, record.id().canonical_path()))
-            .cloned()
         {
-            if let Some(failed) = self.charge_name_work(1, context, node, child_causes.clone()) {
+            if let Some(failed) = self.charge_name_work(1, context, node, &child_causes) {
                 return failed;
             }
-            return self.resolve_accepted(context, node, &record, arguments, child_causes);
+            return self.resolve_accepted(context, node, record, arguments, child_causes);
         }
         self.resolve_open_or_unavailable(context, node, path, arguments, child_causes, actual)
     }
@@ -356,26 +373,24 @@ impl Resolver<'_, '_> {
             .world()
             .environment()
             .nominal_catalog()
-            .open_rules()
-            .cloned()
-            .collect::<Vec<_>>();
+            .open_rules();
         let mut wrong_arity_rule = None;
         for rule in rules {
-            if let Some(failed) = self.charge_name_work(1, context, node, child_causes.clone()) {
+            if let Some(failed) = self.charge_name_work(1, context, node, &child_causes) {
                 return failed;
             }
             if open_rule_matches_hir(
-                &rule,
+                rule,
                 environment_kind,
                 context.module.key().path(),
                 path,
                 actual,
             ) {
-                return self.resolve_open(context, &rule, path, arguments, child_causes);
+                return self.resolve_open(context, rule, path, arguments, child_causes);
             }
             if wrong_arity_rule.is_none()
                 && open_rule_matches_hir(
-                    &rule,
+                    rule,
                     environment_kind,
                     context.module.key().path(),
                     path,
@@ -444,8 +459,7 @@ impl Resolver<'_, '_> {
         declaration: &ProjectNominalDeclaration,
         arguments: Vec<(TypeId, NodeValue)>,
         child_causes: Vec<TypePoisonId>,
-        depth: u16,
-    ) -> Result<NameResult, TypeResolutionInputError> {
+    ) -> NameStep<'world> {
         let actual = u16::try_from(arguments.len()).expect("parser cap");
         let expected = TypeArityExpectation::Exact(
             u16::try_from(declaration.type_parameters().len()).expect("project parameter cap"),
@@ -454,9 +468,9 @@ impl Resolver<'_, '_> {
             let source = declaration
                 .source()
                 .generics()
-                .unwrap_or_else(|| declaration.source().whole())
+                .unwrap_or_else(|| declaration.source().name())
                 .clone();
-            return Ok(self.failed_name(
+            return NameStep::Break(self.failed_name(
                 context,
                 node,
                 TypeResolutionFailure::WrongArity {
@@ -480,7 +494,7 @@ impl Resolver<'_, '_> {
             | ProjectNominalDeclarationKind::Enum
             | ProjectNominalDeclarationKind::Action { .. } => {
                 let nominal = ProjectNominalType::new(declaration.id().clone(), checked);
-                Ok(NameResult {
+                NameStep::Break(NameResult {
                     value: NodeValue::typed(
                         TypeKind::ProjectNominal(nominal.clone()),
                         child_causes,
@@ -489,22 +503,21 @@ impl Resolver<'_, '_> {
                 })
             }
             ProjectNominalDeclarationKind::TypeAlias => {
-                self.expand_alias(context, node, declaration, checked, child_causes, depth)
+                self.prepare_alias(context, node, declaration, checked, child_causes)
             }
         }
     }
 
-    fn expand_alias(
+    fn prepare_alias(
         &mut self,
         use_context: &SourceContext<'_>,
         use_node: TypeId,
         declaration: &ProjectNominalDeclaration,
         arguments: Vec<TypeKind>,
         child_causes: Vec<TypePoisonId>,
-        depth: u16,
-    ) -> Result<NameResult, TypeResolutionInputError> {
+    ) -> NameStep<'world> {
         if self.alias_stack.len() >= usize::from(self.input.limits().alias_expansion_depth()) {
-            return Ok(self.failed_name(
+            return NameStep::Break(self.failed_name(
                 use_context,
                 use_node,
                 TypeResolutionFailure::Limit {
@@ -519,11 +532,16 @@ impl Resolver<'_, '_> {
         if let Some(position) = self
             .alias_stack
             .iter()
-            .position(|candidate| candidate == declaration.id())
+            .position(|candidate| &candidate.declaration == declaration.id())
         {
-            let cycle = canonical_cycle(self.alias_stack[position..].to_vec());
+            let cycle = canonical_cycle(
+                self.alias_stack[position..]
+                    .iter()
+                    .map(|alias| alias.declaration.clone())
+                    .collect(),
+            );
             let related = self.alias_cycle_related(&cycle);
-            return Ok(self.failed_name(
+            return NameStep::Break(self.failed_name(
                 use_context,
                 use_node,
                 TypeResolutionFailure::CyclicAlias { cycle },
@@ -535,71 +553,81 @@ impl Resolver<'_, '_> {
         let ProjectNominalBody::TypeAlias { target } = declaration.body() else {
             unreachable!("type-alias declaration IDs own type-alias bodies")
         };
-        let mut bindings = BTreeMap::new();
+        let mut parameters = BTreeMap::new();
         let mut substitution = Vec::with_capacity(arguments.len());
-        for (parameter, argument) in declaration.type_parameters().iter().zip(&arguments) {
-            if let Some(failed) =
-                self.charge_name_work(1, use_context, use_node, child_causes.clone())
-            {
-                return Ok(failed);
+        for (parameter, argument) in declaration.type_parameters().iter().zip(arguments) {
+            if let Some(failed) = self.charge_name_work(1, use_context, use_node, &child_causes) {
+                return NameStep::Break(failed);
             }
             let id = GenericTypeParameterId::new(
                 GenericParameterOwnerId::Nominal(declaration.id().clone()),
                 parameter.ordinal(),
             );
-            substitution.push((id.clone(), argument.clone()));
-            bindings.insert(
-                parameter.name().clone(),
-                AliasBinding {
-                    id,
-                    value: argument.clone(),
-                },
-            );
+            parameters.insert(parameter.name().clone(), substitution.len());
+            substitution.push((id, argument));
         }
-        let target_context = SourceContext {
-            module: self
-                .input
-                .world()
-                .project()
-                .and_then(|project| project.module(declaration.id().module()))
-                .expect("accepted symbol declarations retain their exact HIR module"),
-            generics: GenericContext::Alias(&bindings),
-            associated: use_context.associated,
-            alias_target: true,
-            type_argument: false,
-        };
-        self.alias_stack.push(declaration.id().clone());
-        let normalized = self.resolve_node(&target_context, *target, depth + 1)?;
-        self.alias_stack.pop();
-
-        let target_source = target_context.evidence(*target, true);
-        let use_source = use_context.evidence(use_node, true);
-        let declaration_source = declaration.source().name().clone();
-        let normalized_ty = normalized.recovered_or(TypeKind::Unit);
-        self.aliases.push(AliasExpansionFact::new(
-            declaration.id().clone(),
-            arguments.clone(),
+        let module = self
+            .input
+            .world()
+            .project()
+            .and_then(|project| project.module(declaration.id().module()))
+            .expect("accepted symbol declarations retain their exact HIR module");
+        NameStep::Continue(PendingAlias {
+            declaration: declaration.id().clone(),
+            declaration_source: declaration.source().name().clone(),
+            target: *target,
+            context: SourceContext {
+                module,
+                type_argument: false,
+            },
+            parameters,
             substitution,
+            child_causes,
+        })
+    }
+
+    pub(super) fn finish_alias(
+        &mut self,
+        use_context: &SourceContext<'_>,
+        use_node: TypeId,
+        normalized: NodeValue,
+    ) -> NameResult {
+        let alias = self
+            .alias_stack
+            .pop()
+            .expect("each alias target resumes its own use");
+        let arguments: Vec<_> = alias
+            .substitution
+            .iter()
+            .map(|(_, ty)| ty.clone())
+            .collect();
+        let target_source = alias.context.evidence(alias.target, true);
+        let use_source = use_context.evidence(use_node, true);
+        let normalized_ty = normalized.ty.unwrap_or(TypeKind::Unit);
+        self.aliases.push(AliasExpansionFact::new(
+            alias.declaration.clone(),
+            arguments.clone(),
+            alias.substitution,
             normalized_ty.clone(),
             use_source.clone(),
-            declaration_source.clone(),
+            alias.declaration_source.clone(),
             target_source.clone(),
         ));
         let reference = ResolvedAliasReference::new(
-            declaration.id().clone(),
+            alias.declaration,
             arguments,
             normalized_ty.clone(),
             use_source,
-            declaration_source,
+            alias.declaration_source,
             target_source,
         );
-        Ok(NameResult {
+        NameResult {
             value: NodeValue::typed(
                 normalized_ty,
-                child_causes.into_iter().chain(normalized.causes),
+                alias.child_causes.into_iter().chain(normalized.causes),
             ),
             outcome: TypeNameResolution::Alias(reference),
-        })
+        }
     }
 
     fn resolve_accepted(
@@ -682,27 +710,23 @@ impl Resolver<'_, '_> {
         child_causes: Vec<TypePoisonId>,
     ) -> Result<NameResult, TypeResolutionInputError> {
         let owner = Self::registered_external_owner(site.symbols, site.environment, site.external)?;
-        let bound_accepted = match &owner {
+        let bound_accepted = match owner {
             RegisteredExternalOwner::Environment(owner) => site
                 .environment
                 .environment_binding(owner.value_binding())
                 .and_then(|ty| match ty {
-                    TypeKind::AcceptedNominal(nominal) => Some(nominal.clone()),
+                    TypeKind::AcceptedNominal(nominal) => Some(nominal),
                     _ => None,
                 }),
             RegisteredExternalOwner::Character(_) | RegisteredExternalOwner::ProjectEntity(_) => {
                 None
             }
         };
-        let record = match self.lookup_external_record(
-            site,
-            &owner,
-            bound_accepted.as_ref(),
-            &child_causes,
-        )? {
-            ExternalRecordLookup::Record(record) => record,
-            ExternalRecordLookup::BudgetExceeded(failed) => return Ok(*failed),
-        };
+        let record =
+            match self.lookup_external_record(site, owner, bound_accepted, &child_causes)? {
+                ExternalRecordLookup::Record(record) => record,
+                ExternalRecordLookup::BudgetExceeded(failed) => return Ok(*failed),
+            };
         let actual = u16::try_from(arguments.len()).expect("parser cap");
         let expected = TypeArityExpectation::Exact(if bound_accepted.is_some() {
             0
@@ -746,7 +770,7 @@ impl Resolver<'_, '_> {
                 },
             )
         } else {
-            Self::external_nominal_product(&record, site.external, checked)
+            Self::external_nominal_product(record, site.external, checked)
         };
         Ok(NameResult {
             value: NodeValue::typed(ty, child_causes),
@@ -754,23 +778,20 @@ impl Resolver<'_, '_> {
         })
     }
 
-    fn lookup_external_record(
+    fn lookup_external_record<'a>(
         &mut self,
-        site: &ExternalResolutionSite<'_, '_>,
+        site: &ExternalResolutionSite<'a, '_>,
         owner: &RegisteredExternalOwner,
         bound: Option<&AcceptedNominalType>,
         child_causes: &[TypePoisonId],
-    ) -> Result<ExternalRecordLookup, TypeResolutionInputError> {
+    ) -> Result<ExternalRecordLookup<'a>, TypeResolutionInputError> {
         if let Some(bound) = bound {
-            if let Some(failed) =
-                self.charge_name_work(1, site.context, site.node, child_causes.to_vec())
-            {
+            if let Some(failed) = self.charge_name_work(1, site.context, site.node, child_causes) {
                 return Ok(ExternalRecordLookup::BudgetExceeded(Box::new(failed)));
             }
             let record = site
                 .environment
                 .accepted_record(bound.declaration())
-                .cloned()
                 .map_err(
                     |reason| TypeResolutionInputError::RegisteredNominalIntegrity {
                         external: site.external.declaration(),
@@ -780,20 +801,11 @@ impl Resolver<'_, '_> {
             return Ok(ExternalRecordLookup::Record(record));
         }
 
-        for candidate in site
-            .environment
-            .typecheck_env()
-            .nominal_catalog()
-            .exact_records()
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            if let Some(failed) =
-                self.charge_name_work(1, site.context, site.node, child_causes.to_vec())
-            {
+        for candidate in site.environment.nominal_catalog().exact_records() {
+            if let Some(failed) = self.charge_name_work(1, site.context, site.node, child_causes) {
                 return Ok(ExternalRecordLookup::BudgetExceeded(Box::new(failed)));
             }
-            if Self::external_record_matches(owner, site.external, &candidate) {
+            if Self::external_record_matches(owner, site.external, candidate) {
                 return Ok(ExternalRecordLookup::Record(candidate));
             }
         }
@@ -826,14 +838,13 @@ impl Resolver<'_, '_> {
                 .is_ok_and(|path| &path == external.canonical_path())
     }
 
-    fn registered_external_owner(
+    fn registered_external_owner<'a>(
         symbols: &ProjectSymbolTable,
-        environment: &AcceptedNominalWorld,
+        environment: &'a AcceptedNominalWorld,
         external: &ExternalSymbol,
-    ) -> Result<RegisteredExternalOwner, TypeResolutionInputError> {
+    ) -> Result<&'a RegisteredExternalOwner, TypeResolutionInputError> {
         environment
             .bound_external_owner(symbols, external.declaration())
-            .cloned()
             .map_err(
                 |reason| TypeResolutionInputError::RegisteredEnvironmentIntegrity {
                     external: external.declaration(),
@@ -909,8 +920,7 @@ impl Resolver<'_, '_> {
             | BuiltinTypeConstructor::U64
             | BuiltinTypeConstructor::U128
             | BuiltinTypeConstructor::USize
-            | BuiltinTypeConstructor::F32
-            | BuiltinTypeConstructor::F64
+            | BuiltinTypeConstructor::Float(_)
             | BuiltinTypeConstructor::DenseNumeric(_)
             | BuiltinTypeConstructor::String
             | BuiltinTypeConstructor::Char
@@ -974,8 +984,7 @@ impl Resolver<'_, '_> {
             BuiltinTypeConstructor::U64 => TypeKind::U64,
             BuiltinTypeConstructor::U128 => TypeKind::U128,
             BuiltinTypeConstructor::USize => TypeKind::USize,
-            BuiltinTypeConstructor::F32 => TypeKind::F32,
-            BuiltinTypeConstructor::F64 => TypeKind::F64,
+            BuiltinTypeConstructor::Float(format) => TypeKind::Float(format),
             BuiltinTypeConstructor::DenseNumeric(dense) => TypeKind::DenseNumeric(dense),
             BuiltinTypeConstructor::String => TypeKind::String,
             BuiltinTypeConstructor::Char => TypeKind::Char,

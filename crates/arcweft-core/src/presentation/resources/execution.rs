@@ -148,15 +148,14 @@ impl<'a> PresentationExecutionAdmission<'a> {
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         let result = (|| {
             for (instance, (bank, role)) in &self.fibers {
-                if let PresentationExecutionRole::AttachedChild { parent } = role {
-                    if parent.get() >= instance.get()
+                if let PresentationExecutionRole::AttachedChild { parent } = role
+                    && (parent.get() >= instance.get()
                         || self
                             .fibers
                             .get(parent)
-                            .is_none_or(|(parent_bank, _)| parent_bank != bank)
-                    {
-                        return Err(RuntimePresentationError::Owner.into());
-                    }
+                            .is_none_or(|(parent_bank, _)| parent_bank != bank))
+                {
+                    return Err(RuntimePresentationError::Owner.into());
                 }
             }
             for bank in banks {

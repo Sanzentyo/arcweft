@@ -52,10 +52,9 @@ pub(in crate::plan) enum RuntimeLineGroupSourceError {
     },
     #[error("Line Source arithmetic overflow")]
     Arithmetic,
-    #[error("Line Source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("Line Source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("Line Source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("Line Source has an incomplete or excessive preorder prefix")]
     Prefix,
     #[error("Line Source has invalid {kind} tag {tag}")]
@@ -86,8 +85,6 @@ pub(in crate::plan) enum RuntimeLineGroupSourceError {
     Flow(Box<RuntimeFlowSourceError>),
     #[error("Line Source construction failed: {0}")]
     Construction(Box<RuntimePlanBuildError>),
-    #[error("Line Source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeLineGroupSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -230,7 +227,7 @@ impl<'a> PreparedRuntimeLineGroupSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let (groups, footprint) = reading::inspect(bytes, limits, resources, meter)?;
             Ok(Self {
                 bytes,
@@ -260,11 +257,12 @@ impl<'a> PreparedRuntimeLineGroupSources<'a> {
         let result = (|| {
             // Authenticate the complete original namespace and every content/
             // mark pair before any Flow value or Line seed is reconstructed.
-            charge(&mut source.meter, self.bytes.len())?;
-            let groups = decoding::authenticate(&self, source, handles, resources)?;
+            source.meter.charge_source_passes(self.bytes.len(), 1)?;
+            let handles = handles.authenticate(source, self.limits.flow)?;
+            let groups = decoding::authenticate(&self, source, &handles, resources)?;
             let mut result = Vec::with_capacity(self.groups);
             for group in groups {
-                let seed = decoding::group(group, source, handles, resources)?;
+                let seed = decoding::group(group, source, &handles, resources)?;
                 result.push(source.builder.push_line_task_group_seed(seed)?);
             }
             Ok(result.into_boxed_slice())
@@ -283,8 +281,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(u64::try_from(bytes).map_err(|_| Error::Arithmetic)?)?;
-    Ok(())
 }

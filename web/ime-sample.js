@@ -72,7 +72,7 @@ document.addEventListener("arcweft-runtime-observation", (event) => {
 });
 
 document.addEventListener("arcweft-player-fatal", (event) => {
-  diagnostic.fatal = String(event.detail ?? "unknown fatal");
+  diagnostic.fatal = event.detail;
 });
 
 await import("./player.js");

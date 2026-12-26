@@ -1,10 +1,10 @@
 //! Shared typed literal projection into final HIR without source readers.
 
 use arcweft_lang_syntax::literal::{
-    DurationUnit, FloatSuffix, IntRadix, IntSuffix, SyntaxCharacterIssue,
-    SyntaxDecimalComponentIssue, SyntaxDecimalIssue, SyntaxDecimalLiteral, SyntaxDurationIssue,
-    SyntaxIntegerIssue, SyntaxLiteralIssue, SyntaxLiteralSyntax, SyntaxLiteralValue,
-    SyntaxStringIssue, SyntaxUnitNumberIssue, UnitNumberSuffix,
+    DurationUnit, IntRadix, IntSuffix, SyntaxCharacterIssue, SyntaxDecimalComponentIssue,
+    SyntaxDecimalIssue, SyntaxDecimalLiteral, SyntaxDurationIssue, SyntaxIntegerIssue,
+    SyntaxLiteralIssue, SyntaxLiteralSyntax, SyntaxLiteralValue, SyntaxStringIssue,
+    SyntaxUnitNumberIssue, UnitNumberSuffix,
 };
 use num_bigint::BigUint as ArithmeticBigUint;
 
@@ -12,9 +12,9 @@ use crate::identity::HirLimit;
 use crate::leaf::{
     HirBigUint, HirCharacterIssue, HirCharacterLiteral, HirDecimal, HirDecimalDigits,
     HirDecimalIssue, HirDurationIssue, HirDurationLiteral, HirDurationSemanticValue,
-    HirDurationUnit, HirDurationValue, HirFloatIssue, HirFloatLiteral, HirFloatWidth,
-    HirIntegerIssue, HirIntegerLiteral, HirIntegerRadix, HirIntegerSuffix, HirLiteral,
-    HirStringIssue, HirStringLiteral, HirUnitNumberIssue, HirUnitNumberLiteral, HirUnitNumberUnit,
+    HirDurationUnit, HirDurationValue, HirFloatIssue, HirFloatLiteral, HirIntegerIssue,
+    HirIntegerLiteral, HirIntegerRadix, HirIntegerSuffix, HirLiteral, HirStringIssue,
+    HirStringLiteral, HirUnitNumberIssue, HirUnitNumberLiteral, HirUnitNumberUnit,
 };
 use crate::lowering::{HirInvariantFailure, HirLimitError, HirLowerFailure};
 
@@ -36,7 +36,7 @@ pub(crate) fn literal(value: &SyntaxLiteralSyntax) -> Result<HirLiteral, HirLowe
         SyntaxLiteralValue::Integer(value) => Ok(HirLiteral::Integer(integer_literal(value)?)),
         SyntaxLiteralValue::Decimal(value) => Ok(HirLiteral::Float(HirFloatLiteral::Value {
             decimal: decimal(value)?,
-            explicit_width: value.suffix().map(float_width),
+            explicit_format: value.suffix(),
         })),
         SyntaxLiteralValue::Unit { value, unit } => {
             Ok(HirLiteral::UnitNumber(HirUnitNumberLiteral::Value {
@@ -281,7 +281,7 @@ fn decimal_chunk_limbs(digits: &str) -> Result<Vec<u32>, HirLowerFailure> {
         remainder => remainder,
     };
     multiply_add(&mut limbs, 1, decimal_chunk(&digits[..first_len])?);
-    for chunk in digits.as_bytes()[first_len..].chunks_exact(CHUNK_DIGITS) {
+    for chunk in digits.as_bytes()[first_len..].as_chunks::<CHUNK_DIGITS>().0 {
         let chunk =
             std::str::from_utf8(chunk).map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;
         multiply_add(&mut limbs, CHUNK_RADIX, decimal_chunk(chunk)?);
@@ -397,7 +397,7 @@ fn decimal_value_limbs(digits: &[u8]) -> Result<Vec<u32>, HirLowerFailure> {
         remainder => remainder,
     };
     multiply_add(&mut limbs, 1, decimal_value_chunk(&digits[..first_len])?);
-    for chunk in digits[first_len..].chunks_exact(CHUNK_DIGITS) {
+    for chunk in digits[first_len..].as_chunks::<CHUNK_DIGITS>().0 {
         multiply_add(&mut limbs, CHUNK_RADIX, decimal_value_chunk(chunk)?);
     }
     trim_high_zero_limbs(&mut limbs);
@@ -436,13 +436,6 @@ pub(crate) const fn integer_suffix(value: IntSuffix) -> HirIntegerSuffix {
         IntSuffix::U64 => HirIntegerSuffix::U64,
         IntSuffix::U128 => HirIntegerSuffix::U128,
         IntSuffix::USize => HirIntegerSuffix::USize,
-    }
-}
-
-const fn float_width(value: FloatSuffix) -> HirFloatWidth {
-    match value {
-        FloatSuffix::F32 => HirFloatWidth::F32,
-        FloatSuffix::F64 => HirFloatWidth::F64,
     }
 }
 

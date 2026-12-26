@@ -1,15 +1,10 @@
 use super::{AwbcProductStepExecutor, ProductStepError};
 use crate::awbc::schema::AwbcTrapCode;
 use crate::awbc::vm::VmObservation;
-use crate::effect::LineEffectRequest;
+use crate::effect::{EffectControl, LineEffectRequest};
 use crate::plan::FlowEvent;
 use crate::step::RuntimeStepOutput;
 use crate::value::RuntimeValue;
-
-enum ProductControlEffect {
-    Return(String),
-    Failed(String),
-}
 
 impl AwbcProductStepExecutor {
     /// Admit a terminating control failure while its producing instruction's
@@ -26,10 +21,7 @@ impl AwbcProductStepExecutor {
             else {
                 return false;
             };
-            matches!(
-                control_effect(&effect),
-                Some(ProductControlEffect::Failed(_))
-            )
+            effect.failure_message().is_some()
         });
         if trap {
             self.program.preflight_fiber_unwinds(
@@ -51,12 +43,12 @@ impl AwbcProductStepExecutor {
             .get(line_effects_before..)
             .into_iter()
             .flatten()
-            .find_map(control_effect)
+            .find_map(LineEffectRequest::control)
         else {
             return false;
         };
         match effect {
-            ProductControlEffect::Return(value) => {
+            EffectControl::Return(value) => {
                 output.flow_events.push(FlowEvent::Return {
                     value: value.clone(),
                 });
@@ -64,20 +56,10 @@ impl AwbcProductStepExecutor {
                     self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
                 }
             }
-            ProductControlEffect::Failed(message) => {
+            EffectControl::Failed(message) => {
                 self.fail_with_trap(AwbcTrapCode::ExplicitPanic, message, None, output);
             }
         }
         true
-    }
-}
-
-fn control_effect(effect: &LineEffectRequest) -> Option<ProductControlEffect> {
-    match effect {
-        LineEffectRequest::Return(value) => Some(ProductControlEffect::Return(value.clone())),
-        LineEffectRequest::Panic(message)
-        | LineEffectRequest::Fail(message)
-        | LineEffectRequest::Bail(message) => Some(ProductControlEffect::Failed(message.clone())),
-        _ => None,
     }
 }

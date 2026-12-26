@@ -118,10 +118,10 @@ pub(super) fn scope(recursive: bool, future: bool) -> TypeConstraintParameterSco
     .expect("separated namespaces")
 }
 
-pub(super) fn context<'a>(
+pub(super) fn context(
     scope: TypeConstraintParameterScope,
-    cancellation: &'a AtomicBool,
-) -> Context<'a> {
+    cancellation: &AtomicBool,
+) -> Context<'_> {
     Context::with_scope(
         TypeConstraintLimits::new(65_536, 32_768, 1024, 1024),
         cancellation,

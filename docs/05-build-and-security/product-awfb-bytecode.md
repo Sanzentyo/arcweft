@@ -7,19 +7,48 @@ Product `.awfb` files use `executable_payload = "awbc_v1"` in the product manife
 
 Normal source, project, profile, watch, native-run, and web-run product builds
 lower canonical AWBC in the compiler-side runtime-plan lowering layer before
-bundle encoding. The shared builder attaches the resulting `AwbcProgram`
-through `ArcweftBundle::with_product_awbc`; the bundle codec does not depend on
-compiler, filesystem, host, signing, clock, or platform crates.
+bundle encoding. `ArcweftBundle::try_new` links the standard dialogue handler
+and its source documents. The bundle codec works on the resulting program
+without filesystem or compiler dependencies.
 
-AWBC lowering diagnostics are reported at the product build phase. The codec's
-missing-AWBC diagnostic remains a defensive invariant for manually constructed
-bundles, not the normal producer error path. Source/development execution uses
-the admitted `RuntimePlan` through the [shared executor facade](../02-runtime/runtime-step-and-executors.md).
+The [product manifest](../schemas/product-awfb-awbc-v1.json) stores the
+runtime artifact fingerprint and optional entry Flow. The fingerprint names
+the compiler artifact for source diagnostics. The container carries the
+content digest of the linked executable. Flow, instruction, line-task group
+and stream counts come from the linked AWBC tables whenever a client requests
+a summary. The [manifest example](../examples/product-awfb-awbc-v1-manifest.json)
+shows the JSON payload separate from the binary section index.
+
+AWBC lowering diagnostics are reported at the product build phase.
+Source execution uses the admitted `RuntimePlan` through the
+[shared executor facade](../02-runtime/runtime-step-and-executors.md).
 
 Before `Return` or implicit Unit `Complete`, emitted bytecode closes each open
 lexical scope with `ExitScope`. Verification and Product admission reject a
 terminator that leaves any such scope open. Source-level returns wait for their
 registered cleanup under the [block-scope contract](../01-language/block-scopes.md).
+
+## Resume conditions
+
+After control-flow analysis reaches a fixed point, the verifier records changes
+in the lexical scope and the value-dependent Copy obligations at block entries
+and after each instruction. The position includes the function, block and the
+offset of the next instruction. An offset equal to the block length selects its
+terminator. The current scope and its verified chain of parents determine the
+lexical stack. Register changes include the point where an obligation ceases
+to apply.
+
+`AwbcVerifyBudget::resume_proof_nodes` bounds the whole executable. The default
+is 4,194,304 nodes. A changed scope or register costs one node, including a
+return to the empty state. A new Copy obligation also costs one node for each
+descendant of its proof. An unchanged condition costs no additional nodes.
+Verification rejects excess nodes before retaining the affected proof.
+
+Only the admitted executable instance can share these conditions. A caller
+with bare bytecode derives any required conditions using the same verifier.
+No save, bundle, or host request carries this authority. Frame layout, cursor,
+typed values, ownership and resource usage remain subject to validation at
+each checkpoint and restore.
 
 ## Original program Source
 
@@ -66,6 +95,22 @@ retained values use the actual AWBC type graph; a Native owner reconstructed fro
 Source cannot substitute for it. Verifying code and admitting its carried Source
 prepares this immutable pair. Each executed task row still needs its original-row
 assertion checked before producer publication or restore.
+
+Each pass over a Source frame charges one semantic work unit for every started
+32-byte block. A counting writer charges the increase in the number of blocks
+as its prefix grows. For example, a 33-byte frame costs two units per pass,
+whether the writer supplies one slice or 33 separate bytes. Three passes cost
+six units. Empty frames cost zero for the byte traversal. Structural operations,
+handle comparisons and transcript fields retain their own costs. Encoded size,
+construction storage and transcript limits are still measured in bytes. A failure
+on the shared allowance prevents any sibling writer from publishing a digest.
+
+The function-body batch and the line-group batch each authenticate their
+complete Flow handle tables once, including unused entries. Every child frame
+checks the construction issuer and namespace sizes before resolving references.
+Activation, action, cancellation and cleanup bodies can share that authentication
+only within the same construction. Each referenced Mark must still belong to
+its specified content.
 
 A Source lookup alone grants no executable-row correspondence. Retaining a
 producer requires a checked binding to the exact immutable original/code pair

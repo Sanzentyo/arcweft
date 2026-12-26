@@ -15,7 +15,7 @@ use crate::effect_row::{
     EffectPredicate, MembershipEncoding,
 };
 use crate::plan::MAX_RUNTIME_PLAN_TYPE_DEPTH;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter, TaskSourceFrame};
 use arcweft_id::EffectId;
 
 type Decision = EffectDecisionDeclaration<RuntimeBoundEffectReference>;
@@ -273,14 +273,7 @@ impl PreparedRuntimeFunctionTypeSource<'_> {
 }
 
 impl RuntimeFunctionTypeContract {
-    pub(in crate::plan) fn prepare_source_in_frame<'a>(
-        &'a self,
-        incoming: impl Into<RuntimeTypeScopeRef<'a>>,
-        limits: RuntimeFunctionTypeSourceLimits,
-    ) -> Result<PreparedRuntimeFunctionTypeEncoding<'a>, RuntimeFunctionTypeSourceError> {
-        self.count_source_encoding(incoming.into(), limits, None)
-    }
-
+    #[cfg(test)]
     pub(in crate::plan) fn prepare_source_encoding<'a>(
         &'a self,
         incoming: impl Into<RuntimeTypeScopeRef<'a>>,
@@ -288,20 +281,20 @@ impl RuntimeFunctionTypeContract {
         meter: &mut TaskSemanticMeter,
     ) -> Result<PreparedRuntimeFunctionTypeEncoding<'a>, RuntimeFunctionTypeSourceError> {
         meter.status()?;
-        self.count_source_encoding(incoming.into(), limits, Some(meter))
+        self.prepare_source_in_frame(incoming, limits, Some(&mut meter.source_frame(3)))
     }
 
-    fn count_source_encoding<'a>(
+    pub(in crate::plan) fn prepare_source_in_frame<'a>(
         &'a self,
-        incoming: RuntimeTypeScopeRef<'a>,
+        incoming: impl Into<RuntimeTypeScopeRef<'a>>,
         limits: RuntimeFunctionTypeSourceLimits,
-        mut meter: Option<&mut TaskSemanticMeter>,
+        mut meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeFunctionTypeEncoding<'a>, RuntimeFunctionTypeSourceError> {
         let result = (|| {
             if self.predicate().is_impossible() {
                 return Err(RuntimeTypeScopeError::ImpossiblePredicate.into());
             }
-            let scope = FunctionScope::new(incoming, self.binder())?;
+            let scope = FunctionScope::new(incoming.into(), self.binder())?;
             let mut writer =
                 Writer::new(None, meter.as_deref_mut(), scope, Counts::new(limits, 2)?);
             writer.contract(self)?;
@@ -312,9 +305,6 @@ impl RuntimeFunctionTypeContract {
                 .nodes
                 .checked_add(writer.counts.overrides)
                 .ok_or(RuntimeFunctionTypeSourceError::Arithmetic)?;
-            if let Some(meter) = &mut meter {
-                charge_passes(meter, encoded_bytes, 2)?;
-            }
             Ok(PreparedRuntimeFunctionTypeEncoding {
                 contract: self,
                 scope,
@@ -332,6 +322,7 @@ impl RuntimeFunctionTypeContract {
         result
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn preflight_source<'a>(
         bytes: &'a [u8],
         incoming: impl Into<RuntimeTypeScopeRef<'a>>,
@@ -342,7 +333,7 @@ impl RuntimeFunctionTypeContract {
         let incoming = incoming.into();
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_passes(meter, bytes.len(), 3)?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             Self::preflight_source_in_frame(bytes, incoming, limits)
         })();
         if result.is_err() {
@@ -374,18 +365,18 @@ impl RuntimeFunctionTypeContract {
     }
 }
 
-struct Writer<'a, 'scope> {
+struct Writer<'a, 'scope, 'work> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<&'a mut TaskSourceFrame<'work>>,
     scope: FunctionScope<'scope>,
     length: usize,
     counts: Counts,
 }
 
-impl<'a, 'scope> Writer<'a, 'scope> {
+impl<'a, 'scope, 'work> Writer<'a, 'scope, 'work> {
     fn new(
         output: Option<&'a mut Vec<u8>>,
-        meter: Option<&'a mut TaskSemanticMeter>,
+        meter: Option<&'a mut TaskSourceFrame<'work>>,
         scope: FunctionScope<'scope>,
         counts: Counts,
     ) -> Self {
@@ -409,10 +400,7 @@ impl<'a, 'scope> Writer<'a, 'scope> {
             self.counts.limits.encoded_bytes,
         )?;
         if let Some(meter) = &mut self.meter {
-            meter.charge_work(
-                u64::try_from(bytes.len())
-                    .map_err(|_| RuntimeFunctionTypeSourceError::Arithmetic)?,
-            )?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);
@@ -433,7 +421,7 @@ impl<'a, 'scope> Writer<'a, 'scope> {
     }
 }
 
-impl DecisionEncoding<RuntimeBoundEffectReference> for Writer<'_, '_> {
+impl DecisionEncoding<RuntimeBoundEffectReference> for Writer<'_, '_, '_> {
     type Error = RuntimeFunctionTypeSourceError;
     fn tag(&mut self, value: u8) -> Result<(), Self::Error> {
         self.bytes(&[value])
@@ -450,7 +438,7 @@ impl DecisionEncoding<RuntimeBoundEffectReference> for Writer<'_, '_> {
     }
 }
 
-impl MembershipEncoding<RuntimeBoundEffectReference> for Writer<'_, '_> {
+impl MembershipEncoding<RuntimeBoundEffectReference> for Writer<'_, '_, '_> {
     fn effect(&mut self, effect: &EffectId) -> Result<(), Self::Error> {
         self.counts.overrides(1)?;
         self.counts.add_storage(Some(effect.as_str().len()))?;
@@ -632,19 +620,6 @@ fn limit(
             maximum,
         });
     }
-    Ok(())
-}
-
-fn charge_passes(
-    meter: &mut TaskSemanticMeter,
-    bytes: usize,
-    passes: u64,
-) -> Result<(), RuntimeFunctionTypeSourceError> {
-    let work = u64::try_from(bytes)
-        .ok()
-        .and_then(|bytes| bytes.checked_mul(passes))
-        .ok_or(RuntimeFunctionTypeSourceError::Arithmetic)?;
-    meter.charge_work(work)?;
     Ok(())
 }
 

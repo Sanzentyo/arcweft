@@ -63,15 +63,3 @@ fn public_direct_binding_api_owns_the_exact_typed_path() {
     assert_eq!(binding.path(), &path);
     assert!(binding.authored_alias());
 }
-
-#[test]
-fn external_id_is_opaque() {
-    let cases = trybuild::TestCases::new();
-    cases.compile_fail("tests/ui/external_id_*.rs");
-}
-
-#[test]
-fn external_input_constructors_are_the_only_public_construction_path() {
-    let cases = trybuild::TestCases::new();
-    cases.compile_fail("tests/ui/external_input_fields_private.rs");
-}

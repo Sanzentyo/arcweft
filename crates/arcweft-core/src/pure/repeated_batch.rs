@@ -1,10 +1,9 @@
 //! A repeated physical row retains the original function and borrows its inputs.
 
 use super::{
-    PureScalarEvaluator, RuntimeI64Args, RuntimePureFunctionRef, VmPureFunctionScratch,
-    validate_helper_result,
+    PureScalarEvaluator, RuntimePureFunctionRef, VmPureFunctionScratch, validate_helper_result,
 };
-use crate::plan::{RuntimePureInputType, RuntimePureOutputType};
+use crate::plan::RuntimePureOutputType;
 use crate::value::{RuntimeEvalError, RuntimeValue, runtime_value_label};
 
 /// A complete i64 batch header checked before execution, promotion or counters.
@@ -25,35 +24,8 @@ impl<'plan> RuntimePureFunctionRef<'plan> {
         row: &'row [i64],
         rows: usize,
     ) -> Result<RuntimePureRepeatedI64Batch<'plan, 'row>, RuntimeEvalError> {
-        if row.len() > RuntimeI64Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: self.name.to_owned(),
-                max: RuntimeI64Args::MAX,
-                found: row.len(),
-            });
-        }
-        if self.inputs.len() != row.len() {
-            return Err(RuntimeEvalError::FunctionArgumentCount {
-                expected: self.inputs.len(),
-                found: row.len(),
-            });
-        }
-        if self.output_type != RuntimePureOutputType::I64
-            || !self
-                .inputs
-                .iter()
-                .all(|input| input.abi() == RuntimePureInputType::I64)
-        {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: self.name.to_owned(),
-                reason: "repeated i64 batch does not match the complete function signature"
-                    .to_owned(),
-            });
-        }
-        i64::try_from(rows).map_err(|_| RuntimeEvalError::UnsupportedPure {
-            name: self.name.to_owned(),
-            reason: "pure repeated batch row count must fit i64".to_owned(),
-        })?;
+        self.validate_numeric_call(RuntimePureOutputType::I64, row.len())?;
+        Self::validate_row_count(rows)?;
         Ok(RuntimePureRepeatedI64Batch {
             function: self,
             row,
@@ -90,7 +62,7 @@ impl<'plan, 'row> RuntimePureRepeatedI64Batch<'plan, 'row> {
             let result =
                 PureScalarEvaluator::new(function.inputs, self.row, super::RuntimePureScalar::I64)
                     .evaluate(expr)
-                    .map(super::RuntimePureScalar::into_runtime_value);
+                    .map(RuntimeValue::from);
             if !matches!(result, Err(RuntimeEvalError::UnsupportedPure { .. })) {
                 return exact_i64(validate_helper_result(function, result)?);
             }

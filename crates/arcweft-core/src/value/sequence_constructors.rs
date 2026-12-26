@@ -1,46 +1,79 @@
 use super::{
-    RuntimeEntityReference, RuntimeInt, RuntimeSeq, RuntimeUInt, RuntimeValue,
-    runtime_sequence_values,
+    BF16, F16, F128, RecordSeq, RuntimeEntityReference, RuntimeFieldValue, RuntimeSeq,
+    RuntimeValue, TupleSeq,
 };
 use crate::time::LogicalDuration;
+
 pub fn runtime_sequence_repeat_value(value: &RuntimeValue, len: usize) -> RuntimeValue {
-    match value {
-        RuntimeValue::Unit => runtime_sequence_dense_units(len),
-        RuntimeValue::Bool(value) => runtime_sequence_dense_bool(vec![*value; len]),
-        RuntimeValue::Int(value) => repeat_runtime_int(*value, len),
-        RuntimeValue::UInt(value) => repeat_runtime_uint(*value, len),
-        RuntimeValue::F32(value) => runtime_sequence_dense_f32(vec![*value; len]),
-        RuntimeValue::F64(value) => runtime_sequence_dense_f64(vec![*value; len]),
-        RuntimeValue::Char(value) => runtime_sequence_dense_chars(vec![*value; len]),
-        RuntimeValue::Duration(value) => runtime_sequence_dense_durations(vec![*value; len]),
-        RuntimeValue::String(value) => runtime_sequence_dense_strings(vec![value.clone(); len]),
-        RuntimeValue::EntityRef(value) => {
-            runtime_sequence_dense_entity_refs(vec![value.clone(); len])
+    RuntimeValue::Seq(RuntimeSeq::repeat_value(value, len))
+}
+
+pub fn runtime_sequence_from_literal_values(values: Vec<RuntimeValue>) -> RuntimeValue {
+    RuntimeValue::Seq(RuntimeSeq::from_literals(values))
+}
+
+impl RuntimeSeq {
+    pub(super) fn from_literals(values: Vec<RuntimeValue>) -> Self {
+        let len = values.len();
+        match values.first() {
+            Some(RuntimeValue::Tuple(first)) => {
+                let width = first.len();
+                if !values
+                    .iter()
+                    .all(|v| matches!(v, RuntimeValue::Tuple(row) if row.len() == width))
+                {
+                    return Self::Values(values);
+                }
+                let columns = transpose(values, width, |value| {
+                    let RuntimeValue::Tuple(row) = value else {
+                        unreachable!("only tuples of the admitted width reach the transpose");
+                    };
+                    row.into_iter()
+                });
+                Self::TupleColumns(
+                    TupleSeq::new(len, columns)
+                        .expect("each tuple contributes one value to every column"),
+                )
+            }
+            Some(RuntimeValue::Record(first)) => {
+                if !values
+                    .iter()
+                    .all(|v| matches!(v, RuntimeValue::Record(row) if first.same_layout(row)))
+                {
+                    return Self::Values(values);
+                }
+                let names: Vec<_> = first.iter().map(|field| field.name().to_owned()).collect();
+                let columns = transpose(values, names.len(), |value| {
+                    let RuntimeValue::Record(row) = value else {
+                        unreachable!("only records of the admitted layout reach the transpose");
+                    };
+                    row.into_iter().map(RuntimeFieldValue::into_value)
+                });
+                let fields = names.into_iter().zip(columns).collect();
+                Self::RecordColumns(
+                    RecordSeq::try_from_accepted_fields(len, fields)
+                        .expect("each record retains its field identities and column lengths"),
+                )
+            }
+            _ => Self::pack_scalars(values),
         }
-        value => runtime_sequence_values(vec![value.clone(); len]),
     }
 }
 
-fn repeat_runtime_int(value: RuntimeInt, len: usize) -> RuntimeValue {
-    match value {
-        RuntimeInt::I8(value) => runtime_sequence_dense_i8(vec![value; len]),
-        RuntimeInt::I16(value) => runtime_sequence_dense_i16(vec![value; len]),
-        RuntimeInt::I32(value) => runtime_sequence_dense_i32(vec![value; len]),
-        RuntimeInt::I64(value) => runtime_sequence_dense_i64(vec![value; len]),
-        RuntimeInt::I128(value) => runtime_sequence_dense_i128(vec![value; len]),
-        RuntimeInt::ISize(value) => runtime_sequence_dense_isize(vec![value; len]),
+// Validate the complete layout before moving a single field. Columns recurse
+// through the typed sequence constructor, including nested and empty rows.
+fn transpose<I: Iterator<Item = RuntimeValue>>(
+    rows: Vec<RuntimeValue>,
+    width: usize,
+    into_fields: impl Fn(RuntimeValue) -> I,
+) -> Vec<RuntimeSeq> {
+    let mut columns: Vec<_> = (0..width).map(|_| Vec::with_capacity(rows.len())).collect();
+    for row in rows {
+        for (column, field) in columns.iter_mut().zip(into_fields(row)) {
+            column.push(field);
+        }
     }
-}
-
-fn repeat_runtime_uint(value: RuntimeUInt, len: usize) -> RuntimeValue {
-    match value {
-        RuntimeUInt::U8(value) => runtime_sequence_dense_u8(vec![value; len]),
-        RuntimeUInt::U16(value) => runtime_sequence_dense_u16(vec![value; len]),
-        RuntimeUInt::U32(value) => runtime_sequence_dense_u32(vec![value; len]),
-        RuntimeUInt::U64(value) => runtime_sequence_dense_u64(vec![value; len]),
-        RuntimeUInt::U128(value) => runtime_sequence_dense_u128(vec![value; len]),
-        RuntimeUInt::USize(value) => runtime_sequence_dense_usize(vec![value; len]),
-    }
+    columns.into_iter().map(RuntimeSeq::from_literals).collect()
 }
 
 pub fn runtime_sequence_dense_units(len: usize) -> RuntimeValue {
@@ -93,6 +126,18 @@ pub fn runtime_sequence_dense_u128(values: Vec<u128>) -> RuntimeValue {
 
 pub fn runtime_sequence_dense_usize(values: Vec<u64>) -> RuntimeValue {
     RuntimeValue::Seq(RuntimeSeq::dense_usize(values))
+}
+
+pub fn runtime_sequence_dense_f16(values: Vec<F16>) -> RuntimeValue {
+    RuntimeValue::Seq(RuntimeSeq::dense_f16(values))
+}
+
+pub fn runtime_sequence_dense_bf16(values: Vec<BF16>) -> RuntimeValue {
+    RuntimeValue::Seq(RuntimeSeq::dense_bf16(values))
+}
+
+pub fn runtime_sequence_dense_f128(values: Vec<F128>) -> RuntimeValue {
+    RuntimeValue::Seq(RuntimeSeq::dense_f128(values))
 }
 
 pub fn runtime_sequence_dense_f32(values: Vec<f32>) -> RuntimeValue {

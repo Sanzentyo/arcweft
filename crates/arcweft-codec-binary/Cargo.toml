@@ -8,13 +8,11 @@ description = "Arcweft binary codec and bincode interop boundary."
 
 [features]
 default = []
-bincode-interop = ["dep:bincode", "dep:arcweft-codec-json", "dep:serde_json"]
+bincode-interop = ["dep:bincode"]
 
 [dependencies]
 arcweft-data = { workspace = true }
-bincode = { version = "=2.0.1", features = ["serde"], optional = true }
-arcweft-codec-json = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+bincode = { workspace = true, optional = true }
 
 [lints]
 workspace = true

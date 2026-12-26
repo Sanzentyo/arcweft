@@ -44,8 +44,14 @@ fn borrowed_live_source_preserves_scalar_bits_and_recursive_agent_data() {
         Live::Unit,
         Live::Bool(true),
         Live::String("物語\0".into()),
+        Live::BF16(crate::value::BF16::from_bits(0x7fa1)),
+        Live::F128(crate::value::F128::from_bits((0x7fff << 112) | 0x1234)),
+        Live::BF16(crate::value::BF16::NEG_ZERO),
+        Live::F128(crate::value::F128::NEG_ZERO),
+        Live::F16(arcweft_primitives::float::F16::from_bits(0x7d23)),
         Live::F32(f32::from_bits(0x7f80_0123)),
         Live::F64(f64::from_bits(0x7ff0_0000_0000_0123)),
+        Live::F16(crate::value::F16::NEG_ZERO),
         Live::F32(-0.0),
         Live::F64(-0.0),
         Live::Color(RuntimeColor::new(0, 17, 128, 255)),
@@ -53,7 +59,7 @@ fn borrowed_live_source_preserves_scalar_bits_and_recursive_agent_data() {
         Live::Duration(LogicalDuration::from_nanos(u64::MAX)),
         Live::Progress(Progress::new(-0.0).unwrap().with_label("開始")),
         Live::EntityRef(RuntimeEntityReference::StructuralFlow(
-            crate::plan::FlowRuntimeId::from_runtime_contract("main.child", "public.selector")
+            crate::plan::FlowRuntimeId::fixture_with_label("main.child", "public.selector")
                 .unwrap(),
         )),
         Live::Range(RuntimeRange::Int {
@@ -116,9 +122,7 @@ fn borrowed_live_source_preserves_scalar_bits_and_recursive_agent_data() {
 
 #[test]
 fn borrowed_live_source_preserves_all_dense_kinds_and_physical_columns() {
-    let dense = dense_values();
-    assert_eq!(dense.len(), 21);
-    for value in dense {
+    for value in dense_values() {
         parity(&Live::Seq(RuntimeSeq::Dense(value)));
     }
     let records = RecordSeq::try_from_accepted_fields(
@@ -149,14 +153,29 @@ fn borrowed_live_source_preserves_all_dense_kinds_and_physical_columns() {
 
 #[test]
 fn borrowed_live_source_preserves_all_numeric_containers_and_float_payloads() {
-    use crate::math::{DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64};
+    use crate::math::{DenseMatrix, DenseTensor};
+    use crate::value::{BF16, F128};
+    let bf16s = || vec![BF16::NEG_ZERO, BF16::from_bits(0x7fa1)];
+    let f128s = || vec![F128::NEG_ZERO, F128::from_bits((0x7fff << 112) | 0x1234)];
+    let f16s = || {
+        vec![
+            crate::value::F16::NEG_ZERO,
+            crate::value::F16::from_bits(0x7d23),
+        ]
+    };
     let f32s = || vec![-0.0, f32::from_bits(0x7f80_0123)];
     let f64s = || vec![-0.0, f64::from_bits(0x7ff0_0000_0000_0123)];
     for value in [
-        Live::MatrixF32(DenseMatrixF32::new(1, 2, f32s()).unwrap()),
-        Live::MatrixF64(DenseMatrixF64::new(1, 2, f64s()).unwrap()),
-        Live::TensorF32(DenseTensorF32::new(vec![1, 2, 1], f32s()).unwrap()),
-        Live::TensorF64(DenseTensorF64::new(vec![1, 2, 1], f64s()).unwrap()),
+        Live::matrix_f16(DenseMatrix::new(1, 2, f16s()).unwrap()),
+        Live::tensor_f16(DenseTensor::new(vec![1, 2, 1], f16s()).unwrap()),
+        Live::matrix_bf16(DenseMatrix::new(1, 2, bf16s()).unwrap()),
+        Live::tensor_bf16(DenseTensor::new(vec![1, 2, 1], bf16s()).unwrap()),
+        Live::matrix_f32(DenseMatrix::new(1, 2, f32s()).unwrap()),
+        Live::tensor_f32(DenseTensor::new(vec![1, 2, 1], f32s()).unwrap()),
+        Live::matrix_f64(DenseMatrix::new(1, 2, f64s()).unwrap()),
+        Live::tensor_f64(DenseTensor::new(vec![1, 2, 1], f64s()).unwrap()),
+        Live::matrix_f128(DenseMatrix::new(1, 2, f128s()).unwrap()),
+        Live::tensor_f128(DenseTensor::new(vec![1, 2, 1], f128s()).unwrap()),
     ] {
         parity(&value);
     }

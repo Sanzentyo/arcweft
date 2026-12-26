@@ -747,6 +747,11 @@ impl Drop for ActiveCallFrame {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum AnalyzerExpressionRejection {
+    InvalidStyleNumber {
+        owner: ExprId,
+        expected: crate::types::StyleNumericType,
+    },
+    TypeMismatch(Box<super::super::error::ExpressionTypeMismatch>),
     UnknownMember {
         owner: ExprId,
         receiver: Box<crate::types::TypeKind>,
@@ -764,9 +769,7 @@ pub(super) enum AnalyzerExpressionRejection {
     RecoveredInterpretation {
         owner: ExprId,
     },
-    TypeResolution {
-        owner: arcweft_lang_hir::identity::TypeId,
-    },
+    TypeResolution(Box<FinalSemanticAnalysisError>),
     ControlTransfer {
         error: arcweft_lang_hir::project::HirControlTransferResolutionError,
     },
@@ -827,6 +830,13 @@ impl AnalyzerExpressionError {
         Self::Invariant(AnalyzerExpressionInvariant::Fact(Box::new(violation)))
     }
 
+    pub(super) fn invalid_style_number(
+        owner: ExprId,
+        expected: crate::types::StyleNumericType,
+    ) -> Self {
+        Self::Rejected(AnalyzerExpressionRejection::InvalidStyleNumber { owner, expected })
+    }
+
     pub(super) fn rejected(owner: ExprId) -> Self {
         Self::Rejected(AnalyzerExpressionRejection::Unavailable { owner })
     }
@@ -835,8 +845,29 @@ impl AnalyzerExpressionError {
         Self::Rejected(AnalyzerExpressionRejection::RecoveredInterpretation { owner })
     }
 
-    pub(super) fn rejected_type(owner: arcweft_lang_hir::identity::TypeId) -> Self {
-        Self::Rejected(AnalyzerExpressionRejection::TypeResolution { owner })
+    pub(super) fn for_candidate_type(
+        error: FinalSemanticAnalysisError,
+        module: &super::HirModule,
+        candidate: ExprId,
+    ) -> Self {
+        let owner = match &error {
+            FinalSemanticAnalysisError::TypeResolutionFailed { owner } => *owner,
+            FinalSemanticAnalysisError::NominalType { owner, report }
+                if report.is_source_rejection() =>
+            {
+                *owner
+            }
+            _ => return Self::fatal(error),
+        };
+        if module
+            .candidate_provenance()
+            .owner_region(arcweft_lang_hir::identity::SyntheticOwner::Type(owner))
+            .is_some_and(|region| region.root() == candidate)
+        {
+            Self::Rejected(AnalyzerExpressionRejection::TypeResolution(Box::new(error)))
+        } else {
+            Self::fatal(error)
+        }
     }
 
     pub(super) fn rejected_control(
@@ -881,8 +912,18 @@ impl AnalyzerExpressionError {
     }
 
     pub(super) fn into_public(self, owner: ExprId) -> FinalSemanticAnalysisError {
+        self.into_public_at(Some(owner))
+    }
+
+    pub(super) fn into_public_at(self, expression: Option<ExprId>) -> FinalSemanticAnalysisError {
         match self {
             Self::Rejected(rejection) => match rejection {
+                AnalyzerExpressionRejection::InvalidStyleNumber { owner, expected } => {
+                    FinalSemanticAnalysisError::InvalidStyleNumber { owner, expected }
+                }
+                AnalyzerExpressionRejection::TypeMismatch(error) => {
+                    FinalSemanticAnalysisError::TypeMismatch(error)
+                }
                 AnalyzerExpressionRejection::UnknownMember {
                     owner,
                     receiver,
@@ -909,9 +950,7 @@ impl AnalyzerExpressionError {
                 AnalyzerExpressionRejection::RecoveredInterpretation { .. } => {
                     FinalSemanticAnalysisError::RecoveredOwner
                 }
-                AnalyzerExpressionRejection::TypeResolution { owner } => {
-                    FinalSemanticAnalysisError::TypeResolutionFailed { owner }
-                }
+                AnalyzerExpressionRejection::TypeResolution(error) => *error,
                 AnalyzerExpressionRejection::ControlTransfer { error } => {
                     FinalSemanticAnalysisError::ControlTransfer(error)
                 }
@@ -927,15 +966,18 @@ impl AnalyzerExpressionError {
             Self::Abort(TypeConstraintAbort::ArithmeticOverflow) => {
                 FinalSemanticAnalysisError::AccountingOverflow
             }
-            Self::Abort(TypeConstraintAbort::CallDepth { .. })
-            | Self::Abort(TypeConstraintAbort::WorkLimit { .. })
-            | Self::Abort(TypeConstraintAbort::NodeLimit { .. })
-            | Self::Abort(TypeConstraintAbort::BranchLimit { .. })
-            | Self::Abort(TypeConstraintAbort::BindingLimit { .. })
-            | Self::Abort(TypeConstraintAbort::SourceProbeLimit { .. })
-            | Self::Abort(TypeConstraintAbort::MaterializationLimit { .. }) => {
-                FinalSemanticAnalysisError::CallResolutionFailed { owner }
-            }
+            Self::Abort(
+                TypeConstraintAbort::CallDepth { .. }
+                | TypeConstraintAbort::WorkLimit { .. }
+                | TypeConstraintAbort::NodeLimit { .. }
+                | TypeConstraintAbort::BranchLimit { .. }
+                | TypeConstraintAbort::BindingLimit { .. }
+                | TypeConstraintAbort::SourceProbeLimit { .. }
+                | TypeConstraintAbort::MaterializationLimit { .. },
+            ) => match expression {
+                Some(owner) => FinalSemanticAnalysisError::CallResolutionFailed { owner },
+                None => FinalSemanticAnalysisError::CompletionLimit,
+            },
             Self::Invariant(invariant) => match invariant {
                 AnalyzerExpressionInvariant::Fact(violation) => (*violation).into(),
                 AnalyzerExpressionInvariant::Semantic(error) => *error,
@@ -959,23 +1001,11 @@ impl AnalyzerExpressionError {
 mod tests {
     use super::*;
 
-    fn test_owner() -> ExprId {
-        let fixture = crate::final_analysis::tests::fixture("fn caller() { 1; }\n", None);
-        fixture
-            .project
-            .analysis_view()
-            .expect("executable HIR")
-            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
-            .expect("root module")
-            .expressions()
-            .next()
-            .map(|(owner, _)| owner)
-            .expect("expression owner")
-    }
+    use crate::final_analysis::tests::call_frame_owner;
 
     #[test]
     fn nested_frames_close_affinely_and_clear_root() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = CallFrameStack::new(2).expect("frame stack");
         let outer = stack.enter(owner).expect("outer frame");
         let inner = stack.enter(owner).expect("inner frame");
@@ -994,7 +1024,7 @@ mod tests {
 
     #[test]
     fn stale_or_out_of_order_close_poison_preserves_live_frame_state() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = CallFrameStack::new(2).expect("frame stack");
         let outer = stack.enter(owner).expect("outer frame");
         let inner = stack.enter(owner).expect("inner frame");
@@ -1019,7 +1049,7 @@ mod tests {
 
     #[test]
     fn parent_nonce_tamper_is_rejected_before_restore() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = CallFrameStack::new(2).expect("frame stack");
         let outer = stack.enter(owner).expect("outer frame");
         let inner = stack.enter(owner).expect("inner frame");
@@ -1046,7 +1076,7 @@ mod tests {
 
     #[test]
     fn dropping_an_unclosed_frame_poison_marks_without_mutating_state() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = CallFrameStack::new(2).expect("frame stack");
         let outer = stack.enter(owner).expect("outer frame");
         let inner = stack.enter(owner).expect("inner frame");
@@ -1067,7 +1097,7 @@ mod tests {
 
     #[test]
     fn nonce_overflow_aborts_before_any_frame_mutation() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = CallFrameStack::new(2).expect("frame stack");
         stack.next_nonce.set(u64::MAX);
         let result = stack.enter(owner);
@@ -1084,8 +1114,39 @@ mod tests {
     }
 
     #[test]
+    fn call_abort_preserves_cancellation_and_accounting_failure_across_publication() {
+        let owner = call_frame_owner();
+        for (abort, expected) in [
+            (
+                TypeConstraintAbort::Cancelled,
+                FinalSemanticAnalysisError::Cancelled,
+            ),
+            (
+                TypeConstraintAbort::ArithmeticOverflow,
+                FinalSemanticAnalysisError::AccountingOverflow,
+            ),
+        ] {
+            let error = AnalyzerExpressionError::Call {
+                owner,
+                failure: CallAnalysisFailure::Abort(abort),
+            }
+            .into_public_at(None);
+            let FinalSemanticAnalysisError::CallConstraintFailure(failure) = &error else {
+                panic!("missing call constraint: {error:?}");
+            };
+            assert_eq!(failure.owner(), owner);
+            let recovered = AnalyzerExpressionError::fatal(error);
+            assert_eq!(
+                recovered.is_cancellation(),
+                matches!(expected, FinalSemanticAnalysisError::Cancelled)
+            );
+            assert_eq!(recovered.into_public(owner), expected);
+        }
+    }
+
+    #[test]
     fn call_frame_invariant_reaches_exact_public_error_carrier() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let error = AnalyzerExpressionError::Invariant(AnalyzerExpressionInvariant::CallFrame {
             owner,
             violation: Box::new(CallFrameInvariant::DepthMismatch {

@@ -140,13 +140,15 @@ fn layout_box(bounds: HitRect) -> LayoutBox {
     )
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "round to millipixels and saturate at the layout domain bounds"
+)]
 fn layout_length(value: f32) -> LayoutLength {
     if !value.is_finite() {
-        return LayoutLength(0);
+        return LayoutLength::milli(0);
     }
-    let milli = f64::from(value) * 1_000.0;
-    let milli = milli.clamp(f64::from(i32::MIN), f64::from(i32::MAX));
-    LayoutLength(milli.round().to_string().parse().unwrap_or(0))
+    LayoutLength::milli((f64::from(value) * 1_000.0).round() as i32)
 }
 
 fn image_object_node_key(object: &ImagePresentationObject, fallback: usize) -> NodeKey {
@@ -280,5 +282,18 @@ mod tests {
         assert_eq!(semantics[0].target(), &target);
         assert_eq!(semantics[0].role(), SemanticRole::Image);
         assert_eq!(semantics[0].actions(), &[action]);
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::layout_length;
+    #[test]
+    fn millipixels_round_signed_ties_and_saturate() {
+        assert_eq!(layout_length(-0.0625).value(), -63);
+        assert_eq!(layout_length(0.0625).value(), 63);
+        assert_eq!(layout_length(f32::MAX).value(), i32::MAX);
+        assert_eq!(layout_length(f32::MIN).value(), i32::MIN);
+        assert_eq!(layout_length(f32::NAN).value(), 0);
     }
 }

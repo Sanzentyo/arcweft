@@ -10,6 +10,7 @@ use super::{
     expected, find_matching_close, find_top_level_boundary, member_boundary, next_nontrivia,
     selector_sequence_end, token_range,
 };
+use crate::grammar::kinds::FixedPunctuation;
 use crate::grammar::style_projection::{
     PendingStyleRulePriority, StyleRuleLayer, StyleRulePriority,
 };
@@ -24,8 +25,8 @@ pub(super) fn emit_rule(
     parser.start(SyntaxKind::StyleRule, SyntaxRole::Element(source_ordinal));
     let mut selector_end = find_top_level_boundary(parser, start, open, &["priority"]);
     while selector_end < open
-        && !next_nontrivia(parser, selector_end + 1, open)
-            .is_some_and(|index| super::token_text(parser, index) == Some("("))
+        && next_nontrivia(parser, selector_end + 1, open)
+            .is_none_or(|index| super::token_text(parser, index) != Some("("))
     {
         selector_end = find_top_level_boundary(parser, selector_end + 1, open, &["priority"]);
     }
@@ -265,7 +266,7 @@ fn emit_style_rule_body(
     enclosing_close: usize,
 ) -> (Vec<PendingStylePropertyProjection>, bool) {
     parser.start(SyntaxKind::StyleBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = find_matching_close(parser, parser.cursor(), "{")
         .unwrap_or(enclosing_close)
         .min(enclosing_close);
@@ -290,8 +291,7 @@ fn emit_style_rule_body(
     let closed = parser.at("}");
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.style.missing_rule_close",
     );
     parser.finish();

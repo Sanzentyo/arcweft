@@ -15,7 +15,7 @@ use crate::entry::RuntimeSchemaLimits;
 use crate::plan::RuntimeTaskPlanSealLimits;
 use crate::runtime_id::{RuntimeFiberInstanceId, RuntimePersistentFiberId};
 use crate::step::RuntimeStepOutput;
-use crate::task::{NeedProducerInstance, RuntimeTaskTemplateArguments, TaskRequest, TaskSpec};
+use crate::task::{RuntimeTaskTemplateArguments, TaskSpec};
 use crate::value::{RuntimeRetainedValueAdmission, RuntimeStoredValue, RuntimeValue};
 
 #[derive(Debug, thiserror::Error)]
@@ -236,23 +236,18 @@ impl AwbcProductStepExecutor {
         let limits = RuntimeTaskPlanSealLimits::default();
         let mut meter = admission.task_source_meter(limits)?;
         let source = program.awbc_program_source(plan, limits, &mut meter)?;
-        let Some(template) = source.request_endpoint().program_template() else {
-            return Err(ProgramTaskError::MissingSource);
-        };
-        let producer = template.producer();
         let frame = parent.active_frame()?;
         let values = captures
             .iter()
             .map(|register| frame.register(*register))
             .collect::<Result<Vec<_>, _>>()?;
-        let checked = source.template_producer_spec(
+        let spec = source.program_task_spec(
             program,
+            generation,
             RuntimeTaskTemplateArguments::ProgramTask { captures: &values },
             frame.type_instantiation.as_deref(),
             &mut admission,
         )?;
-        admission.validate_metadata_string(&producer.debug_label)?;
-        admission.validate_metadata(&checked.source().assertion())?;
         let inputs = validate_program_task_argument_refs(
             &self.program,
             plan,
@@ -276,17 +271,6 @@ impl AwbcProductStepExecutor {
         let instance = RuntimeFiberInstanceId::from_allocated(
             next_fiber_instance.take_next(crate::runtime_id::RuntimeIdNamespace::FiberInstance)?,
         );
-        let spec = TaskSpec {
-            generation,
-            producer: NeedProducerInstance::try_from(&checked)?,
-            class: producer.class.clone(),
-            priority: producer.priority,
-            cancel_scope: producer.cancel_scope.clone(),
-            policy: producer.policy,
-            outcome: producer.outcome(),
-            request: TaskRequest::Program(checked.source().clone()),
-            debug_label: producer.debug_label.clone(),
-        };
         let child = parent.prepare_program_task_fiber(
             &self.program,
             plan,

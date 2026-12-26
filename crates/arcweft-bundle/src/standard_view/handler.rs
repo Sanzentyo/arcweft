@@ -284,6 +284,7 @@ mod tests {
             wrap(RuntimeDialogueOpaqueRole::Stage),
             wrap(RuntimeDialogueOpaqueRole::Reveal),
             RuntimeDialogueActionValue::None.into_runtime_value(),
+            true,
         )
         .expect("canonical DialogueView payload")
         .into_runtime_value()

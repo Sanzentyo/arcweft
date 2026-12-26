@@ -3,22 +3,22 @@
 use arcweft_lang_syntax::attachment::node::{FunctionItemKind, PredicateItemKind, ProofItemKind};
 use arcweft_lang_syntax::attachment::{
     AstKind, AstNode, AttachedCallableContentParameter, AttachedCallableContractClause,
-    AttachedCallableParameterKind, AttachedContentPresenceSyntax, AttachedContentRoleSyntax,
-    AttachedFixedParameterGroup, AttachedFunctionBody, AttachedPredicateBody, AttachedProofBody,
-    ProofTrustSyntax, SyntaxNodeHandle,
+    AttachedCallableContractKind, AttachedCallableParameterKind, AttachedContentPresenceSyntax,
+    AttachedContentRoleSyntax, AttachedFixedParameterGroup, AttachedFunctionBody,
+    AttachedPredicateBody, AttachedProofBody, ProofTrustSyntax, SyntaxNodeHandle,
 };
 use arcweft_lang_syntax::grammar::SyntaxKind;
 use arcweft_source::SourceSpan;
 
 use crate::expr::HirPoisonState;
 use crate::identity::{
-    HirLimit, ItemId, LocalId, ScopeId, SyntheticKey, SyntheticOwner, SyntheticRole, TypeId,
+    ExprId, HirLimit, ItemId, LocalId, ScopeId, SyntheticKey, SyntheticOwner, SyntheticRole, TypeId,
 };
 use crate::item::{
-    HirCallableSignature, HirContractOperandList, HirContractScopes, HirFunctionBody,
-    HirFunctionItem, HirFunctionParameterGroup, HirFunctionSignature, HirItem, HirItemIssue,
-    HirItemKind, HirParameter, HirParameterKind, HirPredicate, HirPredicateBody, HirProof,
-    HirProofBody, ProofTrust, TrustReason,
+    HirCallableSignature, HirContractCondition, HirContractOperandList, HirContractScopes,
+    HirFunctionBody, HirFunctionItem, HirFunctionParameterGroup, HirFunctionSignature, HirItem,
+    HirItemIssue, HirItemKind, HirParameter, HirParameterKind, HirPredicate, HirPredicateBody,
+    HirProof, HirProofBody, ProofTrust, TrustReason,
 };
 use crate::leaf::{HirName, HirPath, HirPathRoot, HirPathSegment};
 use crate::lowering::{HirInvariantFailure, HirLowerFailure};
@@ -70,6 +70,12 @@ pub(super) struct LoweredFunctionParameterGroups {
     pub(super) locals: Box<[LocalId]>,
     pub(super) missing_type: bool,
     pub(super) recovery: bool,
+}
+
+struct LoweredLogicalContracts {
+    requires: Box<[ExprId]>,
+    ensures: Box<[ExprId]>,
+    recovery: bool,
 }
 
 struct LoweredProofParameters {
@@ -504,6 +510,63 @@ impl StagedHirModuleTransaction<'_> {
             .map_err(|_| HirInvariantFailure::InvalidScopeParent.into())
     }
 
+    /// The result local becomes visible only after the preconditions and
+    /// effects have closed their scope. All callable families use this order.
+    fn close_contract_scopes(
+        &mut self,
+        scopes: HirContractScopes,
+        return_type: Option<TypeId>,
+        result_span: Option<SourceSpan>,
+    ) -> Result<(), HirLowerFailure> {
+        self.close_scope_members(scopes.requires(), Box::new([]))?;
+        let members: Box<[LocalId]> = match result_span {
+            Some(source) => Box::new([self.allocate_postcondition_result_local(
+                scopes.ensures(),
+                return_type,
+                &source,
+            )?]),
+            None => Box::new([]),
+        };
+        self.close_scope_members(scopes.ensures(), members)?;
+        Ok(())
+    }
+
+    /// Predicate and proof contracts have implicit modes and no effect lists.
+    fn lower_logical_contracts(
+        &mut self,
+        contracts: &[AttachedCallableContractClause],
+        scopes: HirContractScopes,
+        return_type: TypeId,
+        result_span: Option<SourceSpan>,
+    ) -> Result<LoweredLogicalContracts, HirLowerFailure> {
+        let mut requires = Vec::new();
+        let mut recovery = false;
+        for (position, contract) in contracts.iter().enumerate() {
+            if usize::from(contract.source_ordinal()) != position {
+                return Err(HirInvariantFailure::InvalidArenaCommit.into());
+            }
+            if let AttachedCallableContractKind::Requires { condition, .. } = contract.kind() {
+                let id = self.lower_attached_expression(condition, scopes.requires())?;
+                recovery |= contract.has_recovery() || self.staged_expression_is_poisoned(id)?;
+                requires.push(id);
+            }
+        }
+        self.close_contract_scopes(scopes, Some(return_type), result_span)?;
+        let mut ensures = Vec::new();
+        for contract in contracts {
+            if let AttachedCallableContractKind::Ensures { condition, .. } = contract.kind() {
+                let id = self.lower_attached_expression(condition, scopes.ensures())?;
+                recovery |= contract.has_recovery() || self.staged_expression_is_poisoned(id)?;
+                ensures.push(id);
+            }
+        }
+        Ok(LoweredLogicalContracts {
+            requires: requires.into_boxed_slice(),
+            ensures: ensures.into_boxed_slice(),
+            recovery,
+        })
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one transaction lowers and seals the complete Function owner graph"
@@ -576,19 +639,17 @@ impl StagedHirModuleTransaction<'_> {
             if usize::from(contract.source_ordinal()) != position {
                 return Err(HirInvariantFailure::InvalidArenaCommit.into());
             }
-            if !matches!(contract, AttachedCallableContractClause::Requires { .. }) {
+            let AttachedCallableContractKind::Requires { condition, .. } = contract.kind() else {
                 continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("requires condition"),
-                contract_scopes.requires(),
-            )?;
+            };
+            let condition =
+                self.lower_attached_expression(condition, contract_scopes.requires())?;
             contract_recovery |=
                 contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            requires.push(condition);
+            requires.push(HirContractCondition::new(contract.mode().into(), condition));
         }
         for contract in attached.contracts() {
-            let AttachedCallableContractClause::Effects { operands, .. } = contract else {
+            let AttachedCallableContractKind::Effects { operands, .. } = contract.kind() else {
                 continue;
             };
             let mut lowered = Vec::with_capacity(operands.len());
@@ -604,37 +665,20 @@ impl StagedHirModuleTransaction<'_> {
                     .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?,
             );
         }
-        self.close_scope_members(contract_scopes.requires(), Box::<[LocalId]>::from([]))?;
-
-        let result_local = attached
-            .postcondition_result_source_span()
-            .map(|source| {
-                self.allocate_postcondition_result_local(
-                    contract_scopes.ensures(),
-                    return_type,
-                    &source,
-                )
-            })
-            .transpose()?;
-        self.close_scope_members(
-            contract_scopes.ensures(),
-            result_local
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+        self.close_contract_scopes(
+            contract_scopes,
+            return_type,
+            attached.postcondition_result_source_span(),
         )?;
         let mut ensures = Vec::new();
         for contract in attached.contracts() {
-            if !matches!(contract, AttachedCallableContractClause::Ensures { .. }) {
+            let AttachedCallableContractKind::Ensures { condition, .. } = contract.kind() else {
                 continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("ensures condition"),
-                contract_scopes.ensures(),
-            )?;
+            };
+            let condition = self.lower_attached_expression(condition, contract_scopes.ensures())?;
             contract_recovery |=
                 contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            ensures.push(condition);
+            ensures.push(HirContractCondition::new(contract.mode().into(), condition));
         }
 
         let (body, body_issue) = match attached.body() {
@@ -787,55 +831,16 @@ impl StagedHirModuleTransaction<'_> {
         let (where_predicates, where_recovery) =
             self.lower_where_clauses(attached.where_clauses(), callable_scope)?;
 
-        let mut requires = Vec::new();
-        let mut contract_recovery = false;
-        for (position, contract) in attached.contracts().iter().enumerate() {
-            if usize::from(contract.source_ordinal()) != position {
-                return Err(HirInvariantFailure::InvalidArenaCommit.into());
-            }
-            if !matches!(contract, AttachedCallableContractClause::Requires { .. }) {
-                continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("requires condition"),
-                contract_scopes.requires(),
-            )?;
-            contract_recovery |=
-                contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            requires.push(condition);
-        }
-        self.close_scope_members(contract_scopes.requires(), Box::<[LocalId]>::from([]))?;
-
-        let result_local = attached
-            .postcondition_result_source_span()
-            .map(|source| {
-                self.allocate_postcondition_result_local(
-                    contract_scopes.ensures(),
-                    Some(return_type),
-                    &source,
-                )
-            })
-            .transpose()?;
-        self.close_scope_members(
-            contract_scopes.ensures(),
-            result_local
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+        let LoweredLogicalContracts {
+            requires,
+            ensures,
+            recovery: contract_recovery,
+        } = self.lower_logical_contracts(
+            attached.contracts(),
+            contract_scopes,
+            return_type,
+            attached.postcondition_result_source_span(),
         )?;
-        let mut ensures = Vec::new();
-        for contract in attached.contracts() {
-            if !matches!(contract, AttachedCallableContractClause::Ensures { .. }) {
-                continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("ensures condition"),
-                contract_scopes.ensures(),
-            )?;
-            contract_recovery |=
-                contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            ensures.push(condition);
-        }
 
         let (body, body_issue) = match attached.body() {
             AttachedPredicateBody::Expression { expression, .. } => {
@@ -883,8 +888,8 @@ impl StagedHirModuleTransaction<'_> {
             generic_parameters,
             parameters.into_boxed_slice(),
             where_predicates,
-            requires.into_boxed_slice(),
-            ensures.into_boxed_slice(),
+            requires,
+            ensures,
             return_type,
         )
         .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;
@@ -1002,55 +1007,16 @@ impl StagedHirModuleTransaction<'_> {
         // selected tail role, but the accepted body ScopeId is part of the
         // reserved header prefix and is already live here.
 
-        let mut requires = Vec::new();
-        let mut contract_recovery = false;
-        for (position, contract) in attached.contracts().iter().enumerate() {
-            if usize::from(contract.source_ordinal()) != position {
-                return Err(HirInvariantFailure::InvalidArenaCommit.into());
-            }
-            if !matches!(contract, AttachedCallableContractClause::Requires { .. }) {
-                continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("requires condition"),
-                contract_scopes.requires(),
-            )?;
-            contract_recovery |=
-                contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            requires.push(condition);
-        }
-        self.close_scope_members(contract_scopes.requires(), Box::<[LocalId]>::from([]))?;
-
-        let result_local = attached
-            .postcondition_result_source_span()
-            .map(|source| {
-                self.allocate_postcondition_result_local(
-                    contract_scopes.ensures(),
-                    Some(return_type),
-                    &source,
-                )
-            })
-            .transpose()?;
-        self.close_scope_members(
-            contract_scopes.ensures(),
-            result_local
-                .into_iter()
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+        let LoweredLogicalContracts {
+            requires,
+            ensures,
+            recovery: contract_recovery,
+        } = self.lower_logical_contracts(
+            attached.contracts(),
+            contract_scopes,
+            return_type,
+            attached.postcondition_result_source_span(),
         )?;
-        let mut ensures = Vec::new();
-        for contract in attached.contracts() {
-            if !matches!(contract, AttachedCallableContractClause::Ensures { .. }) {
-                continue;
-            }
-            let condition = self.lower_attached_expression(
-                contract.condition().expect("ensures condition"),
-                contract_scopes.ensures(),
-            )?;
-            contract_recovery |=
-                contract.has_recovery() || self.staged_expression_is_poisoned(condition)?;
-            ensures.push(condition);
-        }
 
         let (body, body_issue) = match attached.body() {
             AttachedProofBody::Expression { expression, .. } => {
@@ -1103,8 +1069,8 @@ impl StagedHirModuleTransaction<'_> {
             generic_parameters,
             parameters,
             where_predicates,
-            requires.into_boxed_slice(),
-            ensures.into_boxed_slice(),
+            requires,
+            ensures,
             return_type,
         )
         .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;

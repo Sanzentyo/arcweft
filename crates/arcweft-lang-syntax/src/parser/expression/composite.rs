@@ -1,6 +1,6 @@
 //! Parenthesized and closure-expression events over the shared cursor.
 
-use super::{CompletedNode, control, emit_expression};
+use super::{CompletedNode, control, emit_expression, find_expression_boundary};
 use arcweft_source::SourceRange;
 
 use crate::expressions::{
@@ -12,7 +12,7 @@ use crate::expressions::{
     SyntaxRecordField, SyntaxThreadMode, SyntaxThreadProjection,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::literal::{SyntaxLiteralIssue, SyntaxLiteralValue};
 use crate::name::{SyntaxName, SyntaxNameIssue};
 use crate::parser::cursor::{DocumentParser, is_trivia_kind};
@@ -35,7 +35,7 @@ pub(super) fn emit_parenthesized(
         .unwrap_or(end)
         .min(end);
     let first = first_significant(parser, parser.cursor() + 1, close);
-    let comma = find_top_level_boundary(parser, parser.cursor() + 1, close, &[",", ")"]);
+    let comma = find_expression_boundary(parser, parser.cursor() + 1, close, &[",", ")"]);
     if first.is_some() && comma >= close {
         return emit_delimited_group(parser, close, role);
     }
@@ -49,14 +49,13 @@ fn emit_delimited_group(
 ) -> CompletedNode {
     let start_event = parser.event_position();
     parser.start_transparent_expression_group(role);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     parser.bump_trivia_before(close);
     let _ = super::emit_expression_node(parser, close, SyntaxRole::Operand);
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.expression.missing_parenthesis_close",
     );
     parser.finish();
@@ -71,7 +70,7 @@ fn emit_tuple(
 ) -> CompletedNode {
     let start_event = parser.event_position();
     let owner = parser.start_projected_owner(SyntaxKind::TupleExpression, role);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     parser.start(SyntaxKind::ExpressionList, SyntaxRole::Element(0));
     let mut slots = Vec::new();
     let mut components = Vec::new();
@@ -81,7 +80,7 @@ fn emit_tuple(
         if parser.cursor() >= close || parser.at(")") {
             break;
         }
-        let element_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ")"]);
+        let element_end = find_expression_boundary(parser, parser.cursor(), close, &[",", ")"]);
         let (slot, range) = expression_slot(parser, element_end);
         emit_expression(parser, element_end, SyntaxRole::Element(ordinal));
         bump_until(parser, element_end);
@@ -100,8 +99,7 @@ fn emit_tuple(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.expression.missing_parenthesis_close",
     );
     parser.set_expression_projection(
@@ -129,7 +127,7 @@ pub(super) fn emit_bracket_sequence(
         .unwrap_or(end)
         .min(end);
     let content_start = parser.cursor() + 1;
-    let separator = find_top_level_boundary(parser, content_start, close, &[";", "]"]);
+    let separator = find_expression_boundary(parser, content_start, close, &[";", "]"]);
     let has_repeat_separator = separator < close && token_text(parser, separator) == Some(";");
     let numeric = (!has_repeat_separator)
         .then(|| numeric_sequence_projection(parser, content_start, close))
@@ -142,7 +140,7 @@ pub(super) fn emit_bracket_sequence(
         SyntaxKind::BracketSequenceExpression
     };
     let owner = parser.start_projected_owner(kind, role);
-    emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     parser.start(SyntaxKind::ExpressionList, SyntaxRole::Element(0));
     let projection = match kind {
         SyntaxKind::NumericBracketSequenceExpression => {
@@ -169,8 +167,7 @@ pub(super) fn emit_bracket_sequence(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.expression.missing_bracket_close",
     );
     parser.set_expression_projection(owner, projection);
@@ -190,7 +187,8 @@ fn emit_bracket_elements(
         if parser.cursor() >= close || parser.at("]") {
             break;
         }
-        let element_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ";", "]"]);
+        let element_end =
+            find_expression_boundary(parser, parser.cursor(), close, &[",", ";", "]"]);
         let (slot, range) = expression_slot(parser, element_end);
         emit_expression(parser, element_end, SyntaxRole::Element(ordinal));
         bump_until(parser, element_end);
@@ -582,9 +580,8 @@ fn emit_closure_return_type(parser: &mut DocumentParser<'_, '_>, end: usize) -> 
     parser.start(SyntaxKind::ReturnType, SyntaxRole::ReturnType);
     emit_required_punctuation(
         parser,
-        SyntaxKind::ThinArrowNode,
+        FixedPunctuation::THIN_ARROW,
         SyntaxRole::Token,
-        "->",
         "syntax.return.missing_arrow",
         "authored return type requires `->`",
     );
@@ -714,7 +711,7 @@ fn emit_record_fields(
     end: usize,
 ) -> (Vec<SyntaxRecordField>, Vec<PendingExpressionComponent>) {
     debug_assert!(parser.at("{"));
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .unwrap_or(end)
         .min(end);
@@ -744,46 +741,29 @@ fn emit_record_fields(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.expression.missing_record_close",
     );
     (fields, components)
 }
 
 fn record_field_boundary(parser: &DocumentParser<'_, '_>, start: usize, end: usize) -> usize {
-    let mut depth = 0_usize;
     let field_indent = token_indent(parser, start);
     let mut separator_without_value = false;
-    for index in start..end {
-        let Some(token) = parser.token_at(index) else {
-            return index;
-        };
-        let text = parser.text_of(token);
-        if depth == 0 && text == "," {
-            return index;
+    super::boundary::find_boundary_by(parser, start, end, |index, kind, text| {
+        if text == "," {
+            return true;
         }
-        if depth == 0 && token.kind() == SyntaxKind::NewlineToken {
-            if separator_without_value
-                && first_significant(parser, index.saturating_add(1), end)
-                    .is_some_and(|next| token_indent(parser, next) > field_indent)
-            {
-                continue;
-            }
-            return index;
+        if kind == SyntaxKind::NewlineToken {
+            return !separator_without_value
+                || first_significant(parser, index + 1, end)
+                    .is_none_or(|next| token_indent(parser, next) <= field_indent);
         }
-        if depth == 0 && matches!(text, ":" | "=") {
-            separator_without_value = true;
-        } else if separator_without_value && !is_trivia_kind(token.kind()) {
-            separator_without_value = false;
+        if !is_trivia_kind(kind) {
+            separator_without_value = matches!(text, ":" | "=");
         }
-        match text {
-            "(" | "[" | "{" | "<" => depth += 1,
-            ")" | "]" | "}" | ">" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    end
+        false
+    })
 }
 
 fn emit_record_field(
@@ -886,21 +866,11 @@ fn source_name(
 
 pub(super) fn emit_computation_block(
     parser: &mut DocumentParser<'_, '_>,
-    end: usize,
+    open: usize,
     role: SyntaxRole,
+    kind: SyntaxComputationBlockKind,
 ) -> CompletedNode {
     let start_event = parser.event_position();
-    let open = block_open(parser, end).unwrap_or(end);
-    let kind = match parser
-        .token_at(parser.cursor())
-        .map(|token| parser.text_of(token))
-    {
-        Some("result") => SyntaxComputationBlockKind::Result,
-        Some("option") => SyntaxComputationBlockKind::Option,
-        Some("seq") => SyntaxComputationBlockKind::Seq,
-        Some("stream") => SyntaxComputationBlockKind::Stream,
-        _ => unreachable!("computation-block emission requires a selected keyword"),
-    };
     let owner = parser.start_projected_owner(SyntaxKind::ComputationBlockExpression, role);
     bump_until(parser, open);
     if parser.at("{") {

@@ -149,38 +149,42 @@ impl RuntimePlanSemanticFacts {
     where
         E: From<RuntimeSemanticFactsError>,
     {
-        let mut pending = self
-            .all_normalized_type_roots()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
         let mut seen = BTreeSet::new();
         let mut definitions = BTreeMap::new();
         let mut work = 0_u64;
-        while let Some(ty) = pending.pop() {
-            work = work
-                .checked_add(1)
-                .ok_or(RuntimeSemanticFactsError::NominalDefinitionBudget)?;
-            if work > u64::from(RuntimeSchemaLimits::engine_default().max_nodes) {
-                return Err(RuntimeSemanticFactsError::NominalDefinitionBudget.into());
-            }
-            pending.extend(ty.children().into_iter().cloned());
-            if !matches!(ty.shape(), RuntimeTypeShape::Nominal { .. })
-                || !seen.insert(ty.identity())
-            {
-                continue;
-            }
-            let definition = project(&ty)?;
-            if definition.identity() != ty.identity() {
-                return Err(RuntimeSemanticFactsError::NominalDefinitionMismatch {
-                    identity: ty.identity(),
+        let mut scan = |roots: Vec<&RuntimeNormalizedType>,
+                        discovered: &mut Vec<RuntimeNominalDefinition>|
+         -> Result<(), E> {
+            for ty in RuntimeNormalizedType::walk(roots) {
+                work = work
+                    .checked_add(1)
+                    .ok_or(RuntimeSemanticFactsError::NominalDefinitionBudget)?;
+                if work > u64::from(RuntimeSchemaLimits::engine_default().max_nodes) {
+                    return Err(RuntimeSemanticFactsError::NominalDefinitionBudget.into());
                 }
-                .into());
+                if !matches!(ty.shape(), RuntimeTypeShape::Nominal { .. })
+                    || !seen.insert(ty.identity())
+                {
+                    continue;
+                }
+                let definition = project(ty)?;
+                if definition.identity() != ty.identity() {
+                    return Err(RuntimeSemanticFactsError::NominalDefinitionMismatch {
+                        identity: ty.identity(),
+                    }
+                    .into());
+                }
+                discovered.push(definition);
             }
-            let mut children = Vec::new();
-            definition.append_types(&mut children);
-            pending.extend(children.into_iter().cloned());
-            definitions.insert(ty.identity(), definition);
+            Ok(())
+        };
+        let mut discovered = Vec::new();
+        scan(self.all_normalized_type_roots(), &mut discovered)?;
+        while let Some(definition) = discovered.pop() {
+            let mut members = Vec::new();
+            definition.append_types(&mut members);
+            scan(members, &mut discovered)?;
+            definitions.insert(definition.identity(), definition);
         }
         let mut conflict = None;
         self.visit_variant_owners(&mut |owner| {

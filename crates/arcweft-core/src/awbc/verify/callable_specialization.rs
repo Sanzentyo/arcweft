@@ -78,8 +78,7 @@ impl RuntimeCallableSpecializationContext for AwbcProgram {
             AwbcRuntimeTypeShape::Bool => RuntimePlanTypeProjection::Bool,
             AwbcRuntimeTypeShape::Int(kind) => RuntimePlanTypeProjection::Signed((*kind).into()),
             AwbcRuntimeTypeShape::UInt(kind) => RuntimePlanTypeProjection::Unsigned((*kind).into()),
-            AwbcRuntimeTypeShape::F32 => RuntimePlanTypeProjection::F32,
-            AwbcRuntimeTypeShape::F64 => RuntimePlanTypeProjection::F64,
+            AwbcRuntimeTypeShape::Float(format) => RuntimePlanTypeProjection::Float(*format),
             AwbcRuntimeTypeShape::String => RuntimePlanTypeProjection::String,
             AwbcRuntimeTypeShape::Color => RuntimePlanTypeProjection::Color,
             AwbcRuntimeTypeShape::Char => RuntimePlanTypeProjection::Char,
@@ -206,14 +205,11 @@ impl RuntimeCallableSpecializationContext for AwbcProgram {
             AwbcRuntimeTypeShape::Agent(AwbcAgentTypeShape::DataShape(item)) => {
                 RuntimePlanTypeProjection::Agent(RuntimeAgentTypeProjection::DataShape(*item))
             }
-            // These backend-only or dynamically typed rows have no faithful
-            // source runtime-plan projection. They cannot authorize a type
-            // substitution in the shared callable contract.
-            AwbcRuntimeTypeShape::MatrixF32
-            | AwbcRuntimeTypeShape::MatrixF64
-            | AwbcRuntimeTypeShape::TensorF32
-            | AwbcRuntimeTypeShape::TensorF64
-            | AwbcRuntimeTypeShape::Dynamic => return None,
+            AwbcRuntimeTypeShape::DenseNumeric(dense) => {
+                RuntimePlanTypeProjection::DenseNumeric(*dense)
+            }
+            // Dynamic rows cannot authorize a typed substitution.
+            AwbcRuntimeTypeShape::Dynamic => return None,
         };
         Some(projection)
     }

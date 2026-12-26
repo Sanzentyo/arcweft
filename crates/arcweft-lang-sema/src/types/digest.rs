@@ -1,7 +1,10 @@
 //! Canonical semantic identity encoding for checked types.
 
 use arcweft_core::{
-    pattern::{RuntimeCheckedType, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder},
+    pattern::{
+        RuntimeCheckedType, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
+        RuntimeSemanticTypeTag,
+    },
     value::{RuntimeSignedIntWidth, RuntimeUnsignedIntWidth},
 };
 use arcweft_lang_hir::{
@@ -11,6 +14,7 @@ use arcweft_lang_hir::{
         nominal::{ProjectNominalDeclarationId, ProjectNominalDeclarationKind},
     },
 };
+use arcweft_lang_syntax::ast::symbol_path::ProjectSymbolSegment;
 use arcweft_lang_syntax::{
     ast::module_path::{CanonicalModulePath, ModulePathRoot},
     reference::BorrowKind,
@@ -30,8 +34,8 @@ use super::{
     ArrayLength, CompileTimeCallableType, CompileTimeEnumType, CompileTimeFxType,
     CompileTimeScalarType, EntityKind, GenericConstParameterId, GenericConstReference,
     GenericEffectReference, GenericParameterKind, GenericParameterOwnerId, GenericScope,
-    GenericScopeError, GenericTypeReference, HandleState, IteratorStateKind, LifetimeScopeKind,
-    MapKind, StageActorHandleType, TypeKind, ViewCallableId,
+    GenericScopeError, GenericTypeReference, HandleState, LifetimeScopeKind, MapKind,
+    StageActorHandleType, TypeKind, ViewCallableId,
 };
 
 /// Stable semantic identity of one complete checked type.
@@ -43,7 +47,7 @@ impl super::AcceptedVariantCaseSemanticId {
         self,
         encoder: &mut RuntimeSemanticTypeIdentityEncoder,
     ) {
-        encoder.write_tag(87);
+        encoder.write_tag(RuntimeSemanticTypeTag::VariantPayload);
         encoder.write_bytes(self.as_bytes());
     }
 
@@ -409,7 +413,7 @@ impl super::GenericTypeParameterId {
     /// Its free-reference identity uses the same canonical encoder as TypeKind.
     pub fn semantic_identity_digest(&self) -> SemanticTypeDigest {
         let mut encoder = Encoder::new(GenericScope::default());
-        encoder.tag(63);
+        encoder.tag(RuntimeSemanticTypeTag::GenericParam);
         encoder.free_generic_parameter(self);
         SemanticTypeDigest(*encoder.bytes.finish().as_bytes())
     }
@@ -481,7 +485,7 @@ impl GenericScope {
         let mut encoder = Encoder::scoped(self, &mut (), &|()| Ok::<(), GenericScopeError>(()))?;
         // This root is a universally interpreted predicate, distinct from a
         // finite effect row and from every runtime type constructor.
-        encoder.tag(97);
+        encoder.tag(RuntimeSemanticTypeTag::EffectPredicate);
         predicate.encode(&mut EffectRowTypeEncoding {
             encoder: &mut encoder,
             control: &mut (),
@@ -499,9 +503,7 @@ impl AcceptedNominalId {
     /// arguments. Instantiated type identities are owned by `TypeKind`.
     pub(crate) fn semantic_digest(&self) -> SemanticTypeDigest {
         let mut encoder = Encoder::new(GenericScope::default());
-        encoder.tag(65);
-        encoder.accepted_nominal_id(self);
-        encoder.len(0);
+        encoder.accepted_nominal_header(self, 0);
         SemanticTypeDigest(*encoder.bytes.finish().as_bytes())
     }
 }
@@ -509,7 +511,7 @@ impl AcceptedNominalId {
 impl super::ProjectNominalType {
     pub(crate) fn declaration_identity(&self) -> arcweft_core::entry::RuntimeNominalDeclarationId {
         let mut encoder = Encoder::new(GenericScope::default());
-        encoder.tag(64);
+        encoder.tag(RuntimeSemanticTypeTag::ProjectNominal);
         encoder.project_nominal_declaration(self.declaration());
         encoder.len(0);
         let digest = *encoder.bytes.finish().as_bytes();
@@ -557,9 +559,9 @@ impl Encoder {
 
     fn function_header(&mut self, binder: super::GenericBinder, parameters: usize) {
         if binder.is_empty() {
-            self.tag(62);
+            self.tag(RuntimeSemanticTypeTag::Function);
         } else {
-            self.tag(95);
+            self.tag(RuntimeSemanticTypeTag::GenericFunction);
             self.u16(binder.types());
             self.u16(binder.const_lengths());
             self.u32(binder.effects());
@@ -582,7 +584,7 @@ impl Encoder {
         Ok(self.bytes.finish())
     }
 
-    fn tag(&mut self, value: u16) {
+    fn tag(&mut self, value: RuntimeSemanticTypeTag) {
         self.bytes.write_tag(value);
     }
 
@@ -681,33 +683,34 @@ impl Encoder {
                     RuntimeUnsignedIntWidth::USize,
                 ));
             }
-            TypeKind::F32 => self.checked(&RuntimeCheckedType::F32),
-            TypeKind::F64 => self.checked(&RuntimeCheckedType::F64),
+            TypeKind::Float(format) => self.checked(&RuntimeCheckedType::Float(*format)),
             TypeKind::String => self.checked(&RuntimeCheckedType::String),
             TypeKind::Char => self.checked(&RuntimeCheckedType::Char),
             TypeKind::Bytes => self.checked(&RuntimeCheckedType::Bytes),
-            TypeKind::TextCluster => self.tag(19),
+            TypeKind::TextCluster => self.tag(RuntimeSemanticTypeTag::TextCluster),
             TypeKind::Duration => self.checked(&RuntimeCheckedType::Duration),
             TypeKind::Range(inner) => {
-                self.tag(21);
+                self.tag(RuntimeSemanticTypeTag::Range);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::IteratorState { family, item } => {
-                self.tag(22);
-                self.iterator_family(*family);
+                self.tag(RuntimeSemanticTypeTag::IteratorState);
+                self.byte(family.semantic_tag());
                 tasks.push(EncodingTask::Type(item, child_depth));
             }
-            TypeKind::DisplayContext => self.tag(23),
-            TypeKind::DisplayError => self.tag(190),
-            TypeKind::DebugStatePath => self.tag(24),
-            TypeKind::ObservationFieldPath => self.tag(25),
+            TypeKind::DisplayContext => self.tag(RuntimeSemanticTypeTag::DisplayContext),
+            TypeKind::DisplayError => self.tag(RuntimeSemanticTypeTag::DisplayError),
+            TypeKind::DebugStatePath => self.tag(RuntimeSemanticTypeTag::DebugStatePath),
+            TypeKind::ObservationFieldPath => {
+                self.tag(RuntimeSemanticTypeTag::ObservationFieldPath);
+            }
             TypeKind::Ref(entity) => {
                 if let (None, Some(family)) = (entity.value(), entity.kind().reference_family()) {
                     let reference =
                         arcweft_core::value::RuntimeEntityReferenceType::family_only(family);
                     self.checked(&RuntimeCheckedType::EntityReference(reference));
                 } else {
-                    self.tag(26);
+                    self.tag(RuntimeSemanticTypeTag::Ref);
                     self.entity_kind(entity.kind());
                     match entity.value() {
                         Some(value) => {
@@ -719,52 +722,58 @@ impl Encoder {
                 }
             }
             TypeKind::Probe(inner) => {
-                self.tag(27);
+                self.tag(RuntimeSemanticTypeTag::Probe);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
-            TypeKind::Predicate => self.tag(28),
-            TypeKind::Observation => self.tag(29),
-            TypeKind::ObservedObject => self.tag(30),
-            TypeKind::AgentBBox => self.tag(31),
-            TypeKind::ActionName => self.tag(32),
-            TypeKind::ActionTarget => self.tag(33),
-            TypeKind::ActionResult => self.tag(34),
-            TypeKind::AgentValue => self.tag(35),
+            TypeKind::Predicate => self.tag(RuntimeSemanticTypeTag::Predicate),
+            TypeKind::Observation => self.tag(RuntimeSemanticTypeTag::Observation),
+            TypeKind::ObservedObject => self.tag(RuntimeSemanticTypeTag::ObservedObject),
+            TypeKind::AgentBBox => self.tag(RuntimeSemanticTypeTag::AgentBBox),
+            TypeKind::ActionName => self.tag(RuntimeSemanticTypeTag::ActionName),
+            TypeKind::ActionTarget => self.tag(RuntimeSemanticTypeTag::ActionTarget),
+            TypeKind::ActionResult => self.tag(RuntimeSemanticTypeTag::ActionResult),
+            TypeKind::AgentValue => self.tag(RuntimeSemanticTypeTag::AgentValue),
             TypeKind::DataFormat => arcweft_core::program_types::RuntimeStandardDataType::Format
                 .write_identity(&mut self.bytes),
             TypeKind::DataShape(inner) => {
-                self.tag(37);
+                self.tag(RuntimeSemanticTypeTag::DataShape);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
-            TypeKind::AgentEntityMetadata => self.tag(38),
-            TypeKind::AgentSourceAnchor => self.tag(39),
-            TypeKind::AgentProjectGraphNeighborhood => self.tag(40),
-            TypeKind::AgentProjectGraphSymbol => self.tag(41),
-            TypeKind::AgentProjectGraphEdge => self.tag(42),
-            TypeKind::CaptureTarget => self.tag(43),
-            TypeKind::CaptureRef => self.tag(44),
-            TypeKind::AgentResource => self.tag(45),
-            TypeKind::AgentResourceBody => self.tag(46),
-            TypeKind::RagContextPack => self.tag(47),
+            TypeKind::AgentEntityMetadata => self.tag(RuntimeSemanticTypeTag::AgentEntityMetadata),
+            TypeKind::AgentSourceAnchor => self.tag(RuntimeSemanticTypeTag::AgentSourceAnchor),
+            TypeKind::AgentProjectGraphNeighborhood => {
+                self.tag(RuntimeSemanticTypeTag::AgentProjectGraphNeighborhood);
+            }
+            TypeKind::AgentProjectGraphSymbol => {
+                self.tag(RuntimeSemanticTypeTag::AgentProjectGraphSymbol);
+            }
+            TypeKind::AgentProjectGraphEdge => {
+                self.tag(RuntimeSemanticTypeTag::AgentProjectGraphEdge);
+            }
+            TypeKind::CaptureTarget => self.tag(RuntimeSemanticTypeTag::CaptureTarget),
+            TypeKind::CaptureRef => self.tag(RuntimeSemanticTypeTag::CaptureRef),
+            TypeKind::AgentResource => self.tag(RuntimeSemanticTypeTag::AgentResource),
+            TypeKind::AgentResourceBody => self.tag(RuntimeSemanticTypeTag::AgentResourceBody),
+            TypeKind::RagContextPack => self.tag(RuntimeSemanticTypeTag::RagContextPack),
             TypeKind::Vec(inner) => {
-                self.tag(48);
+                self.tag(RuntimeSemanticTypeTag::Vec);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Array { item, len } => {
-                self.tag(49);
+                self.tag(RuntimeSemanticTypeTag::Array);
                 tasks.push(EncodingTask::Length(len, child_depth));
                 tasks.push(EncodingTask::Type(item, child_depth));
             }
             TypeKind::Slice(inner) => {
-                self.tag(50);
+                self.tag(RuntimeSemanticTypeTag::Slice);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Seq(inner) => {
-                self.tag(51);
+                self.tag(RuntimeSemanticTypeTag::Seq);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Map { kind, key, value } => {
-                self.tag(52);
+                self.tag(RuntimeSemanticTypeTag::Map);
                 self.map_kind(*kind);
                 tasks.push(EncodingTask::Type(value, child_depth));
                 tasks.push(EncodingTask::Type(key, child_depth));
@@ -774,37 +783,37 @@ impl Encoder {
                 lifetime,
                 inner,
             } => {
-                self.tag(53);
+                self.tag(RuntimeSemanticTypeTag::BorrowRef);
                 self.borrow_kind(*kind);
                 self.option(lifetime.as_ref(), Self::lifetime);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Need(value) => {
-                self.tag(54);
+                self.tag(RuntimeSemanticTypeTag::Need);
                 tasks.push(EncodingTask::Type(value, child_depth));
             }
             TypeKind::Traversal { source, mapping } => {
-                self.tag(103);
+                self.tag(RuntimeSemanticTypeTag::Traversal);
                 tasks.push(EncodingTask::Type(mapping, child_depth));
                 tasks.push(EncodingTask::Type(source, child_depth));
             }
             TypeKind::Stream { item, error } => {
-                self.tag(55);
+                self.tag(RuntimeSemanticTypeTag::Stream);
                 tasks.push(EncodingTask::Type(error, child_depth));
                 tasks.push(EncodingTask::Type(item, child_depth));
             }
             TypeKind::Parser { item, error } => {
-                self.tag(56);
+                self.tag(RuntimeSemanticTypeTag::Parser);
                 tasks.push(EncodingTask::Type(error, child_depth));
                 tasks.push(EncodingTask::Type(item, child_depth));
             }
             TypeKind::Result { ok, error } => {
-                self.tag(57);
+                self.tag(RuntimeSemanticTypeTag::Result);
                 tasks.push(EncodingTask::Type(error, child_depth));
                 tasks.push(EncodingTask::Type(ok, child_depth));
             }
             TypeKind::Option(inner) => {
-                self.tag(58);
+                self.tag(RuntimeSemanticTypeTag::Option);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Handle {
@@ -813,18 +822,18 @@ impl Encoder {
                 state,
                 must_drop,
             } => {
-                self.tag(59);
+                self.tag(RuntimeSemanticTypeTag::Handle);
                 tasks.push(EncodingTask::Type(item, child_depth));
                 self.lifetime(lifetime);
                 self.handle_state(*state);
                 self.bool(*must_drop);
             }
             TypeKind::ThreadHandle(inner) => {
-                self.tag(60);
+                self.tag(RuntimeSemanticTypeTag::ThreadHandle);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Shared(inner) => {
-                self.tag(61);
+                self.tag(RuntimeSemanticTypeTag::Shared);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::Function {
@@ -850,40 +859,28 @@ impl Encoder {
                 tasks.push(EncodingTask::Types(params.iter(), child_depth));
             }
             TypeKind::GenericParam(parameter) => {
-                self.tag(63);
+                self.tag(RuntimeSemanticTypeTag::GenericParam);
                 self.generic_parameter(parameter);
             }
             TypeKind::ProjectNominal(nominal) => {
-                self.tag(64);
+                self.tag(RuntimeSemanticTypeTag::ProjectNominal);
                 self.project_nominal_declaration(nominal.declaration());
                 self.len(nominal.arguments().len());
                 tasks.push(EncodingTask::Types(nominal.arguments().iter(), child_depth));
             }
             TypeKind::AcceptedNominal(nominal) => {
-                let declaration = nominal.declaration();
-                let path = declaration.canonical_path();
-                if let [name] = path.segments()
-                    && declaration.owner() == &AcceptedNominalOwnerId::Standard
-                    && path.root() == ModulePathRoot::ImplicitCrate
-                {
-                    self.bytes
-                        .write_standard_nominal(name.as_str(), nominal.arguments().len());
-                } else {
-                    self.tag(65);
-                    self.accepted_nominal_id(declaration);
-                    self.len(nominal.arguments().len());
-                }
+                self.accepted_nominal_header(nominal.declaration(), nominal.arguments().len());
                 tasks.push(EncodingTask::Types(nominal.arguments().iter(), child_depth));
             }
             TypeKind::OpenNominal(nominal) => {
-                self.tag(66);
+                self.tag(RuntimeSemanticTypeTag::OpenNominal);
                 self.open_rule(nominal.rule());
                 self.hir_path(nominal.path());
                 self.len(nominal.arguments().len());
                 tasks.push(EncodingTask::Types(nominal.arguments().iter(), child_depth));
             }
             TypeKind::Error(poison) => {
-                self.tag(67);
+                self.tag(RuntimeSemanticTypeTag::Error);
                 self.u32(poison.index());
             }
             TypeKind::Projection {
@@ -891,7 +888,7 @@ impl Encoder {
                 trait_name,
                 assoc,
             } => {
-                self.tag(68);
+                self.tag(RuntimeSemanticTypeTag::Projection);
                 tasks.push(EncodingTask::ProjectionTail { trait_name, assoc });
                 tasks.push(EncodingTask::Type(subject, child_depth));
             }
@@ -899,28 +896,28 @@ impl Encoder {
                 dialogue.encode_runtime_semantic_identity(&mut self.bytes);
             }
             TypeKind::DialogueLine(result) => {
-                self.tag(70);
+                self.tag(RuntimeSemanticTypeTag::DialogueLine);
                 tasks.push(EncodingTask::Type(result, child_depth));
             }
             TypeKind::CharacterPatch(kind) => {
-                self.tag(71);
+                self.tag(RuntimeSemanticTypeTag::CharacterPatch);
                 self.entity_kind(kind);
             }
-            TypeKind::FocusPatch => self.tag(72),
+            TypeKind::FocusPatch => self.tag(RuntimeSemanticTypeTag::FocusPatch),
             TypeKind::CharacterNominal(nominal) => {
                 nominal.encode_runtime_semantic_identity(&mut self.bytes);
             }
             TypeKind::Named(name) => {
-                self.tag(74);
+                self.tag(RuntimeSemanticTypeTag::Named);
                 self.string(name);
             }
             TypeKind::Tuple(items) => {
-                self.tag(75);
+                self.tag(RuntimeSemanticTypeTag::Tuple);
                 self.len(items.len());
                 tasks.push(EncodingTask::Types(items.iter(), child_depth));
             }
             TypeKind::Choice(items) => {
-                self.tag(76);
+                self.tag(RuntimeSemanticTypeTag::Choice);
                 self.len(items.len());
                 tasks.push(EncodingTask::Types(items.iter(), child_depth));
             }
@@ -930,21 +927,21 @@ impl Encoder {
             TypeKind::Unit => self.checked(&RuntimeCheckedType::Unit),
             TypeKind::Never => self.checked(&RuntimeCheckedType::Never),
             TypeKind::AgentBuiltin(builtin) => {
-                self.tag(79);
+                self.tag(RuntimeSemanticTypeTag::AgentBuiltin);
                 self.agent_builtin(*builtin);
             }
-            TypeKind::ViewValue => self.tag(80),
+            TypeKind::ViewValue => self.tag(RuntimeSemanticTypeTag::ViewValue),
             TypeKind::Progress => self.checked(&RuntimeCheckedType::Progress),
             TypeKind::DenseNumeric(dense) => {
                 self.checked(&RuntimeCheckedType::DenseNumeric(*dense))
             }
             TypeKind::StageApi(character) => {
-                self.tag(82);
+                self.tag(RuntimeSemanticTypeTag::StageApi);
                 self.string(character.as_str());
             }
-            TypeKind::LineContext => self.tag(83),
+            TypeKind::LineContext => self.tag(RuntimeSemanticTypeTag::LineContext),
             TypeKind::StageActorHandle(handle) => {
-                self.tag(84);
+                self.tag(RuntimeSemanticTypeTag::StageActorHandle);
                 match handle {
                     StageActorHandleType::Any => self.byte(0),
                     StageActorHandleType::Exact(character) => {
@@ -953,34 +950,34 @@ impl Encoder {
                     }
                 }
             }
-            TypeKind::CueHandle => self.tag(85),
-            TypeKind::VoiceHandle => self.tag(86),
+            TypeKind::CueHandle => self.tag(RuntimeSemanticTypeTag::CueHandle),
+            TypeKind::VoiceHandle => self.tag(RuntimeSemanticTypeTag::VoiceHandle),
             TypeKind::StatementIngress(ingress) => {
-                self.tag(88);
+                self.tag(RuntimeSemanticTypeTag::StatementIngress);
                 self.byte(ingress.semantic_tag());
             }
             TypeKind::CompileTimeCallable(callable) => {
-                self.tag(89);
+                self.tag(RuntimeSemanticTypeTag::CompileTimeCallable);
                 self.compile_time_callable(callable);
             }
             TypeKind::MetaType(inner) => {
-                self.tag(90);
+                self.tag(RuntimeSemanticTypeTag::MetaType);
                 tasks.push(EncodingTask::Type(inner, child_depth));
             }
             TypeKind::CompileTimeScalar(scalar) => {
-                self.tag(91);
+                self.tag(RuntimeSemanticTypeTag::CompileTimeScalar);
                 self.compile_time_scalar(scalar);
             }
             TypeKind::CompileTimeEnum(enum_type) => {
-                self.tag(92);
+                self.tag(RuntimeSemanticTypeTag::CompileTimeEnum);
                 self.compile_time_enum(enum_type);
             }
             TypeKind::CompileTimeFx(fx) => {
-                self.tag(93);
+                self.tag(RuntimeSemanticTypeTag::CompileTimeFx);
                 self.compile_time_fx(fx);
             }
             TypeKind::FixedVector(vector) => {
-                self.tag(94);
+                self.tag(RuntimeSemanticTypeTag::FixedVector);
                 self.byte(match vector.dimensions() {
                     crate::callable::VectorDimensions::Two => 2,
                     crate::callable::VectorDimensions::Three => 3,
@@ -1005,15 +1002,15 @@ impl Encoder {
             TypeKind::DataMapKind => arcweft_core::program_types::RuntimeStandardDataType::MapKind
                 .write_identity(&mut self.bytes),
             TypeKind::PresentationResource(kind) => {
-                self.tag(101);
+                self.tag(RuntimeSemanticTypeTag::PresentationResource);
                 self.byte(kind.semantic_tag());
             }
             TypeKind::SlotRef(item) => {
-                self.tag(102);
+                self.tag(RuntimeSemanticTypeTag::SlotRef);
                 tasks.push(EncodingTask::Type(item, child_depth));
             }
             TypeKind::CompileTimeStyle(style) => {
-                self.tag(104);
+                self.tag(RuntimeSemanticTypeTag::CompileTimeStyle);
                 self.byte(style.semantic_tag());
                 if let Some(kind) = style.value_kind() {
                     self.byte(kind.semantic_tag());
@@ -1028,7 +1025,7 @@ impl Encoder {
     }
 
     fn agent_builtin(&mut self, builtin: super::AgentBuiltinType) {
-        self.tag(match builtin {
+        self.u16(match builtin {
             super::AgentBuiltinType::ObservedObjectId => 1,
             super::AgentBuiltinType::CaptureFormat => 2,
             super::AgentBuiltinType::CaptureKind => 3,
@@ -1278,6 +1275,31 @@ impl Encoder {
         self.string(world.profile());
     }
 
+    fn accepted_nominal_header(&mut self, declaration: &AcceptedNominalId, arity: usize) {
+        let path = declaration.canonical_path();
+        match (declaration.owner(), path.root(), path.segments()) {
+            (AcceptedNominalOwnerId::Standard, ModulePathRoot::ImplicitCrate, [name]) => {
+                self.bytes.write_standard_nominal(name.as_str(), arity);
+            }
+            (
+                AcceptedNominalOwnerId::RustPackage(package),
+                ModulePathRoot::ImplicitCrate,
+                segments,
+            ) => {
+                self.bytes.write_rust_nominal(
+                    package.as_str(),
+                    segments.iter().map(ProjectSymbolSegment::as_str),
+                    arity,
+                );
+            }
+            _ => {
+                self.tag(RuntimeSemanticTypeTag::AcceptedNominal);
+                self.accepted_nominal_id(declaration);
+                self.len(arity);
+            }
+        }
+    }
+
     fn accepted_nominal_id(&mut self, id: &AcceptedNominalId) {
         match id.owner() {
             AcceptedNominalOwnerId::Standard => self.byte(0),
@@ -1391,17 +1413,6 @@ impl Encoder {
                 self.u64(u64::try_from(levels).expect("module parent depth fits u64"));
             }
         }
-    }
-
-    fn iterator_family(&mut self, family: IteratorStateKind) {
-        self.byte(match family {
-            IteratorStateKind::Range => 0,
-            IteratorStateKind::Seq => 1,
-            IteratorStateKind::Stream => 2,
-            IteratorStateKind::Vec => 3,
-            IteratorStateKind::Array => 4,
-            IteratorStateKind::Slice => 5,
-        });
     }
 
     fn map_kind(&mut self, kind: MapKind) {

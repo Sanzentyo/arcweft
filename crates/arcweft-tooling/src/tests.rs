@@ -28,7 +28,7 @@ fn format_fixture(source: &str, options: FormatOptions) -> Result<ToolingEditRep
 #[test]
 fn default_format_preserves_authoring_surface() {
     let source = "flow opening {\n    alice: hi[p]\n}\n";
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
     assert!(!report.changed);
     assert_eq!(report.output, source);
 }
@@ -42,7 +42,7 @@ fn formatter_preserves_lossless_predicate_proof_nodes() {
         "// Inter-item trivia remains byte-for-byte lossless.\n",
         "proof readiness() { assert.prove(ready(true)); }\n",
     );
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
     assert!(!report.changed);
     assert_eq!(report.output, source);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
@@ -76,7 +76,7 @@ fn formatter_preserves_lossless_predicate_proof_nodes() {
 #[test]
 fn format_accepts_controller_function_source_without_extension_dispatch() {
     let source = "fn opening() {\n    let frame = try observe(@flow.opening)\n}\n";
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
 
     assert!(!report.changed);
     assert_eq!(report.output, source);
@@ -89,7 +89,7 @@ fn formatter_canonicalizes_typed_attached_content_parameter_presence() {
         "fn optional(value: String)[body? : RichContent] -> Unit { body }\n",
         "fn defaulted(value: String)[body : DialogueContent = fallback] -> Unit { body }\n",
     );
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
     let expected = concat!(
         "fn required(value: String)[body: InlineContent] -> Unit { body }\n",
         "fn optional(value: String)[body?: RichContent] -> Unit { body }\n",
@@ -99,7 +99,7 @@ fn formatter_canonicalizes_typed_attached_content_parameter_presence() {
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     assert_eq!(report.output, expected);
 
-    let second = format_fixture(&report.output, FormatOptions::default()).expect("second format");
+    let second = format_fixture(&report.output, FormatOptions).expect("second format");
     assert!(!second.changed);
     assert_eq!(second.output, expected);
     assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
@@ -118,7 +118,7 @@ fn formatter_projects_attached_content_from_all_admitted_callable_owners() {
         "    fn emit(value: String)[body : DialogueContent]\n",
         "}\n",
     );
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
     let expected = concat!(
         "trait Renderable {\n",
         "    fn render(&self)[body?: RichContent] -> Unit\n",
@@ -144,13 +144,12 @@ fn agent_format_is_idempotent_for_action_resource_and_rag_samples() {
     ];
 
     for sample in samples {
-        let first = format_fixture(sample, FormatOptions::default()).expect("format report");
+        let first = format_fixture(sample, FormatOptions).expect("format report");
         assert!(!first.changed);
         assert_eq!(first.output, sample);
         assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
 
-        let second =
-            format_fixture(&first.output, FormatOptions::default()).expect("second format report");
+        let second = format_fixture(&first.output, FormatOptions).expect("second format report");
         assert!(!second.changed);
         assert_eq!(second.output, first.output);
         assert!(second.diagnostics.is_empty(), "{:?}", second.diagnostics);
@@ -221,7 +220,7 @@ fn attached_style_formatter_orders_fields_and_normalizes_percentage() {
     }
 }
 ";
-    let report = format_fixture(source, FormatOptions::default()).expect("format report");
+    let report = format_fixture(source, FormatOptions).expect("format report");
     assert_eq!(
         report.output,
         r"pub style adaptive {
@@ -234,7 +233,7 @@ fn attached_style_formatter_orders_fields_and_normalizes_percentage() {
 }
 "
     );
-    let second = format_fixture(&report.output, FormatOptions::default()).expect("second format");
+    let second = format_fixture(&report.output, FormatOptions).expect("second format");
     assert!(!second.changed);
     assert_eq!(second.output, report.output);
 }
@@ -247,9 +246,20 @@ fn attached_style_formatter_preserves_recovered_environment_nodes() {
     }
 }
 ";
-    let first = format_fixture(source, FormatOptions::default()).expect("format report");
+    let first = format_fixture(source, FormatOptions).expect("format report");
     assert!(!first.changed);
     assert_eq!(first.output, source);
-    let second = format_fixture(&first.output, FormatOptions::default()).expect("second format");
+    let second = format_fixture(&first.output, FormatOptions).expect("second format");
     assert_eq!(second.output, first.output);
+}
+
+#[test]
+fn infix_spacing_preserves_percentage_literals_prefixes_and_dialogue() {
+    let source = "flow main {\n    let n = 1+2*3\n    let rate = 10%\n    let ok = !false&&n %2==1=>true\n    let s = \"1+2*3\"\n    alice: 今日は10%引き[p]\n}\n";
+    let report = format_fixture(source, FormatOptions).unwrap();
+    let expected = source
+        .replace("n = 1+2*3", "n = 1 + 2 * 3")
+        .replace("!false&&n %2==1=>true", "!false && n % 2 == 1 => true");
+    assert_eq!(report.output, expected);
+    assert!(!format_fixture(&expected, FormatOptions).unwrap().changed);
 }

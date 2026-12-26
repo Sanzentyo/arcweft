@@ -2,8 +2,8 @@ use crate::geometry::{AgentBBox, AgentCoordinateSpace, AgentPoint};
 use crate::rich_text::AgentRichTextElementRef;
 use crate::serde_helpers::{is_zero, is_zero_u32};
 use arcweft_layout::{
-    CaptureComposition, CaptureCropBounds, CaptureMaskMetadata, CaptureMetadata,
-    CaptureRendererKind, CaptureScope, FitTransformMetadata, LayoutCoordinateSpace, LayoutRect,
+    CaptureCropBounds, CaptureMaskMetadata, CaptureMetadata, CaptureRendererKind,
+    FitTransformMetadata, LayoutCoordinateSpace, LayoutRect,
 };
 use arcweft_text_model::RichTextNodeIndex;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,8 @@ pub enum AgentImageFormatError {
     InvalidExtent { width: u32, height: u32 },
     #[error("image MIME type {mime_type} disagrees with the declared raw pixel format")]
     MimeType { mime_type: String },
+    #[error("image scope must identify the same target as the selected capture and its source")]
+    CaptureScopeMismatch,
     #[error("image row stride does not match its declared pixel format and extent")]
     RowStride,
 }
@@ -59,15 +61,15 @@ pub fn validate_agent_image_format(
         .transpose()
 }
 
-/// Capture resources addressable for one observed view boundary.
+/// Capture resources addressable for an observed view or layer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentViewCaptureRefs {
-    pub captures: Vec<AgentViewCaptureRef>,
+pub struct AgentCaptureRefs {
+    pub captures: Vec<AgentCaptureRef>,
 }
 
-/// One image capture resource that can be requested for a view.
+/// One image resource available for the given observed target.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentViewCaptureRef {
+pub struct AgentCaptureRef {
     pub kind: AgentImageKind,
     pub uri: String,
     pub mime_type: String,
@@ -85,45 +87,7 @@ pub struct AgentViewCaptureRef {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AgentObjectCaptureRefs {
     pub object_id_color: crate::geometry::AgentRgbaColor,
-    pub captures: Vec<AgentObjectCaptureRef>,
-}
-
-/// One image capture resource that can be requested for an object.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentObjectCaptureRef {
-    pub kind: AgentImageKind,
-    pub uri: String,
-    pub mime_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pixel_format: Option<AgentImagePixelFormat>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub page: usize,
-    pub width: u32,
-    pub height: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_capture: Option<AgentSelectedCaptureMetadata>,
-}
-
-/// Capture resources addressable for one observed layer.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentLayerCaptureRefs {
-    pub captures: Vec<AgentLayerCaptureRef>,
-}
-
-/// One image capture resource that can be requested for a layer.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentLayerCaptureRef {
-    pub kind: AgentImageKind,
-    pub uri: String,
-    pub mime_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pixel_format: Option<AgentImagePixelFormat>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub page: usize,
-    pub width: u32,
-    pub height: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_capture: Option<AgentSelectedCaptureMetadata>,
+    pub captures: Vec<AgentCaptureRef>,
 }
 
 /// Bounds of non-transparent pixels in image-local coordinates.
@@ -159,230 +123,17 @@ impl AgentImageRenderer {
     }
 }
 
-/// How an image capture was composed.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentImageComposition {
-    #[default]
-    Framebuffer,
-    OverlayVector,
-    FramebufferCrop,
-    ObjectIdAttachment,
-    MaskAttachment,
-    MaskedFramebufferCrop,
-    IsolatedRegions,
-    DebugGeometry,
-}
+pub use arcweft_layout::CaptureComposition as AgentImageComposition;
 
-impl AgentImageComposition {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Framebuffer => "framebuffer",
-            Self::OverlayVector => "overlay_vector",
-            Self::FramebufferCrop => "framebuffer_crop",
-            Self::ObjectIdAttachment => "object_id_attachment",
-            Self::MaskAttachment => "mask_attachment",
-            Self::MaskedFramebufferCrop => "masked_framebuffer_crop",
-            Self::IsolatedRegions => "isolated_regions",
-            Self::DebugGeometry => "debug_geometry",
-        }
-    }
+/// The same capture identity travels from selection to renderer and wire metadata.
+pub use arcweft_layout::CaptureScope as AgentImageScope;
 
-    /// Composition recorded after a content-policy mask has been applied.
-    #[must_use]
-    pub const fn after_policy_mask(self) -> Self {
-        match self {
-            Self::OverlayVector => Self::IsolatedRegions,
-            Self::Framebuffer
-            | Self::FramebufferCrop
-            | Self::ObjectIdAttachment
-            | Self::MaskAttachment
-            | Self::MaskedFramebufferCrop
-            | Self::IsolatedRegions
-            | Self::DebugGeometry => Self::MaskedFramebufferCrop,
-        }
-    }
-}
-
-/// Image capture scope.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AgentImageScope {
-    #[default]
-    Viewport,
-    View {
-        id: String,
-    },
-    Layer {
-        id: String,
-    },
-    Object {
-        id: String,
-    },
-}
-
-impl AgentImageScope {
-    pub fn description(&self) -> String {
-        match self {
-            Self::Viewport => "viewport".to_owned(),
-            Self::View { id } => format!("view:{id}"),
-            Self::Layer { id } => format!("layer:{id}"),
-            Self::Object { id } => format!("object:{id}"),
-        }
-    }
-
-    /// Replaces internal layer/object identifiers before an external publication.
-    #[must_use]
-    pub fn with_opaque_id(&self, opaque_id: &str) -> Self {
-        match self {
-            Self::Viewport => Self::Viewport,
-            Self::View { .. } => Self::View {
-                id: format!("view.{opaque_id}"),
-            },
-            Self::Layer { .. } => Self::Layer {
-                id: format!("layer.{opaque_id}"),
-            },
-            Self::Object { .. } => Self::Object {
-                id: format!("object.{opaque_id}"),
-            },
-        }
-    }
-}
-
-/// Renderer family recorded by selected capture metadata.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentSelectedCaptureRenderer {
-    #[default]
-    SharedWgpuPreparedFrame,
-}
-
-impl From<CaptureRendererKind> for AgentSelectedCaptureRenderer {
-    fn from(value: CaptureRendererKind) -> Self {
-        match value {
-            CaptureRendererKind::SharedWgpuPreparedFrame => Self::SharedWgpuPreparedFrame,
-        }
-    }
-}
-
-/// Selected capture scope mirrored into the Agent protocol contract.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AgentSelectedCaptureScope {
-    #[default]
-    Viewport,
-    View {
-        id: String,
-    },
-    Layer {
-        id: String,
-    },
-    Object {
-        id: String,
-    },
-}
-
-impl AgentSelectedCaptureScope {
-    /// Replaces internal layer/object identifiers before an external publication.
-    #[must_use]
-    pub fn with_opaque_id(&self, opaque_id: &str) -> Self {
-        match self {
-            Self::Viewport => Self::Viewport,
-            Self::View { .. } => Self::View {
-                id: format!("view.{opaque_id}"),
-            },
-            Self::Layer { .. } => Self::Layer {
-                id: format!("layer.{opaque_id}"),
-            },
-            Self::Object { .. } => Self::Object {
-                id: format!("object.{opaque_id}"),
-            },
-        }
-    }
-}
-
-impl From<CaptureScope> for AgentSelectedCaptureScope {
-    fn from(value: CaptureScope) -> Self {
-        match value {
-            CaptureScope::Viewport => Self::Viewport,
-            CaptureScope::View { id } => Self::View { id },
-            CaptureScope::Layer { id } => Self::Layer { id },
-            CaptureScope::Object { id } => Self::Object { id },
-        }
-    }
-}
-
-impl From<&AgentImageScope> for AgentSelectedCaptureScope {
-    fn from(value: &AgentImageScope) -> Self {
-        match value {
-            AgentImageScope::Viewport => Self::Viewport,
-            AgentImageScope::View { id } => Self::View { id: id.clone() },
-            AgentImageScope::Layer { id } => Self::Layer { id: id.clone() },
-            AgentImageScope::Object { id } => Self::Object { id: id.clone() },
-        }
-    }
-}
-
-/// Selected capture composition mirrored from layout/protocol image composition.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentSelectedCaptureComposition {
-    #[default]
-    Framebuffer,
-    OverlayVector,
-    FramebufferCrop,
-    ObjectIdAttachment,
-    MaskAttachment,
-    MaskedFramebufferCrop,
-    IsolatedRegions,
-    DebugGeometry,
-}
-
-impl From<CaptureComposition> for AgentSelectedCaptureComposition {
-    fn from(value: CaptureComposition) -> Self {
-        match value {
-            CaptureComposition::Framebuffer => Self::Framebuffer,
-            CaptureComposition::OverlayVector => Self::OverlayVector,
-            CaptureComposition::FramebufferCrop => Self::FramebufferCrop,
-            CaptureComposition::ObjectIdAttachment => Self::ObjectIdAttachment,
-            CaptureComposition::MaskAttachment => Self::MaskAttachment,
-            CaptureComposition::MaskedFramebufferCrop => Self::MaskedFramebufferCrop,
-            CaptureComposition::IsolatedRegions => Self::IsolatedRegions,
-            CaptureComposition::DebugGeometry => Self::DebugGeometry,
-        }
-    }
-}
-
-impl From<AgentImageComposition> for AgentSelectedCaptureComposition {
-    fn from(value: AgentImageComposition) -> Self {
-        match value {
-            AgentImageComposition::Framebuffer => Self::Framebuffer,
-            AgentImageComposition::OverlayVector => Self::OverlayVector,
-            AgentImageComposition::FramebufferCrop => Self::FramebufferCrop,
-            AgentImageComposition::ObjectIdAttachment => Self::ObjectIdAttachment,
-            AgentImageComposition::MaskAttachment => Self::MaskAttachment,
-            AgentImageComposition::MaskedFramebufferCrop => Self::MaskedFramebufferCrop,
-            AgentImageComposition::IsolatedRegions => Self::IsolatedRegions,
-            AgentImageComposition::DebugGeometry => Self::DebugGeometry,
-        }
-    }
-}
-
-/// Crop bounds for a selected capture.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct AgentSelectedCaptureCrop {
-    pub basis: LayoutCoordinateSpace,
-    pub unclipped: LayoutRect,
-    pub clipped: LayoutRect,
-}
-
-impl From<CaptureCropBounds> for AgentSelectedCaptureCrop {
-    fn from(value: CaptureCropBounds) -> Self {
-        Self {
-            basis: value.basis,
-            unclipped: value.unclipped,
-            clipped: value.clipped,
-        }
+fn scrub_scope(scope: &mut AgentImageScope, opaque: &str) {
+    match scope {
+        AgentImageScope::Viewport => {}
+        AgentImageScope::View { id } => *id = format!("view.{opaque}"),
+        AgentImageScope::Layer { id } => *id = format!("layer.{opaque}"),
+        AgentImageScope::Object { id } => *id = format!("object.{opaque}"),
     }
 }
 
@@ -524,6 +275,17 @@ pub enum AgentCaptureSourceIdentity {
 }
 
 impl AgentCaptureSourceIdentity {
+    /// The source owns the target ID across all representations of a capture.
+    #[must_use]
+    pub fn scope(&self) -> AgentImageScope {
+        match self {
+            Self::Viewport { .. } => AgentImageScope::Viewport,
+            Self::View { id, .. } => AgentImageScope::View { id: id.clone() },
+            Self::Layer { id, .. } => AgentImageScope::Layer { id: id.clone() },
+            Self::Object { id, .. } => AgentImageScope::Object { id: id.clone() },
+        }
+    }
+
     #[must_use]
     pub const fn viewport(width: u32, height: u32) -> Self {
         Self::Viewport { width, height }
@@ -605,11 +367,11 @@ impl AgentCaptureSourceIdentity {
 /// Typed selected object/layer capture metadata carried by image resources and refs.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AgentSelectedCaptureMetadata {
-    pub renderer: AgentSelectedCaptureRenderer,
-    pub scope: AgentSelectedCaptureScope,
-    pub composition: AgentSelectedCaptureComposition,
+    pub renderer: CaptureRendererKind,
+    pub scope: AgentImageScope,
+    pub composition: AgentImageComposition,
     pub coordinate_basis: LayoutCoordinateSpace,
-    pub crop: AgentSelectedCaptureCrop,
+    pub crop: CaptureCropBounds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<AgentSelectedCaptureMask>,
     pub fit_transform: FitTransformMetadata,
@@ -617,29 +379,30 @@ pub struct AgentSelectedCaptureMetadata {
 }
 
 impl AgentSelectedCaptureMetadata {
+    fn validate_scope(&self, expected: &AgentImageScope) -> Result<(), AgentImageFormatError> {
+        if self.scope != *expected || self.scope != self.source.scope() {
+            return Err(AgentImageFormatError::CaptureScopeMismatch);
+        }
+        Ok(())
+    }
+
     /// Converts layout-owned renderer-independent capture metadata into the protocol shape.
     #[must_use]
     pub fn from_layout(metadata: CaptureMetadata, source: AgentCaptureSourceIdentity) -> Self {
         Self {
-            renderer: metadata.renderer.into(),
-            scope: metadata.scope.into(),
-            composition: metadata.composition.into(),
+            renderer: metadata.renderer,
+            scope: metadata.scope,
+            composition: metadata.composition,
             coordinate_basis: metadata.coordinate_basis,
-            crop: metadata.crop.into(),
+            crop: metadata.crop,
             mask: metadata.mask.map(AgentSelectedCaptureMask::from),
             fit_transform: metadata.fit_transform,
             source,
         }
     }
 
-    #[must_use]
-    pub fn with_mask(mut self, mask: Option<AgentSelectedCaptureMask>) -> Self {
-        self.mask = mask;
-        self
-    }
-
     pub fn scrub_for_external_publication(&mut self, opaque_scope_id: &str) {
-        self.scope = self.scope.with_opaque_id(opaque_scope_id);
+        scrub_scope(&mut self.scope, opaque_scope_id);
         self.source.scrub_for_external_publication(opaque_scope_id);
         if let Some(mask) = &mut self.mask {
             mask.scrub_for_external_publication(opaque_scope_id);
@@ -830,17 +593,21 @@ struct AgentImageMetadataWire {
     text_contexts: Option<crate::text_context::AgentTextContextCatalog>,
 }
 
+impl AgentImageResource {
+    pub(crate) fn validate_format(&self) -> Result<Option<u32>, AgentImageFormatError> {
+        if let Some(selected) = &self.selected_capture {
+            selected.validate_scope(&self.scope)?;
+        }
+        validate_agent_image_format(self.pixel_format, &self.mime_type, self.width, self.height)
+    }
+}
+
 impl AgentImageMetadata {
     pub(crate) fn from_image_resource(
         image: &AgentImageResource,
         text_contexts: Option<crate::text_context::AgentTextContextCatalog>,
     ) -> Result<Self, AgentImageFormatError> {
-        let row_stride_bytes = validate_agent_image_format(
-            image.pixel_format,
-            &image.mime_type,
-            image.width,
-            image.height,
-        )?;
+        let row_stride_bytes = image.validate_format()?;
         Ok(Self {
             kind: image.kind,
             renderer: image.renderer,
@@ -869,7 +636,7 @@ impl AgentImageMetadata {
     /// this metadata is attached to an externally visible resource.
     pub fn scrub_for_external_publication(&mut self, opaque_scope_id: &str) {
         self.text_contexts = None;
-        self.scope = self.scope.with_opaque_id(opaque_scope_id);
+        scrub_scope(&mut self.scope, opaque_scope_id);
         self.object = None;
         self.view = None;
         self.diagnostics.clear();
@@ -888,7 +655,7 @@ impl AgentImageMetadata {
             "Agent Debug Bus image resource (mime_type={mime_type}, kind={}, renderer={}, scope={}, composition={}{page}, width={}, height={})",
             self.kind.as_str(),
             self.renderer.as_str(),
-            self.scope.description(),
+            self.scope,
             self.composition.as_str(),
             self.width,
             self.height,
@@ -988,7 +755,7 @@ pub struct AgentImageViewRef {
     pub object_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_refs: Vec<String>,
-    pub capture_refs: AgentViewCaptureRefs,
+    pub capture_refs: AgentCaptureRefs,
 }
 
 impl AgentImageViewRef {
@@ -1011,6 +778,9 @@ impl AgentImageMetadata {
     }
 
     pub fn validate_text_contexts(&self) -> Result<(), crate::text_context::AgentTextContextError> {
+        if let Some(selected) = &self.selected_capture {
+            selected.validate_scope(&self.scope)?;
+        }
         if self.width == 0 || self.height == 0 {
             return Err(AgentImageFormatError::InvalidExtent {
                 width: self.width,

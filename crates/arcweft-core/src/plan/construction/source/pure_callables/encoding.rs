@@ -1,12 +1,10 @@
 //! Complete borrowed headers; counting and emission share the same wire writer.
 
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimePureCallableSourceLimits, charge, limit, reference,
-};
+use super::{Counts, DOMAIN, Error, Footprint, RuntimePureCallableSourceLimits, limit, reference};
 use crate::plan::{
     RuntimeCallableParameter, RuntimePlan, RuntimePureHelperOrigin, RuntimeReceiverMode,
 };
-use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticMeter, TaskSourceFrame};
 
 pub(in crate::plan) struct PreparedRuntimePureCallableEncoding<'a> {
     plan: &'a RuntimePlan,
@@ -72,7 +70,7 @@ impl RuntimePlan {
             }
             let mut writer = Writer {
                 output: None,
-                meter: Some(&mut *meter),
+                meter: Some(meter.source_frame(3)),
                 bytes: 0,
                 maximum: limits.encoded_bytes,
             };
@@ -90,7 +88,7 @@ impl RuntimePlan {
 }
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     bytes: usize,
     maximum: usize,
 }
@@ -101,8 +99,8 @@ impl Writer<'_> {
             .checked_add(bytes.len())
             .ok_or(Error::Arithmetic)?;
         limit("encoded bytes", next, self.maximum)?;
-        if let Some(meter) = self.meter.as_deref_mut() {
-            charge(meter, bytes.len())?;
+        if let Some(meter) = self.meter.as_mut() {
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = self.output.as_deref_mut() {
             output.extend_from_slice(bytes);

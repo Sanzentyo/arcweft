@@ -8,47 +8,6 @@ use crate::value::{
     RuntimeRetainedValueAdmission, RuntimeStoredValue,
 };
 
-/// Reject duplicate identities before decoding their second owned body. Both
-/// ledger indexes use this visitor under the enclosing bounded save decoder.
-pub(super) fn deserialize_unique_map<'de, D, K, V>(
-    deserializer: D,
-) -> Result<BTreeMap<K, V>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    K: Deserialize<'de> + Ord,
-    V: Deserialize<'de>,
-{
-    struct UniqueMap<K, V>(std::marker::PhantomData<(K, V)>);
-
-    impl<'de, K, V> serde::de::Visitor<'de> for UniqueMap<K, V>
-    where
-        K: Deserialize<'de> + Ord,
-        V: Deserialize<'de>,
-    {
-        type Value = BTreeMap<K, V>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a map with unique presentation identities")
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut input: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut values = BTreeMap::new();
-            while let Some(key) = input.next_key()? {
-                if values.contains_key(&key) {
-                    return Err(serde::de::Error::custom("duplicate presentation identity"));
-                }
-                values.insert(key, input.next_value()?);
-            }
-            Ok(values)
-        }
-    }
-
-    deserializer.deserialize_map(UniqueMap(std::marker::PhantomData))
-}
-
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     deny_unknown_fields,
@@ -73,11 +32,14 @@ pub(crate) struct PresentationSlotRemovalAdmission<'a> {
     pub binding: Option<&'a crate::program_types::RuntimeFunctionEffectInstantiation>,
 }
 
-impl<V: RuntimeStoredValue> PresentationBody<V> {
+impl<V> PresentationBody<V> {
     pub(crate) fn admit_retained(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        V: RuntimeStoredValue,
+    {
         admission.validate_metadata(&(self.expected, &self.binding))?;
         admission.validate_owned_typed_borrowed_in_invocation(
             self.value.borrowed_value(),
@@ -175,18 +137,12 @@ impl PresentationAdmission {
         token: &RuntimePresentationHandleToken,
     ) -> Result<(), crate::entry::RuntimeSchemaError> {
         use crate::entry::RuntimeSchemaError;
-        if !self.handles.contains(token) {
+        let missing = !self.handles.contains(token);
+        if missing || !self.seen_handles.insert(token.clone()) {
             return Err(RuntimeSchemaError::PresentationHandleCustody {
                 path: String::new(),
-                token: token.clone(),
-                duplicate: false,
-            });
-        }
-        if !self.seen_handles.insert(token.clone()) {
-            return Err(RuntimeSchemaError::PresentationHandleCustody {
-                path: String::new(),
-                token: token.clone(),
-                duplicate: true,
+                token: Box::new(token.clone()),
+                duplicate: !missing,
             });
         }
         Ok(())
@@ -231,7 +187,7 @@ impl PresentationAdmission {
     }
 }
 
-impl<V: RuntimeStoredValue> PresentationLedger<PresentationBody<V>> {
+impl<V> PresentationLedger<PresentationBody<V>> {
     pub(crate) fn admit_ownership(
         &self,
         owner: &RuntimeProgramOwner,
@@ -353,7 +309,10 @@ impl<V: RuntimeStoredValue> PresentationLedger<PresentationBody<V>> {
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
         removal: Option<PresentationSlotRemovalAdmission<'_>>,
-    ) -> Result<bool, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<bool, AwbcRuntimeValueSnapshotError>
+    where
+        V: RuntimeStoredValue,
+    {
         let mut selected = false;
         for lease in self.state.leases.values() {
             if let Some(body) = &lease.body {

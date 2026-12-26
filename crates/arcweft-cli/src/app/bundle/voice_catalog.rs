@@ -2,7 +2,7 @@ use arcweft_audio_core::graph::{
     AudioAsset, AudioBusDef, AudioDecodeStrategy, AudioFormat, AudioGraph,
 };
 use arcweft_bundle::BundleVirtualFile;
-use arcweft_id::{AssetVirtualPath, VoiceResourceId};
+use arcweft_id::{RelativeVirtualPath, VoiceResourceId};
 use arcweft_interaction_model::audio::{AudioBusId, AudioLoopMode, AudioResourceId, GainDbMilli};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::process::ExitCode;
@@ -25,7 +25,7 @@ pub(super) fn collect<'a>(
         else {
             continue;
         };
-        let path = AssetVirtualPath::try_new(file.path.clone()).map_err(|error| {
+        let path = RelativeVirtualPath::try_new(file.path.clone()).map_err(|error| {
             eprintln!(
                 "error: invalid bundled voice asset path {}: {error}",
                 file.path

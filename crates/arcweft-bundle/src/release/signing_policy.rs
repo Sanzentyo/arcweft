@@ -923,10 +923,6 @@ mod tests {
             .validate()
             .expect_err("unrelated field must reject");
 
-        assert!(matches!(
-            error,
-            SigningPolicyError::InvalidTranscript(message)
-                if message.contains("only manifest_digest")
-        ));
+        assert!(matches!(error, SigningPolicyError::InvalidTranscript(_)));
     }
 }

@@ -1,5 +1,5 @@
 use crate::task::{TaskEvent, TaskEventKind};
-use crate::value::AwbcRuntimeValueSnapshot;
+use crate::value::{AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError};
 
 pub type AwbcProductTaskEventSaveSnapshot = TaskEvent<AwbcRuntimeValueSnapshot>;
 pub type AwbcProductTaskEventKindSaveSnapshot = TaskEventKind<AwbcRuntimeValueSnapshot>;
@@ -8,17 +8,18 @@ impl AwbcProductTaskEventSaveSnapshot {
     pub(super) fn from_admitted_live(
         event: &TaskEvent,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             correlation: event.correlation,
             cursor: event.cursor,
             kind: match &event.kind {
                 TaskEventKind::ProgramTerminal(_) => {
-                    return Err("Program retirement is not queued host work".into());
+                    return Err(AwbcRuntimeValueSnapshotError::QueuedProgramRetirement {
+                        task: Box::new(event.correlation),
+                    });
                 }
                 TaskEventKind::Ready(value) => AwbcProductTaskEventKindSaveSnapshot::Ready(
-                    AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value.value(), owner)
-                        .map_err(|error| error.to_string())?,
+                    AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value.value(), owner)?,
                 ),
                 TaskEventKind::InfrastructureFailure(error) => {
                     AwbcProductTaskEventKindSaveSnapshot::InfrastructureFailure(error.clone())
@@ -34,19 +35,19 @@ impl AwbcProductTaskEventSaveSnapshot {
     pub(super) fn into_admitted_live<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
-    ) -> Result<TaskEvent, String> {
+    ) -> Result<TaskEvent, AwbcRuntimeValueSnapshotError> {
         let owner = owner.into();
         Ok(TaskEvent {
             correlation: self.correlation,
             cursor: self.cursor,
             kind: match self.kind {
                 AwbcProductTaskEventKindSaveSnapshot::ProgramTerminal(_) => {
-                    return Err("Program retirement is not queued host work".into());
+                    return Err(AwbcRuntimeValueSnapshotError::QueuedProgramRetirement {
+                        task: Box::new(self.correlation),
+                    });
                 }
                 AwbcProductTaskEventKindSaveSnapshot::Ready(value) => {
-                    let value = value
-                        .into_admitted_runtime_value(owner)
-                        .map_err(|error| error.to_string())?;
+                    let value = value.into_admitted_runtime_value(owner)?;
                     TaskEventKind::Ready(value.into())
                 }
                 AwbcProductTaskEventKindSaveSnapshot::InfrastructureFailure(error) => {

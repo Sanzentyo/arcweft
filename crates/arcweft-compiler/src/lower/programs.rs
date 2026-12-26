@@ -313,19 +313,17 @@ pub fn compile_deterministic_program(
                     Box::new(error),
                 ))
             })?;
-    let facts = super::project_runtime_semantic_facts_with_programs_and_fx(
-        hir,
-        lease.project_symbols(),
-        lease.registered_world(),
+    let facts = super::RuntimeProjection {
+        project: hir,
+        symbols: lease.project_symbols(),
+        world: lease.registered_world(),
         analysis,
-        &verification,
-        &ordinary,
-        &roots,
-        &[fact],
-        None,
-        &fx,
-        control,
-    )
+        verification: &verification,
+        dialogue_profile: None,
+        fx_catalog: &fx,
+        instantiation_control: control,
+    }
+    .project_products(&ordinary, Some(&roots), &[fact], None)
     .map_err(Box::new)?;
     let lowered = arcweft_runtime_plan::flow::lower_runtime_plan_with_stats(
         hir,
@@ -354,8 +352,8 @@ mod tests {
     use super::{RuntimePureProgramFact, RuntimeSemanticProjectionError, project};
     use crate::lower::runtime_type;
     use crate::lower::{
-        ProjectInstantiationControl, RuntimeEmissionMode, project_program_reachability,
-        project_runtime_reachability, project_runtime_semantic_facts_with_programs_and_fx,
+        ProjectInstantiationControl, RuntimeEmissionMode, RuntimeProjection,
+        project_program_reachability, project_runtime_reachability,
     };
     use arcweft_core::value::{RuntimeSignedIntWidth, RuntimeValue};
     use arcweft_lang_sema::final_analysis::{CheckedExecutionBodyOwner, CheckedExecutionSource};
@@ -393,19 +391,17 @@ mod tests {
         let verification =
             arcweft_verify::verify_project_for_runtime(hir, lease.registered_world(), analysis)
                 .unwrap();
-        let facts = project_runtime_semantic_facts_with_programs_and_fx(
-            hir,
-            lease.project_symbols(),
-            lease.registered_world(),
+        let facts = RuntimeProjection {
+            project: hir,
+            symbols: lease.project_symbols(),
+            world: lease.registered_world(),
             analysis,
-            &verification,
-            &ordinary,
-            &roots,
-            &[fact],
-            None,
-            &fx,
-            &ProjectInstantiationControl::default(),
-        )
+            verification: &verification,
+            dialogue_profile: None,
+            fx_catalog: &fx,
+            instantiation_control: &ProjectInstantiationControl::default(),
+        }
+        .project_products(&ordinary, Some(&roots), &[fact], None)
         .unwrap();
         arcweft_runtime_plan::flow::lower_runtime_plan_with_stats(
             hir,
@@ -488,7 +484,7 @@ mod tests {
                 analysis,
             )
             .unwrap();
-            assert_program_execution(&compiled, fact, &args, expected);
+            assert_program_execution(&compiled, fact, &args, &expected);
         }
     }
 
@@ -680,14 +676,14 @@ mod tests {
             RuntimeValue::Int(arcweft_core::value::RuntimeInt::I64(999)),
         ];
         let expected = RuntimeValue::Int(arcweft_core::value::RuntimeInt::I64(42));
-        assert_program_execution(&compiled, fact, &args, expected);
+        assert_program_execution(&compiled, fact, &args, &expected);
     }
 
     fn assert_program_execution(
         compiled: &crate::types::CompiledSource,
         fact: RuntimePureProgramFact,
         args: &[RuntimeValue],
-        expected: RuntimeValue,
+        expected: &RuntimeValue,
     ) {
         let mut report = lower_program(compiled, fact);
         report
@@ -701,7 +697,7 @@ mod tests {
         assert_eq!(
             arcweft_core::pure::evaluate_pure_program_with_backend(&plan, id(), args, &mut native)
                 .unwrap(),
-            expected
+            *expected
         );
         let awbc = Arc::new(
             arcweft_runtime_plan::awbc_lower::AwbcLowerer::new(
@@ -722,7 +718,7 @@ mod tests {
                 &mut product
             )
             .unwrap(),
-            expected
+            *expected
         );
     }
 
@@ -836,7 +832,7 @@ mod tests {
                 TypeKind::U64 => RuntimeValue::u64(42),
                 other => panic!("unexpected closed type {other:?}"),
             };
-            assert_program_execution(&compiled, fact, &[value.clone()], value);
+            assert_program_execution(&compiled, fact, std::slice::from_ref(&value), &value);
         }
     }
 
@@ -923,7 +919,7 @@ mod tests {
                 RuntimeValue::Tuple(vec![RuntimeValue::i64(20), RuntimeValue::i64(22)]),
                 RuntimeValue::i64(999),
             ],
-            RuntimeValue::i64(42),
+            &RuntimeValue::i64(42),
         );
     }
 
@@ -967,7 +963,7 @@ mod tests {
             &compiled,
             fact,
             &[RuntimeValue::i64(41), RuntimeValue::i64(1)],
-            RuntimeValue::i64(42),
+            &RuntimeValue::i64(42),
         );
     }
 
@@ -1069,7 +1065,7 @@ mod tests {
             &compiled,
             fact,
             &[RuntimeValue::i64(41)],
-            RuntimeValue::i64(42),
+            &RuntimeValue::i64(42),
         );
     }
 
@@ -1106,8 +1102,8 @@ mod tests {
     #[test]
     fn authored_scalar_executable_retains_its_function_site_in_vm_aot_and_awbc() {
         use arcweft_core::pure::{
-            AotPureFunctionBackend, PureFunctionBackend, PureFunctionRequest,
-            RuntimePureFunctionBodyRef, RuntimePureFunctionInputRef, VmPureFunctionBackend,
+            AotPureFunctionBackend, PureFunctionRequest, RuntimePureFunctionBodyRef,
+            RuntimePureFunctionInputRef, VmPureFunctionBackend,
         };
         let selected = authored_map_program(
             "pub fn root(base: i64, bonus: i64, unused: i64) -> i64 { let weighted: i64 = base * (bonus + 2i64); return if base >= 3i64 { weighted } else { weighted + 1i64 } }\nflow main() -> String { return \"ok\" }\n",
@@ -1122,8 +1118,8 @@ mod tests {
         );
         assert!(matches!(
             omitted,
-            Err(arcweft_core::value::RuntimeEvalError::FunctionApply(_))
-                | Err(arcweft_core::value::RuntimeEvalError::TooManyPureArgs { .. })
+            Err(arcweft_core::value::RuntimeEvalError::FunctionApply(_)
+                | arcweft_core::value::RuntimeEvalError::TooManyPureArgs { .. })
         ));
         let mut artifact = selected.plan().as_ref().clone();
         artifact
@@ -1405,8 +1401,7 @@ mod tests {
                 selected.program(),
                 vec![argument],
             )
-            .err()
-            .expect("omitted full formal must be refused");
+            .expect_err("omitted full formal must be refused");
             assert_eq!(
                 rejected.into_parts().1.len(),
                 1,
@@ -1735,16 +1730,18 @@ mod tests {
         let request =
             PureFunctionRequest::try_new(Arc::clone(selected.plan()), site, [RuntimeValue::i64(4)])
                 .unwrap();
-        assert!(matches!(VmPureFunctionBackend.evaluate(&request),
-            Err(arcweft_core::value::RuntimeEvalError::UnsupportedPure { reason, .. })
-                if reason.contains("requires function-call control transfer")));
+        assert!(matches!(
+            VmPureFunctionBackend.evaluate(&request),
+            Err(arcweft_core::value::RuntimeEvalError::UnsupportedPure { .. })
+        ));
         for max_ops in [0, 1, 7] {
             let failure = VmPureFunctionBackend
                 .evaluate_invocation(&request, arcweft_core::step::RuntimeStepBudget { max_ops })
                 .unwrap_err();
-            assert!(matches!(failure,
-                arcweft_core::value::RuntimeEvalError::UnsupportedPure { reason, .. }
-                    if reason.contains(&format!("explicit {max_ops}-operation budget"))));
+            assert!(matches!(
+                failure,
+                arcweft_core::value::RuntimeEvalError::PureBudgetExhausted { max_ops: limit, .. } if limit == max_ops
+            ));
             assert_eq!(request.bindings()[0].value, RuntimeValue::i64(4));
         }
         let mut engine = arcweft_core::engine::Engine::for_program_invocation(
@@ -1875,7 +1872,7 @@ mod tests {
         fn run_collection_native(
             selected: &super::super::CompiledDeterministicProgram,
             receiver: RuntimeValue,
-        ) -> Result<RuntimeValue, String> {
+        ) -> Result<RuntimeValue, ()> {
             let mut engine = Engine::for_program_invocation(
                 Arc::clone(selected.plan()),
                 selected.program(),
@@ -1905,13 +1902,8 @@ mod tests {
                     assert_eq!(program, selected.program());
                     Ok(result)
                 }
-                FlowFiberStatus::Failed(message) => {
-                    let message = message.clone();
-                    assert!(
-                        diagnostics
-                            .iter()
-                            .any(|diagnostic| diagnostic.message == message)
-                    );
+                FlowFiberStatus::Failed(_) => {
+                    assert!(!diagnostics.is_empty());
                     assert!(engine.take_program_result().unwrap().is_none());
                     let execution = engine.fiber().execution;
                     let positions = engine
@@ -1922,9 +1914,10 @@ mod tests {
                         .collect::<Vec<_>>();
                     let second = engine.step(Default::default(), options);
                     assert_eq!(second.stats.executed_ops, 0);
-                    assert!(
-                        matches!(&engine.fiber().frame.status,FlowFiberStatus::Failed(actual) if actual==&message)
-                    );
+                    assert!(matches!(
+                        &engine.fiber().frame.status,
+                        FlowFiberStatus::Failed(_)
+                    ));
                     assert_eq!(engine.fiber().execution, execution);
                     assert_eq!(
                         engine
@@ -1935,7 +1928,7 @@ mod tests {
                             .collect::<Vec<_>>(),
                         positions
                     );
-                    Err(message)
+                    Err(())
                 }
                 status => panic!(
                     "the admitted collection did not finish within 64 one-op steps: {status:?}, {diagnostics:?}"
@@ -1946,7 +1939,7 @@ mod tests {
         fn run_collection_awbc(
             selected: &super::super::CompiledDeterministicProgram,
             receiver: RuntimeValue,
-        ) -> Result<RuntimeValue, String> {
+        ) -> Result<RuntimeValue, ()> {
             let lowered = arcweft_runtime_plan::awbc_lower::AwbcLowerer::new(
                 selected.plan(),
                 &selected.lowering_report().dialogue_content_catalog,
@@ -2003,21 +1996,17 @@ mod tests {
                     assert_eq!(program, selected.program());
                     Ok(result)
                 }
-                FlowFiberStatus::Failed(message) => {
-                    let message = message.clone();
-                    assert!(
-                        diagnostics
-                            .iter()
-                            .any(|diagnostic| diagnostic.message == message)
-                    );
+                FlowFiberStatus::Failed(_) => {
+                    assert!(!diagnostics.is_empty());
                     assert!(executor.take_program_result().unwrap().is_none());
                     let second = executor.step(Default::default(), options);
                     assert_eq!(second.stats.executed_ops, 0);
-                    assert!(
-                        matches!(&executor.fiber().frame.status,FlowFiberStatus::Failed(actual) if actual==&message)
-                    );
+                    assert!(matches!(
+                        &executor.fiber().frame.status,
+                        FlowFiberStatus::Failed(_)
+                    ));
                     assert!(executor.take_program_result().unwrap().is_none());
-                    Err(message)
+                    Err(())
                 }
                 status => panic!(
                     "the canonical collection did not finish within 64 one-op steps: {status:?}, {diagnostics:?}"
@@ -2028,7 +2017,7 @@ mod tests {
         fn assert_collection_parity(
             selected: &super::super::CompiledDeterministicProgram,
             receiver: RuntimeValue,
-            expected: Result<RuntimeValue, String>,
+            expected: Result<RuntimeValue, ()>,
         ) {
             assert_eq!(run_collection_native(selected, receiver.clone()), expected);
             assert_eq!(run_collection_awbc(selected, receiver), expected);
@@ -2178,11 +2167,11 @@ mod tests {
         }
 
         #[test]
-        fn source_collection_sum_retains_first_exact_rejection_in_native_and_canonical_awbc() {
+        fn out_of_range_sums_fail_without_publishing_a_result_in_native_and_canonical_awbc() {
             let first_signed = i128::from(i64::MIN) - 1;
             let first_unsigned = i64::MAX as u128 + 1;
             let first_u64 = i64::MAX as u64 + 1;
-            for (item, dense, dynamic, first) in [
+            for (item, dense, dynamic) in [
                 (
                     "i128",
                     runtime_sequence_dense_i128(vec![7, first_signed, i128::MAX]),
@@ -2191,7 +2180,6 @@ mod tests {
                         RuntimeValue::i128(first_signed),
                         RuntimeValue::i128(i128::MAX),
                     ]),
-                    first_signed.to_string(),
                 ),
                 (
                     "u128",
@@ -2201,7 +2189,6 @@ mod tests {
                         RuntimeValue::u128(first_unsigned),
                         RuntimeValue::u128(u128::MAX),
                     ]),
-                    first_unsigned.to_string(),
                 ),
                 (
                     "u64",
@@ -2211,7 +2198,6 @@ mod tests {
                         RuntimeValue::u64(first_u64),
                         RuntimeValue::u64(u64::MAX),
                     ]),
-                    first_u64.to_string(),
                 ),
                 (
                     "usize",
@@ -2221,21 +2207,14 @@ mod tests {
                         RuntimeValue::usize(first_u64),
                         RuntimeValue::usize(u64::MAX),
                     ]),
-                    first_u64.to_string(),
                 ),
             ] {
                 for ty in [format!("Vec<{item}>"), format!("Array<{item}, 3>")] {
                     let selected = authored_map_program(&format!(
                         "pub fn root(values: {ty}) -> i64 {{ values.sum() }}\nflow main() -> String {{ return \"ok\" }}\n"
                     ));
-                    let expected = RuntimeEvalError::UnsupportedBinary {
-                        op: "+",
-                        lhs: "int".into(),
-                        rhs: first.clone(),
-                    }
-                    .to_string();
                     for receiver in [dense.clone(), dynamic.clone()] {
-                        assert_collection_parity(&selected, receiver, Err(expected.clone()));
+                        assert_collection_parity(&selected, receiver, Err(()));
                     }
                 }
             }

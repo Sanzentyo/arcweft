@@ -1,190 +1,251 @@
-//! A Native choice retains its original immutable operation, not executable copies.
+//! A suspended choice projects the visible rows of an immutable operation.
+//! Executable targets, effects and output requests stay with the issuing plan.
 
+use arcweft_interaction_model::choice::{ChoiceInstanceId, PresentedChoiceOption};
 use std::sync::Arc;
 
 use super::code_cursor::NativeSourceOperation;
-use crate::plan::{ChoiceRuntimeOption, FlowOp, RuntimePlan};
+use crate::plan::{ChoiceActivation, ChoiceAvailability, ChoiceRuntimeOption, FlowOp, RuntimePlan};
 use crate::task::RuntimeProgramOwner;
-use crate::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
+use crate::value::{
+    AwbcRuntimeValueSnapshotError, RuntimeEnv, RuntimeRetainedValueAdmission, RuntimeScalarView,
+    RuntimeStoredValue, RuntimeValueView,
+};
 
-/// Suspended choice, with a borrowed presentation of its original options.
 #[derive(Clone)]
 pub struct ChoiceState {
-    source: ChoiceSource,
+    id: Option<String>,
+    options: Arc<[PresentedChoiceOption]>,
+    native: Option<NativeChoice>,
 }
 
 #[derive(Clone)]
-enum ChoiceSource {
-    Native {
-        plan: Arc<RuntimePlan>,
-        continuation: NativeChoiceContinuation,
-    },
-    Observed {
-        id: Option<String>,
-        options: Vec<ChoiceRuntimeOption>,
-    },
+struct NativeChoice {
+    plan: Arc<RuntimePlan>,
+    continuation: NativeChoiceContinuation,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NativeChoiceContinuation {
     pub(super) operation: NativeSourceOperation,
+    pub(super) activation: ChoiceActivation,
+    /// Index into the source operation, never a translated or filtered position.
     pub(super) selected: Option<usize>,
 }
 
 impl ChoiceState {
-    /// Describes a choice owned by another executor. This grants no Native
-    /// execution or restore authority.
-    pub fn observed(id: Option<String>, options: Vec<ChoiceRuntimeOption>) -> Self {
+    /// An observation carries no executable continuation or restoration authority.
+    pub fn observed(id: Option<String>, options: Vec<PresentedChoiceOption>) -> Self {
         Self {
-            source: ChoiceSource::Observed { id, options },
+            id,
+            options: options.into(),
+            native: None,
         }
     }
 
     pub(super) fn native(
         plan: Arc<RuntimePlan>,
         operation: NativeSourceOperation,
+        instance: ChoiceInstanceId,
+        env: &RuntimeEnv,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
-        let state = Self {
-            source: ChoiceSource::Native {
-                plan,
-                continuation: NativeChoiceContinuation {
-                    operation,
-                    selected: None,
-                },
-            },
+        let Some(FlowOp::Choice { options, .. }) = operation.operation(&plan) else {
+            return Err(invalid_choice());
         };
-        state.admit_native(admission)?;
+        let availability = options
+            .iter()
+            .map(|option| availability(option, env))
+            .collect::<Result<_, _>>()?;
+        let activation = ChoiceActivation {
+            instance,
+            availability,
+        };
+        if !activation.has_selection() {
+            return Err(AwbcRuntimeValueSnapshotError::NoSelectableOption);
+        }
+        let continuation = NativeChoiceContinuation {
+            operation,
+            activation,
+            selected: None,
+        };
+        continuation.admit_retained(admission)?;
+        Self::from_operation(plan, continuation)
+    }
+
+    fn from_operation(
+        plan: Arc<RuntimePlan>,
+        continuation: NativeChoiceContinuation,
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        let Some(FlowOp::Choice { id, options, .. }) = continuation.operation.operation(&plan)
+        else {
+            return Err(invalid_choice());
+        };
+        let mut state = Self::observed(
+            id.clone(),
+            continuation.activation.presented(options, |item| {
+                Ok::<_, AwbcRuntimeValueSnapshotError>((item.id.clone(), item.label.as_str()))
+            })?,
+        );
+        state.native = Some(NativeChoice { plan, continuation });
         Ok(state)
     }
 
-    /// Authored public choice identity, if present.
     pub fn id(&self) -> Option<&str> {
-        match &self.source {
-            ChoiceSource::Native { plan, continuation } => {
-                let Some(FlowOp::Choice { id, .. }) = continuation.operation.operation(plan) else {
-                    unreachable!("admitted original Choice operation")
-                };
-                id.as_deref()
-            }
-            ChoiceSource::Observed { id, .. } => id.as_deref(),
-        }
+        self.id.as_deref()
     }
 
-    /// Original options in source order, without copying executable effects.
-    pub fn options(&self) -> &[ChoiceRuntimeOption] {
-        match &self.source {
-            ChoiceSource::Native { plan, continuation } => {
-                let Some(FlowOp::Choice { options, .. }) = continuation.operation.operation(plan)
-                else {
-                    unreachable!("admitted original Choice operation")
-                };
-                options
-            }
-            ChoiceSource::Observed { options, .. } => options,
+    /// Visible options in source order, with a target for this occurrence.
+    pub fn options(&self) -> &[PresentedChoiceOption] {
+        &self.options
+    }
+
+    pub(super) fn source_options(&self) -> Option<&[ChoiceRuntimeOption]> {
+        let native = self.native.as_ref()?;
+        match native.continuation.operation.operation(&native.plan)? {
+            FlowOp::Choice { options, .. } => Some(options),
+            _ => None,
         }
     }
 
     pub(super) fn selected(&self) -> Option<usize> {
-        match &self.source {
-            ChoiceSource::Native { continuation, .. } => continuation.selected,
-            ChoiceSource::Observed { .. } => None,
-        }
+        self.continuation()?.selected
     }
 
-    pub(super) fn select(&mut self, index: usize) {
-        assert!(index < self.options().len(), "original option ordinal");
-        let ChoiceSource::Native { continuation, .. } = &mut self.source else {
-            unreachable!("only an admitted Native choice can accept input")
-        };
-        continuation.selected = Some(index);
+    pub(super) fn select(&mut self, position: usize) {
+        let choice = self.native.as_mut().expect("admitted Native choice");
+        let activation = &choice.continuation.activation;
+        let index = activation
+            .source_position(position)
+            .expect("verified visible option position");
+        debug_assert!(activation.is_enabled(index));
+        choice.continuation.selected = Some(index);
     }
 
-    pub(super) fn selected_goto(&self) -> Option<super::defer::NativeGotoOrigin> {
-        let ChoiceSource::Native {
-            continuation:
-                NativeChoiceContinuation {
-                    operation,
-                    selected: Some(option),
-                },
-            ..
-        } = &self.source
+    pub(super) fn selected_option(&self) -> Option<&ChoiceRuntimeOption> {
+        self.source_options()?.get(self.selected()?)
+    }
+
+    pub(super) fn selection_destination(
+        &self,
+    ) -> Option<crate::runtime_id::RuntimeLocalDeclarationId> {
+        let native = self.native.as_ref()?;
+        let FlowOp::Choice { selection, .. } =
+            native.continuation.operation.operation(&native.plan)?
         else {
             return None;
         };
-        self.options()[*option]
-            .target
-            .as_ref()
-            .map(|_| super::defer::NativeGotoOrigin::Choice {
-                source: operation.clone(),
-                option: *option,
-            })
+        *selection
+    }
+
+    pub(super) fn selected_goto(&self) -> Option<super::defer::NativeGotoOrigin> {
+        let continuation = self.continuation()?;
+        self.selected_option()?.target.as_ref()?;
+        Some(super::defer::NativeGotoOrigin::Choice {
+            source: continuation.operation.clone(),
+            option: continuation.selected?,
+        })
     }
 
     pub(super) fn selected_has_target(&self) -> bool {
-        self.selected()
-            .is_some_and(|index| self.options()[index].target.is_some())
+        self.selected_option()
+            .is_some_and(|option| option.target.is_some())
     }
 
     pub(super) fn admit_native(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
-        let ChoiceSource::Native { plan, continuation } = &self.source else {
-            return Err(invalid_choice());
-        };
-        if !admission
-            .program_owner()
-            .is_some_and(|owner| owner.same_program(&RuntimeProgramOwner::Plan(plan.clone())))
-        {
+        let native = self.native.as_ref().ok_or_else(invalid_choice)?;
+        if !admission.program_owner().is_some_and(|owner| {
+            owner.same_program(&RuntimeProgramOwner::Plan(Arc::clone(&native.plan)))
+        }) {
             return Err(invalid_choice());
         }
-        continuation.admit_retained(admission)
+        native.continuation.admit_retained(admission)
     }
 
     pub(super) fn continuation(&self) -> Option<&NativeChoiceContinuation> {
-        match &self.source {
-            ChoiceSource::Native { continuation, .. } => Some(continuation),
-            ChoiceSource::Observed { .. } => None,
-        }
+        self.native.as_ref().map(|choice| &choice.continuation)
     }
 }
 
 fn invalid_choice() -> AwbcRuntimeValueSnapshotError {
     AwbcRuntimeValueSnapshotError::Message {
-        message: "Native Choice requires its original Plan operation and option ordinal".into(),
+        message: "Native Choice requires its original Plan operation, eligibility and ordinal"
+            .into(),
     }
 }
 
+fn availability<V: RuntimeStoredValue, G>(
+    option: &ChoiceRuntimeOption,
+    env: &RuntimeEnv<V, G>,
+) -> Result<ChoiceAvailability, AwbcRuntimeValueSnapshotError> {
+    option
+        .conditions
+        .evaluate(|local| match env.get_stored(*local).map(V::borrowed_view) {
+            Some(RuntimeValueView::Scalar(RuntimeScalarView::Bool(value))) => Ok(value),
+            _ => Err(invalid_choice()),
+        })
+}
+
 impl NativeChoiceContinuation {
+    pub(super) fn admit_conditions<V: RuntimeStoredValue, G>(
+        &self,
+        env: &RuntimeEnv<V, G>,
+        admission: &RuntimeRetainedValueAdmission,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        let Some(RuntimeProgramOwner::Plan(plan)) = admission.program_owner() else {
+            return Err(invalid_choice());
+        };
+        let Some(FlowOp::Choice { options, .. }) = self.operation.operation(plan) else {
+            return Err(invalid_choice());
+        };
+        if options.len() != self.activation.availability.len() {
+            return Err(invalid_choice());
+        }
+        for (option, state) in options.iter().zip(&self.activation.availability) {
+            if availability(option, env)? != *state {
+                return Err(invalid_choice());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn admit_retained(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         self.operation.admit_retained(admission)?;
-        admission.validate_metadata(&self.selected)?;
+        admission.validate_metadata(&(&self.activation, self.selected))?;
         let Some(RuntimeProgramOwner::Plan(plan)) = admission.program_owner().cloned() else {
             return Err(invalid_choice());
         };
-        let Some(FlowOp::Choice { id, options }) = self.operation.operation(&plan) else {
+        let Some(FlowOp::Choice { id, options, .. }) = self.operation.operation(&plan) else {
             return Err(invalid_choice());
         };
+        if !self.activation.has_selection()
+            || options.len() != self.activation.availability.len()
+            || self
+                .selected
+                .is_some_and(|index| !self.activation.is_enabled(index))
+        {
+            return Err(invalid_choice());
+        }
         admission.validate_metadata(id)?;
         admission.validate_metadata_collection(options.len())?;
-        for option in options {
+        for (option, state) in options.iter().zip(&self.activation.availability) {
+            if !option.conditions.permits(*state) {
+                return Err(invalid_choice());
+            }
             admission.validate_metadata(&(
-                &option.id,
+                option.id.as_str(),
                 &option.label,
                 &option.target,
                 &option.out,
             ))?;
-            // Effect code and its literal values remain in the admitted,
-            // immutable Plan. No effect payload is retained in this state.
             admission.validate_metadata_collection(option.effects.len())?;
-        }
-        if self.selected.is_some_and(|index| index >= options.len()) {
-            return Err(invalid_choice());
         }
         Ok(())
     }
@@ -192,16 +253,11 @@ impl NativeChoiceContinuation {
     pub(super) fn into_admitted_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<ChoiceState, String> {
+    ) -> Result<ChoiceState, AwbcRuntimeValueSnapshotError> {
         let RuntimeProgramOwner::Plan(plan) = owner else {
-            return Err(invalid_choice().to_string());
+            return Err(invalid_choice());
         };
-        Ok(ChoiceState {
-            source: ChoiceSource::Native {
-                plan: Arc::clone(plan),
-                continuation: self,
-            },
-        })
+        ChoiceState::from_operation(Arc::clone(plan), self)
     }
 }
 

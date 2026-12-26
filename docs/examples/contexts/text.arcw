@@ -1,0 +1,5 @@
+type Model = i32
+type LoadError = String
+fn parse_model(text: String) -> Result<Model, LoadError> { .Ok(1i32) }
+
+// @example

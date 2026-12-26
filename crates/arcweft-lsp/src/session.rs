@@ -1,6 +1,6 @@
 use crate::config::LspConfig;
 use crate::custom::ArcweftCustomRequest;
-use crate::diagnostics::{DocumentAnalysis, publish_diagnostics_from_analysis};
+use crate::diagnostics::DocumentAnalysis;
 use crate::documents::{AcceptedOpenDocument, DocumentError, DocumentSnapshot, DocumentStore};
 use crate::features;
 use crate::positions::PositionEncoding;
@@ -8,8 +8,9 @@ use crate::profiles::{
     LspProfile, LspProfileResolver, file_path_from_uri,
     state::{AcceptedEnvironmentGeneration, AcceptedProfileKey, LspProfileState},
 };
-use crate::repl_command::{LspReplCommandExecutor, LspReplCommandRequest, LspReplCommandResponse};
+use crate::repl_command::{LspReplCommandExecutor, LspReplCommandResponse};
 use crate::uri_key::LspUriKey;
+use arcweft_agent_repl::command::ReplCommandEndpointRequest;
 use arcweft_compiler::project::ProjectCompilationSession;
 use lsp_server::{ErrorCode, Notification, Request, RequestId, Response, ResponseError};
 use lsp_types::notification::{
@@ -57,7 +58,6 @@ pub struct ArcweftLspSession {
 
 #[derive(Debug)]
 struct CachedDocumentAnalysis {
-    version: i32,
     profile_generation: Option<AcceptedEnvironmentGeneration>,
     analysis: Arc<DocumentAnalysis>,
 }
@@ -131,7 +131,12 @@ impl ArcweftLspSession {
                 work_done_progress_options: WorkDoneProgressOptions::default(),
             })),
             completion_provider: Some(lsp_types::CompletionOptions {
-                trigger_characters: Some(vec![".".to_owned(), "@".to_owned(), ":".to_owned()]),
+                trigger_characters: Some(vec![
+                    ".".to_owned(),
+                    "@".to_owned(),
+                    ":".to_owned(),
+                    "#".to_owned(),
+                ]),
                 ..lsp_types::CompletionOptions::default()
             }),
             signature_help_provider: Some(SignatureHelpOptions {
@@ -517,8 +522,10 @@ impl ArcweftLspSession {
         request: Request,
         repl: Option<&mut dyn LspReplCommandExecutor>,
     ) -> Result<Response, SessionError> {
-        let (id, params) =
-            extract::<LspReplCommandRequest>(request, ArcweftCustomRequest::ReplCommand.as_str())?;
+        let (id, params) = extract::<ReplCommandEndpointRequest>(
+            request,
+            ArcweftCustomRequest::ReplCommand.as_str(),
+        )?;
         let result = match repl {
             Some(executor) => executor.execute_repl_command(params),
             None => LspReplCommandResponse::host_unavailable(&params),
@@ -576,27 +583,30 @@ impl ArcweftLspSession {
         let Some(document) = self.document_for_params(&params.text_document.uri) else {
             return Vec::new();
         };
-        let analysis = self.cached_analysis(document).unwrap_or_else(|| {
-            Arc::new(DocumentAnalysis::analyze_snapshot(
+        let profile = self.profile_for_uri(document.uri());
+        let analysis = self
+            .cached_analysis(document)
+            .unwrap_or_else(|| Arc::new(DocumentAnalysis::analyze_snapshot(document, profile)));
+        // Client diagnostics can describe a previous edit. Only the server's
+        // current analysis can supply executable actions.
+        features::actions::actions(&analysis, params.range)
+            .into_iter()
+            .chain(features::dialogue_lines::stabilize_action(
+                profile,
+                &self.documents,
                 document,
-                self.profile_for_uri(document.uri()),
+                params.range.start,
             ))
-        });
-        features::actions::actions(
-            self.profile_for_uri(document.uri()),
-            &params.text_document.uri,
-            document,
-            analysis.as_ref(),
-            params.range.start,
-        )
-        .into_iter()
-        .map(|mut action| {
-            action.edit = action
-                .edit
-                .map(|edit| self.workspace_edit_policy.normalize(edit, &self.documents));
-            CodeActionOrCommand::CodeAction(action)
-        })
-        .collect()
+            .filter(|action| {
+                features::actions::requested_kind(action, params.context.only.as_deref())
+            })
+            .map(|mut action| {
+                action.edit = action
+                    .edit
+                    .map(|edit| self.workspace_edit_policy.normalize(edit, &self.documents));
+                CodeActionOrCommand::CodeAction(action)
+            })
+            .collect()
     }
 
     fn profile_for_uri(&self, uri: &lsp_types::Uri) -> &LspProfile {
@@ -655,7 +665,6 @@ impl ArcweftLspSession {
         self.analyses_by_uri.insert(
             LspUriKey::from_uri(snapshot.uri()),
             CachedDocumentAnalysis {
-                version: snapshot.version(),
                 profile_generation,
                 analysis: Arc::clone(&analysis),
             },
@@ -673,7 +682,10 @@ impl ArcweftLspSession {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("arcw"))
         {
             let analysis = self.replace_analysis(snapshot);
-            self.publish_diagnostics_notification(snapshot, &analysis)
+            Notification::new(
+                PublishDiagnostics::METHOD.to_owned(),
+                analysis.publish_diagnostics(),
+            )
         } else {
             self.analyses_by_uri
                 .remove(&LspUriKey::from_uri(snapshot.uri()));
@@ -696,12 +708,15 @@ impl ArcweftLspSession {
         self.analyses_by_uri
             .get(&LspUriKey::from_uri(snapshot.uri()))
             .filter(|cached| {
-                cached.version == snapshot.version()
-                    && cached.profile_generation == profile_generation
-                    && Arc::ptr_eq(
-                        cached.analysis.source_document(),
-                        snapshot.source_document(),
-                    )
+                let cached_snapshot = cached.analysis.snapshot();
+                cached.profile_generation == profile_generation
+                    && cached_snapshot.version() == snapshot.version()
+                    && cached_snapshot.uri() == snapshot.uri()
+                    && cached_snapshot
+                        .parsed_source()
+                        .is_same_snapshot(snapshot.parsed_source())
+                    && cached_snapshot.line_index().position_encoding()
+                        == snapshot.line_index().position_encoding()
             })
             .map(|cached| Arc::clone(&cached.analysis))
     }
@@ -740,21 +755,6 @@ impl ArcweftLspSession {
         self.pending_signature_authority.clear();
         self.analyses_by_uri.clear();
     }
-
-    fn publish_diagnostics_notification(
-        &self,
-        snapshot: &DocumentSnapshot,
-        analysis: &DocumentAnalysis,
-    ) -> Notification {
-        Notification::new(
-            PublishDiagnostics::METHOD.to_owned(),
-            publish_diagnostics_from_analysis(
-                snapshot,
-                self.profile_for_uri(snapshot.uri()),
-                analysis,
-            ),
-        )
-    }
 }
 
 fn extract<P: DeserializeOwned>(
@@ -791,17 +791,9 @@ impl WorkspaceEditPolicy {
             return edit;
         };
         for edits in changes.values_mut() {
-            edits.sort_by(|left, right| {
-                left.range
-                    .start
-                    .line
-                    .cmp(&right.range.start.line)
-                    .then_with(|| left.range.start.character.cmp(&right.range.start.character))
-                    .then_with(|| left.range.end.line.cmp(&right.range.end.line))
-                    .then_with(|| left.range.end.character.cmp(&right.range.end.character))
-                    .then_with(|| left.new_text.cmp(&right.new_text))
-            });
-            edits.dedup();
+            // LSP applies inserts at the same position in the supplied order.
+            edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+            edits.dedup_by(|a, b| a == b && a.range.start != a.range.end);
         }
         if !self.document_changes {
             edit.changes = Some(changes);

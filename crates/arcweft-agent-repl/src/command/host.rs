@@ -1,5 +1,5 @@
 use arcweft_agent_protocol::protocol::{AgentSessionInfo, ObservationEnvelope};
-use arcweft_agent_runner::session::AgentSession;
+use arcweft_agent_runner::session::{AgentObservationSource, AgentSession};
 use arcweft_runtime_driver::task::RuntimeTaskOwner;
 use thiserror::Error;
 
@@ -13,6 +13,12 @@ use super::types::{
 
 /// Host/session integration boundary for user-visible REPL commands.
 pub trait ReplCommandHost {
+    /// Live observation may drive the target. Only a replay host can serve
+    /// observations during a read-only trace session.
+    fn observation_source(&self) -> AgentObservationSource {
+        AgentObservationSource::Live
+    }
+
     fn session_info(&mut self) -> ReplCommandHostResult<AgentSessionInfo>;
 
     fn observe(&mut self, command: &ObserveCommand) -> ReplCommandHostResult<ObservationEnvelope>;
@@ -93,6 +99,10 @@ impl<S> ReplCommandHost for AgentSessionReplCommandHost<'_, S>
 where
     S: AgentSession,
 {
+    fn observation_source(&self) -> AgentObservationSource {
+        self.session.observation_source()
+    }
+
     fn session_info(&mut self) -> ReplCommandHostResult<AgentSessionInfo> {
         self.session
             .info()

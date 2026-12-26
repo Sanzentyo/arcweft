@@ -6,8 +6,8 @@
 //! runtime host-call boundary.
 
 use super::{
-    BundleSession, RootEventInput, RuntimeCommandEnvelope, RuntimeHostCallId,
-    RuntimeHostCallRequest, RuntimeHostCallResult, RuntimePayload, RuntimeValue,
+    BundleSession, RootEventInput, RuntimeCommandEnvelope, RuntimeHostCallRequest,
+    RuntimeHostCallResult, RuntimePayload, RuntimeValue,
 };
 use arcweft_core::entry::{
     RuntimeCommandConstructorId, RuntimeCommandContract, RuntimeCommandTargetId,
@@ -220,20 +220,19 @@ pub enum RootCommandHostCallCatalogError {
     )]
     MissingBinding { constructor: String, target: String },
     #[error(
-        "root-command host binding for constructor `{constructor}` and target `{target}` could not bind result semantic type {semantic_type:?} to the selected executable: {message}"
+        "root-command host binding for constructor `{constructor}` and target `{target}` could not bind result semantic type {semantic_type:?} to the selected executable: {source}"
     )]
     ResultBinding {
         constructor: String,
         target: String,
         semantic_type: RuntimeSemanticTypeId,
-        message: String,
+        #[source]
+        source: Box<arcweft_core::task::TaskOutcomeBindingError>,
     },
     #[error(
         "root-command host request identity `{request}` is already pending or duplicated in the publication batch"
     )]
     DuplicatePendingRequest { request: String },
-    #[error("root-command host task admission failed: {message}")]
-    TaskAdmission { message: String },
     #[error(
         "root-command host binding for constructor `{constructor}` and target `{target}` has result semantic type {semantic_type:?} that cannot be resolved in the selected AWBC program: {source}"
     )]
@@ -242,7 +241,7 @@ pub enum RootCommandHostCallCatalogError {
         target: String,
         semantic_type: RuntimeSemanticTypeId,
         #[source]
-        source: arcweft_core::program_types::RuntimeProgramTypeError,
+        source: Box<arcweft_core::program_types::RuntimeProgramTypeError>,
     },
     #[error(
         "root-command host binding for constructor `{constructor}` and target `{target}` routes result type {result_type:?} as a root event, but the selected entry has no stateful event role"
@@ -319,7 +318,7 @@ impl RootCommandHostCallCatalog {
                         constructor: binding.constructor.as_str().to_owned(),
                         target: binding.target.as_str().to_owned(),
                         semantic_type: binding.result,
-                        source,
+                        source: Box::new(source),
                     },
                 )?;
 
@@ -375,7 +374,7 @@ impl RootCommandHostCallCatalog {
                 constructor: binding.constructor.as_str().to_owned(),
                 target: binding.target.as_str().to_owned(),
                 semantic_type: binding.result,
-                message: error.to_string(),
+                source: Box::new(error),
             })?;
         let args = binding
             .arguments
@@ -392,7 +391,7 @@ impl RootCommandHostCallCatalog {
             .collect();
         Ok((
             arcweft_core::step::RuntimeHostCallStart {
-                id: root_command_request_id(envelope),
+                id: envelope.host_call_id(),
                 producer: binding.producer,
                 request: arcweft_core::task::HostTaskRequest::Custom {
                     capability: arcweft_core::task::HostCapabilityId(
@@ -416,63 +415,34 @@ impl RootCommandHostCallCatalog {
 }
 
 impl BundleSession {
-    pub(super) fn publish_and_acknowledge_root_commands(
-        &mut self,
-        commands: &[RuntimeCommandEnvelope],
-        diagnostics: &mut Vec<String>,
-    ) -> Vec<RuntimeHostCallRequest> {
-        let requests = match self.publish_root_commands(commands) {
-            Ok(requests) => requests,
-            Err(error) => {
-                diagnostics.push(format!("failed to publish root commands: {error}"));
-                return Vec::new();
-            }
-        };
-        if let Err(error) = self.executor.acknowledge_root_commands(commands) {
-            for request in &requests {
-                self.pending_root_command_results.remove(&request.id);
-            }
-            diagnostics.push(format!(
-                "failed to acknowledge published root commands: {error}"
-            ));
-            return Vec::new();
-        }
-        requests
-    }
-
     pub(super) fn publish_root_commands(
         &mut self,
         commands: &[RuntimeCommandEnvelope],
-    ) -> Result<Vec<RuntimeHostCallRequest>, RootCommandHostCallCatalogError> {
+    ) -> Result<Vec<RuntimeHostCallRequest>, super::BundleStepDiagnostic> {
+        if commands.is_empty() {
+            return Ok(Vec::new());
+        }
         let program = self.executor.program_owner();
-        let mut prepared = Vec::with_capacity(commands.len());
-        let mut request_ids = BTreeSet::new();
+        let mut starts = Vec::with_capacity(commands.len());
+        let mut pending = BTreeMap::new();
         for command in commands {
-            let (request, pending) = self
+            let (start, result) = self
                 .options
                 .root_command_host_calls
                 .request(command, &program)?;
-            if !request_ids.insert(request.id.clone())
-                || self.pending_root_command_results.contains_key(&request.id)
+            if self.pending_root_command_results.contains_key(&start.id)
+                || pending.insert(start.id.clone(), result).is_some()
             {
                 return Err(RootCommandHostCallCatalogError::DuplicatePendingRequest {
-                    request: request.id.0,
-                });
+                    request: start.id.0,
+                }
+                .into());
             }
-            prepared.push((request, pending));
+            starts.push(start);
         }
 
-        let mut requests = Vec::with_capacity(prepared.len());
-        for (start, pending) in prepared {
-            let request = self.executor.admit_host_call(start).map_err(|error| {
-                RootCommandHostCallCatalogError::TaskAdmission {
-                    message: error.to_string(),
-                }
-            })?;
-            self.pending_root_command_results
-                .insert(request.id.clone(), pending);
-            requests.push(request);
-        }
+        let requests = self.executor.publish_root_commands(commands, starts)?;
+        self.pending_root_command_results.extend(pending);
         Ok(requests)
     }
 
@@ -480,7 +450,7 @@ impl BundleSession {
         &mut self,
         results: Vec<RuntimeHostCallResult>,
         root_events: &mut Vec<RootEventInput>,
-        diagnostics: &mut Vec<String>,
+        diagnostics: &mut Vec<super::BundleStepDiagnostic>,
     ) -> Vec<RuntimeHostCallResult> {
         results
             .into_iter()
@@ -496,30 +466,20 @@ impl BundleSession {
                                 root_events.push(RootEventInput::new(payload));
                             }
                         },
-                        Err(error) => diagnostics.push(format!(
-                            "root command request `{}` returned a payload outside its declared result type: {error}",
-                            result.id.0
-                        )),
+                        Err(error) => diagnostics.push(super::BundleStepDiagnostic::RootPayload {
+                            request: result.id,
+                            error,
+                        }),
                     },
-                    Err(error) => {
-                        diagnostics.push(format!(
-                            "root command request `{}` failed after root commit: {}",
-                            result.id.0, error.message
-                        ));
-                    }
+                    Err(error) => diagnostics.push(super::BundleStepDiagnostic::RootHost {
+                        request: result.id,
+                        error,
+                    }),
                 }
                 None
             })
             .collect()
     }
-}
-
-fn root_command_request_id(envelope: &RuntimeCommandEnvelope) -> RuntimeHostCallId {
-    RuntimeHostCallId(format!(
-        "arcweft.root-command.{}.{}",
-        envelope.transition.get(),
-        envelope.index
-    ))
 }
 
 fn validate_endpoint_field(

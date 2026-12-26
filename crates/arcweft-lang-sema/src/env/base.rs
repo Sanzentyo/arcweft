@@ -17,13 +17,13 @@ use crate::callable::{
     CallableOverloadIndex, CallableParameter, CallableParameterAdmission, CallableParameterGroup,
     CallableParameterIndex, CallableParameterPassing, CallableParameterPresence, CallablePath,
     CallableSignatureSchema, CallableValidator, DropCallableId, PRODUCTION_CALLABLE_LIMITS,
-    SpreadArgumentPolicy, StandardMapFamily, UnknownNamedArgumentPolicy, ViewModifierId,
+    SpreadArgumentPolicy, StandardTransform, UnknownNamedArgumentPolicy, ViewModifierId,
 };
 use crate::dialogue_view::{
     DIALOGUE_ACTION_TYPE, DIALOGUE_CHARACTER_TYPE, DIALOGUE_CONTENT_TYPE,
     DIALOGUE_OCCURRENCE_ID_TYPE, DIALOGUE_OCCURRENCE_STAGE_TYPE, DIALOGUE_REVEAL_TYPE,
-    DialogueCharacterProjection, DialogueProjectionCoordinate, DialogueRuntimeValueRole,
-    DialogueViewModelRegistry, STANDARD_DIALOGUE_VIEW_TYPE,
+    DialogueRuntimeValueRole, DialogueViewModelRegistry, STANDARD_DIALOGUE_VIEW_TYPE,
+    dialogue_character_fields, dialogue_view_fields,
 };
 use crate::effect_row::EffectRow;
 use crate::registration::{
@@ -235,6 +235,88 @@ impl EnvironmentEnumSchema {
 
     pub(crate) fn variants(&self) -> &[EnvironmentEnumVariant] {
         &self.variants
+    }
+}
+
+/// Borrowed source-ordered cases of one admitted, closed type. Rust enum
+/// ordinals and payloads stay in the accepted package metadata.
+pub(crate) enum RegisteredEnumSchema<'a> {
+    Base(&'a EnvironmentEnumSchema),
+    Rust {
+        owner: EnvironmentBindingId,
+        variants: &'a [super::rust_metadata::AcceptedRustVariantMetadata],
+    },
+}
+
+impl RegisteredEnumSchema<'_> {
+    pub(crate) fn owner(&self) -> &EnvironmentBindingId {
+        match self {
+            Self::Base(schema) => schema.owner(),
+            Self::Rust { owner, .. } => owner,
+        }
+    }
+
+    pub(crate) fn cases(&self) -> impl ExactSizeIterator<Item = (&str, &EnumVariantPayload)> {
+        let len = match self {
+            Self::Base(schema) => schema.variants().len(),
+            Self::Rust { variants, .. } => variants.len(),
+        };
+        (0..len).map(|index| match self {
+            Self::Base(schema) => {
+                let case = &schema.variants()[index];
+                (case.name(), case.payload())
+            }
+            Self::Rust { variants, .. } => {
+                let case = &variants[index];
+                (case.name(), case.payload())
+            }
+        })
+    }
+
+    pub(crate) fn case(&self, name: &str) -> Option<(usize, &EnumVariantPayload)> {
+        self.cases()
+            .enumerate()
+            .find_map(|(ordinal, (candidate, payload))| {
+                (candidate == name).then_some((ordinal, payload))
+            })
+    }
+}
+
+impl super::RegisteredTypeCheckEnv {
+    pub(crate) fn closed_enum(&self, ty: &TypeKind) -> Option<RegisteredEnumSchema<'_>> {
+        if let Some(schema) = self.typecheck_env().closed_enum(ty) {
+            return Some(RegisteredEnumSchema::Base(schema));
+        }
+        let TypeKind::AcceptedNominal(nominal) = ty else {
+            return None;
+        };
+        let metadata = self.rust_metadata().get(nominal.declaration())?;
+        if !nominal.arguments().is_empty() || !metadata.parameters().is_empty() {
+            return None;
+        }
+        let super::AcceptedRustTypeMetadataKind::Enum { variants } = metadata.kind() else {
+            return None;
+        };
+        let owner = EnvironmentBindingId::try_new(
+            nominal.declaration().canonical_path().canonical_string(),
+        )
+        .ok()?;
+        Some(RegisteredEnumSchema::Rust { owner, variants })
+    }
+
+    pub(crate) fn closed_enum_by_owner(
+        &self,
+        name: &str,
+    ) -> Option<(TypeKind, RegisteredEnumSchema<'_>)> {
+        if let Some((ty, schema)) = self.typecheck_env().closed_enum_by_owner(name) {
+            return Some((ty.clone(), RegisteredEnumSchema::Base(schema)));
+        }
+        let segment = ProjectSymbolSegment::try_new(name).ok()?;
+        let path = ProjectSymbolPath::new(ModulePathRoot::ImplicitCrate, [segment]).ok()?;
+        let record = self.nominal_catalog().exact(&path.into())?;
+        let ty = record.try_instantiate([]).ok()?;
+        let schema = self.closed_enum(&ty)?;
+        Some((ty, schema))
     }
 }
 
@@ -729,8 +811,36 @@ impl TypeCheckEnv {
             ("Bool", EnumVariantPayload::Tuple(vec![TypeKind::Bool])),
             ("I128", EnumVariantPayload::Tuple(vec![TypeKind::I128])),
             ("U128", EnumVariantPayload::Tuple(vec![TypeKind::U128])),
-            ("F32", EnumVariantPayload::Tuple(vec![TypeKind::F32])),
-            ("F64", EnumVariantPayload::Tuple(vec![TypeKind::F64])),
+            (
+                "F16",
+                EnumVariantPayload::Tuple(vec![TypeKind::Float(
+                    arcweft_primitives::float::FloatFormat::F16,
+                )]),
+            ),
+            (
+                "BF16",
+                EnumVariantPayload::Tuple(vec![TypeKind::Float(
+                    arcweft_primitives::float::FloatFormat::BF16,
+                )]),
+            ),
+            (
+                "F128",
+                EnumVariantPayload::Tuple(vec![TypeKind::Float(
+                    arcweft_primitives::float::FloatFormat::F128,
+                )]),
+            ),
+            (
+                "F32",
+                EnumVariantPayload::Tuple(vec![TypeKind::Float(
+                    arcweft_primitives::float::FloatFormat::F32,
+                )]),
+            ),
+            (
+                "F64",
+                EnumVariantPayload::Tuple(vec![TypeKind::Float(
+                    arcweft_primitives::float::FloatFormat::F64,
+                )]),
+            ),
             ("String", EnumVariantPayload::Tuple(vec![TypeKind::String])),
             ("Char", EnumVariantPayload::Tuple(vec![TypeKind::Char])),
             ("Bytes", EnumVariantPayload::Tuple(vec![TypeKind::Bytes])),
@@ -883,14 +993,23 @@ impl TypeCheckEnv {
                     "translate_y".to_owned(),
                     TypeKind::Named("Length".to_owned()),
                 ),
-                ("scale_x".to_owned(), TypeKind::F32),
-                ("scale_y".to_owned(), TypeKind::F32),
+                (
+                    "scale_x".to_owned(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                ),
+                (
+                    "scale_y".to_owned(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                ),
                 ("skew_x".to_owned(), TypeKind::Named("Angle".to_owned())),
                 ("skew_y".to_owned(), TypeKind::Named("Angle".to_owned())),
                 ("rotation".to_owned(), TypeKind::Named("Angle".to_owned())),
                 ("origin_x".to_owned(), TypeKind::Named("Length".to_owned())),
                 ("origin_y".to_owned(), TypeKind::Named("Length".to_owned())),
-                ("opacity".to_owned(), TypeKind::F32),
+                (
+                    "opacity".to_owned(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                ),
             ],
         )
     }
@@ -1067,15 +1186,13 @@ impl TypeCheckEnv {
             .exact(standard_nominal_id("Watch").canonical_path())
             .expect("the standard Watch nominal is accepted before runtime callables")
             .clone();
-        let env = StandardMapFamily::PUBLISHED
-            .into_iter()
-            .fold(self, |environment, family| {
-                environment.with_typed_standard_overload_schema(
-                    standard_callable_path(["map"]),
-                    family.overload(),
-                    family.signature_schema(),
-                )
-            });
+        let env = StandardTransform::published().fold(self, |environment, family| {
+            environment.with_typed_standard_overload_schema(
+                standard_callable_path([family.operation().name()]),
+                family.overload(),
+                family.signature_schema(),
+            )
+        });
         let env = env
             .with_typed_standard_overload_schema(
                 standard_callable_path(["drop"]),
@@ -1113,7 +1230,10 @@ impl TypeCheckEnv {
                 ["progress", "set"],
                 FunctionSignature::new(
                     TypeKind::Unit,
-                    [FunctionParam::required("ratio", TypeKind::F32)],
+                    [FunctionParam::required(
+                        "ratio",
+                        TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                    )],
                 ),
             )
             .with_standard_function(
@@ -1124,7 +1244,7 @@ impl TypeCheckEnv {
                         "source",
                         TypeKind::entity_ref_with_value(
                             crate::types::EntityKind::Signal,
-                            TypeKind::F32,
+                            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
                         ),
                     )],
                 ),
@@ -1280,48 +1400,12 @@ impl TypeCheckEnv {
             )
             .with_standard_runtime_nominal_record(
                 DIALOGUE_CHARACTER_TYPE,
-                [
-                    (
-                        DialogueCharacterProjection::Id.field().to_owned(),
-                        DialogueCharacterProjection::Id.value_type(),
-                    ),
-                    (
-                        DialogueCharacterProjection::DisplayName.field().to_owned(),
-                        DialogueCharacterProjection::DisplayName.value_type(),
-                    ),
-                ],
+                dialogue_character_fields().map(|(name, ty)| (name.to_owned(), ty)),
                 DialogueRuntimeValueRole::Character,
             )
             .with_standard_runtime_nominal_record(
                 STANDARD_DIALOGUE_VIEW_TYPE,
-                [
-                    (
-                        "character".to_owned(),
-                        TypeKind::Named(DIALOGUE_CHARACTER_TYPE.to_owned()),
-                    ),
-                    (
-                        DialogueProjectionCoordinate::Content.field().to_owned(),
-                        TypeKind::Named(DIALOGUE_CONTENT_TYPE.to_owned()),
-                    ),
-                    (
-                        DialogueProjectionCoordinate::Occurrence.field().to_owned(),
-                        TypeKind::Named(DIALOGUE_OCCURRENCE_ID_TYPE.to_owned()),
-                    ),
-                    (
-                        DialogueProjectionCoordinate::Stage.field().to_owned(),
-                        TypeKind::Named(DIALOGUE_OCCURRENCE_STAGE_TYPE.to_owned()),
-                    ),
-                    (
-                        DialogueProjectionCoordinate::Reveal.field().to_owned(),
-                        TypeKind::Named(DIALOGUE_REVEAL_TYPE.to_owned()),
-                    ),
-                    (
-                        DialogueProjectionCoordinate::PrimaryAction
-                            .field()
-                            .to_owned(),
-                        TypeKind::Named(DIALOGUE_ACTION_TYPE.to_owned()),
-                    ),
-                ],
+                dialogue_view_fields().map(|(name, ty)| (name.to_owned(), ty)),
                 DialogueRuntimeValueRole::View,
             )
             .with_dialogue_view_models(DialogueViewModelRegistry::standard());
@@ -2540,7 +2624,7 @@ impl TypeCheckEnv {
             BuiltinFxParameterType::Vec2 => {
                 TypeKind::FixedVector(crate::types::FixedVectorType::new(
                     crate::callable::VectorDimensions::Two,
-                    TypeKind::F32,
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
                 ))
             }
             BuiltinFxParameterType::Resource => {

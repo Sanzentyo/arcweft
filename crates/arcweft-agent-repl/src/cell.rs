@@ -1,5 +1,3 @@
-use arcweft_core::plan::EntryRuntimeId;
-
 use crate::binding::ReplBindingRecord;
 use crate::evidence::{ReplExecutionRecord, ReplGenerationId};
 
@@ -46,6 +44,7 @@ pub struct ReplCellRecord {
     pub id: ReplCellId,
     pub ordinal: u64,
     pub kind: ReplCellKind,
+    pub(crate) ends_in_return: bool,
     pub source: String,
     pub source_hash: String,
     pub synthetic_source_hash: String,
@@ -108,10 +107,24 @@ pub struct ReplResetOutcome {
     pub overlay_hash: String,
 }
 
-#[derive(Debug)]
+/// Temporary execution resources. History retains only the resulting record.
 pub(crate) struct CommittedReplCell {
-    pub(crate) record: ReplCellRecord,
     pub(crate) bundle: arcweft_bundle::ArcweftBundle,
+    pub(crate) diagnostics:
+        std::sync::Arc<arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext>,
+    pub(crate) source: crate::diagnostics::ReplSourceMapping,
+}
+
+impl ReplCellExecutionStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingExecution => "pending_execution",
+            Self::Executed => "executed",
+            Self::ExecutionFailed => "execution_failed",
+            Self::Invalidated => "invalidated",
+        }
+    }
 }
 
 impl ReplCellId {
@@ -187,54 +200,7 @@ impl ReplCellInput {
 }
 
 impl ReplCellRecord {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        id: ReplCellId,
-        kind: ReplCellKind,
-        source: String,
-        source_hash: String,
-        synthetic_source_hash: String,
-        synthetic_controller_name: String,
-        base_program_hash: String,
-        generation: ReplGenerationId,
-        commit_hash: String,
-        entry: Option<EntryRuntimeId>,
-        program_stats: ReplProgramStats,
-        verified_effects: Vec<String>,
-        bindings: Vec<ReplBindingRecord>,
-    ) -> Self {
-        let ordinal = id.as_u64();
-        Self {
-            id,
-            ordinal,
-            kind,
-            source,
-            source_hash,
-            synthetic_source_hash,
-            synthetic_controller_name,
-            base_program_hash,
-            generation,
-            commit_hash,
-            overlay_hash: String::new(),
-            entry: entry.map(|entry| entry.public_label().into_string()),
-            program_stats,
-            verified_effects,
-            bindings,
-            execution: ReplExecutionRecord::pending(),
-        }
-    }
-
-    pub(crate) fn set_overlay_hash(&mut self, overlay_hash: String) {
-        self.overlay_hash = overlay_hash;
-    }
-
     pub(crate) fn mark_invalidated(&mut self) {
         self.execution.status = ReplCellExecutionStatus::Invalidated;
-    }
-}
-
-impl CommittedReplCell {
-    pub(crate) fn new(record: ReplCellRecord, bundle: arcweft_bundle::ArcweftBundle) -> Self {
-        Self { record, bundle }
     }
 }

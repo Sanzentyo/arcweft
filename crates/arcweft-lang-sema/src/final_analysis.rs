@@ -36,17 +36,22 @@ use arcweft_lang_hir::{
     pattern::HirPatternKind,
     project::HirAnalysisProjectView,
     symbol::{
-        CallableDeclarationKey, CallableDeclarationOwner, ProjectHirSymbolLookupError,
-        ProjectSymbolResolutionError, ProjectSymbolTable,
+        CallableDeclarationKey, CallableDeclarationOwner, ProjectSymbolTable,
         nominal::{ProjectNominalBody, ProjectNominalDeclaration, ProjectNominalDeclarationId},
     },
 };
 use arcweft_lang_syntax::assertion::AssertionMode;
 
 mod accounting;
-#[path = "final_analysis/analyzer.rs"]
 mod analyzer;
 mod canonical_literal;
+mod const_blocks;
+pub use const_blocks::{CheckedConstBlock, ConstAdmissionError};
+mod contracts;
+pub use contracts::{
+    CheckedCallableContracts, CheckedContractCatalog, CheckedContractClause, ContractDisposition,
+    ContractPhase, EntrySnapshot,
+};
 mod declaration_defaults;
 pub use declaration_defaults::FinalDeclarationDefaultConstraintFailure;
 mod error;
@@ -134,7 +139,8 @@ pub(crate) use analyzer::{
 };
 pub use error::{
     CallableEffectClosureError, CallableValueTypePreparationError,
-    CandidateFactTransactionViolation, FinalCallConstraintFailure, FinalCallFrameInvariant,
+    CandidateFactTransactionViolation, EffectContribution, EffectContributionKind,
+    ExpressionTypeMismatch, FinalCallConstraintFailure, FinalCallFrameInvariant,
     FinalCallSealFailure, FinalCallSealLocation, FinalSemanticAnalysisError,
     FinalSemanticProjectError, RecursiveCallableContractEdge, SemanticFactFamily,
     SourceTypeRetentionFailure,
@@ -187,8 +193,8 @@ pub use model::{
     CheckedCallableDeclarationBoundary, CheckedCaptureAuthorityViolation, CheckedCarrierBlock,
     CheckedCharacterDialogueFactory, CheckedCharacterDialoguePatch,
     CheckedCharacterDialoguePatchField, CheckedCharacterDialogueReconfigure,
-    CheckedCharacterDialogueTarget, CheckedChoice, CheckedChoiceGoto, CheckedChoicePlan,
-    CheckedChoicePlanItem, CheckedChoicePlanKey, CheckedClosure, CheckedCompileTimeCallee,
+    CheckedCharacterDialogueTarget, CheckedChoice, CheckedChoicePlan, CheckedChoicePlanItem,
+    CheckedChoicePlanKey, CheckedClosure, CheckedCompileTimeCallee,
     CheckedCompileTimeScalarExpression, CheckedCompileTimeValue, CheckedCompileTimeVector,
     CheckedContentApplication, CheckedContentApplicationEdges, CheckedCoverageDomainDigest,
     CheckedDefer, CheckedDialogueEffectOperation, CheckedDialogueEffectPlan,
@@ -205,10 +211,10 @@ pub use model::{
     CheckedImplicitCallable, CheckedImplicitCallableBody, CheckedImplicitCallableIdentity,
     CheckedImplicitCapture, CheckedImplicitCaptureOccurrence, CheckedImplicitParameter,
     CheckedImplicitParameterOccurrence, CheckedImportedProjectEntity, CheckedIncludeFlowTarget,
-    CheckedItem, CheckedItemRole, CheckedIteration, CheckedIteratorFamily, CheckedMatchArmFact,
-    CheckedMatchFact, CheckedMatchSemanticDigest, CheckedMethodSelection,
-    CheckedNonValueExpressionResult, CheckedOrdinaryFunctionEmission, CheckedPatchOperation,
-    CheckedPattern, CheckedPatternResolution, CheckedPatternSemanticDigest, CheckedPipe,
+    CheckedItem, CheckedItemRole, CheckedIteration, CheckedMatchArmFact, CheckedMatchFact,
+    CheckedMatchSemanticDigest, CheckedMethodSelection, CheckedNonValueExpressionResult,
+    CheckedOrdinaryFunctionEmission, CheckedPatchOperation, CheckedPattern,
+    CheckedPatternResolution, CheckedPatternSemanticDigest, CheckedPipe,
     CheckedPipeBindingIdentity, CheckedPipeLeft, CheckedPipeLeftOccurrence, CheckedPlace,
     CheckedProjectCallable, CheckedProjectItem, CheckedProjectItemOwner, CheckedProjectNominal,
     CheckedProjectNominalInstantiationError, CheckedRecordBindingSource,
@@ -228,8 +234,8 @@ pub use model::{
     CheckedTypedBinding, CheckedTypedExpressionResult, CheckedUnsafeAudit, CheckedValueResolution,
     CheckedVariantCase, CheckedVariantOwner, CheckedVariantOwnerError, CheckedVariantOwnerKind,
     CheckedVariantResolution, CheckedViewCall, CheckedViewContainerBody,
-    CheckedViewElementArgument, CheckedViewElementCall, PostfixBracketResolution,
-    RegisteredSemanticValueId,
+    CheckedViewElementArgument, CheckedViewElementCall, ChoiceAction, ChoiceRoute, ChoiceRoutes,
+    PostfixBracketResolution, RegisteredSemanticValueId,
 };
 pub use model::{
     CheckedLifetimeOutlives, CheckedLifetimePromotion, CheckedLifetimePromotionAuthorization,
@@ -297,7 +303,7 @@ pub use semantic_transcript::{
 pub(crate) use transcript_writer::{
     CheckedTranscriptByteBudget, TranscriptHasher, TranscriptWriteError,
 };
+pub use type_rules::CheckedInteger;
 
 #[cfg(test)]
-#[path = "final_analysis/tests.rs"]
 pub(crate) mod tests;

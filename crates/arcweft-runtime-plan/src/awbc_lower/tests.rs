@@ -1554,6 +1554,33 @@ fn invalid_local_seeds_cannot_produce_an_awbc_plan() {
 }
 
 #[test]
+fn constant_pool_preserves_nan_payloads_and_exact_type_rows() {
+    use arcweft_core::awbc::schema::AwbcConstant;
+    let mut pool = AwbcInventory::new(AwbcLowerOptions::default());
+    let ty = pool.intern_type(AwbcRuntimeTypeShape::Float(
+        arcweft_core::value::FloatFormat::F64,
+    ));
+    let bits = [
+        0x7ff8_0000_0000_0001,
+        0x7ff8_0000_0000_0002,
+        0x8000_0000_0000_0000,
+        0,
+    ];
+    let ids = bits.map(|bits| {
+        let value = RuntimeValue::f64(f64::from_bits(bits));
+        let id = pool.constant_runtime_value_typed(&value, ty);
+        assert_eq!(pool.constant_runtime_value_typed(&value, ty), id);
+        id
+    });
+    let image = pool.finish();
+    for (bits, id) in bits.into_iter().zip(ids) {
+        assert!(
+            matches!(image.constants[id.index()], AwbcConstant::F64Bits(actual) if actual == bits)
+        );
+    }
+}
+
+#[test]
 fn builder_sealed_constant_return_lowers_and_executes() {
     let main = flow_id("main");
     let plan = build_plan(

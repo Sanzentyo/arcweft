@@ -176,6 +176,7 @@ impl CompilerObjectKind {
             ArtifactKind::BytecodeUnit => Some(Self::BytecodeUnit),
             ArtifactKind::LinkPlan => Some(Self::LinkPlan),
             ArtifactKind::RuntimePlan
+            | ArtifactKind::ConstValue
             | ArtifactKind::AssetMetadata
             | ArtifactKind::AssetPayload
             | ArtifactKind::BundleSection

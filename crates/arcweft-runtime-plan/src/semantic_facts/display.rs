@@ -156,9 +156,11 @@ fn format_scalar_witness_admits(
     ty: &RuntimeNormalizedType,
 ) -> bool {
     use arcweft_lang_sema::checked_rich_text::{
-        CheckedDisplayFloatWidth as Float, CheckedDisplayIntegerWidth as Integer,
-        CheckedDisplayScalar as Scalar,
+        CheckedDisplayIntegerWidth as Integer, CheckedDisplayScalar as Scalar,
     };
+    if let (Scalar::Float(left), RuntimeTypeShape::Float(right)) = (witness, ty.shape()) {
+        return left == right;
+    }
     matches!(
         (witness, ty.shape()),
         (Scalar::Unit, RuntimeTypeShape::Unit)
@@ -211,8 +213,6 @@ fn format_scalar_witness_admits(
                 Scalar::UnsignedInteger(Integer::Pointer),
                 RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::USize)
             )
-            | (Scalar::Float(Float::Bits32), RuntimeTypeShape::F32)
-            | (Scalar::Float(Float::Bits64), RuntimeTypeShape::F64)
             | (Scalar::String, RuntimeTypeShape::String)
             | (Scalar::Char, RuntimeTypeShape::Char)
             | (Scalar::Duration, RuntimeTypeShape::Duration)

@@ -265,7 +265,7 @@ fn request_source_preflight_rejects_a_late_type_outside_the_original_inventory()
 fn prepared_request_encoding_appends_into_the_reserved_parent_buffer() {
     let source = fixture_template();
     let expected = source.encode(limits()).unwrap();
-    let prepared = source.prepare_encoding(limits()).unwrap();
+    let prepared = source.prepare_encoding(limits(), None).unwrap();
     assert_eq!(prepared.encoded_bytes(), expected.len());
     let mut parent = Vec::with_capacity(4 + expected.len());
     parent.extend_from_slice(&[9, 8, 7, 6]);
@@ -277,7 +277,7 @@ fn prepared_request_encoding_appends_into_the_reserved_parent_buffer() {
     let mut short = Vec::new();
     assert_eq!(
         source
-            .prepare_encoding(limits())
+            .prepare_encoding(limits(), None)
             .unwrap()
             .append_to(&mut short),
         Err(RuntimeTaskRequestCodecError::OutputCapacity {
@@ -293,15 +293,16 @@ fn prepared_request_encoding_appends_into_the_reserved_parent_buffer() {
 fn request_encoding_count_uses_the_original_sticky_parent_work_bank() {
     let source = fixture_template();
     let expected = source.encode(limits()).unwrap();
-    let mut exact = TaskSemanticMeter::new(expected.len() as u64, 1_000_000);
+    let work = (expected.len() as u64).div_ceil(32);
+    let mut exact = TaskSemanticMeter::new(work, 1_000_000);
     source
-        .prepare_encoding_with_meter(limits(), &mut exact)
+        .prepare_encoding(limits(), Some(&mut exact.source_frame(1)))
         .unwrap();
-    assert_eq!(exact.totals().0, expected.len() as u64);
-    let mut short = TaskSemanticMeter::new(expected.len() as u64 - 1, 1_000_000);
+    assert_eq!(exact.totals().0, work);
+    let mut short = TaskSemanticMeter::new(work - 1, 1_000_000);
     assert_eq!(
         source
-            .prepare_encoding_with_meter(limits(), &mut short)
+            .prepare_encoding(limits(), Some(&mut short.source_frame(1)))
             .err()
             .unwrap(),
         RuntimeTaskRequestCodecError::Resource(TaskSemanticEncodingError::SemanticWork)
@@ -321,7 +322,10 @@ fn request_type_mapping_is_admitted_at_exact_peak_storage_and_moves_original_pat
         ),
     ] {
         let bytes = source.encode(limits()).unwrap();
-        let original = source.prepare_encoding(limits()).unwrap().storage_bytes();
+        let original = source
+            .prepare_encoding(limits(), None)
+            .unwrap()
+            .storage_bytes();
         let expected = original
             + source.arguments.len() * size_of::<RuntimeRequestArgument<RuntimeSemanticTypeId>>()
             + source.fields.len() * size_of::<RuntimeRequestField<RuntimeSemanticTypeId>>();
@@ -329,7 +333,7 @@ fn request_type_mapping_is_admitted_at_exact_peak_storage_and_moves_original_pat
             decoded_bytes: expected,
             ..limits()
         };
-        let prepared = source.prepare_encoding(exact).unwrap();
+        let prepared = source.prepare_encoding(exact, None).unwrap();
         let checked = RuntimeTaskRequestTemplate::preflight_source(&bytes, exact).unwrap();
         assert_eq!(
             prepared
@@ -375,7 +379,7 @@ fn request_type_mapping_is_admitted_at_exact_peak_storage_and_moves_original_pat
             };
             for error in [
                 source
-                    .prepare_encoding(short)
+                    .prepare_encoding(short, None)
                     .unwrap()
                     .mapped_type_storage_bytes::<RuntimeSemanticTypeId>()
                     .unwrap_err(),

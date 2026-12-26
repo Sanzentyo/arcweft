@@ -16,10 +16,11 @@ use arcweft_lang_sema::final_analysis::{
 };
 use arcweft_presentation::fx::{
     BuiltinFxGraphArgument, BuiltinFxParameterBinding, BuiltinFxParameterId, FX_MAX_GRAPH_DEPTH,
-    FxDefinition, FxDefinitionArgumentValue, FxDefinitionGraphContext, FxDefinitionParameterIndex,
-    FxDefinitionParameterSchema, FxGraph, FxId, FxNode, FxNodeKind, FxProperty,
-    FxSourceConstructor, FxSourceParameterRole, FxSourceParameterType, FxStaticType, FxStaticValue,
-    build_builtin_fx_definition, build_builtin_fx_graph,
+    FX_MAX_INSTRUCTIONS_PER_SAMPLER, FxDefinition, FxDefinitionArgumentValue,
+    FxDefinitionGraphContext, FxDefinitionParameterIndex, FxDefinitionParameterSchema, FxGraph,
+    FxId, FxNode, FxNodeKind, FxProperty, FxSamplerProgram, FxSourceConstructor,
+    FxSourceParameterRole, FxSourceParameterType, FxStaticType, FxStaticValue, ValueInstruction,
+    ValueProgramSchema, build_builtin_fx_definition, build_builtin_fx_graph,
 };
 
 /// Lowers one sema-sealed project Fx definition.
@@ -352,9 +353,9 @@ impl GraphLowerer<'_> {
                             .parameters()
                             .iter()
                             .find(|row| row.id() == parameter.id())
-                            .and_then(|row| match row.projection() {
+                            .map(|row| match row.projection() {
                                 arcweft_presentation::fx::BuiltinFxAbiProjection::Direct(index) => {
-                                    Some(*index)
+                                    *index
                                 }
                             })
                             .ok_or_else(|| {
@@ -440,25 +441,15 @@ impl GraphLowerer<'_> {
                             bindings,
                         )?
                     }
-                    CheckedFxBindingDecision::Defaulted => parameter
-                        .default()
-                        .cloned()
-                        .map(|value| static_value_from_argument(&value))
-                        .transpose()?
-                        .ok_or_else(|| {
-                            format!("project Fx default for `{}` is absent", parameter.name())
-                        })?,
-                    CheckedFxBindingDecision::Omitted => parameter
-                        .default()
-                        .cloned()
-                        .map(|value| static_value_from_argument(&value))
-                        .transpose()?
-                        .ok_or_else(|| {
-                            format!(
-                                "project Fx omitted parameter `{}` has no default",
-                                parameter.name()
-                            )
-                        })?,
+                    CheckedFxBindingDecision::Defaulted | CheckedFxBindingDecision::Omitted => {
+                        parameter
+                            .default()
+                            .map(static_value_from_argument)
+                            .transpose()?
+                            .ok_or_else(|| {
+                                format!("project Fx default for `{}` is absent", parameter.name())
+                            })?
+                    }
                     CheckedFxBindingDecision::Explicit(
                         CheckedSymbolicFxBinding::Phase(_)
                         | CheckedSymbolicFxBinding::Target(_)
@@ -488,7 +479,9 @@ impl GraphLowerer<'_> {
                 })?
             }
             CheckedFxSymbolicValue::Constant(value) => static_value_from_constant(value)?,
-            CheckedFxSymbolicValue::Program(program) => FxStaticValue::Sampler(program.clone()),
+            CheckedFxSymbolicValue::Program(program) => {
+                FxStaticValue::Sampler(self.lower_sampler(program, bindings)?)
+            }
         };
         if value.static_type() != expected {
             return Err(format!(
@@ -498,6 +491,86 @@ impl GraphLowerer<'_> {
             ));
         }
         Ok(value)
+    }
+
+    /// Translate the current callee's dense slots through its ABI bindings.
+    /// Nested sampler arguments are already expressed in the root layout.
+    fn lower_sampler(
+        &self,
+        sampler: &FxSamplerProgram,
+        bindings: &StaticBindings,
+    ) -> Result<FxSamplerProgram, String> {
+        if self.stack.len() == 1 {
+            return Ok(sampler.clone());
+        }
+        let layout = self
+            .stack
+            .last()
+            .and_then(|id| self.catalog.get(id))
+            .and_then(CheckedFxDefinition::project)
+            .ok_or("missing source Fx definition for sampler")?
+            .parameter_schema()
+            .parameter_layout();
+        let schema = sampler.program().schema();
+        if !layout.matches_runtime_schema(schema.parameter_types()) {
+            return Err("sampler does not match its defining parameter layout".into());
+        }
+        let mut instructions = Vec::with_capacity(sampler.program().instructions().len());
+        for instruction in sampler.program().instructions() {
+            if instructions.len() >= FX_MAX_INSTRUCTIONS_PER_SAMPLER {
+                return Err("composed Fx sampler exceeds its instruction limit".into());
+            }
+            let ValueInstruction::LoadParameter { parameter } = instruction else {
+                instructions.push(instruction.clone());
+                continue;
+            };
+            let row = layout
+                .runtime_rows()
+                .get(usize::from(parameter.slot().get()))
+                .filter(|row| row.reference() == *parameter)
+                .ok_or("sampler references an unknown parameter slot")?;
+            let argument = bindings
+                .get(&row.parameter().index())
+                .filter(|value| value.runtime_type() == Some(parameter.runtime_type()))
+                .ok_or("sampler parameter binding is missing or mistyped")?;
+            match argument {
+                FxStaticValue::Runtime(value) => {
+                    instructions.push(ValueInstruction::Constant { value: *value });
+                }
+                FxStaticValue::Parameter(outer) => {
+                    let parameter = self
+                        .context
+                        .runtime_parameter_ref(outer.index())
+                        .filter(|reference| reference.runtime_type() == parameter.runtime_type())
+                        .ok_or("the outer Fx parameter has no matching runtime slot")?;
+                    instructions.push(ValueInstruction::LoadParameter { parameter });
+                }
+                FxStaticValue::Sampler(input) => {
+                    let nested = input.program();
+                    let [body @ .., ValueInstruction::Return] = nested.instructions() else {
+                        return Err("a nested sampler must return one value".into());
+                    };
+                    if !nested.schema().state_types().is_empty()
+                        || body.len() > FX_MAX_INSTRUCTIONS_PER_SAMPLER - instructions.len()
+                    {
+                        return Err(
+                            "cannot embed a stateful or oversized Fx sampler argument".into()
+                        );
+                    }
+                    instructions.extend_from_slice(body);
+                }
+                _ => return Err("sampler slot requires a runtime argument".into()),
+            }
+        }
+        FxSamplerProgram::validate(
+            ValueProgramSchema::new(
+                self.context.runtime_types().collect(),
+                schema.state_types().to_vec(),
+                schema.return_type(),
+            ),
+            instructions,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn validate_definition_reference(
@@ -516,10 +589,10 @@ impl GraphLowerer<'_> {
     }
 }
 
-fn call_argument<'a>(
-    arguments: &'a [CheckedFxArgument<CheckedSymbolicFxBinding>],
+fn call_argument(
+    arguments: &[CheckedFxArgument<CheckedSymbolicFxBinding>],
     parameter: CheckedFxSourceParameter,
-) -> Option<&'a CheckedFxArgument<CheckedSymbolicFxBinding>> {
+) -> Option<&CheckedFxArgument<CheckedSymbolicFxBinding>> {
     arguments
         .iter()
         .find(|argument| argument.parameter() == parameter)

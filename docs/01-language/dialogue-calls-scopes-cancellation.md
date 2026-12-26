@@ -9,7 +9,7 @@
 
 Arcweft keeps ordinary dialogue concise, but the canonical form is explicit and composable:
 
-```arcw
+```arcw design
 character(args...)[dialogue_content]
 with { line_plan }
 ```
@@ -58,8 +58,8 @@ with { plan } / with:
 `@` is the entity-reference marker. A line ID, View, voice, or hook reference
 is passed like any other option:
 
-```arcw
-alice(id=@say.opening.greeting, view=@view.SideDialogue, voice=auto, look=smile):
+```arcw fragment portrait
+alice(id=@.greeting, view=@view.SideDialogue, voice=auto, look=.smile):
     おはよう。[p]
 ```
 
@@ -73,7 +73,7 @@ A character can be called with line options to produce a reusable configured
 dialogue value. This avoids repeating `voice`, `look`, `window`, and style
 options.
 
-```arcw
+```arcw design
 let alice2 = alice(look=smile, voice=auto, view=@view.SideDialogue)
 
 alice2: おはよう。[p]
@@ -92,7 +92,7 @@ local to a block without mutating `@character.alice`.
 
 ## Canonical form
 
-```arcw
+```arcw design
 alice(
     id = @say.opening.dream_hint,
     view = @view.MainDialogue,
@@ -114,7 +114,7 @@ with {
 
 This creates and executes a `DialogueLine`.
 
-```arcw
+```arcw design
 pub fn Character(
     self: Ref<Character>,
     id: Option<Ref<DialogueLine>> = None,
@@ -138,13 +138,13 @@ cancellation can choose `R = Result<T, LineCancel>` explicitly.
 
 The concise form:
 
-```arcw
+```arcw fragment dialogue
 alice: おはよう。[p]
 ```
 
 is sugar for:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -152,28 +152,28 @@ alice()[
 
 Line options go inside parentheses:
 
-```arcw
-alice(id=@say.opening.greeting, look=smile, voice=auto):
+```arcw fragment portrait
+alice(id=@.greeting, look=.smile, voice=auto):
     おはよう。[p]
 ```
 
 which is sugar for:
 
-```arcw
-alice(id=@say.opening.greeting, look=smile, voice=auto)[
+```arcw fragment portrait
+alice(id=@.greeting, look=.smile, voice=auto)[
     おはよう。[p]
 ]
 ```
 
 Narration is the same:
 
-```arcw
+```arcw fragment narration
 地の文: 扉の向こうから、雨の音がした。[p]
 ```
 
 is sugar for:
 
-```arcw
+```arcw fragment dialogue
 narrator()[
     扉の向こうから、雨の音がした。[p]
 ]
@@ -185,7 +185,7 @@ narrator()[
 
 Because dialogue text may contain `{player_name}` localization placeholders, a raw `{ ... }` after `speaker:` is not used directly. Attach line-plan behavior with `with { ... }`.
 
-```arcw
+```arcw design
 alice(voice=auto, look=smile):
     今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 with {
@@ -203,7 +203,7 @@ with {
 
 Equivalent canonical form:
 
-```arcw
+```arcw design
 alice(voice=auto, look=smile)[
     今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 ]
@@ -222,7 +222,7 @@ with {
 
 For explicit bracketed content while still using `:`, this form is also allowed:
 
-```arcw
+```arcw design
 alice(voice=auto):[
     今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 ]
@@ -241,7 +241,7 @@ This is useful when a line is generated or transformed by tools. Normalized outp
 
 The following compact form is accepted and formatter-supported:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -252,7 +252,7 @@ with:
 
 It is equivalent to:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -263,27 +263,29 @@ with:
 
 The colon form can use the same line plan attachment:
 
-```arcw
+```arcw fragment portrait
 alice:
     おはよう。[p]
 with:
+    let actor = alice.stage.acquire(scope=line)
     at(0.42s):
-        alice.stage.look(smile)
+        actor.look(.smile)
 ```
 
 `with:` starts a line plan only at the same indentation level as the dialogue call. Inside dialogue text it is ordinary text unless introduced by a point action. Lowering normalizes it to `with { ... }`.
 
 The brace and indentation styles are equivalent:
 
-```arcw
+```arcw fragment portrait
 alice()[おはよう。[p]]
-with { at(0.42s) { alice.stage.look(smile) } }
+with { let actor = alice.stage.acquire(scope=line); at(0.42s) { actor.look(.smile) } }
 ```
 
-```arcw
+```arcw fragment portrait
 alice()[おはよう。[p]]
 with:
-    at(0.42s): alice.stage.look(smile)
+    let actor = alice.stage.acquire(scope=line)
+    at(0.42s): actor.look(.smile)
 ```
 
 See [Dialogue Content Calls, `with` Blocks, Line Output Values, and Scoped Handles](dialogue-line-handles-and-returns.md) for output values and handle ownership.
@@ -294,7 +296,7 @@ See [Dialogue Content Calls, `with` Blocks, Line Output Values, and Scoped Handl
 
 A line plan block contains behavior that runs with the line.
 
-```arcw
+```arcw design
 alice(voice=auto)[
     聞いて。[p]
 ]
@@ -359,7 +361,7 @@ available. A deferred registry write takes effect during its owning scope's
 cleanup. A later read needs type and presence evidence for the registry after
 that scope has exited.
 
-```arcw
+```arcw design
 alice(look=smile, focus=.soft)[
     今日は少しだけ、変な夢を見たんだ。[mark @.release_focus][p]
 ]
@@ -435,7 +437,7 @@ plan grammar; use `defer { ... }` in the relevant runtime scope, line-level
 
 The dialogue content, voice, text reveal, stage cues, and line plan all run under the same line timeline. To start multiple actions at the same time, use `start { ... }`, `together { ... }`, or schedule cues at the same time.
 
-```arcw
+```arcw design
 alice(voice=auto)[
     走って！[p]
 ]
@@ -462,7 +464,7 @@ with {
 
 `at(anchor) { ... }` schedules cues relative to the current line timeline.
 
-```arcw
+```arcw design
 at(0.35s) { alice.stage.look(blink) }
 at(+120ms) { alice.stage.mouth(open) }
 at(end-200ms) { alice.stage.move(to=left, time=260ms, ease=quad.out) }
@@ -493,7 +495,7 @@ line-plan item boundary, so the next line-plan item remains a sibling.
 
 For simple one-shot events inside dialogue text, point actions are allowed:
 
-```arcw
+```arcw fragment portrait
 alice(voice=auto):
     ねえ。[at 0.42s call=flash(color=rgb("#ffffff"), time=90ms)]聞いて。[p]
 ```
@@ -506,7 +508,7 @@ This is sugar for a timeline event in the surrounding line. Prefer line-plan `at
 
 Audio can also be the outer call when a voice region controls nested text or cues:
 
-```arcw
+```arcw design
 alice.voice(@voice.alice.opening.002).play()[
     alice()[今日は少しだけ、変な夢を見たんだ。[p]]
 ]
@@ -524,7 +526,7 @@ with {
 
 For ordinary dialogue, prefer:
 
-```arcw
+```arcw fragment dialogue
 alice(voice=auto)[今日は少しだけ、変な夢を見たんだ。[p]]
 ```
 
@@ -534,7 +536,7 @@ alice(voice=auto)[今日は少しだけ、変な夢を見たんだ。[p]]
 
 Dialogue lines, voice playback, animations, and timed hooks may be cancelled by input, branch, timeout, or external signals.
 
-```arcw
+```arcw design
 alice(voice=auto)[
     今日は少しだけ、変な夢を見たんだ。[p]
 ]
@@ -560,7 +562,7 @@ with {
 
 Cancellation can select an ordinary line result:
 
-```arcw
+```arcw design
 let outcome = alice(voice=auto)[
     今日は少しだけ、変な夢を見たんだ。[p]
 ]
@@ -596,7 +598,7 @@ one runtime step, their routed event order selects one cancellation rule.
 
 Content calls, line plan blocks, `with` blocks, and `at` blocks create explicit lexical scopes.
 
-```arcw
+```arcw design
 alice()[
     #[let local_word = "まぶしい"]
     #[local_word]……[p]
@@ -680,7 +682,7 @@ registered `#path(args)[body]` form.
 
 Use from line plan:
 
-```arcw
+```arcw design
 alice()[まぶしい……[p]]
 with {
     at(0.25s) {
@@ -691,13 +693,13 @@ with {
 
 Use from inline text with the reserved `[call]` point action:
 
-```arcw
+```arcw fragment portrait
 alice: まぶしい……[call flash(color=rgb("#ffffff"), time=90ms)][p]
 ```
 
 The callable is resolved through the ordinary typed import/path rules.
 
-```arcw
+```arcw design
 use dialogue game.fx.{flash}
 ```
 
@@ -707,13 +709,13 @@ use dialogue game.fx.{flash}
 
 Use a registered ordinary callable for a zero-width cue:
 
-```arcw
+```arcw design
     alice: きゃっ。[call shake(target=@.alice, strength=0.4, time=160ms)][p]
 ```
 
 Hook dispatch:
 
-```arcw
+```arcw fragment draft
 alice: #[player_name]、聞いて。[mark @.important][p]
 with:
     on mark(@.important):
@@ -727,43 +729,43 @@ typed registries; a body-bearing callable never becomes a bracket action.
 
 ## Desugaring summary
 
-```arcw
-alice(look=smile, voice=auto):
+```arcw fragment portrait
+alice(look=.smile, voice=auto):
     おはよう。[p]
 ```
 
 becomes conceptually:
 
-```arcw
-alice(look=smile, voice=auto)[
+```arcw fragment portrait
+alice(look=.smile, voice=auto)[
     おはよう。[p]
 ]
 ```
 
-```arcw
-alice(id=@say.opening.003, look=smile, voice=@voice.alice.003):
+```arcw fragment portrait
+alice(id=@.line_003, look=.smile, voice=@voice.alice.003):
     ほら、ここ。覚えてる？[p]
 ```
 
 becomes conceptually:
 
-```arcw
-alice(id=@say.opening.003, look=smile, voice=@voice.alice.003)[
+```arcw fragment portrait
+alice(id=@.line_003, look=.smile, voice=@voice.alice.003)[
     ほら、ここ。覚えてる？[p]
 ]
 ```
 
-```arcw
+```arcw design
 face(@character.alice, .worried, crossfade = 120ms)
 ```
 
 becomes:
 
-```arcw
+```arcw design
 alice.stage.look(.worried, crossfade = 120ms)
 ```
 
-```arcw
+```arcw design
 alice(voice=auto):
     聞いて。[p]
 with {
@@ -773,7 +775,7 @@ with {
 
 becomes:
 
-```arcw
+```arcw design
 alice(voice=auto)[
     聞いて。[p]
 ]
@@ -791,7 +793,7 @@ A line plan exports a value with `out`. Do not use `return` for line-plan
 values; `return` exits the nearest `fn`, `parser`, or `flow`.
 `out` is how short-lived line-local handles are exported deliberately.
 
-```arcw
+```arcw design
 let (actor, (face0, face1, voice)) = alice(
     id=@say.opening.dream_hint,
     voice=auto,
@@ -811,7 +813,7 @@ with:
 
 Returned values are ordinary typed values, but many presentation operations return scoped handles. Handles have drop policies. Binding a returned handle to `_` explicitly discards it; for cancellable handles this cancels or releases the operation immediately after destructuring.
 
-```arcw
+```arcw design
 let (_, (face0, _, voice)) = alice(voice=auto)[
     聞いて。[p]
 ]
@@ -827,7 +829,7 @@ with:
 
 BGM, subscriptions, hooks, and stage leases follow the same rule. To keep BGM beyond a line, detach or promote the handle explicitly:
 
-```arcw
+```arcw design
 let bgm_handle = alice()[始まるよ。[p]]
 with:
     let scoped_bgm = bgm.play(@bgm.tension, scope=line, drop=fade(300ms))

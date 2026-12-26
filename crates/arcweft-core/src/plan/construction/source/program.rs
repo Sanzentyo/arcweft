@@ -14,8 +14,7 @@ use super::{
 };
 use crate::plan::declaration_sources::RuntimePlanDeclarationSourceError;
 use crate::plan::{
-    RuntimeFunctionSiteSeedId, RuntimeLineTaskGroupSeedId, RuntimeTaskPlanBuildCoordinate,
-    RuntimeTaskPlanSealError,
+    RuntimeLineTaskGroupSeedId, RuntimeTaskPlanBuildCoordinate, RuntimeTaskPlanSealError,
 };
 use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
 use limits::Bounds;
@@ -44,10 +43,9 @@ pub(in crate::plan) enum RuntimeProgramSourceError {
     Resource(TaskSemanticEncodingError),
     #[error("program Source has an invalid domain or version")]
     Header,
-    #[error("program Source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("program Source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("program Source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("program Source {kind} {actual} exceeds {maximum}")]
     Limit {
         kind: &'static str,
@@ -203,7 +201,7 @@ struct Frames<'a> {
 impl<'a> Frames<'a> {
     fn read(bytes: &'a [u8], limits: RuntimeProgramSourceLimits) -> Result<Self, Error> {
         limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-        let mut cursor = Cursor { bytes, offset: 0 };
+        let mut cursor = Cursor::new(bytes);
         if cursor.raw(DOMAIN.len())? != DOMAIN || cursor.raw(1)? != [1] {
             return Err(Error::Header);
         }
@@ -230,11 +228,7 @@ impl<'a> Frames<'a> {
             let length = cursor.count()?;
             sections[section.index()] = cursor.raw(length)?;
         }
-        if cursor.offset != bytes.len() {
-            return Err(Error::Trailing {
-                offset: cursor.offset,
-            });
-        }
+        cursor.finish()?;
         Ok(Self {
             namespace,
             sections,
@@ -244,35 +238,17 @@ impl<'a> Frames<'a> {
         self.sections[section.index()]
     }
 }
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
-impl<'a> Cursor<'a> {
-    fn raw(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
+type Cursor<'a> = super::SourceCursor<'a, Error>;
+impl Cursor<'_> {
     fn count(&mut self) -> Result<usize, Error> {
-        Ok(u32::from_le_bytes(self.raw(4)?.try_into().expect("Source u32 width")) as usize)
+        Ok(self.u32()? as usize)
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(in crate::plan) struct Footprint {
-    pub nodes: usize,
-    pub elements: usize,
-    pub storage: usize,
-}
+use super::SourceFootprint as Footprint;
 pub(in crate::plan) struct OriginalRuntimeProgramSource {
     pub source: RuntimePlanSourceConstruction,
-    pub functions: Box<[RuntimeFunctionSiteSeedId]>,
     pub groups: Box<[RuntimeLineTaskGroupSeedId]>,
     pub tasks: Box<[RuntimeTaskPlanBuildCoordinate]>,
-    pub footprint: Footprint,
 }
 fn namespace(kind: &'static str, actual: usize, expected: usize) -> Result<(), Error> {
     if actual == expected {

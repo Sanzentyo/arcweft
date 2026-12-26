@@ -501,7 +501,10 @@ fn fixture() -> RuntimePlan {
                     },
                 ),
                 RuntimePlanTypeSeed::new(ty(10), P::String),
-                RuntimePlanTypeSeed::new(ty(11), P::F64),
+                RuntimePlanTypeSeed::new(
+                    ty(11),
+                    P::Float(arcweft_primitives::float::FloatFormat::F64),
+                ),
                 RuntimePlanTypeSeed::new(
                     ty(17),
                     P::EntityReference(crate::value::RuntimeEntityReferenceType::family_only(
@@ -907,7 +910,7 @@ fn fixture() -> RuntimePlan {
         seed(
             17,
             K::EntityRef(RuntimeEntityReference::StructuralFlow(
-                FlowRuntimeId::from_runtime_contract("original.child", "公開名").unwrap(),
+                FlowRuntimeId::fixture_with_label("original.child", "公開名").unwrap(),
             )),
         )
     };
@@ -1281,7 +1284,9 @@ fn expression_sources_reject_all_truncated_prefixes_extra_roots_and_invalid_refs
     trailing.push(0);
     assert!(matches!(
         RuntimeExpr::preflight_sources(&trailing, limits(&plan), &resources(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     for (offset, value) in [
         (0, 0),
@@ -1310,7 +1315,9 @@ fn expression_sources_keep_the_original_bank_and_capacity_failure_does_not_write
     output.push(99);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [99]);
     let mut bank = crate::task::semantic::TaskSemanticMeter::new(1, u64::MAX);
@@ -1397,37 +1404,63 @@ fn expression_sources_bound_depth_and_reject_missing_children_before_scope_growt
     assert!(bank.status().is_err());
 }
 #[test]
-fn expression_intrinsic_source_tags_are_closed_and_preserve_all_original_semantic_coordinates() {
-    use crate::value::RuntimeStringOperation;
+fn expression_intrinsic_source_tags_are_closed_and_preserve_the_selected_identity() {
+    use crate::value::{FloatFormat, RuntimeStringOperation, SumAccumulator};
 
-    let mut count = 0;
-    for tag in 0..=u8::MAX {
-        if let Some(intrinsic) = RuntimeIntrinsic::from_source_tag(tag) {
+    let mut labels = std::collections::BTreeSet::new();
+    for [family, member] in (0..=u16::MAX).map(u16::to_be_bytes) {
+        let tag = [family, member];
+        let decoded = RuntimeIntrinsic::from_source_tag(tag);
+        let allocated = match family {
+            0 => matches!(member, 0..=31 | 90 | 92..=95),
+            1 => crate::value::StdFloatCallableId::from_packed(member).is_some(),
+            2 => crate::math::MathCallableId::from_semantic_tag(member).is_some(),
+            3 => usize::from(member) <= FloatFormat::ALL.len(),
+            _ => false,
+        };
+        assert_eq!(decoded.is_some(), allocated, "source tag {tag:?}");
+        if let Some(intrinsic) = decoded {
             assert_eq!(intrinsic.semantic_tag(), tag);
-            count += 1;
+            assert!(
+                labels.insert(intrinsic.as_label()),
+                "duplicate label {intrinsic:?}"
+            );
+            assert_eq!(
+                RuntimeIntrinsic::from_label(intrinsic.as_label()),
+                Some(intrinsic)
+            );
         }
     }
-    assert_eq!(count, 96);
     for (tag, operation) in [
         (18, RuntimeStringOperation::Trim),
         (19, RuntimeStringOperation::ToString),
         (94, RuntimeStringOperation::ScalarCount),
     ] {
         assert_eq!(
-            RuntimeIntrinsic::from_source_tag(tag),
+            RuntimeIntrinsic::from_source_tag([0, tag]),
             Some(RuntimeIntrinsic::String(operation))
         );
     }
     assert_eq!(
-        RuntimeIntrinsic::from_source_tag(92),
+        RuntimeIntrinsic::from_source_tag([3, 0]),
+        Some(RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64))
+    );
+    for format in FloatFormat::ALL {
+        assert_eq!(
+            RuntimeIntrinsic::from_source_tag([3, 1 + format.semantic_tag()]),
+            Some(RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format)))
+        );
+    }
+    assert_eq!(
+        RuntimeIntrinsic::from_source_tag([0, 92]),
         Some(RuntimeIntrinsic::CoreRequireUnrestricted)
     );
     assert_eq!(
-        RuntimeIntrinsic::from_source_tag(93),
+        RuntimeIntrinsic::from_source_tag([0, 93]),
         Some(RuntimeIntrinsic::CoreFanoutInputs)
     );
     assert_eq!(
-        RuntimeIntrinsic::from_source_tag(95),
+        RuntimeIntrinsic::from_source_tag([0, 95]),
         Some(RuntimeIntrinsic::CoreRequireReplaySafe)
     );
 }

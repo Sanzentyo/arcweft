@@ -42,7 +42,7 @@ impl<'a> PreparedRuntimeProgramSource<'a> {
         meter.status()?;
         let result = (|| {
             let frames = Frames::read(bytes, limits)?;
-            meter.charge_work(u64::try_from(bytes.len()).map_err(|_| Error::Arithmetic)?)?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let mut bounds = Bounds::new(limits, frames.namespace)?;
             let declaration_bytes = RuntimePlanDeclarationSourceBytes {
                 types: frames.get(Section::Types),
@@ -202,7 +202,7 @@ impl<'a> PreparedRuntimeProgramSource<'a> {
         self,
         meter: TaskSemanticMeter,
         resources: &mut ValueResourceAdmission,
-    ) -> Result<OriginalRuntimeProgramSource, Error> {
+    ) -> Result<(OriginalRuntimeProgramSource, Footprint), Error> {
         let Self {
             frames,
             mut bounds,
@@ -280,21 +280,16 @@ impl<'a> PreparedRuntimeProgramSource<'a> {
             namespace("groups", groups.len(), frames.namespace.groups)?;
             contents.bind_line_groups(&mut source, &content_handles, &groups)?;
             entries.materialize(&mut source)?;
-            Ok((
-                functions,
-                groups,
-                tasks.into_boxed_slice(),
-                bounds.footprint,
-            ))
+            Ok((groups, tasks.into_boxed_slice()))
         })();
-        let (functions, groups, tasks, footprint) =
-            result.map_err(|error: Error| error.reject(&mut source.meter))?;
-        Ok(OriginalRuntimeProgramSource {
-            source,
-            functions,
-            groups,
-            tasks,
-            footprint,
-        })
+        let (groups, tasks) = result.map_err(|error: Error| error.reject(&mut source.meter))?;
+        Ok((
+            OriginalRuntimeProgramSource {
+                source,
+                groups,
+                tasks,
+            },
+            bounds.footprint,
+        ))
     }
 }

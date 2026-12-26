@@ -470,7 +470,7 @@ pub(super) fn validate_format_attempt_state(
     state: &FiberFormatAttemptState,
 ) -> Result<(), FiberStateError> {
     let context = super::FrameValueContext {
-        program,
+        code: program.resume_validation(),
         function: frame.function,
         layout: program
             .frame_layouts

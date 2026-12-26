@@ -132,7 +132,11 @@ pub(in crate::app) enum RuntimeBenchRunError {
     #[error(transparent)]
     Step(#[from] RuntimeStepRunError),
     #[error("runtime failed after {steps_run} step(s): {reason}")]
-    Failed { steps_run: usize, reason: String },
+    Failed {
+        steps_run: usize,
+        #[source]
+        reason: arcweft_core::step::RuntimeDiagnostic,
+    },
     #[error(
         "runtime step limit {step_limit} reached before completion (status: {})",
         .status.status_label(FlowStatusLabelStyle::Compact)

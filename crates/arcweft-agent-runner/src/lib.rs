@@ -19,6 +19,7 @@ mod runtime_args;
 mod runtime_payload;
 mod runtime_value;
 pub mod session;
+pub mod wait;
 
 #[cfg(test)]
 mod tests;

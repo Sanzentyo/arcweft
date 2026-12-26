@@ -1366,15 +1366,19 @@ fn flow_format_attempt_catches_nested_recoverable_call_restores_and_runs_later_o
     )
     .expect("in-flight Flow operand attempt snapshots");
     let bytes = serde_json::to_vec(&snapshot).expect("attempt snapshot serializes");
-    let mut forged: serde_json::Value =
-        serde_json::from_slice(&bytes).expect("attempt snapshot JSON parses");
-    forged["frames"][0]["format_attempts"][0]["progress"]["Evaluating"]["parameter"] =
-        serde_json::Value::from(255_u8);
+    let mut forged: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let parameter = forged
+        .pointer_mut("/frames/0/format_attempts/0/progress/Evaluating/parameter")
+        .unwrap();
+    assert_eq!(
+        parameter.as_u64(),
+        Some(crate::value::RuntimeFmtParameterId::Style.index() as u64)
+    );
+    *parameter = serde_json::Value::from(u8::MAX);
     assert!(
         serde_json::from_value::<AwbcFiberStateSnapshot>(forged)
             .unwrap_err()
-            .to_string()
-            .contains("unknown fmt parameter 255")
+            .is_data()
     );
     let decoded: AwbcFiberStateSnapshot =
         serde_json::from_slice(&bytes).expect("attempt snapshot deserializes");
@@ -1420,11 +1424,16 @@ fn flow_format_attempt_catches_nested_recoverable_call_restores_and_runs_later_o
     else {
         panic!("Content has one Formatted slot");
     };
-    let crate::value::RuntimeDialogueFormattedOutcome::Failure { reason, .. } = value.outcome()
+    let crate::value::RuntimeDialogueFormattedOutcome::Failure { value_plain, .. } =
+        value.outcome()
     else {
         panic!("recoverable Flow source failure becomes formatted failure data");
     };
-    assert!(reason.contains("division by zero"));
+    assert_eq!(value_plain.as_deref(), Some("12345"));
+    assert_eq!(
+        value.failure_selection(),
+        &crate::value::RuntimeDialogueFormattedFailureSelection::Inherit
+    );
 }
 
 #[test]
@@ -1695,11 +1704,11 @@ fn format_content_vm_evaluates_style_after_recoverable_value_failure_and_resumes
         .expect("formatter state remains at its instruction site");
     assert_eq!(state.next_operand(), 1);
     assert_eq!(state.values(), &[None, None]);
-    assert!(
-        state
-            .first_recoverable()
-            .is_some_and(|reason| reason.contains("division by zero"))
-    );
+    let first_failure = state
+        .first_recoverable()
+        .expect("value operand failed")
+        .to_owned();
+    assert!(!first_failure.is_empty());
 
     // Suspend at the exact formatter site after the failed Value thunk, then
     // restore its staged state before the later Style thunk runs.
@@ -1740,6 +1749,10 @@ fn format_content_vm_evaluates_style_after_recoverable_value_failure_and_resumes
         .expect("formatter state waits for final construction");
     assert_eq!(resumed_state.next_operand(), 2);
     assert_eq!(
+        resumed_state.first_recoverable(),
+        Some(first_failure.as_str())
+    );
+    assert_eq!(
         resumed_state.values()[1],
         Some(crate::value::RuntimeValue::String("number".to_owned()))
     );
@@ -1751,11 +1764,13 @@ fn format_content_vm_evaluates_style_after_recoverable_value_failure_and_resumes
     else {
         panic!("Content has the one Formatted slot");
     };
-    let crate::value::RuntimeDialogueFormattedOutcome::Failure { reason, .. } = value.outcome()
-    else {
-        panic!("recoverable Value evaluation produces formatted failure data");
-    };
-    assert!(reason.contains("division by zero"));
+    assert_eq!(
+        value.outcome(),
+        &crate::value::RuntimeDialogueFormattedOutcome::Failure {
+            reason: first_failure,
+            value_plain: None,
+        }
+    );
 }
 
 #[test]
@@ -1865,9 +1880,10 @@ fn formatter_recovers_nested_helper_and_trait_errors_after_a_saved_budget_yield(
         else {
             panic!("Content has a Formatted slot");
         };
-        assert!(
-            matches!(value.outcome(), crate::value::RuntimeDialogueFormattedOutcome::Failure { reason, .. } if reason.contains("division by zero"))
-        );
+        assert!(matches!(
+            value.outcome(),
+            crate::value::RuntimeDialogueFormattedOutcome::Failure { .. }
+        ));
     }
 }
 

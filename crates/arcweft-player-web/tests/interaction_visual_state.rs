@@ -13,11 +13,19 @@ fn frame() -> arcweft_render_wgpu::geometry::PreparedFrame {
         content_avoidance_regions: Vec::new(),
         choices: vec![
             RenderChoiceItem {
-                id: Some("first".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: true,
+                id: arcweft_id::PublicId::try_new("first").unwrap(),
                 label: "First".to_owned(),
             },
             RenderChoiceItem {
-                id: Some("second".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: true,
+                id: arcweft_id::PublicId::try_new("second").unwrap(),
                 label: "Second".to_owned(),
             },
         ],

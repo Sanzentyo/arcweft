@@ -7,7 +7,9 @@ use super::{
     RuntimeTypeBinder, RuntimeTypeScope, RuntimeTypeScopeError,
 };
 use crate::plan::MAX_RUNTIME_PLAN_TYPE_DEPTH;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+#[cfg(test)]
+use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSourceFrame};
 
 const HEADER_BYTES: usize = 1 + 4;
 const BINDER_BYTES: usize = 2 + 2 + 4;
@@ -195,13 +197,16 @@ impl ValidatedRuntimeTypeScopeSource<'_> {
 }
 
 impl RuntimeTypeScope {
-    /// Reuses the same child admission after the enclosing frame has prepaid
-    /// all source passes. It grants no independent budget or executable proof.
+    /// A counting parent lends its frame. Emission is already prepaid.
     pub(in crate::plan) fn prepare_source_in_frame(
         &self,
         limits: RuntimeTypeScopeCodecLimits,
+        meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeTypeScopeEncoding<'_>, RuntimeTypeScopeCodecError> {
         let (encoded_bytes, storage_bytes) = extent(self.binders().len(), limits)?;
+        if let Some(meter) = meter {
+            meter.advance(encoded_bytes)?;
+        }
         if self.binders().iter().any(|binder| binder.is_empty()) {
             return Err(RuntimeTypeScopeError::EmptyBinder.into());
         }
@@ -212,23 +217,21 @@ impl RuntimeTypeScope {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn prepare_source_encoding(
         &self,
         limits: RuntimeTypeScopeCodecLimits,
         meter: &mut TaskSemanticMeter,
     ) -> Result<PreparedRuntimeTypeScopeEncoding<'_>, RuntimeTypeScopeCodecError> {
         meter.status()?;
-        let result = (|| {
-            let (encoded_bytes, _) = extent(self.binders().len(), limits)?;
-            charge_passes(meter, encoded_bytes)?;
-            self.prepare_source_in_frame(limits)
-        })();
+        let result = self.prepare_source_in_frame(limits, Some(&mut meter.source_frame(3)));
         if result.is_err() {
             meter.reject_owner();
         }
         result
     }
 
+    #[cfg(test)]
     /// Admit the complete original scope before allocating its binder storage.
     /// Later type-row admission must still check every reference against this
     /// scope; source decoding alone does not make a row executable.
@@ -240,7 +243,7 @@ impl RuntimeTypeScope {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_passes(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             Self::preflight_source_in_frame(bytes, limits)
         })();
         if result.is_err() {
@@ -313,18 +316,6 @@ fn limit(
             maximum,
         });
     }
-    Ok(())
-}
-
-fn charge_passes(
-    meter: &mut TaskSemanticMeter,
-    encoded_bytes: usize,
-) -> Result<(), RuntimeTypeScopeCodecError> {
-    let work = u64::try_from(encoded_bytes)
-        .ok()
-        .and_then(|bytes| bytes.checked_mul(3))
-        .ok_or(RuntimeTypeScopeCodecError::Arithmetic)?;
-    meter.charge_work(work)?;
     Ok(())
 }
 

@@ -139,7 +139,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
             .work()
             .charge(0)
             .map_err(|e| FiberStateError::Snapshot(e.into()))?;
-        validate_cursor(frame.program, cursor)?;
+        validate_cursor(frame.program(), cursor)?;
         if cursor.function != frame.function {
             return Err(FiberStateError::InvalidFrame);
         }
@@ -148,7 +148,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                 return Err(FiberStateError::InvalidFrame);
             }
             let super::super::schema::AwbcInstruction::ReceiveAction { dst, channel } =
-                super::instruction_at_site(frame.program, cursor)?
+                super::instruction_at_site(frame.program(), cursor)?
             else {
                 return Err(FiberStateError::InvalidFrame);
             };
@@ -164,8 +164,8 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                     .layout
                     .slots
                     .get(register.index())
-                    .and_then(|slot| frame.program.runtime_types.get(slot.ty.index()))
-                    .map(|ty| ty.semantic_identity())
+                    .and_then(|slot| frame.program().runtime_types.get(slot.ty.index()))
+                    .map(AwbcRuntimeType::semantic_identity)
                     .ok_or(FiberStateError::InvalidFrame)
             };
             let channel_value = frame
@@ -173,7 +173,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                 .get(channel.index())
                 .and_then(|value| value.as_ref())
                 .ok_or(FiberStateError::InvalidFrame)?;
-            let actual = crate::program_types::RuntimeProgramTypes::Awbc(frame.program)
+            let actual = crate::program_types::RuntimeProgramTypes::Awbc(frame.program())
                 .action_receive_payload(
                     view(channel_value),
                     semantic(*channel)?,
@@ -190,7 +190,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
         let resume = match self.resume {
             FiberResumeTarget::Exact(exact) => {
                 if matches!(self.reason, FiberSuspensionReason::DurationWait(_)) {
-                    self.duration_wait_resume(frame.program, cursor)?;
+                    self.duration_wait_resume(frame.program(), cursor)?;
                     return Ok(());
                 }
                 if !matches!(self.reason, FiberSuspensionReason::BudgetYield) || exact != cursor {
@@ -200,12 +200,12 @@ impl<V, O, N> FiberSuspension<V, O, N> {
             }
             FiberResumeTarget::Declared(id) => {
                 let point = frame
-                    .program
+                    .program()
                     .resume_points
                     .get(id.index())
                     .ok_or(FiberStateError::UnknownResumePoint(id.0))?;
                 let function = frame
-                    .program
+                    .program()
                     .functions
                     .get(frame.function.index())
                     .ok_or(FiberStateError::InvalidFrame)?;
@@ -227,7 +227,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
             }
         };
         let block = frame
-            .program
+            .program()
             .blocks
             .get(cursor.block.index())
             .ok_or(FiberStateError::InvalidFrame)?;
@@ -250,7 +250,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                     resume: original_resume,
                 },
             ) if choice == original && destination == dst && resume == *original_resume => {
-                if frame.program.choices.get(choice.index()).is_none()
+                if frame.program().choices.get(choice.index()).is_none()
                     || frame.layout.slots.get(destination.index()).is_none()
                 {
                     return Err(FiberStateError::InvalidFrame);
@@ -280,20 +280,16 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                 && resume == *original_resume =>
             {
                 let handle_view = need(retained);
-                handle_view.validate_identity().map_err(|e| {
-                    FiberStateError::Snapshot(
-                        crate::value::AwbcRuntimeValueSnapshotError::Message {
-                            message: e.to_string(),
-                        },
-                    )
-                })?;
+                handle_view
+                    .validate_identity()
+                    .map_err(crate::value::AwbcRuntimeValueSnapshotError::from)?;
                 let ty = frame
                     .layout
                     .slots
                     .get(handle.index())
                     .ok_or(FiberStateError::InvalidFrame)?
                     .ty;
-                if !matches!(frame.program.runtime_types.get(ty.index()).map(AwbcRuntimeType::shape), Some(AwbcRuntimeTypeShape::Need(item) | AwbcRuntimeTypeShape::Task(item)) if item == item_type)
+                if !matches!(frame.program().runtime_types.get(ty.index()).map(AwbcRuntimeType::shape), Some(AwbcRuntimeTypeShape::Need(item) | AwbcRuntimeTypeShape::Task(item)) if item == item_type)
                     || frame
                         .registers
                         .get(handle.index())
@@ -304,12 +300,12 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                         reason: "task identity or selected item type disagrees with its consumed handle register".into(),
                     });
                 }
-                if binding.is_some_and(|p| frame.program.patterns.get(p.index()).is_none()) {
+                if binding.is_some_and(|p| frame.program().patterns.get(p.index()).is_none()) {
                     return Err(FiberStateError::InvalidFrame);
                 }
                 if let Some(observer) = observer {
                     let point = frame
-                        .program
+                        .program()
                         .resume_points
                         .get(observer.resume.index())
                         .ok_or(FiberStateError::InvalidFrame)?;
@@ -320,13 +316,13 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                         .is_none()
                         || point.function != frame.function
                         || point.frame_layout
-                            != frame.program.functions[frame.function.index()].frame_layout
+                            != frame.program().functions[frame.function.index()].frame_layout
                     {
                         return Err(FiberStateError::InvalidFrame);
                     }
                 }
                 RuntimeProgramValueType::Awbc {
-                    program: frame.program,
+                    program: frame.program(),
                     ty,
                 }
                 .validate_view(
@@ -366,12 +362,12 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                     .collection(args.len())
                     .map_err(|e| FiberStateError::Snapshot(e.into()))?;
                 let call = frame
-                    .program
+                    .program()
                     .host_calls
                     .get(call.index())
                     .ok_or(FiberStateError::InvalidFrame)?;
                 let signature = frame
-                    .program
+                    .program()
                     .signatures
                     .get(call.signature.index())
                     .ok_or(FiberStateError::InvalidFrame)?;
@@ -412,7 +408,7 @@ impl<V, O, N> FiberSuspension<V, O, N> {
                         *expected,
                     ] {
                         RuntimeProgramValueType::Awbc {
-                            program: frame.program,
+                            program: frame.program(),
                             ty,
                         }
                         .validate_admitted_view(value, frame.binding, resources)
@@ -487,7 +483,7 @@ impl<V, O, N> FiberSuspensionReason<V, O, N> {
         else {
             return Err(FiberStateError::InvalidFrame);
         };
-        let program = frame.program;
+        let program = frame.program();
         if content != original_content
             || result != original_result
             || values.len() != originals.len()
@@ -704,7 +700,7 @@ impl FiberSuspension {
         let frame = state.active_frame()?;
         self.validate_inputs(
             &FrameValueContext {
-                program,
+                code: program.resume_validation(),
                 function: frame.function,
                 layout: program
                     .frame_layouts

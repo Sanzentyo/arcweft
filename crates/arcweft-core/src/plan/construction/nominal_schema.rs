@@ -294,6 +294,7 @@ impl SchemaVisitor<'_> for DefinitionComparison<'_, '_> {
             })?;
         let declaration = self.tables.declaration(ty);
         let matches = match (schema, declaration.projection()) {
+            (Schema::Float(a), Type::Float(b)) => a == b,
             (Schema::ExecutableRef(identity), _) => *identity == declaration.semantic_identity(),
             (Schema::Never, Type::Never)
             | (Schema::Unit, Type::Unit)
@@ -310,8 +311,6 @@ impl SchemaVisitor<'_> for DefinitionComparison<'_, '_> {
             | (Schema::U64, Type::Unsigned(Unsigned::U64))
             | (Schema::U128, Type::Unsigned(Unsigned::U128))
             | (Schema::USize, Type::Unsigned(Unsigned::USize))
-            | (Schema::F32, Type::F32)
-            | (Schema::F64, Type::F64)
             | (Schema::String, Type::String)
             | (Schema::Char, Type::Char)
             | (Schema::Bytes { .. }, Type::Bytes)

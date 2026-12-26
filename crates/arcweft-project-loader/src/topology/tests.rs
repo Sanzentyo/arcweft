@@ -830,7 +830,7 @@ fn generated_metadata_publishes_exact_mounted_type_function_and_activity_facts()
     );
     assert_eq!(retained.exports.functions[0].purity, FunctionPurity::Pure);
     assert!(topology.adapter().symbols().iter().any(|symbol| {
-        symbol.path().to_string() == "mini_games.truck.TruckResult"
+        symbol.path().segments().iter().map(arcweft_adapter_context::manifest::AdapterSymbolSegment::as_str).eq(["mini_games","truck","TruckResult"])
             && matches!(
                 symbol.ty(),
                 AdapterTypeKind::Nominal { nominal }
@@ -850,7 +850,7 @@ fn generated_metadata_publishes_exact_mounted_type_function_and_activity_facts()
             .adapter()
             .symbols()
             .iter()
-            .any(|symbol| symbol.path().to_string().ends_with("TruckTelemetry")),
+            .any(|symbol| symbol.path().last_segment().as_str() == "TruckTelemetry"),
         "private metadata exports are not project-visible"
     );
     assert!(
@@ -878,8 +878,7 @@ fn generated_metadata_publishes_exact_mounted_type_function_and_activity_facts()
                 .segments()
                 .iter()
                 .map(AdapterCallableName::as_str)
-                .collect::<Vec<_>>()
-                == ["mini_games", "truck", "drive"]
+                .eq(["mini_games", "truck", "drive"])
         })
         .expect("mounted generated function");
     assert_eq!(function.signature().groups()[0].parameters().len(), 1);
@@ -1177,6 +1176,52 @@ fn topology_source_revision_covers_every_retained_resource_identity() {
 }
 
 #[test]
+fn workspace_locations_are_local_but_publication_coordinates_are_portable() {
+    let left = TestProject::new("root-a");
+    let right = TestProject::new("root-b");
+    let manifest_text = manifest("dev", "src/main.arcw", "");
+    let load = |project: &TestProject| {
+        project.write("arcw.toml", &manifest_text);
+        project.write("src/main.arcw", ROOT_SOURCE);
+        project.load(LaunchProfileSelection::Explicit("dev"), &[])
+    };
+    let a = load(&left);
+    let b = load(&right);
+    assert_ne!(left.owner(), right.owner());
+    assert_ne!(
+        a.loaded_project().manifest_document().display_name(),
+        b.loaded_project().manifest_document().display_name()
+    );
+    assert_eq!(
+        a.loaded_project().manifest_document().identity(),
+        b.loaded_project().manifest_document().identity()
+    );
+    assert_eq!(a.source_documents_revision(), b.source_documents_revision());
+    for topology in [&a, &b] {
+        let manifest = topology.loaded_project().manifest();
+        let resource = topology
+            .resources()
+            .find(|resource| matches!(resource.kind(), ProfileTopologyResourceKind::Manifest))
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            manifest.document(),
+            resource.text_document().unwrap()
+        ));
+        for (_, _, span) in manifest.profile_entries() {
+            span.validate_for(manifest.document()).unwrap();
+        }
+    }
+    let changed = right.load(
+        LaunchProfileSelection::Explicit("dev"),
+        &[right.overlay("src/main.arcw", &format!("{ROOT_SOURCE}\n"))],
+    );
+    assert_ne!(
+        a.source_documents_revision(),
+        changed.source_documents_revision()
+    );
+}
+
+#[test]
 fn loaded_topology_survives_disk_mutation() {
     let project = TestProject::new("topology-retains-bytes");
     let manifest_text = manifest("dev", "src/main.arcw", "");
@@ -1215,36 +1260,40 @@ fn one_path_cannot_be_claimed_as_source_and_generated_metadata() {
 }
 
 #[test]
-fn topology_diagnostics_are_bounded() {
+fn topology_retains_the_full_diagnostic_prefix_and_counts_omissions_separately() {
     let project = TestProject::new("topology-bounded-diagnostics");
     project.write("arcw.toml", &manifest("dev", "src/main.arcw", ""));
-    let mut source = String::new();
-    for index in 0..129 {
-        writeln!(source, "unknown_{index} {{}}").expect("writing to String succeeds");
+    let maximum = usize::try_from(ProfileTopologyLimits::PRODUCTION.diagnostics()).unwrap();
+    for count in [maximum - 1, maximum, maximum + 1] {
+        let mut source = String::new();
+        for index in 0..count {
+            writeln!(source, "fn value_{index}() -> i32 {{ 10%3 }}").unwrap();
+        }
+        project.write("src/main.arcw", &source);
+        let error = project.load_error(LaunchProfileSelection::Explicit("dev"), &[]);
+        let super::ProfileTopologyLoadError::ModuleSyntax { diagnostics, .. } = error else {
+            panic!("expected module syntax error, got {error:?}");
+        };
+        let retained = count.min(maximum);
+        assert_eq!(diagnostics.entries().len(), retained);
+        assert_eq!(
+            diagnostics.omitted(),
+            u64::try_from(count - retained).unwrap()
+        );
+        for (error, (offset, _)) in diagnostics.entries().iter().zip(source.match_indices('%')) {
+            assert_eq!(error.code(), "syntax.expression.percent_suffix");
+            assert_eq!(error.primary().range().start(), offset);
+            assert_eq!(error.primary().range().end(), offset + 1);
+            let [suggestion] = error.suggestions() else {
+                panic!("one remainder edit")
+            };
+            let [edit] = suggestion.edits() else {
+                panic!("one replacement")
+            };
+            assert_eq!(edit.span(), error.primary());
+            assert_eq!(edit.replacement(), " % ");
+        }
     }
-    project.write("src/main.arcw", &source);
-
-    let error = project.load_error(LaunchProfileSelection::Explicit("dev"), &[]);
-
-    let super::ProfileTopologyLoadError::ModuleSyntax {
-        diagnostics,
-        truncated,
-        ..
-    } = error
-    else {
-        panic!("expected module syntax error");
-    };
-    assert!(truncated);
-    assert_eq!(
-        diagnostics.len(),
-        usize::try_from(ProfileTopologyLimits::PRODUCTION.diagnostics())
-            .expect("diagnostic limit fits usize")
-    );
-    assert!(
-        diagnostics
-            .last()
-            .is_some_and(|message| message.contains("diagnostic limit exceeded"))
-    );
 }
 
 #[test]

@@ -270,12 +270,92 @@ fn final_call_diagnostics_retain_unselected_argument_sources() {
 }
 
 #[test]
-fn final_call_diagnostics_preserve_poisoned_type_failure() {
-    let fixture = fixture("fn caller() { Vec<i32, i64>.with_capacity(1); }\n", None);
-    assert!(matches!(
-        analyze(&fixture),
-        Err(FinalSemanticAnalysisError::PoisonedType)
-    ));
+fn invalid_type_arguments_stop_at_the_type_constructor_with_exact_evidence() {
+    use crate::nominal::{
+        NominalTypeDiagnosticCode, NominalTypeDiagnosticKind, TypeArityExpectation,
+    };
+
+    for (ty, count) in [("Vec", 0), ("Vec<i32, i64>", 2)] {
+        for value in ["1usize", "identity(1usize)"] {
+            let source = format!(
+                "fn identity(n: usize) -> usize {{ n }}\nfn caller() {{ {ty}.with_capacity({value}); }}\n"
+            );
+            let fixture = fixture(&source, None);
+            let error = analyze(&fixture).unwrap_err();
+            let FinalSemanticAnalysisError::NominalType { report, .. } = &error else {
+                panic!("expected a type argument rejection for {ty}: {error:?}");
+            };
+            let [row] = report.diagnostics() else {
+                panic!("one bad type constructor")
+            };
+            assert!(matches!(row.kind(), NominalTypeDiagnosticKind::WrongArity {
+                expected: TypeArityExpectation::Exact(1), actual, ..
+            } if *actual == count));
+            let diagnostic = error.source_diagnostic().unwrap();
+            assert_eq!(
+                diagnostic.code().unwrap().as_str(),
+                NominalTypeDiagnosticCode::WrongArity.as_str()
+            );
+            let span = diagnostic.span().unwrap();
+            span.validate_for(&fixture.root_document).unwrap();
+            assert_eq!(&source[span.range().as_range()], "Vec");
+        }
+    }
+
+    let valid = fixture(
+        "fn identity(n: usize) -> usize { n }\nfn caller() { Vec<i64>.with_capacity(identity(1usize)); }\n",
+        None,
+    );
+    let analysis = analyze(&valid).unwrap();
+    assert_eq!(analysis.calls().count(), 2);
+    assert!(analysis.calls().any(|(_, call)| {
+        call.selected_application()
+            .and_then(|application| application.result().value_type())
+            == Some(&TypeKind::Vec(Box::new(TypeKind::I64)))
+    }));
+}
+
+#[test]
+fn type_rejection_projects_each_bad_argument_and_the_declaration_site() {
+    use crate::nominal::NominalTypeDiagnosticCode;
+
+    let source = "fn caller() { let table: BTreeMap<LeftMissing, RightMissing> = [1i64]; }\n";
+    let bad = fixture(source, None);
+    let error = analyze(&bad).unwrap_err();
+    let diagnostics = error.diagnostics_for(bad.project.analysis_view().unwrap());
+    let rejected = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            assert_eq!(
+                diagnostic.code().unwrap().as_str(),
+                NominalTypeDiagnosticCode::UnknownType.as_str()
+            );
+            &source[diagnostic.span().unwrap().range().as_range()]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rejected, ["LeftMissing", "RightMissing"]);
+
+    let source = "struct Boxed<T> { value: T }\nfn caller() { let x: Boxed<i64, bool> = Boxed { value: 1i64 }; }\n";
+    let project = fixture(source, None);
+    let error = analyze(&project).unwrap_err();
+    let issue = error.source_diagnostic().unwrap();
+    assert_eq!(
+        issue.code().unwrap().as_str(),
+        NominalTypeDiagnosticCode::WrongArity.as_str()
+    );
+    let [primary, declaration] = issue.labels() else {
+        panic!("expected use and declaration")
+    };
+    assert_eq!(
+        primary.style(),
+        arcweft_source::DiagnosticLabelStyle::Primary
+    );
+    assert_eq!(
+        declaration.style(),
+        arcweft_source::DiagnosticLabelStyle::Secondary
+    );
+    assert_eq!(&source[primary.span().range().as_range()], "Boxed");
+    assert_eq!(&source[declaration.span().range().as_range()], "<T>");
 }
 
 #[test]
@@ -333,4 +413,168 @@ fn final_call_diagnostics_on_project_bindings_have_no_candidate_execution() {
     assert_eq!(call.accounting().retained_argument_fact_publications(), 1);
     assert!(physical.is_empty());
     super::callable_values::assert_unselected_call_has_no_execution(&analysis, owner);
+}
+
+#[test]
+fn unselected_signature_tracks_argument_coordinates_without_granting_execution() {
+    let sum = "fn sum(left: i64, right: i64) -> i64 { left + right }";
+    let matrix = [
+        (sum, "sum(1i64, 2i64, 3i64)", "2i64", Some((0, 1))),
+        (sum, "sum(1i64, 2i64, 3i64)", "3i64", None),
+        (sum, "sum(right = true, left = 1i64)", "true", Some((0, 1))),
+        (sum, "sum(right = true, left = 1i64)", "1i64", Some((0, 0))),
+        (sum, "sum([1i64, 2i64]..., 3i64)", "2i64", None),
+        (sum, "sum([1i64]..., 2i64, 3i64)", "2i64", Some((0, 1))),
+        (
+            "fn sum(left: i64)(right: i64) -> i64 { left + right }",
+            "sum(1i64)(true)",
+            "true",
+            Some((1, 0)),
+        ),
+    ];
+    for (declaration, invocation, anchor, expected) in matrix {
+        let source = format!("{declaration}\nfn caller() {{ {invocation}; }}\n");
+        let fixture = fixture(&source, None);
+        let analysis = analyze(&fixture).unwrap_or_else(|error| panic!("{invocation}: {error:?}"));
+        let module = fixture
+            .project
+            .analysis_view()
+            .unwrap()
+            .module(&CanonicalModulePath::crate_root())
+            .unwrap();
+        let (owner, call) = analysis
+            .calls()
+            .find(|(_, facts)| !facts.diagnostics().is_empty())
+            .unwrap_or_else(|| panic!("{invocation} should be rejected"));
+        let cancellation = AtomicBool::new(false);
+        let offset = source.rfind(anchor).unwrap() + 1;
+        let SignatureQueryOutcome::Help(help) = query_signature(
+            SignatureQuery::production(
+                &fixture.registered,
+                &fixture.root_document,
+                module,
+                &analysis,
+                offset,
+                SignatureQueryControl::new(&cancellation, None),
+            )
+            .unwrap(),
+        )
+        .unwrap() else {
+            panic!("missing help for {invocation}")
+        };
+        let actual = help
+            .active_parameter()
+            .map(|position| (position.group().get(), position.parameter().get()));
+        assert_eq!(actual, expected, "{invocation} at {anchor}");
+        assert_eq!(help.diagnostics(), call.diagnostics());
+        super::callable_values::assert_unselected_call_has_no_execution(&analysis, owner);
+    }
+}
+
+#[test]
+fn a_rejected_invocation_keeps_independently_checked_calls_and_its_own_span() {
+    let identity = "fn identity(value: i64) -> i64 { value }";
+    let factory = format!("{identity}\nfn factory() -> (i64 -> i64 effects {{}}) {{ identity }}");
+    let method = format!("{identity}\nfn combine(self: i64, tail: i64) -> i64 {{ self + tail }}");
+    let callback = format!("{identity}\nfn combine(self: i64, tail: i64 -> i64) -> i64 {{ self }}");
+    for (declaration, invocation, selected_count) in [
+        (
+            "fn sum(left: i64, right: i64) -> i64 { left + right }",
+            "sum(1i64)(true)",
+            1,
+        ),
+        (
+            "fn sum(x: i64)(y: i64)(z: i64) -> i64 { x + y + z }",
+            "sum(1i64)(2i64)(true)",
+            2,
+        ),
+        (factory.as_str(), "factory()(true)", 1),
+        (method.as_str(), "identity(1i64).combine(true)", 1),
+        (
+            callback.as_str(),
+            "identity(1i64).combine(|number| true)",
+            1,
+        ),
+    ] {
+        let source = format!("{declaration}\nfn caller() {{ {invocation}; }}\n");
+        let fixture = fixture(&source, None);
+        let analysis = analyze(&fixture).unwrap_or_else(|error| panic!("{invocation}: {error:?}"));
+        let (owner, call) = analysis
+            .calls()
+            .find(|(_, call)| call.selected_application().is_none())
+            .unwrap();
+        let [diagnostic] = call.diagnostics() else {
+            panic!("expected one rejection for {invocation}")
+        };
+        assert_eq!(diagnostic.code(), CallableDiagnosticCode::NoViableSignature);
+        assert_eq!(
+            &source[diagnostic.span().unwrap().range().as_range()],
+            invocation
+        );
+        super::callable_values::assert_unselected_call_has_no_execution(&analysis, owner);
+        let mut parent = owner;
+        for _ in 0..selected_count {
+            let producer = analysis
+                .selected_call_expression_inventory(parent)
+                .unwrap()
+                .callee()
+                .unwrap();
+            let selected = analysis
+                .call(producer)
+                .unwrap()
+                .selected_application()
+                .unwrap();
+            assert_eq!(
+                analysis
+                    .execution_projection()
+                    .plan(producer)
+                    .unwrap()
+                    .call_application(),
+                Some(selected.digest())
+            );
+            parent = producer;
+        }
+        assert_eq!(analysis.calls().count(), selected_count + 1, "{invocation}");
+    }
+}
+
+#[test]
+fn overload_tie_keeps_the_focused_parameter_on_the_displayed_signature() {
+    let source = "fn caller() { choose(1, 2); }\n";
+    let fixture = typed_overload_fixture(
+        source,
+        "choose",
+        vec![
+            TestCallableOverload::strict([TypeKind::I64, TypeKind::I64], TypeKind::I64),
+            TestCallableOverload::strict([TypeKind::U64, TypeKind::U64], TypeKind::U64),
+        ],
+    );
+    let analysis = analyze(&fixture).unwrap();
+    let module = fixture
+        .project
+        .analysis_view()
+        .unwrap()
+        .module(&CanonicalModulePath::crate_root())
+        .unwrap();
+    let cancellation = AtomicBool::new(false);
+    let SignatureQueryOutcome::Help(help) = query_signature(
+        SignatureQuery::production(
+            &fixture.registered,
+            &fixture.root_document,
+            module,
+            &analysis,
+            source.find('2').unwrap(),
+            SignatureQueryControl::new(&cancellation, None),
+        )
+        .unwrap(),
+    )
+    .unwrap() else {
+        panic!("overload help")
+    };
+    assert_eq!(help.signatures().len(), 2);
+    assert_eq!(
+        help.diagnostics()[0].code(),
+        CallableDiagnosticCode::AmbiguousOverload
+    );
+    assert_eq!(help.active_parameter().unwrap().parameter().get(), 1);
 }

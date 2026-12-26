@@ -1,6 +1,6 @@
 use crate::documents::DocumentSnapshot;
 use crate::features::character_metadata::character_hover_markdown;
-use crate::features::dialogue_view_metadata::{DialogueViewTypeMetadata, dialogue_view_types};
+use crate::features::dialogue_view_metadata::dialogue_view_types;
 use crate::profiles::LspProfile;
 use arcweft_lang_hir::{
     dialogue_application::HirAttachedContentApplicationFamily,
@@ -238,14 +238,10 @@ fn dialogue_view_hover(
         return Some(hover);
     }
     for model in dialogue_view_types(profile, Some(document)) {
-        if let Some((field, ty)) = DialogueViewTypeMetadata::character_fields()
+        if let Some((field, ty)) = arcweft_lang_sema::dialogue_view::dialogue_character_fields()
             .into_iter()
             .find(|(field, _)| *field == word)
         {
-            let ty = match ty {
-                arcweft_lang_sema::types::TypeKind::Named(name) => name,
-                other => format!("{other:?}"),
-            };
             return Some(Hover {
                 contents: HoverContents::Scalar(MarkedString::String(format!(
                     "DialogueCharacter.{field}: {ty}\n\nRuntime-supplied nested Character field."
@@ -253,14 +249,10 @@ fn dialogue_view_hover(
                 range: None,
             });
         }
-        if let Some((field, ty)) = DialogueViewTypeMetadata::fields()
+        if let Some((field, ty)) = arcweft_lang_sema::dialogue_view::dialogue_view_fields()
             .into_iter()
             .find(|(field, _)| *field == word)
         {
-            let ty = match ty {
-                arcweft_lang_sema::types::TypeKind::Named(name) => name,
-                other => format!("{other:?}"),
-            };
             return Some(Hover {
                 contents: HoverContents::Scalar(MarkedString::String(format!(
                     "{}.{}: {ty}\n\nRuntime-supplied dialogue View field.",
@@ -376,23 +368,10 @@ fn callable_effect_row_hover(
 ) -> Option<Hover> {
     let (module, analysis) = accepted_module_and_analysis(profile, document)?;
     let callable = callable_at_word(module.as_ref(), word, word_range)?;
-    let effects = match &callable.owner {
-        CallableEffectOwner::Flow(owner) => {
-            EffectRow::closed(analysis.item(*owner)?.effects().clone())
-        }
-        CallableEffectOwner::CheckedCallable(source) => {
-            let catalog = analysis.checked_callables();
-            catalog
-                .callable_at_source(source)
-                .ok()?
-                .exposed_row()
-                .clone()
-        }
-    };
+    let effects = callable.effects(&analysis)?;
     Some(Hover {
         contents: HoverContents::Scalar(MarkedString::String(checked_effect_hover_text(
-            callable.label.as_str(),
-            &effects,
+            word, &effects,
         ))),
         range: Some(
             document
@@ -403,22 +382,32 @@ fn callable_effect_row_hover(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CallableHoverTarget {
-    owner: CallableEffectOwner,
-    label: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 enum CallableEffectOwner {
     Flow(ItemId),
     CheckedCallable(CheckedCallableSourceKey),
+}
+
+impl CallableEffectOwner {
+    fn effects(self, analysis: &FinalSemanticAnalysis) -> Option<EffectRow> {
+        match self {
+            Self::Flow(owner) => Some(EffectRow::closed(analysis.item(owner)?.effects().clone())),
+            Self::CheckedCallable(source) => Some(
+                analysis
+                    .checked_callables()
+                    .callable_at_source(&source)
+                    .ok()?
+                    .exposed_row()
+                    .clone(),
+            ),
+        }
+    }
 }
 
 fn callable_at_word(
     module: &HirModule,
     word: &str,
     word_range: TextRange,
-) -> Option<CallableHoverTarget> {
+) -> Option<CallableEffectOwner> {
     module.source_ordered_items().iter().find_map(|owner| {
         let item = module.resolve_item(*owner).ok()?;
         let (name, role) = match item.kind() {
@@ -450,18 +439,14 @@ fn callable_at_word(
             return None;
         };
         let range = TextRange::new(span.range().start(), span.range().end());
-        (range.start() <= word_range.start() && word_range.end() <= range.end()).then(|| {
-            let owner = match item.kind() {
-                HirItemKind::Flow(_) => CallableEffectOwner::Flow(*owner),
-                HirItemKind::Function(_) => CallableEffectOwner::CheckedCallable(
-                    CheckedCallableSourceKey::from_span(CheckedCallableSourceCategory::Name, span),
-                ),
-                _ => unreachable!("callable kind was filtered above"),
-            };
-            CallableHoverTarget {
-                owner,
-                label: word.to_owned(),
-            }
+        (range.start() <= word_range.start() && word_range.end() <= range.end()).then(|| match item
+            .kind()
+        {
+            HirItemKind::Flow(_) => CallableEffectOwner::Flow(*owner),
+            HirItemKind::Function(_) => CallableEffectOwner::CheckedCallable(
+                CheckedCallableSourceKey::from_span(CheckedCallableSourceCategory::Name, span),
+            ),
+            _ => unreachable!("callable kind was filtered above"),
         })
     })
 }
@@ -520,18 +505,12 @@ fn is_symbol_char(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
     use super::*;
-    use crate::documents::{AcceptedOpenDocument, DocumentStore};
-    use crate::positions::PositionEncoding;
-    use crate::profiles::{LspProfileResolver, LspProfileTestHarness};
-    use arcweft_runtime_host::RuntimeHostRunnerKind;
-    use lsp_types::{DidOpenTextDocumentParams, TextDocumentItem, Uri};
+    use crate::{
+        positions::PositionEncoding,
+        test_support::{TestProject, agent_source},
+    };
+    use arcweft_lang_sema::effects::EffectSet;
 
     #[test]
     fn hover_describes_distinct_closed_flow_and_function_effect_rows() {
@@ -552,38 +531,8 @@ effects { network.request }
 {}
 ";
         let fixture = accepted_effect_hover_fixture("effect-row-hover", source);
-        let source = fixture.source.as_str();
-        let document = &fixture.document;
-        let offset = source.find("opening\n").expect("flow name offset");
-        let position = document.line_index().position_from_byte_offset(offset);
-        let flow_hover = hover(&fixture.profile, document, position).expect("effect row hover");
-
-        match flow_hover.contents {
-            HoverContents::Scalar(MarkedString::String(text)) => {
-                assert!(text.contains("checked effects for `opening`"));
-                assert!(text.contains("effects: { network.request }"));
-            }
-            other => panic!("unexpected hover contents: {other:?}"),
-        }
-
-        let offset = source.find("load_story").expect("function name offset");
-        let position = document.line_index().position_from_byte_offset(offset);
-        let function_hover =
-            hover(&fixture.profile, document, position).expect("function effect row hover");
-
-        match function_hover.contents {
-            HoverContents::Scalar(MarkedString::String(text)) => {
-                assert!(
-                    text.contains("checked effects for `load_story`"),
-                    "unexpected Function hover: {text}"
-                );
-                assert!(
-                    text.contains("effects: { fs.read }"),
-                    "unexpected Function effects: {text}"
-                );
-            }
-            other => panic!("unexpected hover contents: {other:?}"),
-        }
+        fixture.assert_callable("opening\n", "network.request");
+        fixture.assert_callable("load_story", "fs.read");
     }
 
     #[test]
@@ -599,27 +548,8 @@ fn load_story() -> Unit
     ()
 }
 ";
-        let fixture = accepted_effect_hover_fixture("inferred-effect-row-hover", source);
-        let source = fixture.source.as_str();
-        let document = &fixture.document;
-        let offset = source.find("load_story").expect("function name offset");
-        let position = document.line_index().position_from_byte_offset(offset);
-        let function_hover = hover(&fixture.profile, document, position)
-            .expect("inferred Function effect row hover");
-
-        match function_hover.contents {
-            HoverContents::Scalar(MarkedString::String(text)) => {
-                assert!(
-                    text.contains("checked effects for `load_story`"),
-                    "unexpected Function hover: {text}"
-                );
-                assert!(
-                    text.contains("effects: { fs.read }"),
-                    "unexpected inferred Function effects: {text}"
-                );
-            }
-            other => panic!("unexpected hover contents: {other:?}"),
-        }
+        accepted_effect_hover_fixture("inferred-effect-row-hover", source)
+            .assert_callable("load_story", "fs.read");
     }
 
     #[test]
@@ -630,7 +560,7 @@ fn optional(seed: DialogueContent)[body?: RichContent] -> DialogueContent { seed
 fn defaulted()[body: DialogueContent = defaulted()] -> DialogueContent { body }
 "#;
         let fixture = accepted_effect_hover_fixture("attached-content-hover", authored);
-        let source = fixture.source.as_str();
+        let source = fixture.document.text();
         for (authored, spelling, expected) in [
             ("[body: InlineContent]", "[body: InlineContent]", "required"),
             ("[body?: RichContent]", "[body?: RichContent]", "optional"),
@@ -682,7 +612,7 @@ effects { fs.read }
 }
 ";
         let fixture = accepted_effect_hover_fixture("effect-row-body-hover", source);
-        let source = fixture.source.as_str();
+        let source = fixture.document.text();
         let document = &fixture.document;
         let offset = source.rfind("load_story").expect("body call offset");
         let position = document.line_index().position_from_byte_offset(offset);
@@ -696,211 +626,101 @@ effects { fs.read }
     }
 
     #[test]
-    fn hover_describes_closure_expression_inferred_open_effect_row() {
-        let source = r"
-extern capability fixture_filesystem {
-    fn read() -> Unit effects { fs.read }
-}
-
-fn retain_callback() -> Unit
-effects { }
-{
-    let later = |_unit: Unit| -> Unit {
-        ()
-    }
+    fn closure_hover_is_limited_to_the_header_and_uses_the_inferred_row() {
+        for binding in ["later", "later: (Unit) -> Unit effects { fs.read }"] {
+            let source = format!(
+                r"
+extern capability fixture_filesystem {{
+    fn read() -> Unit effects {{ fs.read }}
+}}
+fn retain_callback() -> Unit effects {{}} {{
+    let {binding} = |_unit: Unit| -> Unit {{ () }}
     ()
-}
-";
-        let fixture = accepted_effect_hover_fixture("closure-effect-row-hover", source);
-        let source = fixture.source.as_str();
-        let document = &fixture.document;
-        let offset = source.find("|_unit").expect("closure header offset") + 1;
-        let position = document.line_index().position_from_byte_offset(offset);
-        let closure_hover =
-            hover(&fixture.profile, document, position).expect("closure effect row hover");
-
-        match closure_hover.contents {
-            HoverContents::Scalar(MarkedString::String(text)) => {
-                assert!(text.contains("checked effects for `closure expression`"));
-                assert!(text.contains("effects: { }"));
-            }
-            other => panic!("unexpected hover contents: {other:?}"),
-        }
-
-        let body_offset = source.rfind("read").expect("body call offset");
-        let body_position = document.line_index().position_from_byte_offset(body_offset);
-        let body_hover = hover(&fixture.profile, document, body_position);
-        if let Some(body_hover) = body_hover {
-            match body_hover.contents {
-                HoverContents::Scalar(MarkedString::String(text)) => assert!(
-                    !text.contains("checked effects for `closure expression`"),
-                    "closure expression hover should stay limited to the closure header: {text}"
-                ),
-                other => panic!("unexpected hover contents: {other:?}"),
+}}
+"
+            );
+            let fixture = accepted_effect_hover_fixture("closure-hover", &source);
+            let start = source.find("|_unit").unwrap();
+            let body = source.find("{ () }").unwrap();
+            let (module, analysis) =
+                accepted_module_and_analysis(&fixture.profile, &fixture.document).unwrap();
+            let target = closure_effect_hover_target(&module, &analysis, start + 1).unwrap();
+            assert_eq!(target.header_range, TextRange::new(start, body));
+            let checked = analysis
+                .checked_callables()
+                .closure_at_source(&target.source)
+                .unwrap();
+            assert!(checked.is_empty());
+            let hovered = fixture.hover_at(start + 1, target.header_range);
+            assert!(hovered.contains(&checked.display_label()), "{hovered}");
+            for offset in [body, body + 2, body + 5] {
+                assert!(
+                    closure_effect_row_hover(&fixture.profile, &fixture.document, offset).is_none()
+                );
             }
         }
-    }
-
-    #[test]
-    fn closure_expected_effect_bound_does_not_inflate_hovered_concrete_effects() {
-        let source = r"
-extern capability fixture_filesystem {
-    fn read() -> Unit effects { fs.read }
-}
-
-fn retain_callback() -> Unit
-effects { }
-{
-    let later: (Unit) -> Unit effects { fs.read } = |_unit: Unit| -> Unit {
-            ()
-        }
-    ()
-}
-";
-        let fixture = accepted_effect_hover_fixture("closure-effect-row-bound-hover", source);
-        let source = fixture.source.as_str();
-        let document = &fixture.document;
-        let offset = source.find("|_unit").expect("closure header offset") + 1;
-        let position = document.line_index().position_from_byte_offset(offset);
-        let closure_hover =
-            hover(&fixture.profile, document, position).expect("closure effect row hover");
-
-        match closure_hover.contents {
-            HoverContents::Scalar(MarkedString::String(text)) => {
-                assert!(text.contains("checked effects for `closure expression`"));
-                assert!(text.contains("effects: { }"));
-            }
-            other => panic!("unexpected hover contents: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn checked_effect_hover_text_renders_exact_final_effects() {
-        let effects = EffectRow::closed(
-            arcweft_lang_sema::effects::EffectSet::from_labels(["fs.read"])
-                .expect("valid checked effects"),
-        );
-        let text = checked_effect_hover_text("callback", &effects);
-        assert!(text.contains("checked effects for `callback`"));
-        assert!(text.contains("effects: { fs.read }"));
     }
 
     struct EffectHoverFixture {
-        _project: EffectHoverProject,
+        _project: TestProject,
         profile: LspProfile,
         document: DocumentSnapshot,
-        source: String,
+    }
+
+    impl EffectHoverFixture {
+        #[track_caller]
+        fn hover_at(&self, offset: usize, range: TextRange) -> String {
+            let index = self.document.line_index();
+            let result = hover(
+                &self.profile,
+                &self.document,
+                index.position_from_byte_offset(offset),
+            )
+            .unwrap();
+            assert_eq!(
+                result.range,
+                Some(index.range_from_byte_span(range.start(), range.end()))
+            );
+            let HoverContents::Scalar(MarkedString::String(text)) = result.contents else {
+                panic!("expected effect hover")
+            };
+            text
+        }
+
+        #[track_caller]
+        fn assert_callable(&self, anchor: &str, effect: &str) {
+            let start = self.document.text().find(anchor).unwrap();
+            let name = anchor.trim_end();
+            let range = TextRange::new(start, start + name.len());
+            let (module, analysis) =
+                accepted_module_and_analysis(&self.profile, &self.document).unwrap();
+            let target = callable_at_word(&module, name, range).unwrap();
+            let expected = EffectSet::from_labels([effect]).unwrap();
+            let checked = target.effects(&analysis).unwrap();
+            assert_eq!(checked.closed_value(), Some(expected));
+            let text = self.hover_at(start, range);
+            assert!(text.contains(name), "{text}");
+            assert!(text.contains(&checked.display_label()), "{text}");
+        }
     }
 
     fn accepted_effect_hover_fixture(label: &str, authored: &str) -> EffectHoverFixture {
-        let project = EffectHoverProject::new(label);
-        let source = format!(
-            "{authored}\n\nfn lsp_test_controller() -> Result<Unit, AgentError>\neffects {{}}\n{{\n    Ok(())\n}}\n\nentry agent @entry.agent.main {{\n    controller = lsp_test_controller\n}}\n"
+        let project = TestProject::new(label);
+        project.write(
+            "arcw.toml",
+            &format!("{}adapter = \"native-file\"\n", TestProject::AGENT_MANIFEST),
         );
-        project.write("arcw.toml", &EffectHoverProject::manifest());
-        project.write("src/main.arcw", &source);
-        let source_path = project.path("src/main.arcw");
-        let profile = LspProfileTestHarness::new(LspProfileResolver::new(
-            RuntimeHostRunnerKind::Native,
-            Some("agent".to_owned()),
-        ))
-        .resolve_for_document_path(&source_path)
-        .expect("effect-hover profile construction")
-        .publish_for_test();
+        let (profile, document) =
+            project.open_agent(&agent_source(authored), PositionEncoding::Utf16);
         assert!(
             profile.diagnostics().is_empty(),
-            "effect-hover fixture diagnostics: {:?}",
+            "{:?}",
             profile.diagnostics()
         );
-        let uri = file_uri(&source_path);
-        let accepted = profile.accepted_environment().expect("accepted profile");
-        let accepted_source = accepted
-            .project()
-            .sources()
-            .by_uri(&uri)
-            .expect("accepted effect-hover source");
-        let authority = AcceptedOpenDocument::new(Arc::clone(accepted_source.document()), None);
-        let mut store = DocumentStore::default();
-        let document = store
-            .open_with_authority(
-                DidOpenTextDocumentParams {
-                    text_document: TextDocumentItem {
-                        uri,
-                        language_id: "arcweft".to_owned(),
-                        version: 1,
-                        text: source.clone(),
-                    },
-                },
-                PositionEncoding::Utf16,
-                Some(&authority),
-            )
-            .expect("accepted effect-hover document");
         EffectHoverFixture {
             _project: project,
             profile,
             document,
-            source,
         }
-    }
-
-    struct EffectHoverProject {
-        root: PathBuf,
-    }
-
-    impl EffectHoverProject {
-        fn new(label: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!("arcweft-lsp-{label}-{unique}"));
-            fs::create_dir_all(&root).expect("effect-hover project root");
-            Self { root }
-        }
-
-        fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-            self.root.join(path)
-        }
-
-        fn manifest() -> String {
-            r#"schema = 1
-
-[package]
-id = "org.arcweft.tests.effect-hover"
-version = "0.1.0"
-
-[profiles.agent]
-kind = "agent"
-entry = "@entry.agent.main"
-source = "src/main.arcw"
-adapter = "native-file"
-"#
-            .to_owned()
-        }
-
-        fn write(&self, path: &str, contents: &str) {
-            let path = self.path(path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("effect-hover fixture parent");
-            }
-            fs::write(path, contents).expect("effect-hover fixture write");
-        }
-    }
-
-    impl Drop for EffectHoverProject {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    fn file_uri(path: &Path) -> Uri {
-        format!(
-            "file:///{}",
-            path.to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        )
-        .parse()
-        .expect("file URI")
     }
 }

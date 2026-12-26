@@ -276,6 +276,7 @@ fn replay_body(plan: &RuntimePlan, host_bytes: Option<&[u8]>) -> RuntimePlan {
             defers: &[],
             tasks: &coordinates,
         };
+        let flow_handles = flow_handles.authenticate(&mut source, bounds).unwrap();
         let ops = prepared
             .materialize(&mut source, &flow_handles, &mut resources())
             .unwrap();
@@ -777,14 +778,18 @@ fn host_sources_reject_every_truncation_bad_version_references_tags_utf8_and_tra
     bad.push(0);
     assert!(matches!(
         PreparedRuntimeHostCallSource::preflight(&bad, limits(&plan), &resources(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     let mut output = Vec::new();
     output.push(0xa5);
     assert!(output.capacity() - output.len() < encoded.bytes().len());
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [0xa5]);
     let encoded = encode();

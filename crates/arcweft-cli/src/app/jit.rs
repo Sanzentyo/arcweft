@@ -22,9 +22,8 @@ use arcweft_core::{
         VmPureFunctionBackend,
     },
     value::{
-        DenseSeq, RuntimeBinaryOp, RuntimeCallArgumentMode, RuntimeCallTarget, RuntimeExpr,
-        RuntimeExprKind, RuntimeIntrinsic, RuntimeLocalReadMode, RuntimeSeq, RuntimeUnaryOp,
-        RuntimeValue,
+        RuntimeBinaryOp, RuntimeCallArgumentMode, RuntimeCallTarget, RuntimeExpr, RuntimeExprKind,
+        RuntimeIntrinsic, RuntimeLocalReadMode, RuntimeUnaryOp, RuntimeValue,
     },
 };
 use arcweft_lang_jit_cranelift::{
@@ -355,91 +354,16 @@ fn backend_label(kind: PureFunctionBackendKind) -> &'static str {
 
 fn runtime_value_summary(value: &RuntimeValue) -> String {
     match value {
-        RuntimeValue::Unit => "()".to_owned(),
-        RuntimeValue::Bool(value) => value.to_string(),
-        RuntimeValue::Int(value) => value.to_string(),
-        RuntimeValue::UInt(value) => value.to_string(),
-        RuntimeValue::F32(value) => value.to_string(),
-        RuntimeValue::F64(value) => value.to_string(),
-        RuntimeValue::MatrixF32(value) => {
-            format!("matrix/f32/{}x{}", value.rows(), value.cols())
-        }
-        RuntimeValue::MatrixF64(value) => {
-            format!("matrix/f64/{}x{}", value.rows(), value.cols())
-        }
-        RuntimeValue::TensorF32(value) => format!("tensor/f32/{:?}", value.shape().dims()),
-        RuntimeValue::TensorF64(value) => format!("tensor/f64/{:?}", value.shape().dims()),
-        RuntimeValue::String(value) => value.clone(),
-        RuntimeValue::Color(value) => {
-            let [red, green, blue, alpha] = value.rgba8();
-            format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}")
-        }
-        RuntimeValue::Char(value) => value.to_string(),
-        RuntimeValue::Duration(value) => format!("{}ns", value.as_nanos()),
         RuntimeValue::Progress(value) => format!("progress/{:.3}", value.ratio()),
-        RuntimeValue::Range(value) => value.label(),
-        RuntimeValue::EntityRef(value) => format!("@{}", value.runtime_label()),
-        RuntimeValue::Tuple(values) => format!("tuple/{}", values.len()),
-        RuntimeValue::Seq(sequence) => runtime_sequence_summary(sequence),
-        RuntimeValue::Record(fields) => format!("record/{}", fields.len()),
-        RuntimeValue::NominalRecord(record) => format!(
-            "nominal-record/{}/{}",
-            record.type_id().as_str(),
-            record.fields().len()
-        ),
-        RuntimeValue::Opaque(value) => format!("opaque/{}", value.producer().as_str()),
-        RuntimeValue::PresentationResource(value) => {
-            format!("presentation/{}", value.resource().as_str())
-        }
         RuntimeValue::Reduction(value) => {
             format!("reduction/{}", value.owner().producer().as_str())
         }
-        RuntimeValue::Agent(value) => value.label().to_owned(),
         RuntimeValue::Callable(callable) => format!(
             "function/{}",
             callable.remaining_arity().unwrap_or_default()
         ),
-        RuntimeValue::NeedHandle(need) => format!("need/{}", need.need_id()),
-        RuntimeValue::Variant(variant) => {
-            let name = variant.name();
-            if variant.payload().is_some() {
-                format!(".{name}(...)")
-            } else {
-                format!(".{name}")
-            }
-        }
-        RuntimeValue::Iterator(_) => "iterator".to_owned(),
+        _ => value.label(),
     }
-}
-
-fn runtime_sequence_summary(sequence: &RuntimeSeq) -> String {
-    let (kind, len) = match sequence {
-        RuntimeSeq::Values(values) => ("values", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Units(len)) => return format!("seq/units/{len}"),
-        RuntimeSeq::Dense(DenseSeq::I8(values)) => ("i8", values.len()),
-        RuntimeSeq::Dense(DenseSeq::I16(values)) => ("i16", values.len()),
-        RuntimeSeq::Dense(DenseSeq::I32(values)) => ("i32", values.len()),
-        RuntimeSeq::Dense(DenseSeq::I64(values)) => ("i64", values.len()),
-        RuntimeSeq::Dense(DenseSeq::I128(values)) => ("i128", values.len()),
-        RuntimeSeq::Dense(DenseSeq::ISize(values)) => ("isize", values.len()),
-        RuntimeSeq::Dense(DenseSeq::U8(values)) => ("u8", values.len()),
-        RuntimeSeq::Dense(DenseSeq::U16(values)) => ("u16", values.len()),
-        RuntimeSeq::Dense(DenseSeq::U32(values)) => ("u32", values.len()),
-        RuntimeSeq::Dense(DenseSeq::U64(values)) => ("u64", values.len()),
-        RuntimeSeq::Dense(DenseSeq::U128(values)) => ("u128", values.len()),
-        RuntimeSeq::Dense(DenseSeq::USize(values)) => ("usize", values.len()),
-        RuntimeSeq::Dense(DenseSeq::F32(values)) => ("f32", values.len()),
-        RuntimeSeq::Dense(DenseSeq::F64(values)) => ("f64", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Bool(values)) => ("bool", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Bytes(values)) => ("bytes", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Chars(values)) => ("chars", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Durations(values)) => ("durations", values.len()),
-        RuntimeSeq::Dense(DenseSeq::Strings(values)) => ("strings", values.len()),
-        RuntimeSeq::Dense(DenseSeq::EntityRefs(values)) => ("entity_refs", values.len()),
-        RuntimeSeq::TupleColumns(values) => ("tuple_columns", values.len()),
-        RuntimeSeq::RecordColumns(values) => ("record_columns", values.len()),
-    };
-    format!("seq/{kind}/{len}")
 }
 
 pub(super) fn jit_command(command: JitCommand) -> Result<(), ExitCode> {
@@ -1337,6 +1261,18 @@ fn jit_check_source_target(
     })
 }
 
+fn jit_check_arguments(
+    seed: u64,
+    sample: usize,
+    iteration: usize,
+    arity: usize,
+) -> Result<RuntimeI64Args, PureMeasurementError> {
+    let inputs = jit_check_input_array(seed, sample, iteration, arity);
+    RuntimeI64Args::try_new(inputs, arity).ok_or(PureMeasurementError::InvalidWorkload(
+        "JIT input arity exceeds the scalar ABI",
+    ))
+}
+
 fn warmup_jit_check_jit(
     compiled: &CompiledPureI64Inputs,
     warmup: usize,
@@ -1344,8 +1280,7 @@ fn warmup_jit_check_jit(
 ) -> Result<(), PureMeasurementError> {
     let arity = compiled.input_locals().len();
     for index in 0..warmup {
-        let inputs = jit_check_input_array(input_seed, 0, index, arity);
-        compiled.call_i64_args(RuntimeI64Args::new(inputs, arity))?;
+        compiled.call_i64_args(jit_check_arguments(input_seed, 0, index, arity)?)?;
     }
     Ok(())
 }
@@ -1358,8 +1293,7 @@ fn measure_jit_check_jit(
 ) -> Result<JitRepeatedMeasurement, PureMeasurementError> {
     let arity = compiled.input_locals().len();
     measure_repeated(samples, iterations, |sample, index| {
-        let inputs = jit_check_input_array(input_seed, sample, index, arity);
-        Ok(compiled.call_i64_args(RuntimeI64Args::new(inputs, arity))?)
+        Ok(compiled.call_i64_args(jit_check_arguments(input_seed, sample, index, arity)?)?)
     })
 }
 
@@ -1690,7 +1624,7 @@ fn julia_i64_ops(
                 None
             }
             FlowOp::Noop => None,
-            FlowOp::StandardMap(_) => Some("callable Map control"),
+            FlowOp::StandardTransform(_) => Some("callable Map control"),
             FlowOp::FormatOperandAttempt { .. } => Some("format attempt"),
             FlowOp::LetElse { .. } => Some("refutable binding"),
             FlowOp::Assign { .. } => Some("place assignment"),

@@ -1,5 +1,6 @@
 //! Structured construction of a derived Need at its genuine typed Source.
 
+use super::thread::ProgramTaskPreparationError;
 use super::{Engine, code_cursor::NativeSourceOperation};
 use crate::entry::RuntimeSchemaLimits;
 use crate::plan::task_source::RuntimeTaskSourceProgram;
@@ -45,11 +46,11 @@ impl Engine {
         &mut self,
         operation: &NativeSourceOperation,
         pure_backend: &mut impl RuntimeCallBackend,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), ProgramTaskPreparationError> {
         self.need_producers.preflight_timeout_launch()?;
         let plan = Arc::clone(&self.plan);
         let Some(FlowOp::NeedTimeout { binding, target }) = operation.operation(&plan) else {
-            return Err("timeout requires its original native operation".into());
+            return Err(ProgramTaskPreparationError::TimeoutSource);
         };
         let program = RuntimeTaskSourceProgram::native(Arc::clone(&plan));
         let mut admission = RuntimeRetainedValueAdmission::for_program(
@@ -82,7 +83,7 @@ impl Engine {
         };
         let bindings = self
             .need_producers
-            .ensure_timeout_with_binding::<_, Box<dyn std::error::Error>>(
+            .ensure_timeout_with_binding::<_, ProgramTaskPreparationError>(
                 spec,
                 &source,
                 limit,
@@ -94,7 +95,7 @@ impl Engine {
                         RuntimeValue::NeedHandle(handle),
                         self.fiber.frame.env.function_instantiation(),
                     )?
-                    .ok_or_else(|| "timeout output did not match its checked binding".into())
+                    .ok_or(ProgramTaskPreparationError::BindingMismatch)
                 },
             )?;
         self.fiber.frame.env.bind_all(bindings);

@@ -1017,7 +1017,7 @@ impl Analyzer<'_, '_, '_> {
                 if matches!(&emission, PreparedContentEmission::ContentResult) =>
             {
                 if self.facts.calls().get(&owner).is_some()
-                    || invocation.arguments().len() != 0
+                    || !invocation.arguments().is_empty()
                     || invocation.explicit_type_application().spelling().is_some()
                     || hir_application.body_presence()
                         != arcweft_lang_hir::dialogue_application::HirAttachedContentBodyPresence::Absent
@@ -1208,7 +1208,7 @@ impl Analyzer<'_, '_, '_> {
                         | arcweft_presentation::rich_text::PresentationContentEmissionFamily::Layout
                         | arcweft_presentation::rich_text::PresentationContentEmissionFamily::Transform => {
                             let parameters = self
-                                .content_parameter_values(module, &application, *definition)
+                                .content_parameter_values(module, application, *definition)
                                 .map_err(|_| {
                                     FinalSemanticAnalysisError::WrongPayloadFamily
                                 })?;
@@ -1228,7 +1228,7 @@ impl Analyzer<'_, '_, '_> {
                             }
                             let ordinal = traversal.next_fx_ordinal()?;
                             let fx_application = self
-                                .checked_content_fx_application(module, &application, ordinal)
+                                .checked_content_fx_application(module, application, ordinal)
                                 .map_err(|_| FinalSemanticAnalysisError::WrongPayloadFamily)?;
                             let payload_plan = fx_application
                                 .seal_content_fx(application, &hir_application, coordinates)
@@ -1246,7 +1246,7 @@ impl Analyzer<'_, '_, '_> {
                                 return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
                             }
                             let parameters = self
-                                .content_parameter_values(module, &application, *definition)
+                                .content_parameter_values(module, application, *definition)
                                 .map_err(|_| {
                                     FinalSemanticAnalysisError::WrongPayloadFamily
                                 })?;
@@ -1790,12 +1790,7 @@ impl Analyzer<'_, '_, '_> {
                     owner,
                     checked,
                     |local| self.facts.locals().get(&local),
-                    |child| {
-                        self.facts
-                            .expressions()
-                            .get(&child)
-                            .and_then(PreparedExpressionFact::local_place_source)
-                    },
+                    |child| self.facts.expressions().get(&child),
                     self.topology
                         .module(owner.module())
                         .and_then(|module| module.expression_uses().row(owner))

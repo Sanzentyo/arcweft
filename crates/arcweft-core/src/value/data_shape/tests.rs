@@ -85,8 +85,9 @@ fn data_shape_retains_exact_source_type_and_selected_program() {
                 .validate_value(&RuntimeValue::String("wrong".to_owned()), limits)
                 .is_err()
         );
-        assert_eq!(witness, witness.clone());
-        let value = RuntimeValue::Agent(RuntimeAgentValue::DataShape(witness.clone()));
+        let rebound = RuntimeDataShape::bind(owner.clone(), identity(2)).unwrap();
+        assert_eq!(witness, rebound);
+        let value = RuntimeValue::Agent(RuntimeAgentValue::DataShape(rebound));
         owner
             .types()
             .validate_live_value(identity(2), &value, limits)

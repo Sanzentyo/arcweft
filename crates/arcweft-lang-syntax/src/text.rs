@@ -16,7 +16,7 @@ pub(crate) use dialogue_action::{
     ScannedDialogueActionArgumentValue, ScannedDialogueActionArguments,
     find_dialogue_bracket_boundary, is_dialogue_action_whitespace,
     scan_dialogue_action_argument_value_if_valid, scan_dialogue_action_arguments,
-    trim_dialogue_action_whitespace, utf8_boundary_at_or_before,
+    trim_dialogue_action_whitespace,
 };
 
 use crate::ast::common::TextRange;

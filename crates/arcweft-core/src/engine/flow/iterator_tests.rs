@@ -7,7 +7,6 @@ use crate::plan::{
     RuntimeTraitMethodIdentity, RuntimeTraitMethodSeed,
 };
 use crate::pure::VmRuntimePureCallBackend;
-use crate::task::NeedId;
 use crate::value::{AwbcRuntimeValueSnapshot, RuntimeLocalReadMode, RuntimeSeq};
 
 fn semantic(index: u8) -> RuntimeSemanticTypeId {

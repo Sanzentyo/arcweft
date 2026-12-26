@@ -325,6 +325,12 @@ impl GrammarBudget {
         self.failure
     }
 
+    /// The builder consumes this set after freezing statistics. Removing an identity
+    /// on first publication preserves event order without scanning earlier messages.
+    pub(crate) fn into_diagnostic_identities(self) -> BTreeSet<SyntaxDiagnosticIdentity> {
+        self.diagnostics
+    }
+
     /// Freezes the work already charged by this exact grammar transaction.
     pub(crate) fn final_stats(
         &self,

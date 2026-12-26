@@ -127,7 +127,7 @@ fn raw_shape_rejects_unknown_record_fields() {
 
     let error = decode_with_shape(&raw, &shape).expect_err("unknown field rejected");
     assert_eq!(error.kind(), &DataErrorKind::UnknownField);
-    assert_eq!(error.path().to_string(), "$.extra");
+    assert_eq!(error.path(), &arcweft_data::DataPath::root().field("extra"));
 }
 
 #[test]
@@ -175,12 +175,18 @@ fn raw_shape_rejects_float_to_integer_recovery() {
 
 #[test]
 fn raw_shape_rejects_non_finite_floats() {
-    let error = encode_with_shape(&Value::Number(Number::F32(f32::NAN)), &TypeShape::F32)
-        .expect_err("nan encode rejected");
+    let error = encode_with_shape(
+        &Value::Number(Number::F32(f32::NAN)),
+        &TypeShape::Float(arcweft_data::FloatFormat::F32),
+    )
+    .expect_err("nan encode rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
 
-    let error = decode_with_shape(&RawValue::F64(f64::INFINITY), &TypeShape::F64)
-        .expect_err("infinity decode rejected");
+    let error = decode_with_shape(
+        &RawValue::F64(f64::INFINITY),
+        &TypeShape::Float(arcweft_data::FloatFormat::F64),
+    )
+    .expect_err("infinity decode rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
 }
 
@@ -307,4 +313,24 @@ fn raw_shape_roundtrips_repr_enum_discriminants() {
             payload: None,
         }
     );
+}
+
+#[test]
+fn both_zero_signs_identify_the_same_map_key_in_every_float_format() {
+    use arcweft_data::{FloatBits, FloatFormat, MapKind};
+
+    for format in FloatFormat::ALL {
+        let shape = TypeShape::map(TypeShape::Float(format), TypeShape::Unit, MapKind::Ordered);
+        let keys = [0.0_f64, -0.0].map(|value| FloatBits::F64(value.to_bits()).converted(format));
+        let value = Value::map(
+            MapKind::Ordered,
+            keys.map(|key| (Value::Number(Number::from(key)), Value::Unit)),
+        );
+        let raw = RawValue::Map(keys.map(|key| (RawValue::from(key), RawValue::Null)).into());
+        let encoded = encode_with_shape(&value, &shape).unwrap_err();
+        let decoded = decode_with_shape(&raw, &shape).unwrap_err();
+        for error in [encoded, decoded] {
+            assert_eq!(error.kind(), &DataErrorKind::DuplicateField, "{format}");
+        }
+    }
 }

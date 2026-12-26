@@ -72,6 +72,7 @@ fn resolved_frame(line: &str, view: &str, text: &str) -> LineDisplayFrame {
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         line_id(line),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new(line.replace("line.", "text.")).expect("text key"),
         &template,
         support::character_plan("character.narrator"),

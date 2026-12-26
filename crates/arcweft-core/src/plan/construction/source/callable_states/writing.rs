@@ -13,7 +13,7 @@ use crate::plan::{
     RuntimeCallableTransition as Transition,
 };
 use crate::runtime_id::{RuntimeCallableStateId, RuntimeFunctionSiteId, RuntimePlanTypeId};
-use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticMeter, TaskSourceFrame};
 
 pub(in crate::plan) struct PreparedRuntimeCallableEncoding<'a> {
     table: &'a RuntimeCallableStateTable,
@@ -68,7 +68,7 @@ impl RuntimeCallableStateTable {
 }
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     length: usize,
     counts: Counts,
 }
@@ -81,7 +81,7 @@ impl<'a> Writer<'a> {
     ) -> Result<Self, Error> {
         Ok(Self {
             output,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(1)),
             length: 0,
             counts: Counts::new(limits, rows)?,
         })
@@ -97,7 +97,7 @@ impl<'a> Writer<'a> {
             self.counts.limits.encoded_bytes,
         )?;
         if let Some(meter) = &mut self.meter {
-            meter.charge_work(u64::try_from(bytes.len()).map_err(|_| Error::Arithmetic)?)?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);

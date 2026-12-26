@@ -15,6 +15,39 @@ pub struct BrowserMatmulCapacity {
     pub cols: usize,
 }
 
+impl BrowserMatmulCapacity {
+    /// Whether a prepared allocation can hold both inputs and the output.
+    pub const fn covers(self, required: Self) -> bool {
+        self.shared >= required.shared && self.covers_output(required.rows, required.cols)
+    }
+
+    /// Whether the resident result fits when the inputs have already been uploaded.
+    pub const fn covers_output(self, rows: usize, cols: usize) -> bool {
+        self.rows >= rows && self.cols >= cols
+    }
+
+    pub(super) fn buffer_lengths(self) -> Option<[usize; 3]> {
+        Some([
+            self.rows.checked_mul(self.shared)?,
+            self.shared.checked_mul(self.cols)?,
+            self.rows.checked_mul(self.cols)?,
+        ])
+    }
+
+    fn fits(self, limits: BrowserWebGpuLimits) -> bool {
+        self.buffer_lengths()
+            .is_some_and(|lengths| lengths.into_iter().all(|len| limits.fits_f32(len)))
+    }
+}
+
+impl BrowserWebGpuLimits {
+    fn fits_f32(self, len: usize) -> bool {
+        checked_f32_bytes(len).is_some_and(|byte_len| {
+            byte_len <= self.max_buffer_size && byte_len <= self.max_storage_buffer_binding_size
+        })
+    }
+}
+
 /// Browser-side math operation family used by the async WebGPU policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BrowserWebGpuMathOp {
@@ -43,32 +76,63 @@ pub enum BrowserWebGpuMathAutoReason {
 
 /// Selection returned by [`BrowserWebGpuMathAutoPolicy`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BrowserWebGpuMathSelection {
-    mode: BrowserWebGpuMathMode,
-    reason: BrowserWebGpuMathAutoReason,
-    capacity: Option<BrowserMatmulCapacity>,
+pub enum BrowserWebGpuMathSelection {
+    MatmulExact(BrowserMatmulCapacity),
+    MatmulGrown(BrowserMatmulCapacity),
+    MatmulCpu,
+    ElementwiseResident,
+    ElementwiseCpu,
+    StorageLimit,
 }
 
 impl BrowserWebGpuMathSelection {
     pub const fn mode(self) -> BrowserWebGpuMathMode {
-        self.mode
+        match self {
+            Self::MatmulExact(_) | Self::ElementwiseResident => {
+                BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
+            }
+            Self::MatmulGrown(_) => BrowserWebGpuMathMode::WebGpuPreparedCapacityResidentPipelined,
+            Self::MatmulCpu | Self::ElementwiseCpu | Self::StorageLimit => {
+                BrowserWebGpuMathMode::CpuWasm
+            }
+        }
     }
 
     pub const fn reason(self) -> BrowserWebGpuMathAutoReason {
-        self.reason
+        match self {
+            Self::MatmulExact(_) => BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined,
+            Self::MatmulGrown(_) => {
+                BrowserWebGpuMathAutoReason::MatmulPreparedCapacityResidentPipelined
+            }
+            Self::MatmulCpu => BrowserWebGpuMathAutoReason::MatmulCpuDefault,
+            Self::ElementwiseResident => {
+                BrowserWebGpuMathAutoReason::ElementwisePreparedResidentPipelined
+            }
+            Self::ElementwiseCpu => BrowserWebGpuMathAutoReason::ElementwiseCpuReadbackDominated,
+            Self::StorageLimit => BrowserWebGpuMathAutoReason::StorageLimit,
+        }
     }
 
     pub const fn capacity(self) -> Option<BrowserMatmulCapacity> {
-        self.capacity
+        match self {
+            Self::MatmulExact(capacity) | Self::MatmulGrown(capacity) => Some(capacity),
+            Self::MatmulCpu
+            | Self::ElementwiseCpu
+            | Self::ElementwiseResident
+            | Self::StorageLimit => None,
+        }
     }
 }
 
 /// Browser WebGPU Auto policy derived from path-free benchmark evidence.
+///
+/// Each minimum is inclusive. `None` disables that path even if the work count
+/// saturates at `usize::MAX` on a 32-bit target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BrowserWebGpuMathAutoPolicy {
-    pub matmul_exact_min_elements: usize,
-    pub matmul_capacity_min_elements: usize,
-    pub elementwise_gpu_min_elements: usize,
+    pub matmul_exact_min_elements: Option<usize>,
+    pub matmul_capacity_min_elements: Option<usize>,
+    pub elementwise_gpu_min_elements: Option<usize>,
     pub capacity_growth: BrowserWebGpuCapacityGrowth,
 }
 
@@ -94,9 +158,9 @@ impl BrowserWebGpuMathAutoPolicy {
     /// evidence independent of one local machine.
     pub const fn conservative() -> Self {
         Self {
-            matmul_exact_min_elements: 128 * 128 * 128,
-            matmul_capacity_min_elements: usize::MAX,
-            elementwise_gpu_min_elements: usize::MAX,
+            matmul_exact_min_elements: Some(128 * 128 * 128),
+            matmul_capacity_min_elements: None,
+            elementwise_gpu_min_elements: None,
             capacity_growth: BrowserWebGpuCapacityGrowth::Double,
         }
     }
@@ -105,9 +169,9 @@ impl BrowserWebGpuMathAutoPolicy {
     /// that must avoid browser GPU dispatch.
     pub const fn cpu_only() -> Self {
         Self {
-            matmul_exact_min_elements: usize::MAX,
-            matmul_capacity_min_elements: usize::MAX,
-            elementwise_gpu_min_elements: usize::MAX,
+            matmul_exact_min_elements: None,
+            matmul_capacity_min_elements: None,
+            elementwise_gpu_min_elements: None,
             capacity_growth: BrowserWebGpuCapacityGrowth::Exact,
         }
     }
@@ -119,9 +183,9 @@ impl BrowserWebGpuMathAutoPolicy {
     /// with a structured storage-limit reason.
     pub const fn explicit_webgpu_resident() -> Self {
         Self {
-            matmul_exact_min_elements: 0,
-            matmul_capacity_min_elements: usize::MAX,
-            elementwise_gpu_min_elements: 0,
+            matmul_exact_min_elements: Some(0),
+            matmul_capacity_min_elements: None,
+            elementwise_gpu_min_elements: Some(0),
             capacity_growth: BrowserWebGpuCapacityGrowth::Exact,
         }
     }
@@ -135,22 +199,22 @@ impl BrowserWebGpuMathAutoPolicy {
         capacity_growth: BrowserWebGpuCapacityGrowth,
     ) -> Self {
         Self {
-            matmul_exact_min_elements: usize::MAX,
-            matmul_capacity_min_elements: matmul_min_elements,
-            elementwise_gpu_min_elements: usize::MAX,
+            matmul_exact_min_elements: None,
+            matmul_capacity_min_elements: Some(matmul_min_elements),
+            elementwise_gpu_min_elements: None,
             capacity_growth,
         }
     }
 
     #[must_use]
     pub const fn with_matmul_exact_min_elements(mut self, elements: usize) -> Self {
-        self.matmul_exact_min_elements = elements;
+        self.matmul_exact_min_elements = Some(elements);
         self
     }
 
     #[must_use]
     pub const fn with_elementwise_gpu_min_elements(mut self, elements: usize) -> Self {
-        self.elementwise_gpu_min_elements = elements;
+        self.elementwise_gpu_min_elements = Some(elements);
         self
     }
 
@@ -168,45 +232,33 @@ impl BrowserWebGpuMathAutoPolicy {
         limits: BrowserWebGpuLimits,
     ) -> BrowserWebGpuMathSelection {
         let work = rows.saturating_mul(shared).saturating_mul(cols);
-        if work >= self.matmul_capacity_min_elements {
+        if self
+            .matmul_capacity_min_elements
+            .is_some_and(|min| work >= min)
+        {
             let capacity = BrowserMatmulCapacity {
                 rows: self.capacity_growth.grow(rows),
                 shared: self.capacity_growth.grow(shared),
                 cols: self.capacity_growth.grow(cols),
             };
-            if matmul_capacity_fits(capacity, limits) {
-                return BrowserWebGpuMathSelection {
-                    mode: BrowserWebGpuMathMode::WebGpuPreparedCapacityResidentPipelined,
-                    reason: BrowserWebGpuMathAutoReason::MatmulPreparedCapacityResidentPipelined,
-                    capacity: Some(capacity),
-                };
-            }
-            return BrowserWebGpuMathSelection {
-                mode: BrowserWebGpuMathMode::CpuWasm,
-                reason: BrowserWebGpuMathAutoReason::StorageLimit,
-                capacity: None,
+            return if capacity.fits(limits) {
+                BrowserWebGpuMathSelection::MatmulGrown(capacity)
+            } else {
+                BrowserWebGpuMathSelection::StorageLimit
             };
         }
-        if work >= self.matmul_exact_min_elements {
+        if self
+            .matmul_exact_min_elements
+            .is_some_and(|min| work >= min)
+        {
             let capacity = BrowserMatmulCapacity { rows, shared, cols };
-            if matmul_capacity_fits(capacity, limits) {
-                return BrowserWebGpuMathSelection {
-                    mode: BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined,
-                    reason: BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined,
-                    capacity: Some(capacity),
-                };
-            }
-            return BrowserWebGpuMathSelection {
-                mode: BrowserWebGpuMathMode::CpuWasm,
-                reason: BrowserWebGpuMathAutoReason::StorageLimit,
-                capacity: None,
+            return if capacity.fits(limits) {
+                BrowserWebGpuMathSelection::MatmulExact(capacity)
+            } else {
+                BrowserWebGpuMathSelection::StorageLimit
             };
         }
-        BrowserWebGpuMathSelection {
-            mode: BrowserWebGpuMathMode::CpuWasm,
-            reason: BrowserWebGpuMathAutoReason::MatmulCpuDefault,
-            capacity: None,
-        }
+        BrowserWebGpuMathSelection::MatmulCpu
     }
 
     pub fn select_elementwise_f32(
@@ -214,24 +266,15 @@ impl BrowserWebGpuMathAutoPolicy {
         len: usize,
         limits: BrowserWebGpuLimits,
     ) -> BrowserWebGpuMathSelection {
-        if len >= self.elementwise_gpu_min_elements {
-            if f32_storage_fits(len, limits) {
-                return BrowserWebGpuMathSelection {
-                    mode: BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined,
-                    reason: BrowserWebGpuMathAutoReason::ElementwisePreparedResidentPipelined,
-                    capacity: None,
-                };
-            }
-            return BrowserWebGpuMathSelection {
-                mode: BrowserWebGpuMathMode::CpuWasm,
-                reason: BrowserWebGpuMathAutoReason::StorageLimit,
-                capacity: None,
-            };
-        }
-        BrowserWebGpuMathSelection {
-            mode: BrowserWebGpuMathMode::CpuWasm,
-            reason: BrowserWebGpuMathAutoReason::ElementwiseCpuReadbackDominated,
-            capacity: None,
+        if self
+            .elementwise_gpu_min_elements
+            .is_none_or(|min| len < min)
+        {
+            BrowserWebGpuMathSelection::ElementwiseCpu
+        } else if limits.fits_f32(len) {
+            BrowserWebGpuMathSelection::ElementwiseResident
+        } else {
+            BrowserWebGpuMathSelection::StorageLimit
         }
     }
 }
@@ -246,28 +289,7 @@ impl BrowserWebGpuCapacityGrowth {
     }
 }
 
-fn f32_storage_fits(len: usize, limits: BrowserWebGpuLimits) -> bool {
-    checked_f32_bytes(len).is_some_and(|byte_len| {
-        byte_len <= limits.max_buffer_size && byte_len <= limits.max_storage_buffer_binding_size
-    })
-}
-
-fn matmul_capacity_fits(capacity: BrowserMatmulCapacity, limits: BrowserWebGpuLimits) -> bool {
-    let Some(lhs_len) = capacity.rows.checked_mul(capacity.shared) else {
-        return false;
-    };
-    let Some(rhs_len) = capacity.shared.checked_mul(capacity.cols) else {
-        return false;
-    };
-    let Some(out_len) = capacity.rows.checked_mul(capacity.cols) else {
-        return false;
-    };
-    f32_storage_fits(lhs_len, limits)
-        && f32_storage_fits(rhs_len, limits)
-        && f32_storage_fits(out_len, limits)
-}
-
-fn checked_f32_bytes(len: usize) -> Option<u64> {
+pub(super) fn checked_f32_bytes(len: usize) -> Option<u64> {
     len.checked_mul(std::mem::size_of::<f32>())
         .and_then(|bytes| u64::try_from(bytes).ok())
 }

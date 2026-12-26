@@ -484,7 +484,7 @@ pub enum CheckedDisplayScalar {
     Bool,
     SignedInteger(CheckedDisplayIntegerWidth),
     UnsignedInteger(CheckedDisplayIntegerWidth),
-    Float(CheckedDisplayFloatWidth),
+    Float(FloatFormat),
     String,
     Char,
     Duration,
@@ -504,11 +504,7 @@ pub enum CheckedDisplayIntegerWidth {
 }
 
 /// Width of a floating-point value admitted for inline display.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum CheckedDisplayFloatWidth {
-    Bits32,
-    Bits64,
-}
+pub use arcweft_primitives::float::FloatFormat;
 
 /// One closed project `DisplayText` implementation selected for an exact value type.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -667,8 +663,7 @@ impl CheckedDisplayWitness {
             TypeKind::USize => {
                 CheckedDisplayScalar::UnsignedInteger(CheckedDisplayIntegerWidth::Pointer)
             }
-            TypeKind::F32 => CheckedDisplayScalar::Float(CheckedDisplayFloatWidth::Bits32),
-            TypeKind::F64 => CheckedDisplayScalar::Float(CheckedDisplayFloatWidth::Bits64),
+            TypeKind::Float(format) => CheckedDisplayScalar::Float(*format),
             TypeKind::String => CheckedDisplayScalar::String,
             TypeKind::Char => CheckedDisplayScalar::Char,
             TypeKind::Duration => CheckedDisplayScalar::Duration,
@@ -971,8 +966,7 @@ impl CheckedRichTextReport {
 #[cfg(test)]
 mod display_witness_tests {
     use super::{
-        CheckedDisplayFloatWidth, CheckedDisplayIntegerWidth, CheckedDisplayScalar,
-        CheckedDisplayWitness,
+        CheckedDisplayIntegerWidth, CheckedDisplayScalar, CheckedDisplayWitness, FloatFormat,
     };
     use crate::{env::nominal::standard_dialogue_content_type, types::EntityKind};
 
@@ -1031,12 +1025,24 @@ mod display_witness_tests {
                 CheckedDisplayScalar::UnsignedInteger(CheckedDisplayIntegerWidth::Pointer),
             ),
             (
-                crate::types::TypeKind::F32,
-                CheckedDisplayScalar::Float(CheckedDisplayFloatWidth::Bits32),
+                crate::types::TypeKind::Float(arcweft_primitives::float::FloatFormat::F16),
+                CheckedDisplayScalar::Float(FloatFormat::F16),
             ),
             (
-                crate::types::TypeKind::F64,
-                CheckedDisplayScalar::Float(CheckedDisplayFloatWidth::Bits64),
+                crate::types::TypeKind::Float(arcweft_primitives::float::FloatFormat::BF16),
+                CheckedDisplayScalar::Float(FloatFormat::BF16),
+            ),
+            (
+                crate::types::TypeKind::Float(arcweft_primitives::float::FloatFormat::F128),
+                CheckedDisplayScalar::Float(FloatFormat::F128),
+            ),
+            (
+                crate::types::TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                CheckedDisplayScalar::Float(FloatFormat::F32),
+            ),
+            (
+                crate::types::TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
+                CheckedDisplayScalar::Float(FloatFormat::F64),
             ),
             (crate::types::TypeKind::String, CheckedDisplayScalar::String),
             (crate::types::TypeKind::Char, CheckedDisplayScalar::Char),

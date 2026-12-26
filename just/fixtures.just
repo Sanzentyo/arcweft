@@ -68,15 +68,15 @@ fixture-refresh-native-capture-candidates out="target\\arcweft-native-capture-re
 
 fixture-refresh-check:
     @cargo run -p arcweft-cli --quiet -- inspect web/demo.awfb --json | Out-Null
-    @cargo test -p arcweft-player-web --test parity --all-features --quiet
-    @cargo test -p arcweft-cli --test arcw_fixtures_check_run --quiet
-    @cargo test -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens --quiet
+    @cargo nextest run --locked --no-tests fail -p arcweft-player-web --test parity --all-features
+    @cargo nextest run --locked --no-tests fail -p arcweft-cli --test arcw_fixtures_check_run
+    @cargo nextest run --locked --no-tests fail -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens
 
 persistent-cache-build-seq04-8-4-goldens:
-    @cargo test -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens -- --nocapture
+    @cargo nextest run --locked --no-tests fail -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens --no-capture
 
 persistent-cache-build-seq04-8-4-goldens-regenerate:
-    @$env:ARCWEFT_REGENERATE_SEQ04_8_4_GOLDENS = "1"; cargo test -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens -- --nocapture
+    @$env:ARCWEFT_REGENERATE_SEQ04_8_4_GOLDENS = "1"; cargo nextest run --locked --no-tests fail -p arcweft-cli --test seq04_8_4_persistent_cache_build_cli_goldens --no-capture
 
 fixture-refresh-native-capture-check:
     @cargo test -p arcweft-cli --features native-capture --test check visual_smoke --quiet -- --nocapture

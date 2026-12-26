@@ -1,12 +1,10 @@
+use crate::test_support::TestProject;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_character::id::CharacterId;
 use arcweft_lang_sema::types::TypeKind;
 use arcweft_lsp::features::character_metadata::character_hover_markdown;
 use arcweft_lsp::features::completion::completions;
 use arcweft_lsp::profiles::{LspProfileDiagnosticKind, LspProfileResolver, LspProfileTestHarness};
-use arcweft_runtime_host::RuntimeHostRunnerKind;
-use std::fs::{create_dir_all, write};
-use std::path::{Component, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn completions_include_loaded_character_manifest_data() {
@@ -144,54 +142,6 @@ fn write_character_fixture(project: &TestProject) {
             include_bytes!("fixtures/zundamon.awchar/layers/mouth--smile.png").as_slice(),
         ),
     ] {
-        project.write_bytes(&format!("assets/zundamon.awchar/layers/{path}"), bytes);
-    }
-}
-
-struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{name}-{unique}"));
-        create_dir_all(&root).expect("create test project root");
-        Self { root }
-    }
-
-    fn path(&self, path: &str) -> PathBuf {
-        self.root.join(path)
-    }
-
-    fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent).expect("create parent");
-        }
-        write(path, contents).expect("write fixture");
-    }
-
-    fn write_bytes(&self, path: &str, contents: &[u8]) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent).expect("create parent");
-        }
-        write(path, contents).expect("write fixture");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        if self
-            .root
-            .components()
-            .any(|component| matches!(component, Component::Normal(_)))
-        {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
+        project.write(&format!("assets/zundamon.awchar/layers/{path}"), bytes);
     }
 }

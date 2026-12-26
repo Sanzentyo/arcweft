@@ -1,7 +1,7 @@
 //! Borrowed complete scalar rows from the original checked project-call ABI.
 
 use super::{
-    RuntimeNumericInput, RuntimeNumericProjection, RuntimePureFunctionRef, runtime_value_as_scalar,
+    RuntimeNumericInput, RuntimeNumericProjection, RuntimePureFunctionRef, RuntimePureScalar,
 };
 use crate::pattern::RuntimePattern;
 use crate::plan::{
@@ -168,7 +168,7 @@ fn constant<'a>(plan: &RuntimePlan, expression: &'a RuntimeExpr) -> Option<&'a R
     if !value.ownership().permits_copy() {
         return None;
     }
-    runtime_value_as_scalar(value)?;
+    RuntimePureScalar::project(value)?;
     plan.value_matches_type(expression.ty(), value)
         .ok()?
         .then_some(value)

@@ -5,7 +5,7 @@ use super::super::{Counts, Error, limit};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
     FlowOp, FlowRuntimeId, RuntimeIteratorEvidence, RuntimeIteratorWitnessExecutable, RuntimePlan,
-    RuntimeStandardMapCompletion,
+    RuntimeTransformCompletion,
 };
 use crate::runtime_id::RuntimeIdPath;
 use crate::task::semantic::TaskSemanticMeter;
@@ -354,14 +354,14 @@ impl Writer {
             | FlowOp::ExitScope
             | FlowOp::ExitScopeBind { .. }
             | FlowOp::Noop => (),
-            FlowOp::StandardMap(control) => {
+            FlowOp::StandardTransform(control) => {
                 self.byte(control.family().semantic_tag())?;
                 self.local(control.source())?;
                 self.local(control.mapping())?;
                 self.local(control.result())?;
                 match control.completion() {
-                    RuntimeStandardMapCompletion::Collection => self.byte(0)?,
-                    RuntimeStandardMapCompletion::Sum { map_operations } => {
+                    RuntimeTransformCompletion::Collection => self.byte(0)?,
+                    RuntimeTransformCompletion::Sum { map_operations } => {
                         self.byte(1)?;
                         self.count(map_operations)?;
                     }
@@ -430,12 +430,27 @@ impl Writer {
                 self.u32(content.get().get())?;
                 self.ty(result.ty())?;
             }
-            FlowOp::Choice { id, options } => {
+            FlowOp::Choice {
+                id,
+                options,
+                selection,
+            } => {
                 self.optional_text(id.as_deref())?;
+                self.flag(selection.is_some())?;
+                if let Some(local) = selection {
+                    self.local(*local)?;
+                }
                 self.count(options.len())?;
                 for option in options {
-                    self.optional_text(option.id.as_deref())?;
+                    self.text(option.id.as_str())?;
                     self.text(&option.label)?;
+                    let conditions = &option.conditions;
+                    for local in conditions.slots() {
+                        self.flag(local.is_some())?;
+                        if let Some(local) = local {
+                            self.local(local)?;
+                        }
+                    }
                     self.flag(option.target.is_some())?;
                     if let Some(target) = &option.target {
                         self.path(target)?;

@@ -1,0 +1,11 @@
+schema = 1
+
+[package]
+id = "org.arcweft.fixture.absolute-unix-path"
+version = "0.1.0"
+
+[profiles.fixture]
+kind = "cli"
+source = "001_absolute_unix_path.arcw"
+entry = "@entry.main"
+adapter = "native-file"

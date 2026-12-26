@@ -118,8 +118,8 @@ fn registry_effect_rejects_missing_capability_wrong_signature_and_unknown_value_
         assert!(
             matches!(
                 program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-                Err(AwbcVerifyError::MalformedEffectPayload { effect: 0, .. })
-                    | Err(AwbcVerifyError::IndexOutOfBounds {
+                Err(AwbcVerifyError::MalformedEffectPayload { effect: 0, .. }
+                    | AwbcVerifyError::IndexOutOfBounds {
                         table: "runtime_types",
                         index: 999,
                         ..
@@ -311,9 +311,17 @@ fn decoded_registry_read_requires_a_reached_row_and_preserves_optional_absence()
                 }
                 FlowFiberStatus::Failed(reason) => {
                     assert!(expected.is_none(), "{kind:?}: {reason}");
-                    assert!(
-                        reason.contains("required registry value is absent"),
-                        "{reason}"
+                    let snapshot = executor.snapshot_product_for_save().unwrap();
+                    let Some(FiberTerminalValue::Trapped(trap)) = snapshot.fiber.terminal else {
+                        panic!("a missing required row must trap");
+                    };
+                    assert_eq!(trap.code, AwbcTrapCode::MissingRegistryValue);
+                    let [diagnostic] = step.output.diagnostics.as_slice() else {
+                        panic!("one diagnostic for the failing operation: {step:?}");
+                    };
+                    assert_eq!(
+                        diagnostic.category,
+                        crate::step::RuntimeDiagnosticCategory::Runtime
                     );
                     break;
                 }

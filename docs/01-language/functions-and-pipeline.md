@@ -2,7 +2,7 @@
 
 ## 関数は data-last が標準
 
-```arcw
+```arcw design
 fn map<A, B>(mapping: A -> B)(self: Vec<A>) -> Vec<B>
 fn filter<A>(predicate: A -> bool)(self: Vec<A>) -> Vec<A>
 fn fold<A, B>(init: B, step: (B, A) -> B)(self: Vec<A>) -> B
@@ -11,14 +11,14 @@ fn fold<A, B>(init: B, step: (B, A) -> B)(self: Vec<A>) -> B
 Function type は closed effect row を suffix として持てる。これは関数値の
 生成ではなく、その関数値を apply した時に発生しうる effect を表す。
 
-```arcw
+```arcw design
 let load_text: String -> String effects { fs.read } = read_text
 let projector: (String -> String) effects { fs.read } = read_text
 ```
 
 これにより、以下が自然になる。
 
-```arcw
+```arcw fragment choice-rows
 choices
     .filter(_.enabled)
     .map(_.label)
@@ -26,13 +26,13 @@ choices
 
 desugar:
 
-```arcw
+```arcw fragment choice-rows
 map(_.label)(filter(_.enabled)(choices))
 ```
 
 ## パイプ
 
-```arcw
+```arcw fragment choice-rows
 choices
     |> filter(_.enabled)
     |> map(_.label)
@@ -41,24 +41,41 @@ choices
 `rhs` に `^` がない場合は、`rhs` をまず関数値として評価し、その関数値へ
 左辺を 1 引数の次 call group として適用する。
 
-```arcw
-x |> f(a)       // f(a)(x)
-x |> f(a, b)    // f(a, b)(x)
+```arcw module
+fn f(a: i32)(x: i32) -> i32 { a + x }
+fn g(a: i32, b: i32)(x: i32) -> i32 { a + b + x }
+
+flow example() {
+    let x = 10
+    let a = 20
+    let b = 12
+    let first = x |> f(a)      // f(a)(x)
+    let second = x |> g(a, b)  // g(a, b)(x)
+}
 ```
 
-この規則は既存の call group へ左辺を append する書き換えではない。
-したがって `f(a)(b)` と `f(a, b)` の区別はパイプでも保たれる。左辺は
-`rhs` より先に一度だけ評価され、その値を次の apply が読む。
+パイプでも `f(a)(b)` と `f(a, b)` は別の呼び出しです。左辺を一度だけ評価してから、
+右辺の関数値を求め、保存した左辺の値でその関数を呼びます。
+
+右辺の `_` は一引数の関数を作ります。引数の型は左辺から決まり、同じ本体に
+書いた複数の `_` はその一つの引数を指します。次の四つの式はいずれも 42 です。
+
+```arcw fragment add
+let doubled = 21i64 |> (_ + _)
+let first = 21i64 |> add(_)(21i64)
+let second = 21i64 |> add(21i64)(_)
+let identity = 42i64 |> _
+```
 
 ## プレースホルダ付きパイプ
 
-```arcw
+```arcw fragment number
 raw_score |> clamp(0, ^, 100)
 ```
 
 概念上の展開:
 
-```arcw
+```arcw design
 let <pipe-left> = raw_score
 clamp(0, <pipe-left>, 100)
 ```
@@ -72,7 +89,7 @@ closure から参照する。入れ子のパイプでは、内側パイプの RH
 
 `_` と `^` は役割が違う。
 
-```arcw
+```arcw fragment choice-rows
 choices.filter(_.score >= 0)
 threshold |> clamp(0, ^, 100)
 ```
@@ -82,31 +99,32 @@ threshold |> clamp(0, ^, 100)
 
 概念上の展開:
 
-```arcw
+```arcw design
 let <pipe-left> = threshold
 clamp(0, <pipe-left>, 100)
 ```
 
 closure 内で pipe-left の値を使う場合は、明示的に保存した binding を参照する。
 
-```arcw
+```arcw fragment choice-rows
 let saved_threshold = threshold
-threshold |> choices.filter(|choice| choice.score >= saved_threshold)
+choices |> filter(|choice| choice.score >= saved_threshold)
 ```
 
 ## Explicit extension receiver
 
-An ordinary `fn` may opt into dot-call syntax by declaring exactly one typed
-`self` parameter. This is an explicit receiver coordinate, not a type-matched
-search over free callables:
+A function can opt into dot calls by declaring one typed `self` parameter.
+The receiver in a dot call fills that parameter. The following function
+returns 42 in both calls.
 
-```arcw
-fn normalize(self: String, locale: Locale) -> String {
-    ...
+```arcw module
+fn minus(self: i64, n: i64) -> i64 { self - n }
+
+flow example() {
+    let value = 63i64
+    let direct = minus(value, 21i64)
+    let dotted = value.minus(21i64)
 }
-
-let direct = normalize(text, locale)
-let dotted = text.normalize(locale)
 ```
 
 Both calls select the same declaration, body, effect row, generic
@@ -120,17 +138,17 @@ The receiver has one of two canonical positions:
 2. the sole parameter of the second and final call group, for curried data-last
    APIs.
 
-```arcw
+```arcw design
 fn clamp(self: i64, min: i64, max: i64) -> i64
 fn map<A, B>(mapping: A -> B)(self: Vec<A>) -> Vec<B>
 ```
 
 The second declaration supports all three equivalent surfaces:
 
-```arcw
-map(project)(values)
-values |> map(project)
-values.map(project)
+```arcw fragment fold
+let result0 = map(project)(values)
+let result1 = values |> map(project)
+let result2 = values.map(project)
 ```
 
 `self: T`, `self: &T`, and `self: &mut T` respectively declare owned, shared,
@@ -160,7 +178,7 @@ performs a method-name fallback.
 
 ## カリー化
 
-```arcw
+```arcw design
 fn has_affection_at_least(character: Ref<Character>, min: i32)(state: GameState) -> bool {
     state.affection.get(character).unwrap_or(0) >= min
 }
@@ -193,7 +211,7 @@ implicit callable の生成では lexical capture を保持し、適用時には
 に属する本体を実行する。関数の返り値や default が callable なら、その値を生成
 する。返り値であることを理由に callable 本体を実行してはならない。
 
-```arcw
+```arcw fragment add
 let add_with_bonus = |score: i64| score + bonus
 let next = add_with_bonus(3i64)
 ```
@@ -201,7 +219,7 @@ let next = add_with_bonus(3i64)
 Closure は返り値型を明示できる。返り値型を明示する場合、body は block
 必須である。
 
-```arcw
+```arcw design
 let is_high =
     |score: i64| -> bool {
         score >= 80i64
@@ -215,14 +233,14 @@ let now_text =
 
 返り値型なしの軽い closure はそのまま使える。
 
-```arcw
+```arcw fragment choice-rows
 choices.filter(|choice| choice.enabled)
 ```
 
 Curried closure では call group を flatten しない。`|a, b| -> C { ... }`
 と `|a| |b| -> C { ... }` は別の関数型である。
 
-```arcw
+```arcw design
 let ge =
     |min: i64| |value: i64| -> bool {
         value >= min
@@ -232,12 +250,14 @@ let ge =
 `_` と `^` に直接 return type annotation は付けない。型を明示したい場合は
 binding 側の `let f: A -> B = ...` か、明示 closure を使う。
 
-```arcw
+```arcw module
 fn add(a: i64)(b: i64) -> i64 { a + b }
 
-let f = add
-let add_two = add(2i64)
-let seven = add_two(5i64)
+flow example() {
+    let f = add
+    let add_two = add(2i64)
+    let seven = add_two(5i64)
+}
 ```
 
 実装は exact arity の既知 pure function call を最適化された helper call に
@@ -254,12 +274,14 @@ callee と物理引数は source order で一度ずつ評価する。子式が�
 関数値に必要数より少ない引数を渡した場合は、渡した引数を capture した残り
 引数の関数値になる。これにより curried call は通常の apply の連鎖として扱える。
 
-```arcw
+```arcw module
 fn add(a: i64)(b: i64) -> i64 { a + b }
 
-let add_two = add(2i64)
-let seven = add_two(5i64)
-let also_seven = add(2i64)(5i64)
+flow example() {
+    let add_two = add(2i64)
+    let seven = add_two(5i64)
+    let also_seven = add(2i64)(5i64)
+}
 ```
 
 Call group は flatten しない。`f(a, b)(c)` と `f(a)(b, c)` は別の
@@ -289,7 +311,7 @@ callback の効果は、その callback を渡す適用で決める。各適用�
 一回の apply に現在の引数列より多くの値を渡すことはできない。余剰引数を
 戻り値の関数へ自動で渡さず、次の関数は別の call group で明示的に apply する。
 
-```arcw
+```arcw module
 fn tuple_tail(a: i64, b: i64)(c: i64) -> (i64, i64, i64) {
     (a, b, c)
 }
@@ -298,8 +320,10 @@ fn chain(a: i64)(b: i64)(c: i64, d: i64) -> i64 {
     a + b + c + d
 }
 
-let tupled = tuple_tail(1i64, 2i64)(3i64)
-let sum = chain(1i64)(2i64)(3i64, 4i64)
+flow example() {
+    let tupled = tuple_tail(1i64, 2i64)(3i64)
+    let sum = chain(1i64)(2i64)(3i64, 4i64)
+}
 ```
 
 ## ジェネリックのスコープと部分適用
@@ -366,19 +390,21 @@ closure の型が持つ effect row は、末尾式だけでなく、statement �
 関数値に束縛されたまま残る。同じ関数値を複数回呼び出す場合、残った
 パラメーターは各呼び出しで独立に決まり、保持済みの引数は再評価しない。
 
-```arcw
+```arcw module
 fn choose<A, B>(first: A)(second: B) -> B { second }
-
-let prefix = choose(1i64)
-let text = prefix("text")
-let number = prefix(2i64)
 
 fn keep<T>(first: i64, second: T) -> i64 { first }
 
-let function = keep
-let tail = function(21i64)
-let from_text = tail("text")
-let from_flag = tail(true)
+flow example() {
+    let prefix = choose(1i64)
+    let text = prefix("text")
+    let number = prefix(2i64)
+
+    let function = keep
+    let tail = function(21i64)
+    let from_text = tail("text")
+    let from_flag = tail(true)
+}
 ```
 
 この prefix は、後段の B を束縛した関数型を持つ。呼び出し元の固定型と
@@ -513,7 +539,7 @@ retained と現在の parameter の ordinal をそれぞれ連続した順序で
 
 ## 部分適用
 
-```arcw
+```arcw design
 let is_high = (_ >= 80)
 let add_alice = add_affection(@character.alice, 1)
 ```
@@ -530,14 +556,14 @@ infer how many fixed parameters should be filled.
 Partial-call construction accepts spread only when the spread source has a
 statically known inline literal length:
 
-```arcw
+```arcw fragment pair
 let add_one = add([1i64]...)
 let exact = add([1i64]..., 2i64)
 ```
 
 The same rule applies to function-value calls:
 
-```arcw
+```arcw fragment pair
 let add_one = add(1i64)
 let three = add_one([2i64]...)
 ```
@@ -546,9 +572,20 @@ Variable-length spread remains rejected in partial-call construction and in an
 extension call when it would be needed to infer a fixed receiver-adjacent
 arity:
 
-```arcw
+```arcw error pair sema.type.unavailable
 let later = add(values...)          // error: variable-length partial spread
+
+```
+
+The same rejection applies when an argument follows the dynamic spread.
+
+```arcw error pair sema.type.unavailable
 let later = add(values..., 1i64)    // error: spread followed by fixed arg
+```
+
+The receiver form also requires a known arity.
+
+```arcw design
 let ok = score.clamp(thresholds...) // error: receiver call cannot infer fixed arity
 ```
 
@@ -560,7 +597,7 @@ length is not statically known.
 
 ## Seq と lazy pipeline
 
-```arcw
+```arcw design
 let choices =
     opening_choices()
         .seq()
@@ -573,7 +610,7 @@ let choices =
 
 ## Need の並行合成は `traverse`
 
-```arcw
+```arcw design
 let images = try await image_paths.traverse(asset.image).parallel(limit = 4) with {
     pending p => progress.set(p.ratio)
 }

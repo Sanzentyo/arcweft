@@ -121,12 +121,7 @@ impl AgentObservationReport {
         }
         self.text_contexts.validate_objects(&self.objects)?;
         for image in &self.images {
-            crate::image::validate_agent_image_format(
-                image.pixel_format,
-                &image.mime_type,
-                image.width,
-                image.height,
-            )?;
+            image.validate_format()?;
             if let Some(object) = &image.object {
                 object.validate_text_context(&self.text_contexts)?;
             }
@@ -259,7 +254,7 @@ impl AgentObservationReport {
             hash: image.hash.clone(),
             image: Some(
                 crate::image::AgentImageMetadata::from_image_resource(image, contexts)
-                    .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error))?,
+                    .map_err(<serde_json::Error as serde::ser::Error>::custom)?,
             ),
             body: AgentResourceBody::BytesBase64(body),
         })

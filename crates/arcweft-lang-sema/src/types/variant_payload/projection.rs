@@ -239,13 +239,6 @@ impl<D: TypeEffectDomain> VariantPayloadType<D> {
             shape,
         })
     }
-
-    pub(in crate::types) fn visit_types<E>(
-        &self,
-        visitor: &mut impl FnMut(&TypeKind<D>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.children().try_for_each(visitor)
-    }
 }
 
 impl<D: TypeEffectDomain> VariantPayloadTypeShape<D> {

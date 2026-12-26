@@ -1,6 +1,6 @@
 use arcweft_core::math::DenseTensorF32;
 use arcweft_runtime_accelerator::math::browser_webgpu::{
-    BrowserWebGpuAutoMathAdapter, BrowserWebGpuMathAutoPolicy, BrowserWebGpuMathRequest,
+    BrowserWebGpuAutoMathAdapter, BrowserWebGpuMathRequest,
 };
 
 use crate::correctness::{checksum, compare};

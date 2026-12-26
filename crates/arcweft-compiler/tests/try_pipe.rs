@@ -3,11 +3,139 @@ use arcweft_core::value::RuntimeValue;
 
 #[path = "support/execution.rs"]
 mod execution;
+#[path = "try_pipe/literal_execution.rs"]
+mod literal_execution;
 
 fn assert_case(definitions: &str, flow: &str, expected: RuntimeValue, label: &str) {
     let source = format!("entry cli @entry.main {{ goto @flow.main }}\n{definitions}\n{flow}");
     execution::assert_native_return(&source, label);
     execution::assert_awbc_return(&source, expected);
+}
+
+#[test]
+fn boolean_control_is_lazy_even_when_operands_have_empty_effect_rows() {
+    for (condition, answer) in [
+        ("n != 0i32 && (100i32 / n > 1i32)", false),
+        ("n == 0i32 || (100i32 / n > 1i32)", true),
+        ("n != 0i32 => (100i32 / n > 1i32)", true),
+        ("false && divide(n)", false),
+        ("(true || divide(n)) && (false || true)", true),
+    ] {
+        let definitions = format!(
+            "fn divide(n: i32) -> bool {{ 100i32 / n > 1i32 }}\nfn helper(n:i32) -> bool {{ {condition} }}"
+        );
+        for result in [
+            condition.to_owned(),
+            format!("if {condition} {{ true }} else {{ false }}"),
+            "helper(n)".to_owned(),
+        ] {
+            let flow = format!(
+                "flow main() -> bool {{\n    let n = 0i32\n    let result = {result}\n    return result\n}}"
+            );
+            assert_case(
+                &definitions,
+                &flow,
+                RuntimeValue::Bool(answer),
+                if answer { "true" } else { "false" },
+            );
+        }
+    }
+}
+
+#[test]
+fn short_circuit_operands_are_boolean_even_on_skipped_paths() {
+    for expression in [
+        "1i32 && 0i32",
+        "false && 1i32",
+        "true || 42i32",
+        "0i32 => true",
+        "!2i32",
+    ] {
+        let source = format!("fn invalid() -> bool {{ {expression} }}");
+        let error = compile_source(&source)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {source}"));
+        assert!(
+            error.project().diagnostics().iter().any(|report| report
+                .diagnostic()
+                .code()
+                .is_some_and(|code| code.as_str() == "sema.type.mismatch")),
+            "{source}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn pipeline_calls_the_right_hand_value_with_one_new_group() {
+    let definitions = r"
+fn twice(value: i64) -> i64 { value * 2i64 }
+fn add(a: i64)(b: i64) -> i64 { a + b }
+fn sum(a: i64, b: i64)(c: i64) -> i64 { a + b + c }
+";
+    for term in [
+        "21i64 |> twice",
+        "21i64 |> add(21i64)",
+        "12i64 |> sum(10i64, 20i64)",
+        "21i64 |> add(21i64)(^)",
+        "21i64 |> (^ |> twice)",
+        "21i64 |> { let n = ^; n + n }",
+        "21i64 |> { ^ + ^ }",
+        "21i64 |> if true { ^ * 2i64 } else { ^ }",
+        "21i64 |> { let n = 2i64; n * ^ }",
+        "21i64 |> add({ let v = ^; v })(^)",
+        "21i64 |> (_ + 21i64)",
+        "21i64 |> (_ + _)",
+        "21i64 |> add(_)(21i64)",
+        "21i64 |> add(21i64)(_)",
+        "42i64 |> _",
+        "21i64 |> (|n: i64| n + n)",
+    ] {
+        assert_case(
+            definitions,
+            &format!("flow main() -> i64 {{ return {term} }}"),
+            RuntimeValue::i64(42),
+            "42",
+        );
+    }
+}
+
+#[test]
+fn explicit_receivers_keep_the_same_parameter_coordinates_across_surfaces() {
+    let declarations = r"
+fn plus(n: i64)(self: i64) -> i64 { self + n }
+fn minus(self: i64, n: i64) -> i64 { self - n }
+";
+    for call in [
+        "plus(21i64)(21i64)",
+        "21i64 |> plus(21i64)",
+        "v.plus(21i64)",
+        "minus(63i64, v)",
+        "v.minus(-21i64)",
+    ] {
+        assert_case(
+            declarations,
+            &format!("flow main() -> i64 {{ let v = 21i64\n    return {call} }}"),
+            RuntimeValue::i64(42),
+            "42",
+        );
+    }
+}
+
+#[test]
+fn a_pipe_cannot_discard_its_input() {
+    for right in ["42i64", "twice(21i64)"] {
+        let source = format!(
+            "fn twice(x: i64) -> i64 {{ x + x }}\nflow main() -> i64 {{ return 1i64 |> {right} }}"
+        );
+        let error = compile_source(&source).expect_err("right side is not callable");
+        assert!(
+            error.project().diagnostics().iter().any(|report| report
+                .diagnostic()
+                .span()
+                .is_some_and(|span| &source[span.range().as_range()] == right)),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
@@ -137,7 +265,10 @@ fn a_root_try_rejects_a_mismatched_wrapped_success_payload() {
             }}"
         );
         let error = compile_source(&source).expect_err("the returned carrier expects Bool");
-        assert_eq!(error.project().stage(), "type-check");
+        assert_eq!(
+            error.project().stage(),
+            arcweft_compiler::project::ProjectCompileStage::TypeCheck
+        );
     }
 }
 

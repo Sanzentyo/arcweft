@@ -1,5 +1,9 @@
 //! Deterministic retained player frame shared by the native and Web exact PNG probes.
 
+mod capture;
+
+pub use capture::{InsetShadowCapture, InsetShadowCaptureError};
+
 use arcweft_bundle::container::ArtifactIdentity;
 use arcweft_core::plan::EntryRuntimeId;
 use arcweft_core::step::{RuntimeStepMode, RuntimeStepStopReason};
@@ -54,8 +58,12 @@ pub enum InsetShadowExactError {
     Frame(#[from] PlayerFrameError),
     #[error("exact capture does not have an AWFB artifact identity")]
     MissingArtifactIdentity,
-    #[error("exact capture runtime failed on tick {tick}: {diagnostics:?}")]
-    Runtime { tick: u64, diagnostics: Vec<String> },
+    #[error("exact capture runtime failed on tick {tick}: {diagnostics:?}, Fx {fx:?}")]
+    Runtime {
+        tick: u64,
+        diagnostics: Vec<arcweft_runtime_driver::session::BundleStepDiagnostic>,
+        fx: Vec<arcweft_presentation::fx::FxDiagnostic>,
+    },
     #[error("exact capture got an unexpected step outcome on tick {tick}: {stop_reason:?}")]
     UnexpectedStep {
         tick: u64,
@@ -94,16 +102,12 @@ pub fn prepare_inset_shadow_exact_frame(
             RuntimeClockStep::from_millis(tick, STEP_MILLIS)?,
             BundleStepInput::default(),
         );
-        if !step.diagnostics.is_empty() || !step.presentation.view.diagnostics.is_empty() {
-            let mut diagnostics = step.diagnostics;
-            diagnostics.extend(
-                step.presentation
-                    .view
-                    .diagnostics
-                    .iter()
-                    .map(|row| format!("{row:?}")),
-            );
-            return Err(InsetShadowExactError::Runtime { tick, diagnostics });
+        if !step.diagnostics.is_empty() || !step.presentation.fx_diagnostics.is_empty() {
+            return Err(InsetShadowExactError::Runtime {
+                tick,
+                diagnostics: step.diagnostics,
+                fx: step.presentation.fx_diagnostics,
+            });
         }
         let expected_stop = if tick == 1 {
             RuntimeStepStopReason::Output

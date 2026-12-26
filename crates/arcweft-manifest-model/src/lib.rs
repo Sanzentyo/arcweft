@@ -12,7 +12,7 @@ mod schema;
 mod standard_environment;
 
 pub use canonical::{CanonicalJsonError, canonical_json_bytes};
-pub use dense_numeric_type::{RuntimeDenseNumericType, RuntimeFloatWidth};
+pub use dense_numeric_type::{FloatFormat, RuntimeDenseNumericType};
 pub use digest::{DigestParseError, HostCallContractDigest, RawDigest, SemanticDigest};
 pub use identity::{
     ActivityId, ActivityImplementationId, AdapterExportId, AdapterProfileId, AdapterTypeName,

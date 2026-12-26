@@ -10,23 +10,14 @@ impl BoundedRuntimeDiagnostic {
     pub const MAX_BYTES: usize = 4096;
 
     pub(crate) fn from_borrowed_message(message: &str) -> Self {
-        let mut end = message.len().min(Self::MAX_BYTES);
-        while !message.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = message.floor_char_boundary(Self::MAX_BYTES);
         Self(message[..end].to_owned())
     }
 
     /// Trusted runtime/adapter formatting keeps a deterministic UTF-8 prefix.
     pub fn from_message(message: impl Into<String>) -> Self {
         let mut message = message.into();
-        if message.len() > Self::MAX_BYTES {
-            let mut end = Self::MAX_BYTES;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
-        }
+        message.truncate(message.floor_char_boundary(Self::MAX_BYTES));
         Self(message)
     }
 

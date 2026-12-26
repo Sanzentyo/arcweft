@@ -8,9 +8,7 @@ use crate::task::{
     HostRestartPolicy, NeedProducerRuntimeArgument, RuntimeTaskProducerSourceError, TaskClass,
     TaskPolicy,
 };
-use crate::value::{
-    AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission, RuntimeStoredValue, RuntimeValue,
-};
+use crate::value::{RuntimeRetainedValueAdmission, RuntimeStoredValue, RuntimeValue};
 use std::cell::Cell;
 
 fn original() -> RuntimePlan {

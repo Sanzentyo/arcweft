@@ -58,6 +58,55 @@ pub(in crate::plan) struct RuntimeFlowSourceHandles<'a> {
     pub tasks: &'a [RuntimeTaskPlanBuildCoordinate],
 }
 
+/// Batch admission checks every handle, including unused declarations, once.
+/// Child frames keep the same issuer and borrowed tables. Their individual
+/// limits still have to match the live namespace before indexing any slice.
+pub(in crate::plan::construction::source) struct AuthenticatedFlowHandles<'a> {
+    issuer: std::sync::Arc<super::super::RuntimePlanConstructionIssuer>,
+    handles: &'a RuntimeFlowSourceHandles<'a>,
+}
+
+impl RuntimeFlowSourceHandles<'_> {
+    pub(in crate::plan::construction::source) fn authenticate(
+        &self,
+        source: &mut RuntimePlanSourceConstruction,
+        limits: RuntimeFlowSourceLimits,
+    ) -> Result<AuthenticatedFlowHandles<'_>, Error> {
+        source.meter.status()?;
+        self.validate(source, limits)
+            .map_err(|error| error.reject(&mut source.meter))?;
+        Ok(AuthenticatedFlowHandles {
+            issuer: std::sync::Arc::clone(&source.builder.issuer),
+            handles: self,
+        })
+    }
+}
+
+impl AuthenticatedFlowHandles<'_> {
+    pub(in crate::plan::construction::source) fn contents(
+        &self,
+    ) -> &[RuntimeDialogueContentPlanSeedId] {
+        self.handles.contents
+    }
+
+    fn for_source(
+        &self,
+        source: &RuntimePlanSourceConstruction,
+        limits: RuntimeFlowSourceLimits,
+    ) -> Result<&RuntimeFlowSourceHandles<'_>, Error> {
+        if !std::sync::Arc::ptr_eq(&self.issuer, &source.builder.issuer) {
+            return Err(Error::Handle {
+                kind: "construction issuer",
+            });
+        }
+        self.handles
+            .expression
+            .check_namespaces(source, limits.expression)?;
+        self.handles.check_namespaces(source, limits)?;
+        Ok(self.handles)
+    }
+}
+
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub(in crate::plan) enum RuntimeFlowSourceError {
     #[error("Flow Source resource admission failed: {0:?}")]
@@ -72,12 +121,13 @@ pub(in crate::plan) enum RuntimeFlowSourceError {
         actual: usize,
         maximum: usize,
     },
+    #[error("invalid Flow Source choice option identity")]
+    ChoiceOptionId,
     #[error("Flow Source arithmetic overflow")]
     Arithmetic,
-    #[error("Flow Source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("Flow Source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("Flow Source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("Flow Source has an incomplete or excessive operation prefix")]
     Prefix,
     #[error("invalid Flow Source {kind} tag {tag}")]
@@ -132,8 +182,6 @@ pub(in crate::plan) enum RuntimeFlowSourceError {
     Construction(Box<RuntimePlanBuildError>),
     #[error("Flow Source dialogue result is invalid: {0}")]
     DialogueResult(#[from] crate::plan::RuntimeDialogueResultTargetSeedError),
-    #[error("Flow Source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeFlowSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -388,7 +436,7 @@ impl<'a> PreparedRuntimeFlowSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let (roots, operations, footprint) = inspect(bytes, limits, resources, meter, |_| {})?;
             Ok(Self {
                 bytes,
@@ -418,16 +466,16 @@ impl<'a> PreparedRuntimeFlowSource<'a> {
     pub(in crate::plan::construction::source) const fn lexical_scope_count(&self) -> usize {
         self.footprint.lexical_scopes
     }
-    pub(in crate::plan) fn materialize(
+    pub(in crate::plan::construction::source) fn materialize(
         self,
         source: &mut RuntimePlanSourceConstruction,
-        handles: &RuntimeFlowSourceHandles<'_>,
+        handles: &AuthenticatedFlowHandles<'_>,
         resources: &mut ValueResourceAdmission,
     ) -> Result<Vec<RuntimeFlowOpSeed>, Error> {
         source.meter.status()?;
         let result = (|| {
-            handles.validate(source, self.limits)?;
-            charge(&mut source.meter, self.bytes.len())?;
+            let handles = handles.for_source(source, self.limits)?;
+            source.meter.charge_source_passes(self.bytes.len(), 1)?;
             let mut rows = Vec::with_capacity(self.operations);
             let (_, _, footprint) = inspect(
                 self.bytes,
@@ -515,8 +563,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(u64::try_from(bytes).map_err(|_| Error::Arithmetic)?)?;
-    Ok(())
 }

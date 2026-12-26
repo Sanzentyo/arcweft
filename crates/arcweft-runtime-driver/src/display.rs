@@ -49,12 +49,7 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Choice metadata shared by native and Web presentation hosts.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct BundleChoice {
-    pub id: Option<String>,
-    pub label: String,
-}
+pub use arcweft_interaction_model::choice::PresentedChoiceOption as BundleChoice;
 
 /// Runtime-selected player viewport fit.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -65,10 +60,34 @@ pub struct BundleViewportFit {
 }
 
 /// Display frames and non-fatal display diagnostics resolved from one VM step.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct DisplayResolution {
     pub dialogue_operations: Vec<DialoguePresentationOperation>,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<DisplayResolutionError>,
+}
+
+/// Failure of a specific stage of dialogue presentation.
+#[derive(Debug, Error, PartialEq)]
+pub enum DisplayResolutionError {
+    #[error(transparent)]
+    Context(#[from] DialogueRuntimeContextError),
+    #[error("dialogue line {line:?} references missing content template {template}")]
+    MissingTemplate {
+        line: arcweft_core::plan::RuntimeLineId,
+        template: arcweft_core::runtime_id::RuntimeDialogueContentTemplateId,
+    },
+    #[error("dialogue line {line:?} has a stale content template identity")]
+    StaleTemplate {
+        line: arcweft_core::plan::RuntimeLineId,
+    },
+    #[error(transparent)]
+    Content(#[from] arcweft_core::value::RuntimeDialogueContentValueError),
+    #[error(transparent)]
+    Catalog(#[from] arcweft_text_model::DialogueContentFragmentCatalogError),
+    #[error(transparent)]
+    Materialize(#[from] arcweft_text_model::DialogueContentMaterializationError),
+    #[error(transparent)]
+    Frame(#[from] arcweft_render_text::LineDisplayError),
 }
 
 /// Checked dynamic presentation context for one static dialogue-content row.
@@ -158,34 +177,38 @@ impl DialogueRuntimeContextProvider for CatalogDialogueRuntimeContextProvider<'_
         let admitted = admitted.transpose()?;
         let character = match content.character().target() {
             CharacterPresentationTargetEvidence::Exact(character) => {
-                if let Some(value) = admitted.as_ref() {
-                    if value.dialogue().character() != character {
-                        return Err(reject(
-                            "dialogue target does not match the checked Character".to_owned(),
-                        ));
+                let matches = match admitted.as_ref() {
+                    Some(value) => value.dialogue().character() == character,
+                    None => {
+                        target.producer() == &RuntimeCharacterDialogueProducerId::get()
+                            && target.semantic_identity()
+                                == CharacterDialogueType::exact(character.clone())
+                                    .runtime_semantic_identity()
                     }
-                } else if target.producer() != &RuntimeCharacterDialogueProducerId::get()
-                    || target.semantic_identity()
-                        != CharacterDialogueType::exact(character.clone())
-                            .runtime_semantic_identity()
-                {
-                    return Err(reject(
-                        "dialogue target does not match the checked Character".to_owned(),
-                    ));
+                };
+                if !matches {
+                    return Err(DialogueRuntimeContextError::CharacterMismatch {
+                        line: content.line().clone(),
+                        expected: character.clone(),
+                        actual: admitted
+                            .as_ref()
+                            .map(|value| value.dialogue().character().clone()),
+                    });
                 }
                 character
             }
             CharacterPresentationTargetEvidence::RuntimeCharacterDialogue { generation } => {
                 let Some(schema) = self.schema else {
-                    return Err(reject(
-                        "runtime CharacterDialogue schema is unavailable".to_owned(),
-                    ));
+                    return Err(DialogueRuntimeContextError::Unavailable {
+                        line: content.line().clone(),
+                    });
                 };
                 if schema.generation_digest() != *generation {
-                    return Err(reject(
-                        "runtime CharacterDialogue generation does not match the checked target"
-                            .to_owned(),
-                    ));
+                    return Err(DialogueRuntimeContextError::GenerationMismatch {
+                        line: content.line().clone(),
+                        expected: *generation,
+                        actual: schema.generation_digest(),
+                    });
                 }
                 admitted
                     .as_ref()
@@ -207,9 +230,9 @@ impl DialogueRuntimeContextProvider for CatalogDialogueRuntimeContextProvider<'_
                     self.project_locale.fallback(),
                 ),
             )
-            .map_err(|error| DialogueRuntimeContextError::Rejected {
+            .map_err(|source| DialogueRuntimeContextError::DisplayName {
                 line: content.line().clone(),
-                reason: error.to_string(),
+                source: Box::new(source),
             })?;
         let presentation = content.presentation();
         let (effective, base_styles) = if let (Some(schema), Some(value)) =
@@ -227,9 +250,9 @@ impl DialogueRuntimeContextProvider for CatalogDialogueRuntimeContextProvider<'_
                         })?;
                     let sheet = ViewStyleSheetId::parse_public(label.to_owned())
                         .map_err(|error| reject(error.to_string()))?;
-                    if !self
+                    if self
                         .style_program
-                        .is_some_and(|program| program.sheet(&sheet).is_some())
+                        .is_none_or(|program| program.sheet(&sheet).is_none())
                     {
                         return Err(reject(format!(
                             "selected Style sheet `{sheet:?}` is absent from the accepted View product"
@@ -294,6 +317,26 @@ impl DialogueRuntimeContextProvider for CatalogDialogueRuntimeContextProvider<'_
 /// Failure to obtain one checked dynamic dialogue presentation context.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum DialogueRuntimeContextError {
+    #[error(
+        "runtime CharacterDialogue generation differs from the checked target on line {line:?}"
+    )]
+    GenerationMismatch {
+        line: arcweft_core::plan::RuntimeLineId,
+        expected: arcweft_core::entry::RuntimeValueDigest,
+        actual: arcweft_core::entry::RuntimeValueDigest,
+    },
+    #[error("dialogue target does not match Character {expected} on line {line:?}")]
+    CharacterMismatch {
+        line: arcweft_core::plan::RuntimeLineId,
+        expected: arcweft_character::id::CharacterId,
+        actual: Option<arcweft_character::id::CharacterId>,
+    },
+    #[error("cannot resolve Character display name on line {line:?}: {source}")]
+    DisplayName {
+        line: arcweft_core::plan::RuntimeLineId,
+        #[source]
+        source: Box<arcweft_character::presentation_name::CharacterDisplayNameLookupError>,
+    },
     #[error("checked runtime CharacterDialogue context is unavailable for line {line:?}")]
     Unavailable {
         line: arcweft_core::plan::RuntimeLineId,
@@ -439,91 +482,78 @@ pub fn resolve_display_frames(
     events: &[FlowEvent],
     context_provider: Option<&dyn DialogueRuntimeContextProvider>,
 ) -> DisplayResolution {
-    events
-        .iter()
-        .fold(DisplayResolution::default(), |mut resolution, event| {
-            if let FlowEvent::DialogueAbandoned { activation } = event {
+    let mut resolution = DisplayResolution::default();
+    for event in events {
+        match event {
+            FlowEvent::DialogueAbandoned { activation } => {
                 resolution
                     .dialogue_operations
                     .push(DialoguePresentationOperation::Abandon {
-                        activation: activation.clone(),
+                        activation: *activation,
                     });
-                return resolution;
             }
-            if let FlowEvent::DialogueLine {
+            FlowEvent::DialogueLine {
                 activation,
                 line,
                 template,
                 target,
                 values,
-            } = event
-                && let Some(spec) = catalog.find(&RuntimeDialogueContentApplicationKey::new(
+            } => {
+                let Some(spec) = catalog.find(&RuntimeDialogueContentApplicationKey::new(
                     line.clone(),
                     *template,
-                ))
-            {
-                let Some(provider) = context_provider else {
-                    resolution.diagnostics.push(
-                        DialogueRuntimeContextError::Unavailable { line: line.clone() }.to_string(),
-                    );
-                    return resolution;
+                )) else {
+                    continue;
                 };
-                let Some(template) = catalog.find_template(spec.template_id()) else {
-                    resolution.diagnostics.push(format!(
-                        "dialogue line {} references missing content template {}",
-                        line.public_label(),
-                        spec.template_id()
-                    ));
-                    return resolution;
-                };
-                let content_value = match build_dialogue_content_value(
+                match resolve_dialogue_line(
+                    catalog,
+                    context_provider,
                     spec,
-                    template,
                     activation.artifact(),
+                    target,
                     values,
                 ) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        resolution.diagnostics.push(error);
-                        return resolution;
-                    }
-                };
-                let context = match provider.context_for(spec, target, values) {
-                    Ok(context) => context,
-                    Err(error) => {
-                        resolution.diagnostics.push(error.to_string());
-                        return resolution;
-                    }
-                };
-                let fragment_catalog = match catalog.fragment_catalog(activation.artifact()) {
-                    Ok(catalog) => catalog,
-                    Err(error) => {
-                        resolution.diagnostics.push(error.to_string());
-                        return resolution;
-                    }
-                };
-                let materialized =
-                    match arcweft_text_model::DialogueContentMaterializer::new(&fragment_catalog)
-                        .materialize_with_policy(&content_value, context.inline_failure_policy())
-                    {
-                        Ok(materialized) => materialized,
-                        Err(error) => {
-                            resolution.diagnostics.push(error.to_string());
-                            return resolution;
-                        }
-                    };
-                let context = context.with_materialized_bindings(materialized.bindings());
-                match resolve_materialized_frame(spec, &materialized, &content_value, &context) {
-                    Ok(frame) => {
-                        resolution
-                            .dialogue_operations
-                            .push(DialoguePresentationOperation::append(*activation, frame));
-                    }
-                    Err(error) => resolution.diagnostics.push(error.to_string()),
+                    Ok(frame) => resolution
+                        .dialogue_operations
+                        .push(DialoguePresentationOperation::append(*activation, frame)),
+                    Err(error) => resolution.diagnostics.push(error),
                 }
             }
-            resolution
-        })
+            _ => {}
+        }
+    }
+    resolution
+}
+
+fn resolve_dialogue_line(
+    catalog: &DialogueContentCatalog,
+    provider: Option<&dyn DialogueRuntimeContextProvider>,
+    spec: &DialogueContentSpec,
+    artifact: arcweft_core::effect::RuntimeArtifactFingerprint,
+    target: &RuntimeOpaqueValue,
+    values: &[RuntimeDialogueValueBinding],
+) -> Result<arcweft_text_model::LineDisplayFrame, DisplayResolutionError> {
+    let provider = provider.ok_or_else(|| DialogueRuntimeContextError::Unavailable {
+        line: spec.line().clone(),
+    })?;
+    let template = catalog.find_template(spec.template_id()).ok_or_else(|| {
+        DisplayResolutionError::MissingTemplate {
+            line: spec.line().clone(),
+            template: spec.template_id(),
+        }
+    })?;
+    let content = build_dialogue_content_value(spec, template, artifact, values)?;
+    let display_context = provider.context_for(spec, target, values)?;
+    let fragments = catalog.fragment_catalog(artifact)?;
+    let materialized = arcweft_text_model::DialogueContentMaterializer::new(&fragments)
+        .materialize_with_policy(&content, display_context.inline_failure_policy())?;
+    let display_context = display_context.with_materialized_bindings(materialized.bindings());
+    Ok(resolve_materialized_frame(
+        spec,
+        &materialized,
+        &content,
+        &display_context,
+    )?)
 }
 
 fn build_dialogue_content_value(
@@ -531,12 +561,11 @@ fn build_dialogue_content_value(
     template: &DialogueContentFragmentTemplate,
     artifact: arcweft_core::effect::RuntimeArtifactFingerprint,
     values: &[RuntimeDialogueValueBinding],
-) -> Result<RuntimeDialogueContentValue, String> {
+) -> Result<RuntimeDialogueContentValue, DisplayResolutionError> {
     if spec.template_id() != template.id() || spec.template_digest() != template.digest() {
-        return Err(format!(
-            "dialogue line {} has a stale content template identity",
-            spec.line().public_label()
-        ));
+        return Err(DisplayResolutionError::StaleTemplate {
+            line: spec.line().clone(),
+        });
     }
     let slots = template
         .slots()
@@ -550,7 +579,7 @@ fn build_dialogue_content_value(
         &slots,
         values,
     )
-    .map_err(|error| error.to_string())
+    .map_err(DisplayResolutionError::Content)
 }
 
 impl BundlePresentationSnapshot {
@@ -600,7 +629,7 @@ impl BundlePresentationSnapshot {
 
     pub(crate) fn record_fx_error(&mut self, error: &BundleFxRuntimeError) {
         let diagnostic = error.diagnostic();
-        if self.fx_diagnostics.as_slice() != [diagnostic.clone()] {
+        if self.fx_diagnostics.as_slice() != std::slice::from_ref(&diagnostic) {
             self.fx_diagnostics = vec![diagnostic];
             self.revision = self.revision.saturating_add(1);
         }
@@ -694,13 +723,17 @@ impl BundlePresentationSnapshot {
     pub(crate) fn advance_dialogue(
         &mut self,
         target: DialogueAdvanceTarget,
+        catalog: &DialogueContentCatalog,
     ) -> (
         BundlePresentationTransition,
         Option<arcweft_core::runtime_id::DialogueActivationId>,
     ) {
-        let before = self.dialogue.clone();
-        let result = self.dialogue.advance_dialogue(target);
-        if self.dialogue != before {
+        let result = self.dialogue.advance_dialogue(target, catalog);
+        if matches!(
+            result.0,
+            BundlePresentationTransition::RuntimeLineAdvanceQueued { .. }
+                | BundlePresentationTransition::StageAdvanced { .. }
+        ) {
             self.revision = self.revision.saturating_add(1);
         }
         result
@@ -774,14 +807,7 @@ fn choices_from_status(status: &FlowFiberStatus) -> Vec<BundleChoice> {
     let FlowFiberStatus::Choice(state) = status else {
         return Vec::new();
     };
-    state
-        .options()
-        .iter()
-        .map(|option| BundleChoice {
-            id: option.id.clone(),
-            label: option.label.clone(),
-        })
-        .collect()
+    state.options().to_vec()
 }
 
 fn is_default<T>(value: &T) -> bool

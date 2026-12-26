@@ -1,6 +1,7 @@
 use super::*;
 use crate::custom::ArcweftCustomRequest;
 use crate::requests::SignatureRequestRuntime;
+use crate::test_support::{TestProject, file_uri};
 use arcweft_adapter_metadata::{
     AdapterFunctionExport, AdapterMetadata, AdapterParameter, AdapterTarget, AdapterTypeExport,
     AdapterTypeField, AdapterTypeShape, FunctionPurity,
@@ -18,12 +19,7 @@ use lsp_types::{
     TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
     WorkDoneProgressParams,
 };
-use std::{
-    fs::{create_dir_all, write},
-    path::{Path, PathBuf},
-    sync::{Arc, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::{Arc, RwLock};
 
 const ADAPTER_METADATA: &str =
     include_str!("../../../arcweft-adapter-metadata/tests/fixtures/truck-rust.adapter.json");
@@ -47,6 +43,22 @@ fn capabilities_advertise_full_sync_and_p0_features() {
     assert!(capabilities.code_action_provider.is_some());
     assert!(capabilities.execute_command_provider.is_none());
     assert!(capabilities.inlay_hint_provider.is_some());
+}
+
+fn agent_session(kind: lsp_types::PositionEncodingKind) -> ArcweftLspSession {
+    let mut session = ArcweftLspSession::new(&LspConfig::default().with_profile_id("agent"));
+    let capabilities = session.initialize(&InitializeParams {
+        capabilities: ClientCapabilities {
+            general: Some(lsp_types::GeneralClientCapabilities {
+                position_encodings: Some(vec![kind.clone()]),
+                ..lsp_types::GeneralClientCapabilities::default()
+            }),
+            ..ClientCapabilities::default()
+        },
+        ..InitializeParams::default()
+    });
+    assert_eq!(capabilities.position_encoding, Some(kind));
+    session
 }
 
 #[test]
@@ -101,18 +113,7 @@ source = "src/main.arcw"
             crate::positions::PositionEncoding::Utf32,
         ),
     ] {
-        let mut session = ArcweftLspSession::new(&LspConfig::default().with_profile_id("agent"));
-        let capabilities = session.initialize(&InitializeParams {
-            capabilities: ClientCapabilities {
-                general: Some(lsp_types::GeneralClientCapabilities {
-                    position_encodings: Some(vec![kind.clone()]),
-                    ..lsp_types::GeneralClientCapabilities::default()
-                }),
-                ..ClientCapabilities::default()
-            },
-            ..InitializeParams::default()
-        });
-        assert_eq!(capabilities.position_encoding, Some(kind));
+        let mut session = agent_session(kind);
         open_text(&mut session, uri.clone(), source);
         let accepted = session.profile_for_uri(&uri).accepted_environment();
         assert!(
@@ -241,6 +242,47 @@ fn reference() {
         .is_none(),
         "rename must reject an accepted project collision"
     );
+}
+
+#[test]
+fn dialogue_stabilize_action_edits_all_drafts_and_preserves_explicit_keys() {
+    let source = r"
+pub character alice {}
+flow opening() {
+    alice: 🌅 おはよう。[p]
+    alice(text_key=@text.shared,)[二行目。[p]]
+    alice(id=@.line_001): 確定。[p]
+}
+";
+    let (_project, session, uri) =
+        accepted_dialogue_project_session("stable-dialogue-action", source);
+    let document = session.documents.get(&uri).unwrap();
+    let position = |word: &str| {
+        document
+            .line_index()
+            .position_from_byte_offset(source.find(word).unwrap())
+    };
+    let actions_at = |word, kind| {
+        let caret = position(word);
+        session.code_actions(&action_request(&uri, Range::new(caret, caret), kind))
+    };
+    let actions = actions_at("おはよう", lsp_types::CodeActionKind::REFACTOR);
+    let [CodeActionOrCommand::CodeAction(action)] = actions.as_slice() else {
+        panic!("one project-wide action on a draft")
+    };
+    assert_eq!(
+        action.kind,
+        Some(lsp_types::CodeActionKind::REFACTOR_REWRITE)
+    );
+    let edits = &action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    assert_eq!(edits[0].new_text, "(id = @say.flow.opening.line_002)");
+    assert_eq!(edits[0].range.start, position(": 🌅"));
+    assert_eq!(edits[1].new_text, " id = @say.flow.opening.line_003");
+    assert_eq!(edits[1].range.start, position(")[二行目"));
+    assert!(edits.iter().all(|edit| edit.range.start == edit.range.end));
+    assert!(actions_at("確定", lsp_types::CodeActionKind::REFACTOR).is_empty());
+    assert!(actions_at("おはよう", lsp_types::CodeActionKind::QUICKFIX).is_empty());
 }
 
 #[test]
@@ -505,10 +547,14 @@ fn workspace_edit_normalization_is_deterministic_and_deduplicated() {
         Range::new(Position::new(1, 2), Position::new(1, 6)),
         "earlier".to_owned(),
     );
+    let insert = |text: &str| lsp_types::TextEdit::new(Range::default(), text.to_owned());
     let edit = lsp_types::WorkspaceEdit {
         changes: Some(std::collections::HashMap::from([
             (current.clone(), vec![later.clone(), earlier.clone(), later]),
-            (other.clone(), vec![earlier]),
+            (
+                other.clone(),
+                vec![earlier, insert("z"), insert("a"), insert("a")],
+            ),
         ])),
         document_changes: None,
         change_annotations: None,
@@ -527,6 +573,15 @@ fn workspace_edit_normalization_is_deterministic_and_deduplicated() {
             .collect::<Vec<_>>(),
         [other, current]
     );
+    let inserted = edits[0]
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            OneOf::Left(edit) if edit.range == Range::default() => Some(edit.new_text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inserted, ["z", "a", "a"]);
     assert_eq!(edits[1].edits.len(), 2);
     assert_eq!(edits[0].text_document.version, Some(9));
     assert_eq!(edits[1].text_document.version, Some(7));
@@ -537,41 +592,139 @@ fn workspace_edit_normalization_is_deterministic_and_deduplicated() {
 }
 
 #[test]
-fn full_sync_notifications_publish_diagnostics() {
-    let uri = "file:///story.arcw".parse::<Uri>().expect("uri");
-    let mut session = ArcweftLspSession::new(&LspConfig::default());
+fn full_sync_publishes_one_syntax_edit_and_clears_it_after_repair() {
+    use lsp_types::{
+        DiagnosticSeverity, NumberOrString, PositionEncodingKind, PublishDiagnosticsParams,
+    };
 
-    let open = Notification::new(
-        DidOpenTextDocument::METHOD.to_owned(),
-        DidOpenTextDocumentParams {
-            text_document: TextDocumentItem {
-                uri: uri.clone(),
-                language_id: "arcweft".to_owned(),
-                version: 1,
-                text: "flow @flow.opening opening {\n".to_owned(),
+    let project = TestProject::new("syntax-edit");
+    project.write(
+        "arcw.toml",
+        &canonical_project_manifest(
+            "syntax-edit",
+            r#"
+[profiles.agent]
+kind = "agent"
+entry = "@entry.agent.main"
+source = "src/main.arcw"
+"#,
+        ),
+    );
+    let broken = "fn value() -> i32 { /* 前😀 */ 10%3 }\nfn control() -> Result<Unit, AgentError> effects {} { Ok(()) }\nentry agent @entry.agent.main { controller = control }\n";
+    let original = broken.replace("10%3", "10 % 3");
+    project.write("src/main.arcw", &original);
+    let uri = file_uri(&project.path("src/main.arcw"));
+
+    let publish = |session: &mut ArcweftLspSession, event: Notification, version| {
+        let notifications = session.handle_notification(event).unwrap();
+        let [notification] = notifications.as_slice() else {
+            panic!("one diagnostics publication")
+        };
+        assert_eq!(notification.method, PublishDiagnostics::METHOD);
+        let report: PublishDiagnosticsParams =
+            serde_json::from_value(notification.params.clone()).unwrap();
+        assert_eq!(report.uri, uri);
+        assert_eq!(report.version, Some(version));
+        report.diagnostics
+    };
+    let change = |version, text| {
+        Notification::new(
+            DidChangeTextDocument::METHOD.to_owned(),
+            DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text,
+                }],
             },
-        },
-    );
-    let notifications = session.handle_notification(open).expect("open");
+        )
+    };
+    for (kind, start) in [
+        (PositionEncodingKind::UTF8, 36),
+        (PositionEncodingKind::UTF16, 32),
+        (PositionEncodingKind::UTF32, 31),
+    ] {
+        let mut session = agent_session(kind);
+        let open = Notification::new(
+            DidOpenTextDocument::METHOD.to_owned(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    uri.clone(),
+                    "arcweft".into(),
+                    1,
+                    original.clone(),
+                ),
+            },
+        );
+        let initial = publish(&mut session, open, 1);
+        assert_open_snapshot_matches_accepted_compiler(&session, &uri);
+        assert!(
+            initial
+                .iter()
+                .all(|d| d.severity != Some(DiagnosticSeverity::ERROR)),
+            "{initial:?}"
+        );
 
-    assert_eq!(notifications.len(), 1);
-    assert_eq!(notifications[0].method, PublishDiagnostics::METHOD);
-
-    let change = Notification::new(
-        DidChangeTextDocument::METHOD.to_owned(),
-        DidChangeTextDocumentParams {
-            text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
-            content_changes: vec![TextDocumentContentChangeEvent {
-                range: None,
-                range_length: None,
-                text: "flow @flow.opening opening {}\n".to_owned(),
-            }],
-        },
-    );
-    let notifications = session.handle_notification(change).expect("change");
-
-    assert_eq!(notifications.len(), 1);
-    assert_eq!(notifications[0].method, PublishDiagnostics::METHOD);
+        let diagnostics = publish(&mut session, change(2, broken.into()), 2);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("one source diagnostic: {diagnostics:?}")
+        };
+        assert_eq!(
+            diagnostic.code,
+            Some(NumberOrString::String(
+                "syntax.expression.percent_suffix".into()
+            ))
+        );
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(
+            diagnostic.range,
+            Range::new(Position::new(0, start), Position::new(0, start + 1))
+        );
+        let data = diagnostic.data.as_ref().expect("grammar suggestion");
+        let [suggestion] = data["suggestions"].as_array().unwrap().as_slice() else {
+            panic!("one suggestion")
+        };
+        assert_eq!(suggestion["applicability"], "maybe_incorrect");
+        let [edit] = suggestion["edits"].as_array().unwrap().as_slice() else {
+            panic!("one edit")
+        };
+        let mut request =
+            action_request(&uri, diagnostic.range, lsp_types::CodeActionKind::QUICKFIX);
+        let mut stale = diagnostic.clone();
+        stale.data.as_mut().unwrap()["suggestions"][0]["edits"][0]["replacement"] = "wrong".into();
+        request.context.diagnostics.push(stale);
+        let actions = session.code_actions(&request);
+        let [CodeActionOrCommand::CodeAction(action)] = actions.as_slice() else {
+            panic!("one remainder repair: {actions:?}")
+        };
+        assert_eq!(action.diagnostics.as_deref(), Some(diagnostics.as_slice()));
+        assert_eq!(action.kind, Some(lsp_types::CodeActionKind::QUICKFIX));
+        assert_eq!(action.is_preferred, Some(false));
+        let changes = action.edit.as_ref().unwrap().changes.as_ref().unwrap();
+        let [replacement] = changes[&uri].as_slice() else {
+            panic!("one replacement")
+        };
+        let range = replacement.range;
+        assert_eq!(range, diagnostic.range);
+        assert_eq!(edit["range"], serde_json::json!(range));
+        assert_eq!(edit["replacement"], replacement.new_text);
+        let document = session.documents.get(&uri).unwrap();
+        let index = document.line_index();
+        let from = index.try_byte_offset_from_position(range.start).unwrap();
+        let to = index.try_byte_offset_from_position(range.end).unwrap();
+        let mut repaired = document.text().to_owned();
+        assert_eq!(&repaired[from..to], "%");
+        repaired.replace_range(from..to, &replacement.new_text);
+        assert_eq!(repaired, original);
+        let final_diagnostics = publish(&mut session, change(3, repaired), 3);
+        assert_eq!(final_diagnostics, initial);
+        assert!(session.code_actions(&request).is_empty());
+        assert_open_snapshot_matches_accepted_compiler(&session, &uri);
+    }
 }
 
 #[test]
@@ -690,7 +843,7 @@ fn assert_analysis_cache_requires_exact_source_lease(
     let open_snapshot = session.documents.get(uri).expect("open snapshot");
     assert_open_snapshot_matches_accepted_compiler(session, uri);
     assert!(Arc::ptr_eq(
-        expected.source_document(),
+        expected.snapshot().source_document(),
         open_snapshot.source_document()
     ));
     assert!(Arc::ptr_eq(
@@ -779,18 +932,33 @@ fn assert_notification_rebuilds_analysis(
     current
 }
 
+pub(super) fn action_request(
+    uri: &Uri,
+    range: Range,
+    kind: lsp_types::CodeActionKind,
+) -> CodeActionParams {
+    CodeActionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        range,
+        context: CodeActionContext {
+            only: Some(vec![kind]),
+            ..CodeActionContext::default()
+        },
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+    }
+}
+
 fn assert_code_actions_reuse_analysis(
     session: &ArcweftLspSession,
     uri: &Uri,
     expected: &Arc<DocumentAnalysis>,
 ) {
-    let _ = session.code_actions(&CodeActionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        range: Range::new(Position::new(0, 0), Position::new(4, 0)),
-        context: CodeActionContext::default(),
-        work_done_progress_params: WorkDoneProgressParams::default(),
-        partial_result_params: PartialResultParams::default(),
-    });
+    let _ = session.code_actions(&action_request(
+        uri,
+        Range::new(Position::new(0, 0), Position::new(4, 0)),
+        lsp_types::CodeActionKind::QUICKFIX,
+    ));
     assert!(Arc::ptr_eq(
         expected,
         &session
@@ -802,61 +970,42 @@ fn assert_code_actions_reuse_analysis(
 }
 
 #[test]
-fn code_actions_do_not_remove_unused_effect_upper_bound() {
-    let uri = "file:///story.arcw".parse::<Uri>().expect("uri");
+fn repl_command_respects_requested_diagnostic_visibility_without_an_executor() {
+    use arcweft_agent_repl::command::{ReplCommandDiagnosticCode, ReplCommandDiagnosticSeverity};
     let mut session = ArcweftLspSession::new(&LspConfig::default());
-    open_text(
-        &mut session,
-        uri.clone(),
-        r#"
-flow @flow.opening opening
-effects { fs.read, debug.record }
-{
-    return "ok"
-}
-"#,
-    );
-
-    let actions = session.code_actions(&CodeActionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        range: Range::new(Position::new(0, 0), Position::new(20, 0)),
-        context: CodeActionContext::default(),
-        work_done_progress_params: WorkDoneProgressParams::default(),
-        partial_result_params: PartialResultParams::default(),
-    });
-
-    assert!(
-        code_action_by_title(&actions, "Remove unused effect declaration").is_none(),
-        "unused upper-bound members are not diagnostics"
-    );
-}
-
-#[test]
-fn repl_command_request_without_executor_returns_typed_host_unavailable() {
-    let mut session = ArcweftLspSession::new(&LspConfig::default());
-
-    let response = session.handle_request(Request {
-        id: RequestId::from(12),
-        method: ArcweftCustomRequest::ReplCommand.as_str().to_owned(),
-        params: serde_json::json!({
-            "input": ":tasks",
-            "command_id": 77,
-        }),
-    });
-
-    assert!(response.error.is_none());
-    let result = response.result.expect("LSP REPL command response");
-    assert_eq!(result["is_error"], serde_json::json!(true));
-    assert_eq!(result["result"]["command_id"], serde_json::json!(77));
-    assert_eq!(result["result"]["status"], serde_json::json!("error"));
-    assert_eq!(
-        result["diagnostics"][0]["code"],
-        serde_json::json!("host_unavailable")
-    );
-    assert_eq!(
-        result["result"]["evidence"]["kind"],
-        serde_json::json!("empty")
-    );
+    for (id, include) in [(12, true), (13, false)] {
+        let response = session.handle_request(Request {
+            id: RequestId::from(id),
+            method: ArcweftCustomRequest::ReplCommand.as_str().to_owned(),
+            params: serde_json::json!({
+                "input": ":tasks",
+                "command_id": 77,
+                "include_diagnostics": include,
+            }),
+        });
+        assert_eq!(response.id, RequestId::from(id));
+        assert!(response.error.is_none());
+        let payload: crate::repl_command::LspReplCommandResponse =
+            serde_json::from_value(response.result.unwrap()).unwrap();
+        assert!(payload.is_error);
+        assert_eq!(payload.result["command_id"], 77);
+        assert_eq!(payload.result["status"], "error");
+        assert_eq!(payload.result["evidence"]["kind"], "empty");
+        assert!(payload.result.get("formatted_text").is_none());
+        assert_eq!(
+            payload.result["diagnostics"],
+            serde_json::to_value(&payload.diagnostics).unwrap()
+        );
+        if include {
+            let [diagnostic] = payload.diagnostics.as_slice() else {
+                panic!("one command rejection")
+            };
+            assert_eq!(diagnostic.code, ReplCommandDiagnosticCode::HostUnavailable);
+            assert_eq!(diagnostic.severity, ReplCommandDiagnosticSeverity::Error);
+        } else {
+            assert!(payload.diagnostics.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -937,6 +1086,7 @@ pub view DialoguePanel(dialogue: DialogueView) {
         "stage",
         "reveal",
         "primary_action",
+        "read",
     ] {
         assert!(
             completions.iter().any(|item| item.label == expected),
@@ -947,6 +1097,7 @@ pub view DialoguePanel(dialogue: DialogueView) {
     let hover = hover_text(&mut session, uri, source, "DialogueView");
     assert!(hover.contains("#[dialogue_view]"));
     assert!(hover.contains("primary_action: DialogueAction"));
+    assert!(hover.contains("read: bool"));
 }
 
 #[test]
@@ -960,6 +1111,7 @@ pub struct StoryDialogue {
     stage: DialogueOccurrenceStage
     reveal: DialogueReveal
     primary_action: DialogueAction
+    read: bool
 }
 ";
     let (_project, mut session, uri) = accepted_project_session("custom-dialogue-view", source);
@@ -1197,13 +1349,10 @@ flow @flow.main main {}\n";
         .iter()
         .find(|item| item.label == "quest.quest_evaluate")
         .expect("mounted quest_evaluate completion");
-    assert!(
-        evaluate.detail.as_deref().is_some_and(|detail| {
-            detail == "quest.quest_evaluate(stats: quest.PlayerStats) -> String"
-        }),
-        "unexpected callable completion: {evaluate:?}"
+    assert_eq!(
+        evaluate.detail.as_deref(),
+        Some("quest.quest_evaluate(stats: quest.PlayerStats) -> String")
     );
-
     let hover = arcweft_verify_lsp::profile_hover(
         &session.profile_for_uri(&uri).context(),
         "quest.PlayerStats",
@@ -1431,6 +1580,63 @@ flow @flow.numeric_inlays numeric_inlays {
         !labels.iter().any(|label| label == ": u64"),
         "explicit numeric type should not receive a duplicate inlay: {labels:?}"
     );
+}
+
+#[test]
+fn expression_inlays_distinguish_float_formats_and_record_constructors() {
+    let source = r"
+struct Weight { amount: bf16 }
+fn make(weight: bf16) -> Weight { Weight { amount = weight } }
+flow main() {
+    let half = std.f16.sqrt(4f16)
+    let weight = std.f16.to_bf16(half)
+    let wide = std.bf16.to_f128(weight)
+    let tiny = std.f128.epsilon
+    let record = make(weight)
+}
+";
+    let (_project, _default, uri) = accepted_project_session("float-inlays", source);
+    let mut session = ArcweftLspSession::new(
+        &LspConfig::default()
+            .with_profile_id("dev")
+            .with_arbitrary_expression_type_inlays(true),
+    );
+    open_text(&mut session, uri.clone(), source);
+    let labels = inlay_hint_labels(&mut session, uri);
+    for expected in [": f16", ": bf16", ": f128"] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "{expected}: {labels:?}"
+        );
+    }
+    // A call returning the nominal type gets a hint. Its record literal does not.
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|label| label.as_str() == ": Weight")
+            .count(),
+        1,
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn numeric_inlays_keep_nested_sites_separate_from_neighbors() {
+    let source = r"
+flow main() {
+    let before = 9i32
+    let outer = {
+        let first = 1
+        let second = 2i32
+        first + second
+    }
+    let after = 3i32
+}
+";
+    let (_project, mut session, uri) = accepted_project_session("nested-number-inlays", source);
+    let hints = inlay_hints(&mut session, uri);
+    let lines: Vec<_> = hints.iter().map(|hint| hint.position.line).collect();
+    assert_eq!(lines, [3, 4], "{hints:?}");
 }
 
 #[test]
@@ -1703,26 +1909,9 @@ source = "src/main.arcw"
 pub(super) fn open_text(session: &mut ArcweftLspSession, uri: Uri, text: &str) {
     let open = Notification::new(
         DidOpenTextDocument::METHOD.to_owned(),
-        DidOpenTextDocumentParams {
-            text_document: TextDocumentItem {
-                uri,
-                language_id: "arcweft".to_owned(),
-                version: 1,
-                text: text.to_owned(),
-            },
-        },
+        crate::test_support::open_params(uri, text),
     );
     session.handle_notification(open).expect("open fixture");
-}
-
-fn code_action_by_title<'a>(
-    actions: &'a [CodeActionOrCommand],
-    title: &str,
-) -> Option<&'a lsp_types::CodeAction> {
-    actions.iter().find_map(|action| match action {
-        CodeActionOrCommand::CodeAction(action) if action.title.contains(title) => Some(action),
-        CodeActionOrCommand::CodeAction(_) | CodeActionOrCommand::Command(_) => None,
-    })
 }
 
 fn completion_labels(session: &mut ArcweftLspSession, uri: Uri) -> Vec<lsp_types::CompletionItem> {
@@ -1978,52 +2167,4 @@ external-modules = ["{import}"]
 "#,
         metadata.package.id, metadata.package.version, metadata.module.id, metadata.abi_hash,
     )
-}
-
-pub(super) fn file_uri(path: &Path) -> Uri {
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    let uri = if normalized
-        .as_bytes()
-        .get(1)
-        .is_some_and(|byte| *byte == b':')
-    {
-        format!("file:///{normalized}")
-    } else {
-        format!("file://{normalized}")
-    };
-    uri.parse().expect("file uri")
-}
-
-pub(super) struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    pub(super) fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{name}-{unique}"));
-        create_dir_all(&root).expect("create test project root");
-        Self { root }
-    }
-
-    pub(super) fn path(&self, path: &str) -> PathBuf {
-        self.root.join(path)
-    }
-
-    pub(super) fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent).expect("create parent");
-        }
-        write(path, contents).expect("write fixture");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }

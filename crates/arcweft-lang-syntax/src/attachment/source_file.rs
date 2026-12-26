@@ -1009,9 +1009,9 @@ mod tests {
             imports[3].visibility().unwrap().unwrap().kind(),
             AttachedVisibilityKind::Recovery
         );
-        assert!(
-            imports[0].visibility().unwrap().unwrap().syntax().id()
-                != imports[1].visibility().unwrap().unwrap().syntax().id()
+        assert_ne!(
+            imports[0].visibility().unwrap().unwrap().syntax().id(),
+            imports[1].visibility().unwrap().unwrap().syntax().id()
         );
 
         let AttachedUseTree::Group {

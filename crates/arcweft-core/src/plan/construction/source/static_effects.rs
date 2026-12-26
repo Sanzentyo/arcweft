@@ -40,10 +40,9 @@ pub(in crate::plan) enum RuntimeStaticEffectSourceError {
     },
     #[error("static-effect source arithmetic overflow")]
     Arithmetic,
-    #[error("static-effect source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("static-effect source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("static-effect source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("static-effect source text is invalid: {0}")]
     Utf8(#[from] std::str::Utf8Error),
     #[error("static-effect source identity is invalid: {0}")]
@@ -54,8 +53,6 @@ pub(in crate::plan) enum RuntimeStaticEffectSourceError {
     Value(#[from] crate::value::AwbcRuntimeValueSnapshotError),
     #[error("static-effect source assignment is invalid: {0}")]
     Assignment(#[from] crate::effect::RuntimeAssignmentError),
-    #[error("static-effect source needs {required} output bytes, only {remaining} reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeStaticEffectSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -75,12 +72,7 @@ impl Error {
         error
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeStaticEffectSourceLimits,
     footprint: Footprint,
@@ -216,7 +208,7 @@ impl<'a> PreparedRuntimeStaticEffectSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut counts = Counts::new(limits)?;
             let mut reader = reading::Reader::new(bytes);
             reader.request(&mut counts, &mut Context::Inspect(resources), meter)?;
@@ -245,7 +237,7 @@ impl<'a> PreparedRuntimeStaticEffectSource<'a> {
     ) -> Result<RuntimeLineEffectSeed, Error> {
         source.meter.status()?;
         let result = (|| {
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             let mut counts = Counts::new(self.limits)?;
             let mut reader = reading::Reader::new(self.bytes);
             let mut context = Context::Materialize {
@@ -274,14 +266,5 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, n: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(n)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

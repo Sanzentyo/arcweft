@@ -217,7 +217,7 @@ pub(crate) fn call_i64_batch(
 }
 macro_rules! rows_callers {
     ($batch:ident, $sum:ident, $ty:ty) => {
-        rows_callers!($batch, $sum, $ty, |value: $ty| < $ty as arcweft_core::value::RuntimeExactInteger>::try_sum_as_i64(value, "native_exact_int_batch_sum"));
+        rows_callers!($batch, $sum, $ty, <$ty as arcweft_core::value::RuntimeExactInteger>::try_sum_as_i64);
     };
     ($batch:ident, $sum:ident, $ty:ty, $convert:expr) => {
         pub(crate) fn $batch(code:*const u8, inputs:&[$ty],arity:usize,out:&mut[$ty])->Result<bool,CraneliftCodegenError>{
@@ -307,11 +307,7 @@ mod tests {
             Err(CraneliftCodegenError::InvalidNativeOutcome { code: 77, .. })
         ));
         assert!(matches!(
-            sum_result::<u128>(
-                2,
-                |value| value.try_sum_as_i64("checked_fault_boundary"),
-                |_, _, _| 1
-            ),
+            sum_result::<u128>(2, u128::try_sum_as_i64, |_, _, _| 1),
             Err(CraneliftCodegenError::Execution {
                 error: RuntimeEvalError::RecoverableExpression(
                     RuntimeExpressionFailure::DivisionByZero
@@ -320,11 +316,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            sum_result::<u128>(
-                2,
-                |value| value.try_sum_as_i64("checked_fault_boundary"),
-                |_, _, _| 77
-            ),
+            sum_result::<u128>(2, u128::try_sum_as_i64, |_, _, _| 77),
             Err(CraneliftCodegenError::InvalidNativeOutcome { code: 77, .. })
         ));
     }

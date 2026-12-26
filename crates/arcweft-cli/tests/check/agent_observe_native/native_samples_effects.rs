@@ -41,7 +41,7 @@ fn agent_observe_native_renderer_reports_full_grammar_sample_vertical_inference_
         workspace_root().join("samples/rich-text-full-grammar.arcw"),
         "entry.rich_text_full_grammar",
     );
-    let mut session = NativeMcpDialogueSession::new();
+    let mut session = NativeMcpSession::local_dev();
     session.observe_fixture(&source_path, None, 128);
     let json = session.advance_to_line("say.full.005");
     session.assert_rich_text_layer_capture_has_content();
@@ -81,8 +81,7 @@ fn agent_observe_native_renderer_reports_full_grammar_sample_vertical_inference_
     assert_eq!(vertical_rl["rich_text_ref"]["range"]["end"], 64);
     // The standard DialogueView declares 25px/34px. The current multiline
     // sample retains its leading LF, shifting these source ranges by one.
-    let catalog: arcweft_agent_protocol::text_context::AgentTextContextCatalog =
-        serde_json::from_value(json["text_contexts"].clone()).unwrap();
+    let catalog = observed_text_catalog(&json);
     let (context, _) = checked_observed_text_element(&catalog, vertical_rl);
     let layout = catalog.resolve(&context).unwrap().content.layout();
     let run = layout
@@ -170,7 +169,6 @@ fn agent_observe_native_renderer_captures_authored_animation_sample_layer() {
 #[test]
 fn agent_observe_native_rich_text_reports_structured_visual_diagnostics() {
     use arcweft_agent_protocol::diagnostic::{AgentDiagnostic, AgentDiagnosticSeverity};
-    use arcweft_agent_protocol::text_context::AgentTextContextCatalog;
     use arcweft_presentation::fx::FxDiagnosticCode;
 
     let path = temp_native_cli_fixture(
@@ -188,8 +186,7 @@ flow main {
 
     assert_native_rich_text_layer_image_has_content(&json);
     assert_eq!(json["tick"], 3);
-    let catalog: AgentTextContextCatalog =
-        serde_json::from_value(json["text_contexts"].clone()).expect("issued Fx text catalog");
+    let catalog = observed_text_catalog(&json);
     let run = find_rich_text_run_object(&json, "missing shader");
     let (context, element) = checked_observed_text_element(&catalog, run);
     let owner = catalog.resolve(&context).expect("issued Fx owner");
@@ -197,18 +194,22 @@ flow main {
     let [application] = shaped_run.presentation.fx.as_slice() else {
         panic!("the authored run has exactly one checked shader application")
     };
-    let expected = AgentDiagnostic {
-        step: 3,
-        severity: AgentDiagnosticSeverity::Error,
-        source: Some("fx".to_owned()),
-        code: Some(FxDiagnosticCode::MissingProvider.as_str().to_owned()),
-        effect_id: Some(application.definition().to_string()),
-        message: "Fx render resource `ghost_glow` is not present in the shared table".to_owned(),
-    };
+    let expected_effect = application.definition().to_string();
     let assert_diagnostics = |value: &serde_json::Value| {
         let diagnostics: Vec<AgentDiagnostic> =
             serde_json::from_value(value.clone()).expect("typed captured Fx diagnostics");
-        assert_eq!(diagnostics, [expected.clone()]);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("one failing shader application should have one diagnostic")
+        };
+        assert_eq!(diagnostic.step, 3);
+        assert_eq!(diagnostic.severity, AgentDiagnosticSeverity::Error);
+        assert_eq!(diagnostic.source.as_deref(), Some("fx"));
+        assert_eq!(
+            diagnostic.code.as_deref(),
+            Some(FxDiagnosticCode::MissingProvider.as_str())
+        );
+        assert_eq!(diagnostic.effect_id.as_ref(), Some(&expected_effect));
+        assert!(diagnostic.capture_scope.is_none());
     };
     assert_diagnostics(&json["diagnostics"]);
     assert_diagnostics(&json["images"][0]["diagnostics"]);
@@ -255,7 +256,6 @@ flow main {
         .arg("128")
         .output()
         .expect("arcw agent observe reads structured diagnostic image URI");
-    fs::remove_file(&path).expect("remove temp structured diagnostics source");
 
     assert!(
         read_output.status.success(),
@@ -281,22 +281,16 @@ flow main {
 "#,
     );
 
+    let source = fs::read_to_string(path.path()).expect("fixture text");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
+        .args(["check", "--json"])
         .arg(&path)
         .output()
-        .expect("arcw check rejects a value outside the builtin MotionFunction domain");
-    fs::remove_file(&path).expect("remove temp missing motion diagnostics source");
-
-    assert!(
-        !output.status.success(),
-        "an unknown builtin motion function must be rejected before rendering"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("sema.final_analysis") && stderr.contains("no admissible final type"),
-        "unknown MotionFunction must fail typed semantic admission: {stderr}"
-    );
+        .unwrap();
+    let diagnostic =
+        crate::project_diagnostics::rejection(&output, "type-check", "sema.type.unavailable");
+    let excerpt = crate::project_diagnostics::excerpt(&source, &diagnostic["span"]);
+    assert!(excerpt.contains(".ghost_orbit"), "{excerpt}");
 }
 
 #[test]
@@ -391,10 +385,7 @@ fn agent_observe_native_closed_motion_functions_keep_native_capture_and_issued_r
 }
 
 fn assert_windows_fonts_sample_vertical_run_geometry(json: &serde_json::Value) {
-    use arcweft_agent_protocol::text_context::AgentTextContextCatalog;
-
-    let catalog: AgentTextContextCatalog =
-        serde_json::from_value(json["text_contexts"].clone()).expect("issued Windows-font catalog");
+    let catalog = observed_text_catalog(json);
     let first_vertical_cluster = find_rich_text_cluster_object(json, "縦", 0, 3);
     let (context, cluster) = checked_observed_text_element(&catalog, first_vertical_cluster);
     let owner = catalog
@@ -456,14 +447,14 @@ fn assert_windows_fonts_sample_vertical_run_geometry(json: &serde_json::Value) {
     let physical_bounds = run_glyphs
         .iter()
         .map(|glyph| glyph.layout_bounds.union(glyph.ink_bounds))
-        .reduce(|bounds, next| bounds.union(next))
+        .reduce(arcweft_text_layout::LayoutRect::union)
         .expect("the observed run has physical glyphs");
     let observed_run = find_rich_text_run_object(
         json,
         "縦書きの見本。吾輩は猫である。ABC 123 2026。春夏秋冬、朝昼夕夜、天地左右。",
     );
     let run_bbox: arcweft_agent_protocol::geometry::AgentBBox =
-        serde_json::from_value(observed_run["bbox"].clone()).unwrap();
+        serde::Deserialize::deserialize(&observed_run["bbox"]).unwrap();
     assert_eq!(f64::from(run_bbox.x), f64::from(physical_bounds.x).floor());
     assert_eq!(f64::from(run_bbox.y), f64::from(physical_bounds.y).floor());
     assert_eq!(
@@ -480,6 +471,9 @@ fn assert_windows_fonts_sample_vertical_cluster_readback(
     source_path: &NativeCliFixture,
     json: &serde_json::Value,
 ) {
+    use arcweft_agent_protocol::rich_text::AgentRichTextElementKind;
+    use arcweft_render_text::TextFontFamily;
+
     let first_vertical_cluster = find_rich_text_cluster_object(json, "縦", 0, 3);
     assert_eq!(
         first_vertical_cluster["rich_text_ref"]["kind"],
@@ -494,12 +488,8 @@ fn assert_windows_fonts_sample_vertical_cluster_readback(
         first_vertical_cluster["rich_text_ref"]["vertical_form"],
         "none"
     );
-    use arcweft_agent_protocol::rich_text::AgentRichTextElementKind;
-    use arcweft_agent_protocol::text_context::AgentTextContextCatalog;
-    use arcweft_render_text::TextFontFamily;
 
-    let catalog: AgentTextContextCatalog =
-        serde_json::from_value(json["text_contexts"].clone()).expect("issued Windows-font catalog");
+    let catalog = observed_text_catalog(json);
     let (context, cluster) = checked_observed_text_element(&catalog, first_vertical_cluster);
     let owner = catalog
         .resolve(&context)
@@ -554,7 +544,7 @@ fn assert_windows_fonts_sample_vertical_cluster_readback(
     assert_eq!(first_vertical_glyph["bbox"], first_vertical_cluster["bbox"]);
 
     let bbox: arcweft_agent_protocol::geometry::AgentBBox =
-        serde_json::from_value(first_vertical_cluster["bbox"].clone()).unwrap();
+        serde::Deserialize::deserialize(&first_vertical_cluster["bbox"]).unwrap();
     // The logical cell retains the standard font size. Its viewport-pixel
     // envelope includes fractional placement rather than a fixed font-size box.
     assert_eq!(f64::from(bbox.x), f64::from(shaped.layout_bounds.x).floor());
@@ -610,8 +600,8 @@ fn agent_observe_native_renderer_writes_sample_full_frame_png_vertical_captures(
         workspace_root().join("samples/rich-text-windows-fonts.arcw"),
         "entry.windows_font_showcase",
     );
-    let png_path = dir.join("windows-fonts-full-frame.png");
-    let json = capture_native_png_report(&windows, &windows.entry, &png_path);
+    let png_path = dir.path().join("windows-fonts-full-frame.png");
+    let json = capture_native_png_report(&windows, &png_path);
     assert_native_capture_has_content(&json, "windows-fonts-full-frame.png");
     assert_windows_fonts_sample_vertical_run_geometry(&json);
     let run = find_rich_text_run_object(
@@ -632,7 +622,7 @@ fn agent_observe_native_renderer_writes_sample_full_frame_png_vertical_captures(
     );
     // The one-shot viewport contains the first active line. These explicit
     // actions exercise the original 4-step/64-op configuration to line005.
-    let stored = grammar.capture_progressed_viewport(&dir, 13);
+    let stored = grammar.capture_progressed_viewport(dir.path(), 13);
     let run = find_rich_text_run_object(&stored.report, "吾輩は猫である。ABC 123 2026");
     assert_eq!(
         observed_object_rich_text_line(&stored.report, run),
@@ -664,10 +654,11 @@ fn agent_observe_native_renderer_writes_sample_full_frame_png_vertical_captures(
     assert!(
         frame
             .rgba()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[..3].iter().any(|channel| *channel != 0))
     );
-    fs::remove_dir_all(&dir).expect("remove temp native sample full-frame dir");
 }
 #[test]
 fn agent_observe_shared_renderer_writes_dialogue_layer_masked_framebuffer_crop() {
@@ -685,7 +676,7 @@ flow main {
         "entry.main",
     );
     let dir = temp_dir("agent-observe-native-dialogue-layer");
-    let png_path = dir.join("native-dialogue-layer.png");
+    let png_path = dir.path().join("native-dialogue-layer.png");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -730,9 +721,6 @@ flow main {
     assert_eq!(json["images"][0]["crop_origin"]["y"], 460);
     assert!(json["images"][0]["content_pixels"].as_u64().unwrap() > 0);
     assert_eq!(json["images"][0]["written"], "native-dialogue-layer.png");
-
-    fs::remove_file(&path).expect("remove temp native dialogue layer source");
-    fs::remove_dir_all(&dir).expect("remove temp native dialogue layer dir");
 }
 
 #[test]
@@ -748,31 +736,12 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-capture-step");
-    let png_path = dir.join("native-step.png");
+    let png_path = dir.path().join("native-step.png");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("png")
-        .arg("--out")
-        .arg(&png_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--capture-step")
-        .arg("3")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes capture-step native PNG");
-
-    assert!(
-        output.status.success(),
-        "native capture-step crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native capture-step report is JSON");
+    let json = path
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .at_step(3)
+        .png(&png_path);
     assert_eq!(json["steps"], 3);
     assert_eq!(json["capture_time_millis"], 3000);
     assert_eq!(json["images"][0]["capture_step"], 3);
@@ -781,9 +750,6 @@ flow main {
     assert_eq!(json["images"][0]["written"], "native-step.png");
     let bytes = fs::read(&png_path).expect("read native capture-step PNG");
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-
-    fs::remove_file(&path).expect("remove temp native capture-step source");
-    fs::remove_dir_all(&dir).expect("remove temp native capture-step dir");
 }
 
 #[test]
@@ -799,11 +765,11 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-capture-step-typewriter-time");
-    let step_path = dir.join("native-step-typewriter-mask.rgba");
-    let explicit_zero_path = dir.join("native-step-typewriter-zero-mask.rgba");
+    let step_path = dir.path().join("native-step-typewriter-mask.rgba");
+    let explicit_zero_path = dir.path().join("native-step-typewriter-zero-mask.rgba");
 
-    let step_output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let step_json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -811,36 +777,16 @@ flow main {
                 range: arcweft_text_model::RichTextRange::new(0, 3),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&step_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--capture-step")
-        .arg("2")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes capture-step typewriter mask");
-    assert!(
-        step_output.status.success(),
-        "capture-step typewriter mask should succeed, stderr: {}",
-        String::from_utf8_lossy(&step_output.stderr)
-    );
-    let step_json: serde_json::Value = serde_json::from_slice(&step_output.stdout)
-        .expect("capture-step typewriter report is JSON");
+        .at_step(2)
+        .attachment(&step_path, NativeCaptureCase::MASK);
     assert_eq!(step_json["steps"], 2);
     assert_eq!(step_json["capture_time_millis"], 2000);
     assert_eq!(step_json["images"][0]["capture_step"], 2);
     assert_eq!(step_json["images"][0]["capture_time_millis"], 2000);
     assert!(step_json["images"][0]["content_pixels"].as_u64().unwrap() > 0);
 
-    let zero_output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let zero_json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -848,30 +794,9 @@ flow main {
                 range: arcweft_text_model::RichTextRange::new(0, 3),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&explicit_zero_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--capture-step")
-        .arg("2")
-        .arg("--capture-time")
-        .arg("0")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes explicit zero typewriter mask");
-    assert!(
-        zero_output.status.success(),
-        "explicit zero typewriter mask should succeed, stderr: {}",
-        String::from_utf8_lossy(&zero_output.stderr)
-    );
-    let zero_json: serde_json::Value = serde_json::from_slice(&zero_output.stdout)
-        .expect("explicit zero typewriter report is JSON");
+        .at_step(2)
+        .at_time("0")
+        .attachment(&explicit_zero_path, NativeCaptureCase::MASK);
     assert_eq!(zero_json["steps"], 2);
     assert_eq!(zero_json["capture_time_millis"], 0);
     assert_eq!(zero_json["images"][0]["capture_step"], 2);
@@ -880,9 +805,6 @@ flow main {
         serde_json::Value::Null
     );
     assert_eq!(zero_json["images"][0]["content_pixels"], 0);
-
-    fs::remove_file(&path).expect("remove temp native capture-step typewriter source");
-    fs::remove_dir_all(&dir).expect("remove temp native capture-step typewriter dir");
 }
 
 #[test]
@@ -898,41 +820,12 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-shader-glyph-color-phase");
-    let png_path = dir.join("native-shader-glyph-color-phase.png");
+    let png_path = dir.path().join("native-shader-glyph-color-phase.png");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("png")
-        .arg("--out")
-        .arg(&png_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe applies native shader glyph_color");
-
-    assert!(
-        output.status.success(),
-        "native shader glyph_color capture should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native shader report is JSON");
-    assert!(
-        json["diagnostics"].as_array().is_none_or(|diagnostics| {
-            diagnostics.iter().all(|diagnostic| {
-                diagnostic["message"]
-                    .as_str()
-                    .is_none_or(|message| !message.contains("unsupported_shader_phase"))
-            })
-        }),
-        "native shader glyph_color should execute without unsupported phase diagnostics: {json}"
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .png(&png_path);
+    assert_clean_fx_capture(&json);
     assert!(
         json["images"][0]["content_pixels"]
             .as_u64()
@@ -941,9 +834,22 @@ flow main {
     );
     let bytes = fs::read(&png_path).expect("read native shader glyph_color PNG");
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+}
 
-    fs::remove_file(&path).expect("remove temp native shader glyph_color source");
-    fs::remove_dir_all(&dir).expect("remove temp native shader glyph_color dir");
+fn assert_clean_fx_capture(report: &serde_json::Value) {
+    use arcweft_agent_protocol::diagnostic::AgentDiagnostic;
+    let diagnostics: Vec<AgentDiagnostic> = serde::Deserialize::deserialize(&report["diagnostics"])
+        .expect("observation contains a diagnostic array");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let images = report["images"].as_array().expect("image array");
+    let [image] = images.as_slice() else {
+        panic!("one capture requested")
+    };
+    if let Some(value) = image.get("diagnostics") {
+        let captured: Vec<AgentDiagnostic> =
+            serde_json::from_value(value.clone()).expect("typed image diagnostics");
+        assert!(captured.is_empty(), "{captured:?}");
+    }
 }
 
 #[test]
@@ -959,41 +865,12 @@ flow main {
 "##,
     );
     let dir = temp_dir("agent-observe-native-shader-post-process-phase");
-    let raw_path = dir.join("native-shader-post-process-phase.rgba");
+    let raw_path = dir.path().join("native-shader-post-process-phase.rgba");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe applies native shader post_process");
-
-    assert!(
-        output.status.success(),
-        "native shader post_process capture should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native shader post_process report is JSON");
-    assert!(
-        json["diagnostics"].as_array().is_none_or(|diagnostics| {
-            diagnostics.iter().all(|diagnostic| {
-                diagnostic["message"]
-                    .as_str()
-                    .is_none_or(|message| !message.contains("unsupported_shader_phase"))
-            })
-        }),
-        "native shader post_process should execute without unsupported phase diagnostics: {json}"
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .rgba(&raw_path);
+    assert_clean_fx_capture(&json);
     let width = usize::try_from(json["images"][0]["width"].as_u64().expect("image width"))
         .expect("image width fits usize");
     let height = usize::try_from(json["images"][0]["height"].as_u64().expect("image height"))
@@ -1001,16 +878,13 @@ flow main {
     let bytes = fs::read(&raw_path).expect("read native shader post_process RGBA");
     assert_eq!(bytes.len(), width.saturating_mul(height).saturating_mul(4));
     assert!(
-        bytes.chunks_exact(4).any(|pixel| {
+        bytes.as_chunks::<4>().0.iter().any(|pixel| {
             pixel[0] > pixel[1].saturating_add(100)
                 && pixel[0] > pixel[2].saturating_add(100)
                 && pixel[3] > 0
         }),
         "native shader post_process should red-tint rendered glyph pixels: {json}"
     );
-
-    fs::remove_file(&path).expect("remove temp native shader post_process source");
-    fs::remove_dir_all(&dir).expect("remove temp native shader post_process dir");
 }
 
 #[test]
@@ -1036,66 +910,22 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-builtin-effect-post-process-phase");
-    let raw_path = dir.join("native-builtin-effect-post-process-phase.rgba");
-    let baseline_raw_path = dir.join("native-builtin-effect-post-process-baseline.rgba");
+    let raw_path = dir
+        .path()
+        .join("native-builtin-effect-post-process-phase.rgba");
+    let baseline_raw_path = dir
+        .path()
+        .join("native-builtin-effect-post-process-baseline.rgba");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--capture-time")
-        .arg("0.25")
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe applies native builtin effect post_process");
-
-    assert!(
-        output.status.success(),
-        "native builtin effect post_process capture should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let baseline_output = baseline
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--out")
-        .arg(&baseline_raw_path)
-        .arg("--capture-time")
-        .arg("0.25")
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe captures native builtin effect baseline");
-    assert!(
-        baseline_output.status.success(),
-        "native builtin effect baseline capture should succeed, stderr: {}",
-        String::from_utf8_lossy(&baseline_output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native builtin effect post_process report is JSON");
-    assert!(
-        json["diagnostics"].as_array().is_none_or(|diagnostics| {
-            diagnostics.iter().all(|diagnostic| {
-                diagnostic["message"]
-                    .as_str()
-                    .is_none_or(|message| !message.contains("unsupported_builtin_effect_phase"))
-            })
-        }),
-        "native builtin effect post_process should execute without unsupported phase diagnostics: {json}"
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .at_time("0.25")
+        .rgba(&raw_path);
+    baseline
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .at_time("0.25")
+        .rgba(&baseline_raw_path);
+    assert_clean_fx_capture(&json);
     let bytes = fs::read(&raw_path).expect("read native builtin effect post_process RGBA");
     let baseline_bytes =
         fs::read(&baseline_raw_path).expect("read native builtin effect baseline RGBA");
@@ -1103,10 +933,6 @@ flow main {
         bytes, baseline_bytes,
         "native builtin effect post_process should alter raw framebuffer pixels: {json}"
     );
-
-    fs::remove_file(&path).expect("remove temp native builtin effect post_process source");
-    fs::remove_file(&baseline).expect("remove temp native builtin effect baseline source");
-    fs::remove_dir_all(&dir).expect("remove temp native builtin effect post_process dir");
 }
 
 #[test]
@@ -1163,8 +989,6 @@ flow main {
         "the authored relative signal identity is preserved exactly"
     );
     assert_eq!(object["text"], "host cuewave cue");
-
-    fs::remove_file(&path).expect("remove temp signal and visual effect source");
 }
 
 #[test]
@@ -1181,7 +1005,7 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-layer");
-    let png_path = dir.join("native-rich-text-layer.png");
+    let png_path = dir.path().join("native-rich-text-layer.png");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -1227,9 +1051,6 @@ flow main {
     assert_eq!(json["images"][0]["crop_origin"]["y"], 460);
     assert!(json["images"][0]["content_pixels"].as_u64().unwrap() > 0);
     assert_eq!(json["images"][0]["written"], "native-rich-text-layer.png");
-
-    fs::remove_file(&path).expect("remove temp native rich-text layer source");
-    fs::remove_dir_all(&dir).expect("remove temp native rich-text layer dir");
 }
 
 #[test]
@@ -1245,7 +1066,7 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-clear-layer");
-    let png_path = dir.join("native-rich-text-clear-layer.png");
+    let png_path = dir.path().join("native-rich-text-clear-layer.png");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -1310,9 +1131,6 @@ flow main {
             .iter()
             .any(|control| control["control"]["kind"] == "clear")
     );
-
-    fs::remove_file(&path).expect("remove temp native clear rich-text layer source");
-    fs::remove_dir_all(&dir).expect("remove temp native clear rich-text layer dir");
 }
 
 #[test]
@@ -1328,7 +1146,7 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-page-layer");
-    let png_path = dir.join("native-rich-text-page-layer.png");
+    let png_path = dir.path().join("native-rich-text-page-layer.png");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -1362,9 +1180,6 @@ flow main {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)
         .expect("native page-selected rich-text layer report is JSON");
     assert_current_page_native_rich_text_layer_report(&json);
-
-    fs::remove_file(&path).expect("remove temp native rich-text page layer source");
-    fs::remove_dir_all(&dir).expect("remove temp native rich-text page layer dir");
 }
 
 fn assert_current_page_native_rich_text_layer_report(json: &serde_json::Value) {
@@ -1424,37 +1239,17 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-page-object");
-    let png_path = dir.join("native-rich-text-page-object.png");
+    let png_path = dir.path().join("native-rich-text-page-object.png");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Page(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("png")
-        .arg("--out")
-        .arg(&png_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes page-selected native rich-text object PNG");
-
-    assert!(
-        output.status.success(),
-        "native page-selected rich-text object crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .png(&png_path);
     let bytes = fs::read(&png_path).expect("read native page-selected rich-text object PNG");
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native page-selected rich-text object report is JSON");
     let current_page_capture_uri = assert_current_page_native_rich_text_object_report(&json);
 
     assert_agent_read_uri_current_page_capture_ref(
@@ -1467,9 +1262,6 @@ flow main {
             .as_str()
             .unwrap(),
     );
-
-    fs::remove_file(&path).expect("remove temp native rich-text page object source");
-    fs::remove_dir_all(&dir).expect("remove temp native rich-text page object dir");
 }
 
 fn assert_current_page_native_rich_text_object_report(json: &serde_json::Value) -> String {
@@ -1816,14 +1608,63 @@ fn agent_observe_reports_missing_scope_for_released_image_handle_object() {
             }),
         "released image object should be absent from observed objects: {json}"
     );
-    assert!(json["diagnostics"].as_array().is_some_and(|diagnostics| {
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic["code"] == "AGENT_CAPTURE_MISSING_SCOPE"
-                && diagnostic["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains(object_id))
-        })
-    }));
+    assert_agent_missing_scope_diagnostic(
+        &json,
+        arcweft_agent_protocol::image::AgentImageScope::Object {
+            id: object_id.to_owned(),
+        },
+    );
+}
+
+#[test]
+fn agent_repl_view_capture_keeps_the_parsed_scope_on_a_live_frame() {
+    let path = temp_authored_native_cli_fixture(
+        "agent-repl-mounted-view",
+        AUTHORED_SCROLL_AGENT_SOURCE,
+        "entry.scroll_agent_parity",
+    );
+    let input = super::temp_file(
+        "mounted-view",
+        "repl",
+        ":observe
+:capture view view_mount_0.view.ScrollPanel
+:quit
+",
+    );
+    let output = path
+        .agent_command("repl")
+        .arg("--input")
+        .arg(&input)
+        .args([
+            "--json",
+            "--steps",
+            "3",
+            "--max-ops",
+            "64",
+            "--mode",
+            "drain",
+        ])
+        .output()
+        .expect("run capture against mounted View");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let capture = &report["cells"][1];
+    assert_eq!(capture["status"], "ok", "{capture}");
+    let evidence = &capture["value"]["evidence"];
+    let expected = serde_json::json!({"kind":"view", "id":"view_mount_0.view.ScrollPanel"});
+    assert_eq!(evidence["target"], expected);
+    let image = &evidence["value"]["images"][0];
+    assert_eq!(image["scope"], expected);
+    assert_eq!(image["selected_capture"]["scope"], expected);
+    assert!(
+        image["content_pixels"]
+            .as_u64()
+            .is_some_and(|count| count > 0)
+    );
 }
 
 #[test]
@@ -1866,10 +1707,13 @@ fn agent_observe_reports_authored_scroll_view_capture_and_release_filtering() {
         ],
         "authored Scroll clipped object observe",
     );
-    assert_agent_missing_scope_diagnostic(&clipped, "view_mount_0.button.below_scroll", "object");
+    assert_agent_missing_scope_diagnostic(
+        &clipped,
+        arcweft_agent_protocol::image::AgentImageScope::Object {
+            id: "view_mount_0.button.below_scroll".to_owned(),
+        },
+    );
     assert_released_authored_scroll_missing_scopes(&path);
-
-    fs::remove_file(&path).expect("remove temp authored Scroll observe source");
 }
 
 const AUTHORED_SCROLL_AGENT_SOURCE: &str = r#"
@@ -1962,7 +1806,6 @@ fn keyed_scroll_descendants_keep_distinct_text_and_button_targets_in_native_obse
     let reverse = keyed_scroll_observation(&reverse, ["Bravo", "Alpha"]);
     assert_ne!(forward[0], forward[1]);
     assert_eq!(forward, [reverse[1].clone(), reverse[0].clone()]);
-    fs::remove_file(&fixture).expect("remove keyed Scroll source");
 }
 
 fn keyed_scroll_observation(
@@ -1989,7 +1832,7 @@ fn keyed_scroll_observation(
     text.sort_by_key(|object| object["bbox"]["y"].as_i64().unwrap());
     buttons.sort_by_key(|object| object["bbox"]["y"].as_i64().unwrap());
     std::array::from_fn(|index| {
-        let y = 86 * index as u32;
+        let y = 86 * u32::try_from(index).unwrap();
         assert_eq!(
             regions[index]["parts"]["viewport"]["bounds"],
             serde_json::json!([0.0, f64::from(y), 420.0, 74.0])
@@ -2080,7 +1923,7 @@ entry cli @entry.main { goto @flow.main }
         "entry.main",
     );
     let dir = temp_dir("agent-retained-surfaces");
-    let raw_path = dir.join("surfaces.rgba");
+    let raw_path = dir.path().join("surfaces.rgba");
     let report = visual_smoke_capture(&path, &raw_path, "raw-rgba", Some("color"), &[], &[]);
     let image = visual_smoke_image(&report);
     assert_eq!(image["renderer"], "native");
@@ -2129,7 +1972,12 @@ fn assert_released_authored_scroll_missing_scopes(path: &NativeCliFixture) {
     );
     assert!(released_view["views"].as_array().is_some_and(Vec::is_empty));
     assert_eq!(released_view["scroll_regions"], serde_json::json!([]));
-    assert_agent_missing_scope_diagnostic(&released_view, "view_mount_0.view.ScrollPanel", "view");
+    assert_agent_missing_scope_diagnostic(
+        &released_view,
+        arcweft_agent_protocol::image::AgentImageScope::View {
+            id: "view_mount_0.view.ScrollPanel".to_owned(),
+        },
+    );
 
     let released_object = agent_observe_json_for_path(
         path,
@@ -2150,8 +1998,9 @@ fn assert_released_authored_scroll_missing_scopes(path: &NativeCliFixture) {
     );
     assert_agent_missing_scope_diagnostic(
         &released_object,
-        "view_mount_0.input.feedback",
-        "object",
+        arcweft_agent_protocol::image::AgentImageScope::Object {
+            id: "view_mount_0.input.feedback".to_owned(),
+        },
     );
 
     let unmounted_view = agent_observe_json_for_path(
@@ -2182,7 +2031,12 @@ fn assert_released_authored_scroll_missing_scopes(path: &NativeCliFixture) {
             .is_some_and(Vec::is_empty)
     );
     assert_eq!(unmounted_view["scroll_regions"], serde_json::json!([]));
-    assert_agent_missing_scope_diagnostic(&unmounted_view, "view_mount_0.view.ScrollPanel", "view");
+    assert_agent_missing_scope_diagnostic(
+        &unmounted_view,
+        arcweft_agent_protocol::image::AgentImageScope::View {
+            id: "view_mount_0.view.ScrollPanel".to_owned(),
+        },
+    );
 
     let destroyed_view = agent_observe_json_for_path(
         path,
@@ -2212,7 +2066,12 @@ fn assert_released_authored_scroll_missing_scopes(path: &NativeCliFixture) {
             .is_some_and(Vec::is_empty)
     );
     assert_eq!(destroyed_view["scroll_regions"], serde_json::json!([]));
-    assert_agent_missing_scope_diagnostic(&destroyed_view, "view_mount_0.view.ScrollPanel", "view");
+    assert_agent_missing_scope_diagnostic(
+        &destroyed_view,
+        arcweft_agent_protocol::image::AgentImageScope::View {
+            id: "view_mount_0.view.ScrollPanel".to_owned(),
+        },
+    );
 }
 
 fn assert_authored_scroll_live_observation(live: &serde_json::Value) {
@@ -2406,25 +2265,18 @@ fn read_agent_observe_image_resource_for_path(
         .unwrap_or_else(|error| panic!("{context} resource is JSON: {error}"))
 }
 
-fn assert_agent_missing_scope_diagnostic(
-    report: &serde_json::Value,
-    expected_id: &str,
-    expected_kind: &str,
-) {
-    assert!(
-        report["diagnostics"]
-            .as_array()
-            .expect("diagnostics are reported")
-            .iter()
-            .any(|diagnostic| {
-                diagnostic["code"] == "AGENT_CAPTURE_MISSING_SCOPE"
-                    && diagnostic["message"].as_str().is_some_and(|message| {
-                        message.contains(expected_id)
-                            && message.contains(&format!("observed {expected_kind}"))
-                    })
-            }),
-        "expected missing-scope diagnostic for {expected_kind} `{expected_id}`: {report}"
-    );
+fn assert_agent_missing_scope_diagnostic(report: &serde_json::Value, expected: AgentImageScope) {
+    use arcweft_agent_protocol::diagnostic::{AgentDiagnostic, AgentDiagnosticSeverity};
+    let diagnostics: Vec<AgentDiagnostic> =
+        serde::Deserialize::deserialize(&report["diagnostics"]).expect("typed diagnostics");
+    let mut missing = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code.as_deref() == Some("AGENT_CAPTURE_MISSING_SCOPE"));
+    let diagnostic = missing.next().expect("missing capture scope");
+    assert_eq!(diagnostic.severity, AgentDiagnosticSeverity::Error);
+    assert_eq!(diagnostic.source.as_deref(), Some("agent.observe"));
+    assert_eq!(diagnostic.capture_scope, Some(expected));
+    assert!(missing.next().is_none());
 }
 
 #[test]
@@ -2778,13 +2630,13 @@ fn agent_observe_native_captures_clipped_animated_image_object() {
     assert_eq!(image_object["content"]["opacity_milli"], 500);
 
     let dir = temp_dir("agent-observe-clipped-animated-image-object");
-    let color_path = dir.join("clipped-image-color.rgba");
+    let color_path = dir.path().join("clipped-image-color.rgba");
     let (color, color_bytes) = capture_image_animation_sample_object_raw_at(
         &source_path,
         "entry.image_clipped_object",
         "0.15",
         object_id,
-        "color",
+        NativeCaptureCase::COLOR,
         &color_path,
     );
     assert_clipped_animated_image_capture_metadata(
@@ -2800,17 +2652,21 @@ fn agent_observe_native_captures_clipped_animated_image_object() {
         "clipped object color capture should preserve the exact background-composited frame pixel"
     );
     assert!(
-        color_bytes.chunks_exact(4).all(|pixel| pixel[3] == 255),
+        color_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255),
         "the opaque background should make every selected framebuffer pixel opaque"
     );
 
-    let object_id_path = dir.join("clipped-image-object-id.rgba");
+    let object_id_path = dir.path().join("clipped-image-object-id.rgba");
     let (object_id_capture, object_id_bytes) = capture_image_animation_sample_object_raw_at(
         &source_path,
         "entry.image_clipped_object",
         "0.15",
         object_id,
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
         &object_id_path,
     );
     assert_clipped_animated_image_capture_metadata(
@@ -2828,12 +2684,12 @@ fn agent_observe_native_captures_clipped_animated_image_object() {
     );
     assert!(
         object_id_bytes
-            .chunks_exact(4)
-            .all(|pixel| pixel == expected_tint),
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == expected_tint),
         "every selected attachment pixel must exactly match the issued occurrence tint"
     );
-
-    fs::remove_dir_all(&dir).expect("remove clipped animated image capture dir");
 }
 
 fn assert_image_execution_occurrence<'a>(
@@ -2845,7 +2701,7 @@ fn assert_image_execution_occurrence<'a>(
     assert_eq!(object["content"]["source"], authored_id);
     assert_eq!(object["content"]["object"], authored_id);
     let occurrence: arcweft_id::presentation::PresentationHandleId =
-        serde_json::from_value(object["content"]["occurrence"].clone())
+        serde::Deserialize::deserialize(&object["content"]["occurrence"])
             .expect("live image carries a checked execution occurrence");
     let object_id = object["id"].as_str().expect("observed image object id");
     assert_eq!(object_id, format!("object.image.{occurrence}"));
@@ -2944,7 +2800,7 @@ fn capture_image_animation_sample_object_raw_at(
     entry: &str,
     capture_time: &str,
     object_id: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
     raw_path: &Path,
 ) -> (serde_json::Value, Vec<u8>) {
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -2961,7 +2817,7 @@ fn capture_image_animation_sample_object_raw_at(
         .arg("--image")
         .arg("raw-rgba")
         .arg("--capture")
-        .arg(capture_kind)
+        .arg(capture_kind.argument)
         .arg("--object")
         .arg(object_id)
         .arg("--out")
@@ -3044,7 +2900,6 @@ flow main {
         .output()
         .expect("arcw agent observe reads latest native layer image");
 
-    fs::remove_file(&path).expect("remove temp native layer read-uri source");
     assert!(
         output.status.success(),
         "native layer read-uri should succeed, stderr: {}",
@@ -3106,7 +2961,6 @@ flow main {
         .output()
         .expect("arcw agent observe reads native layer image by URI");
 
-    fs::remove_file(&path).expect("remove temp native read-uri renderer source");
     assert!(
         output.status.success(),
         "native read-uri renderer should succeed, stderr: {}",
@@ -3144,41 +2998,16 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-ruby-mask");
-    let raw_path = dir.join("native-ruby-mask.rgba");
+    let raw_path = dir.path().join("native-ruby-mask.rgba");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Ruby(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native ruby mask raw crop");
-
-    assert!(
-        output.status.success(),
-        "native ruby mask crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native ruby mask report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::MASK);
     assert_native_ruby_mask_report(&json, &raw_path);
-
-    fs::remove_file(&path).expect("remove temp native ruby mask source");
-    fs::remove_dir_all(&dir).expect("remove temp native ruby mask dir");
 }
 
 fn assert_native_ruby_mask_report(json: &serde_json::Value, raw_path: &Path) {
@@ -3254,23 +3083,33 @@ fn assert_native_ruby_mask_report(json: &serde_json::Value, raw_path: &Path) {
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(raw_path).expect("read native ruby mask raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+    let opaque = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    let transparent = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 0)
+        .count();
     assert!(opaque > 0);
     assert!(transparent > 0);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_ruby_mask_raw_crop() {
-    assert_native_vertical_lr_ruby_raw_crop("mask");
+    assert_native_vertical_lr_ruby_raw_crop(NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_ruby_object_id_raw_crop() {
-    assert_native_vertical_lr_ruby_raw_crop("object-id");
+    assert_native_vertical_lr_ruby_raw_crop(NativeCaptureCase::OBJECT_ID);
 }
 
-fn assert_native_vertical_lr_ruby_raw_crop(capture_kind: &str) {
+fn assert_native_vertical_lr_ruby_raw_crop(capture_kind: NativeCaptureCase) {
     let fixture_name = format!("agent-observe-native-vertical-lr-ruby-{capture_kind}");
     let path = temp_native_cli_fixture(
         &fixture_name,
@@ -3283,78 +3122,20 @@ flow main {
 "#,
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!("native-vertical-lr-ruby-{capture_kind}.rgba"));
+    let raw_path = dir
+        .path()
+        .join(format!("native-vertical-lr-ruby-{capture_kind}.rgba"));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Ruby(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native vertical_lr ruby raw crop");
-
-    assert!(
-        output.status.success(),
-        "native vertical_lr ruby {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native vertical_lr ruby report is JSON");
-    match capture_kind {
-        "mask" => {
-            assert_eq!(json["images"][0]["kind"], "mask");
-            assert_eq!(json["images"][0]["composition"], "mask_attachment");
-        }
-        "object-id" => {
-            assert_eq!(json["images"][0]["kind"], "object_id");
-            assert_eq!(json["images"][0]["composition"], "object_id_attachment");
-        }
-        other => panic!("unsupported vertical_lr ruby capture kind: {other}"),
-    }
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
+        .attachment(&raw_path, capture_kind);
 
     let ruby = assert_native_vertical_lr_ruby_geometry(&json);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], ruby["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], ruby["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], ruby["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], ruby["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(ruby),
-            content_pixels,
-            "vertical_lr ruby object-id crop",
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native vertical_lr ruby mask raw crop");
-        let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp native vertical_lr ruby source");
-    fs::remove_dir_all(&dir).expect("remove temp native vertical_lr ruby dir");
+    capture_kind.assert_crop_with_transparency(&json, ruby, &raw_path);
 }
 
 fn assert_native_vertical_lr_ruby_geometry(json: &serde_json::Value) -> &serde_json::Value {
@@ -3390,10 +3171,18 @@ fn agent_observe_native_renderer_writes_long_vertical_ruby_object_id_raw_crop() 
 
 #[test]
 fn agent_observe_native_renderer_writes_overheight_vertical_ruby_raw_crops() {
-    assert_native_overheight_vertical_ruby_raw_crop("vertical_rl", true, "mask");
-    assert_native_overheight_vertical_ruby_raw_crop("vertical_lr", false, "mask");
-    assert_native_overheight_vertical_ruby_raw_crop("vertical_rl", true, "object-id");
-    assert_native_overheight_vertical_ruby_raw_crop("vertical_lr", false, "object-id");
+    assert_native_overheight_vertical_ruby_raw_crop("vertical_rl", true, NativeCaptureCase::MASK);
+    assert_native_overheight_vertical_ruby_raw_crop("vertical_lr", false, NativeCaptureCase::MASK);
+    assert_native_overheight_vertical_ruby_raw_crop(
+        "vertical_rl",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_overheight_vertical_ruby_raw_crop(
+        "vertical_lr",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 fn assert_native_long_vertical_ruby_mask_raw_crop(writing_mode: &str, ruby_on_right: bool) {
@@ -3412,37 +3201,17 @@ flow main {{
     let dir = temp_dir(&format!(
         "agent-observe-native-long-{writing_mode}-ruby-mask"
     ));
-    let raw_path = dir.join(format!("native-long-{writing_mode}-ruby-mask.rgba"));
+    let raw_path = dir
+        .path()
+        .join(format!("native-long-{writing_mode}-ruby-mask.rgba"));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Ruby(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native long vertical ruby mask raw crop");
-
-    assert!(
-        output.status.success(),
-        "native long {writing_mode} ruby mask crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native long vertical ruby mask report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::MASK);
     assert_eq!(json["images"][0]["kind"], "mask");
     assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
     assert_eq!(json["images"][0]["composition"], "mask_attachment");
@@ -3490,13 +3259,20 @@ flow main {{
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(&raw_path).expect("read native long vertical ruby mask raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+    let opaque = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    let transparent = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 0)
+        .count();
     assert_eq!(opaque as u64, content_pixels);
     assert!(transparent > 0);
-
-    fs::remove_file(&path).expect("remove temp native long vertical ruby mask source");
-    fs::remove_dir_all(&dir).expect("remove temp native long vertical ruby mask dir");
 }
 
 fn assert_native_long_vertical_ruby_object_id_raw_crop(writing_mode: &str, ruby_on_right: bool) {
@@ -3515,37 +3291,17 @@ flow main {{
     let dir = temp_dir(&format!(
         "agent-observe-native-long-{writing_mode}-ruby-object-id"
     ));
-    let raw_path = dir.join(format!("native-long-{writing_mode}-ruby-object-id.rgba"));
+    let raw_path = dir
+        .path()
+        .join(format!("native-long-{writing_mode}-ruby-object-id.rgba"));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Ruby(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("object-id")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native long vertical ruby object-id raw crop");
-
-    assert!(
-        output.status.success(),
-        "native long {writing_mode} ruby object-id crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native long vertical ruby object-id report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::OBJECT_ID);
     assert_eq!(json["images"][0]["kind"], "object_id");
     assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
     assert_eq!(json["images"][0]["composition"], "object_id_attachment");
@@ -3600,15 +3356,12 @@ flow main {{
         content_pixels,
         &format!("{writing_mode} long ruby object-id crop"),
     );
-
-    fs::remove_file(&path).expect("remove temp native long vertical ruby object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native long vertical ruby object-id dir");
 }
 
 fn assert_native_overheight_vertical_ruby_raw_crop(
     writing_mode: &str,
     ruby_on_right: bool,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let path = temp_native_cli_fixture(
         &format!("agent-observe-native-overheight-{writing_mode}-ruby-{capture_kind}"),
@@ -3625,75 +3378,21 @@ flow main {{
     let dir = temp_dir(&format!(
         "agent-observe-native-overheight-{writing_mode}-ruby-{capture_kind}"
     ));
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-overheight-{writing_mode}-ruby-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Ruby(0),
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native over-height vertical ruby raw crop");
-
-    assert!(
-        output.status.success(),
-        "native over-height {writing_mode} ruby {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native over-height vertical ruby report is JSON");
-    let expected_kind = capture_kind.replace('-', "_");
-    assert_eq!(json["images"][0]["kind"], expected_kind);
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+        .attachment(&raw_path, capture_kind);
 
     let ruby = assert_native_overheight_vertical_ruby_geometry(&json, writing_mode, ruby_on_right);
 
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(ruby),
-            content_pixels,
-            &format!("{writing_mode} over-height ruby object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native over-height vertical ruby mask crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp native over-height vertical ruby source");
-    fs::remove_dir_all(&dir).expect("remove temp native over-height vertical ruby dir");
+    capture_kind.assert_crop_with_transparency(&json, ruby, &raw_path);
 }
 
 fn assert_native_overheight_vertical_ruby_geometry<'a>(
@@ -3706,10 +3405,6 @@ fn assert_native_overheight_vertical_ruby_geometry<'a>(
         ruby["rich_text_ref"]["ruby"],
         "あいうえおかきくけこさしすせそたちつてと"
     );
-    assert_eq!(json["images"][0]["crop_origin"]["x"], ruby["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], ruby["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], ruby["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], ruby["bbox"]["height"]);
 
     let base = &ruby["rich_text_ref"]["ruby_base_bbox"];
     let annotation = &ruby["rich_text_ref"]["ruby_annotation_bbox"];
@@ -3753,53 +3448,6 @@ fn assert_native_overheight_vertical_ruby_geometry<'a>(
     ruby
 }
 
-fn agent_object_id_color_from_json(object: &serde_json::Value) -> [u8; 4] {
-    let color = &object["capture_refs"]["object_id_color"];
-    [
-        u8::try_from(color["red"].as_u64().expect("object-id red"))
-            .expect("object-id red fits in u8"),
-        u8::try_from(color["green"].as_u64().expect("object-id green"))
-            .expect("object-id green fits in u8"),
-        u8::try_from(color["blue"].as_u64().expect("object-id blue"))
-            .expect("object-id blue fits in u8"),
-        u8::try_from(color["alpha"].as_u64().expect("object-id alpha"))
-            .expect("object-id alpha fits in u8"),
-    ]
-}
-
-fn assert_raw_object_id_tint(
-    raw_path: &Path,
-    expected: [u8; 4],
-    content_pixels: u64,
-    context: &str,
-) {
-    let bytes = fs::read(raw_path).expect("read native long vertical ruby object-id raw crop");
-    assert_raw_object_id_tint_bytes(&bytes, expected, content_pixels, context);
-}
-
-fn assert_raw_object_id_tint_bytes(
-    bytes: &[u8],
-    expected: [u8; 4],
-    content_pixels: u64,
-    context: &str,
-) {
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let tinted_color = bytes
-        .chunks_exact(4)
-        .filter(|pixel| {
-            pixel[3] >= 128
-                && pixel[0].abs_diff(expected[0]) <= 24
-                && pixel[1].abs_diff(expected[1]) <= 24
-                && pixel[2].abs_diff(expected[2]) <= 24
-        })
-        .count();
-    assert_eq!(opaque as u64, content_pixels);
-    assert!(
-        tinted_color > 0,
-        "{context} should contain the observed object color tint"
-    );
-}
-
 fn temp_runnable_agent_observe_arcw(name: &str, source: &str) -> NativeCliFixture {
     temp_authored_native_cli_fixture(
         name,
@@ -3821,10 +3469,10 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-text-combine-mask");
-    let raw_path = dir.join("native-text-combine-mask.rgba");
+    let raw_path = dir.path().join("native-text-combine-mask.rgba");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -3832,29 +3480,7 @@ flow main {
                 range: arcweft_text_model::RichTextRange::new(2, 6),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native text-combine mask raw crop");
-
-    assert!(
-        output.status.success(),
-        "native text-combine mask crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native text-combine mask report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::MASK);
     assert_eq!(json["images"][0]["kind"], "mask");
     assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
     assert_eq!(json["images"][0]["composition"], "mask_attachment");
@@ -3895,13 +3521,20 @@ flow main {
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(&raw_path).expect("read native text-combine mask raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+    let opaque = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    let transparent = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 0)
+        .count();
     assert_eq!(opaque as u64, content_pixels);
     assert!(transparent > 0);
-
-    fs::remove_file(&path).expect("remove temp native text-combine mask source");
-    fs::remove_dir_all(&dir).expect("remove temp native text-combine mask dir");
 }
 
 #[test]
@@ -3917,10 +3550,10 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-vertical-lr-text-combine-mask");
-    let raw_path = dir.join("native-vertical-lr-text-combine-mask.rgba");
+    let raw_path = dir.path().join("native-vertical-lr-text-combine-mask.rgba");
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -3928,29 +3561,7 @@ flow main {
                 range: arcweft_text_model::RichTextRange::new(2, 6),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("mask")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native vertical_lr text-combine mask raw crop");
-
-    assert!(
-        output.status.success(),
-        "native vertical_lr text-combine mask crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native vertical_lr text-combine mask report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::MASK);
     assert_eq!(json["images"][0]["kind"], "mask");
     assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
     assert_eq!(json["images"][0]["composition"], "mask_attachment");
@@ -3991,13 +3602,20 @@ flow main {
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(&raw_path).expect("read native vertical_lr text-combine mask raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+    let opaque = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    let transparent = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 0)
+        .count();
     assert_eq!(opaque as u64, content_pixels);
     assert!(transparent > 0);
-
-    fs::remove_file(&path).expect("remove temp native vertical_lr text-combine mask source");
-    fs::remove_dir_all(&dir).expect("remove temp native vertical_lr text-combine mask dir");
 }
 
 #[test]
@@ -4027,10 +3645,10 @@ flow main {{
         ),
     );
     let dir = temp_dir(&format!("agent-observe-native-{label}"));
-    let raw_path = dir.join(format!("native-{label}.rgba"));
+    let raw_path = dir.path().join(format!("native-{label}.rgba"));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -4038,29 +3656,7 @@ flow main {{
                 range: arcweft_text_model::RichTextRange::new(2, 6),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg("object-id")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native text-combine object-id raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} text-combine object-id crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native text-combine object-id report is JSON");
+        .attachment(&raw_path, NativeCaptureCase::OBJECT_ID);
     assert_eq!(json["images"][0]["kind"], "object_id");
     assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
     assert_eq!(json["images"][0]["composition"], "object_id_attachment");
@@ -4099,42 +3695,50 @@ flow main {{
             .expect("object-id alpha fits in u8"),
     ];
     let bytes = fs::read(&raw_path).expect("read native text-combine object-id raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let exact_color = bytes
-        .chunks_exact(4)
-        .filter(|pixel| *pixel == expected)
-        .count();
+    let (pixels, []) = bytes.as_chunks::<4>() else {
+        panic!(
+            "expected a whole number of RGBA pixels, got {} bytes",
+            bytes.len()
+        );
+    };
+    let opaque = pixels.iter().filter(|pixel| pixel[3] > 0).count();
     assert_eq!(opaque as u64, content_pixels);
     assert!(
-        exact_color > 0,
+        pixels.contains(&expected),
         "{writing_mode} text-combine object-id crop should contain the observed object color"
     );
-
-    fs::remove_file(&path).expect("remove temp native text-combine object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native text-combine object-id dir");
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_jlreq_compressed_punctuation_mask_raw_crop() {
-    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_rl", "mask");
+    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_rl", NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_jlreq_compressed_punctuation_object_id_raw_crop() {
-    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_rl", "object-id");
+    assert_native_jlreq_compressed_punctuation_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_compressed_punctuation_mask_raw_crop() {
-    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_lr", "mask");
+    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_lr", NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_compressed_punctuation_object_id_crop() {
-    assert_native_jlreq_compressed_punctuation_raw_crop("vertical_lr", "object-id");
+    assert_native_jlreq_compressed_punctuation_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
-fn assert_native_jlreq_compressed_punctuation_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_jlreq_compressed_punctuation_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name =
         format!("agent-observe-native-{writing_mode}-jlreq-compressed-punctuation-{capture_kind}");
     let path = temp_native_cli_fixture(
@@ -4150,12 +3754,12 @@ flow main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-jlreq-compressed-punctuation-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -4163,73 +3767,18 @@ flow main {{
                 range: arcweft_text_model::RichTextRange::new(3, 6),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native JLREQ punctuation raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} JLREQ punctuation {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native JLREQ punctuation crop report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+        .attachment(&raw_path, capture_kind);
 
     let comma = assert_native_jlreq_compressed_punctuation_chain(&json);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], comma["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], comma["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], comma["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], comma["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(comma),
-            content_pixels,
-            &format!("{writing_mode} JLREQ compressed punctuation object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native JLREQ punctuation mask raw crop");
-        let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp native JLREQ punctuation source");
-    fs::remove_dir_all(&dir).expect("remove temp native JLREQ punctuation dir");
+    capture_kind.assert_crop_with_transparency(&json, comma, &raw_path);
 }
 
 fn assert_native_jlreq_compressed_punctuation_chain(
     json: &serde_json::Value,
 ) -> &serde_json::Value {
+    use arcweft_agent_protocol::geometry::AgentBBox;
+    use arcweft_agent_protocol::rich_text::AgentRichTextElementKind;
+
     let comma = find_rich_text_cluster_object(json, "、", 3, 6);
     let period = find_rich_text_cluster_object(json, "。", 6, 9);
     let middle_dot = find_rich_text_cluster_object(json, "・", 9, 12);
@@ -4238,11 +3787,7 @@ fn assert_native_jlreq_compressed_punctuation_chain(
     assert_eq!(comma["rich_text_ref"]["vertical_form"], "upright_alternate");
     assert_eq!(middle_dot["rich_text_ref"]["orientation"], "upright");
     assert_eq!(middle_dot["rich_text_ref"]["vertical_form"], "none");
-    use arcweft_agent_protocol::geometry::AgentBBox;
-    use arcweft_agent_protocol::rich_text::AgentRichTextElementKind;
-    use arcweft_agent_protocol::text_context::AgentTextContextCatalog;
-    let catalog: AgentTextContextCatalog =
-        serde_json::from_value(json["text_contexts"].clone()).expect("issued punctuation catalog");
+    let catalog = observed_text_catalog(json);
     let elements = [comma, period, middle_dot, person];
     let (context, comma_element) = checked_observed_text_element(&catalog, comma);
     let owner = catalog.resolve(&context).expect("issued punctuation owner");
@@ -4283,7 +3828,7 @@ fn assert_native_jlreq_compressed_punctuation_chain(
         assert_eq!(glyph.shape_key.font_size_bits, 25.0_f32.to_bits());
         assert!(run.presentation.fx.is_empty());
         assert!(run.presentation.transform.is_none());
-        let bbox: AgentBBox = serde_json::from_value(object["bbox"].clone()).unwrap();
+        let bbox: AgentBBox = serde::Deserialize::deserialize(&object["bbox"]).unwrap();
         assert_eq!(f64::from(bbox.x), f64::from(glyph.layout_bounds.x).floor());
         assert_eq!(f64::from(bbox.y), f64::from(glyph.layout_bounds.y).floor());
         assert_eq!(
@@ -4324,25 +3869,28 @@ fn assert_native_jlreq_compressed_punctuation_chain(
 
 #[test]
 fn agent_observe_native_renderer_writes_jlreq_opening_punctuation_mask_raw_crop() {
-    assert_native_jlreq_opening_punctuation_raw_crop("vertical_rl", "mask");
+    assert_native_jlreq_opening_punctuation_raw_crop("vertical_rl", NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_jlreq_opening_punctuation_object_id_raw_crop() {
-    assert_native_jlreq_opening_punctuation_raw_crop("vertical_rl", "object-id");
+    assert_native_jlreq_opening_punctuation_raw_crop("vertical_rl", NativeCaptureCase::OBJECT_ID);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_opening_punctuation_mask_raw_crop() {
-    assert_native_jlreq_opening_punctuation_raw_crop("vertical_lr", "mask");
+    assert_native_jlreq_opening_punctuation_raw_crop("vertical_lr", NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_opening_punctuation_object_id_raw_crop() {
-    assert_native_jlreq_opening_punctuation_raw_crop("vertical_lr", "object-id");
+    assert_native_jlreq_opening_punctuation_raw_crop("vertical_lr", NativeCaptureCase::OBJECT_ID);
 }
 
-fn assert_native_jlreq_opening_punctuation_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_jlreq_opening_punctuation_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name =
         format!("agent-observe-native-{writing_mode}-jlreq-opening-punctuation-{capture_kind}");
     let source = format!(
@@ -4356,12 +3904,12 @@ flow main {{
     );
     let path = temp_native_cli_fixture(&fixture_name, &source);
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-jlreq-opening-punctuation-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -4369,79 +3917,10 @@ flow main {{
                 range: arcweft_text_model::RichTextRange::new(9, 12),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native JLREQ opening punctuation raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} JLREQ opening {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native JLREQ opening punctuation report is JSON");
-    match capture_kind {
-        "mask" => {
-            assert_eq!(json["images"][0]["kind"], "mask");
-            assert_eq!(json["images"][0]["composition"], "mask_attachment");
-        }
-        "object-id" => {
-            assert_eq!(json["images"][0]["kind"], "object_id");
-            assert_eq!(json["images"][0]["composition"], "object_id_attachment");
-        }
-        other => panic!("unsupported JLREQ opening punctuation capture kind: {other}"),
-    }
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
+        .attachment(&raw_path, capture_kind);
 
     let opening_bracket = assert_native_jlreq_opening_punctuation_geometry(&json, writing_mode);
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        opening_bracket["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        opening_bracket["bbox"]["y"]
-    );
-    assert_eq!(json["images"][0]["width"], opening_bracket["bbox"]["width"]);
-    assert_eq!(
-        json["images"][0]["height"],
-        opening_bracket["bbox"]["height"]
-    );
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(opening_bracket),
-            content_pixels,
-            &format!("{writing_mode} JLREQ opening punctuation object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native JLREQ opening punctuation mask crop");
-        let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp native JLREQ opening punctuation source");
-    fs::remove_dir_all(&dir).expect("remove temp native JLREQ opening punctuation dir");
+    capture_kind.assert_crop_with_transparency(&json, opening_bracket, &raw_path);
 }
 
 fn assert_native_jlreq_opening_punctuation_geometry<'a>(
@@ -4484,15 +3963,15 @@ fn assert_native_jlreq_opening_punctuation_geometry<'a>(
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_hanging_punctuation_mask_raw_crop() {
-    assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop("mask");
+    assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop(NativeCaptureCase::MASK);
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_vertical_lr_jlreq_hanging_punctuation_object_id_raw_crop() {
-    assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop("object-id");
+    assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop(NativeCaptureCase::OBJECT_ID);
 }
 
-fn assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop(capture_kind: &str) {
+fn assert_native_vertical_lr_jlreq_hanging_punctuation_raw_crop(capture_kind: NativeCaptureCase) {
     let fixture_name = format!("agent-observe-native-vertical-lr-jlreq-hanging-{capture_kind}");
     let path = temp_native_cli_fixture(
         &fixture_name,
@@ -4505,12 +3984,12 @@ flow main {
 "#,
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-vertical-lr-jlreq-hanging-punctuation-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command(NativeTextCaptureTarget::element(
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
             0,
             0,
             NativeTextElementTarget::Cluster {
@@ -4518,71 +3997,10 @@ flow main {
                 range: arcweft_text_model::RichTextRange::new(6, 9),
             },
         ))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native vertical_lr JLREQ hanging raw crop");
-
-    assert!(
-        output.status.success(),
-        "native vertical_lr JLREQ hanging {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native vertical_lr JLREQ hanging report is JSON");
-    match capture_kind {
-        "mask" => {
-            assert_eq!(json["images"][0]["kind"], "mask");
-            assert_eq!(json["images"][0]["composition"], "mask_attachment");
-        }
-        "object-id" => {
-            assert_eq!(json["images"][0]["kind"], "object_id");
-            assert_eq!(json["images"][0]["composition"], "object_id_attachment");
-        }
-        other => panic!("unsupported vertical_lr JLREQ hanging capture kind: {other}"),
-    }
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
+        .attachment(&raw_path, capture_kind);
 
     let comma = assert_native_vertical_lr_jlreq_hanging_punctuation_geometry(&json);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], comma["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], comma["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], comma["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], comma["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(comma),
-            content_pixels,
-            "vertical_lr JLREQ hanging punctuation object-id crop",
-        );
-    } else {
-        let bytes =
-            fs::read(&raw_path).expect("read native vertical_lr JLREQ hanging mask raw crop");
-        let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp native vertical_lr JLREQ hanging source");
-    fs::remove_dir_all(&dir).expect("remove temp native vertical_lr JLREQ hanging dir");
+    capture_kind.assert_crop_with_transparency(&json, comma, &raw_path);
 }
 
 fn assert_native_vertical_lr_jlreq_hanging_punctuation_geometry(
@@ -4620,7 +4038,7 @@ fn observe_native_typewriter_cluster_mask_at(
         raw_path,
         capture_target,
         capture_time,
-        "mask",
+        NativeCaptureCase::MASK,
     )
 }
 
@@ -4629,53 +4047,14 @@ fn observe_native_typewriter_cluster_raw_at(
     raw_path: &Path,
     capture_target: NativeTextCaptureTarget,
     capture_time: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) -> (serde_json::Value, Vec<u8>) {
-    let output = source_path
-        .text_capture_command(capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--capture-time")
-        .arg(capture_time)
-        .arg("--out")
-        .arg(raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native typewriter raw crop");
-
-    assert!(
-        output.status.success(),
-        "native typewriter {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native typewriter raw report is JSON");
-    match capture_kind {
-        "mask" => {
-            assert_eq!(json["images"][0]["kind"], "mask");
-            assert_eq!(json["images"][0]["composition"], "mask_attachment");
-        }
-        "object-id" => {
-            assert_eq!(json["images"][0]["kind"], "object_id");
-            assert_eq!(json["images"][0]["composition"], "object_id_attachment");
-        }
-        other => panic!("unsupported native typewriter capture kind: {other}"),
-    }
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
+    let json = source_path
+        .text_capture(capture_target)
+        .at_time(capture_time)
+        .attachment(raw_path, capture_kind);
     let bytes = fs::read(raw_path).expect("read native typewriter raw crop");
     (json, bytes)
-}
-
-fn opaque_pixel_count(bytes: &[u8]) -> usize {
-    bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count()
 }
 
 fn assert_typed_typewriter_fx_application(presentation: &serde_json::Value) {
@@ -4685,7 +4064,7 @@ fn assert_typed_typewriter_fx_application(presentation: &serde_json::Value) {
         FxDefinitionArgumentValue, FxRuntimeValue, FxTarget, build_builtin_fx_definition,
     };
 
-    let applications: Vec<FxApplication> = serde_json::from_value(presentation["fx"].clone())
+    let applications: Vec<FxApplication> = serde::Deserialize::deserialize(&presentation["fx"])
         .expect("observed Fx applications follow the typed wire contract");
     let [application] = applications.as_slice() else {
         panic!("expected one typewriter Fx application: {presentation}");
@@ -4729,20 +4108,20 @@ fn agent_observe_native_renderer_writes_vertical_goal_clear_smoke_raw_crops() {
         },
     );
 
-    let hidden_mask_path = dir.join("vertical-goal-clear-hidden-mask.rgba");
-    let visible_mask_path = dir.join("vertical-goal-clear-visible-mask.rgba");
+    let hidden_mask_path = dir.path().join("vertical-goal-clear-hidden-mask.rgba");
+    let visible_mask_path = dir.path().join("vertical-goal-clear-visible-mask.rgba");
     let (hidden_mask, hidden_mask_bytes) = observe_native_goal_clear_object_raw_at(
         &source_path,
         &hidden_mask_path,
         capture_target,
-        "mask",
+        NativeCaptureCase::MASK,
         "0",
     );
     let (visible_mask, visible_mask_bytes) = observe_native_goal_clear_object_raw_at(
         &source_path,
         &visible_mask_path,
         capture_target,
-        "mask",
+        NativeCaptureCase::MASK,
         "60",
     );
     let hidden_cluster = find_rich_text_cluster_object(&hidden_mask, "2026", 29, 33);
@@ -4771,8 +4150,10 @@ fn agent_observe_native_renderer_writes_vertical_goal_clear_smoke_raw_crops() {
             .unwrap()
     );
 
-    for capture_kind in ["color", "object-id"] {
-        let raw_path = dir.join(format!("vertical-goal-clear-visible-{capture_kind}.rgba"));
+    for capture_kind in [NativeCaptureCase::COLOR, NativeCaptureCase::OBJECT_ID] {
+        let raw_path = dir
+            .path()
+            .join(format!("vertical-goal-clear-visible-{capture_kind}.rgba"));
         let (json, bytes) = observe_native_goal_clear_object_raw_at(
             &source_path,
             &raw_path,
@@ -4788,7 +4169,7 @@ fn agent_observe_native_renderer_writes_vertical_goal_clear_smoke_raw_crops() {
             opaque_pixel_count(&bytes) as u64,
             json["images"][0]["content_pixels"].as_u64().unwrap()
         );
-        if capture_kind == "object-id" {
+        if capture_kind == NativeCaptureCase::OBJECT_ID {
             assert_raw_object_id_tint(
                 &raw_path,
                 agent_object_id_color_from_json(cluster),
@@ -4798,9 +4179,7 @@ fn agent_observe_native_renderer_writes_vertical_goal_clear_smoke_raw_crops() {
         }
     }
 
-    assert_vertical_goal_clear_ruby_raw_crops(&source_path, &dir);
-
-    fs::remove_dir_all(&dir).expect("remove temp vertical goal-clear raw crop dir");
+    assert_vertical_goal_clear_ruby_raw_crops(&source_path, dir.path());
 }
 
 fn assert_vertical_goal_clear_ruby_raw_crops(source_path: &NativeCliFixture, dir: &Path) {
@@ -4818,7 +4197,11 @@ fn assert_vertical_goal_clear_ruby_raw_crops(source_path: &NativeCliFixture, dir
     ] {
         let mut expected_mask: Option<Vec<u8>> = None;
         let mut expected_image: Option<serde_json::Value> = None;
-        for capture_kind in ["mask", "object-id", "color"] {
+        for capture_kind in [
+            NativeCaptureCase::MASK,
+            NativeCaptureCase::OBJECT_ID,
+            NativeCaptureCase::COLOR,
+        ] {
             let raw_path = dir.join(format!(
                 "vertical-goal-clear-ruby-{ruby_index}-{capture_kind}.rgba"
             ));
@@ -4868,7 +4251,7 @@ fn assert_vertical_goal_clear_ruby_raw_crop(
     bytes: &[u8],
     raw_path: &Path,
     ruby_index: u64,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
     description: &str,
 ) {
     let ruby = find_rich_text_ruby_object(json, ruby_index);
@@ -4912,7 +4295,7 @@ fn assert_vertical_goal_clear_ruby_raw_crop(
                 pixel[3], 255,
                 "selected pixels have full attachment coverage"
             );
-            if capture_kind == "mask" {
+            if capture_kind == NativeCaptureCase::MASK {
                 assert_eq!(
                     pixel, &[255; 4],
                     "mask pixels encode the exact binary selection"
@@ -4920,7 +4303,7 @@ fn assert_vertical_goal_clear_ruby_raw_crop(
             }
         }
     }
-    if capture_kind == "object-id" {
+    if capture_kind == NativeCaptureCase::OBJECT_ID {
         assert_raw_object_id_tint(
             raw_path,
             agent_object_id_color_from_json(ruby),
@@ -4934,44 +4317,13 @@ fn observe_native_goal_clear_object_raw_at(
     source_path: &NativeCliFixture,
     raw_path: &Path,
     capture_target: NativeTextCaptureTarget,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
     capture_time: &str,
 ) -> (serde_json::Value, Vec<u8>) {
-    let output = source_path
-        .text_capture_command(capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--capture-time")
-        .arg(capture_time)
-        .arg("--out")
-        .arg(raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes vertical goal-clear raw crop");
-
-    assert!(
-        output.status.success(),
-        "vertical goal-clear {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("vertical goal-clear raw report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    match capture_kind {
-        "color" => assert_eq!(json["images"][0]["composition"], "masked_framebuffer_crop"),
-        "mask" => assert_eq!(json["images"][0]["composition"], "mask_attachment"),
-        "object-id" => assert_eq!(json["images"][0]["composition"], "object_id_attachment"),
-        other => panic!("unsupported vertical goal-clear capture kind: {other}"),
-    }
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
+    let json = source_path
+        .text_capture(capture_target)
+        .at_time(capture_time)
+        .attachment(raw_path, capture_kind);
     let bytes = fs::read(raw_path).expect("read vertical goal-clear raw crop");
     (json, bytes)
 }
@@ -4989,8 +4341,8 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-typewriter-capture-time");
-    let hidden_path = dir.join("native-typewriter-hidden-mask.rgba");
-    let visible_path = dir.join("native-typewriter-visible-mask.rgba");
+    let hidden_path = dir.path().join("native-typewriter-hidden-mask.rgba");
+    let visible_path = dir.path().join("native-typewriter-visible-mask.rgba");
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_mask_at(
         &path,
@@ -5041,9 +4393,6 @@ flow main {
         visible_opaque as u64,
         visible["images"][0]["content_pixels"].as_u64().unwrap()
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter dir");
 }
 
 #[test]
@@ -5059,8 +4408,8 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-typewriter-object-id-capture-time");
-    let hidden_path = dir.join("native-typewriter-hidden-object-id.rgba");
-    let visible_path = dir.join("native-typewriter-visible-object-id.rgba");
+    let hidden_path = dir.path().join("native-typewriter-hidden-object-id.rgba");
+    let visible_path = dir.path().join("native-typewriter-visible-object-id.rgba");
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
@@ -5074,7 +4423,7 @@ flow main {
             },
         ),
         "0",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let (visible, _visible_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
@@ -5088,7 +4437,7 @@ flow main {
             },
         ),
         "4",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let hidden_cluster = find_rich_text_cluster_object(&hidden, "吾", 0, 3);
     let visible_cluster = find_rich_text_cluster_object(&visible, "吾", 0, 3);
@@ -5113,9 +4462,6 @@ flow main {
         visible_pixels,
         "typewriter cluster object-id capture-time crop",
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter object-id dir");
 }
 
 #[test]
@@ -5151,8 +4497,8 @@ flow main {{
         ),
     );
     let dir = temp_dir(&format!("agent-observe-native-{label}-capture-time"));
-    let hidden_path = dir.join(format!("native-{label}-hidden-mask.rgba"));
-    let visible_path = dir.join(format!("native-{label}-visible-mask.rgba"));
+    let hidden_path = dir.path().join(format!("native-{label}-hidden-mask.rgba"));
+    let visible_path = dir.path().join(format!("native-{label}-visible-mask.rgba"));
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_mask_at(
         &path,
@@ -5210,9 +4556,6 @@ flow main {{
         visible_opaque as u64,
         visible["images"][0]["content_pixels"].as_u64().unwrap()
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter text-combine source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter text-combine dir");
 }
 
 #[test]
@@ -5250,8 +4593,12 @@ flow main {{
     let dir = temp_dir(&format!(
         "agent-observe-native-{label}-object-id-capture-time"
     ));
-    let hidden_path = dir.join(format!("native-{label}-hidden-object-id.rgba"));
-    let visible_path = dir.join(format!("native-{label}-visible-object-id.rgba"));
+    let hidden_path = dir
+        .path()
+        .join(format!("native-{label}-hidden-object-id.rgba"));
+    let visible_path = dir
+        .path()
+        .join(format!("native-{label}-visible-object-id.rgba"));
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
@@ -5265,7 +4612,7 @@ flow main {{
             },
         ),
         "0",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let (visible, _visible_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
@@ -5279,7 +4626,7 @@ flow main {{
             },
         ),
         "4",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let hidden_cluster = find_rich_text_cluster_object(&hidden, "2026", 0, 4);
     let visible_cluster = find_rich_text_cluster_object(&visible, "2026", 0, 4);
@@ -5312,9 +4659,6 @@ flow main {{
         visible_pixels,
         "typewriter text-combine object-id capture-time crop",
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter text-combine object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter text-combine object-id dir");
 }
 
 #[test]
@@ -5353,8 +4697,8 @@ flow main {{
         ),
     );
     let dir = temp_dir(&format!("agent-observe-native-{label}-capture-time"));
-    let hidden_path = dir.join(format!("native-{label}-hidden-mask.rgba"));
-    let visible_path = dir.join(format!("native-{label}-visible-mask.rgba"));
+    let hidden_path = dir.path().join(format!("native-{label}-hidden-mask.rgba"));
+    let visible_path = dir.path().join(format!("native-{label}-visible-mask.rgba"));
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_mask_at(
         &path,
@@ -5381,9 +4725,6 @@ flow main {{
         opaque_pixel_count(&visible_bytes) as u64,
         visible["images"][0]["content_pixels"].as_u64().unwrap()
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter ruby source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter ruby dir");
 }
 
 #[test]
@@ -5424,22 +4765,26 @@ flow main {{
     let dir = temp_dir(&format!(
         "agent-observe-native-{label}-object-id-capture-time"
     ));
-    let hidden_path = dir.join(format!("native-{label}-hidden-object-id.rgba"));
-    let visible_path = dir.join(format!("native-{label}-visible-object-id.rgba"));
+    let hidden_path = dir
+        .path()
+        .join(format!("native-{label}-hidden-object-id.rgba"));
+    let visible_path = dir
+        .path()
+        .join(format!("native-{label}-visible-object-id.rgba"));
 
     let (hidden, hidden_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
         &hidden_path,
         NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Ruby(0)),
         "0",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let (visible, _visible_bytes) = observe_native_typewriter_cluster_raw_at(
         &path,
         &visible_path,
         NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Ruby(0)),
         "4",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     let visible_ruby = assert_native_typewriter_ruby_capture_time_geometry(
         &hidden,
@@ -5457,9 +4802,6 @@ flow main {{
         visible_pixels,
         "typewriter ruby object-id capture-time crop",
     );
-
-    fs::remove_file(&path).expect("remove temp native typewriter ruby object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native typewriter ruby object-id dir");
 }
 
 fn assert_native_typewriter_ruby_capture_time_geometry<'a>(
@@ -5518,7 +4860,7 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-layer-mask");
-    let raw_path = dir.join("native-rich-text-layer-mask.rgba");
+    let raw_path = dir.path().join("native-rich-text-layer-mask.rgba");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -5579,11 +4921,8 @@ flow main {
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(&raw_path).expect("read native rich-text layer mask raw crop");
-    assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
-    assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] == 0));
-
-    fs::remove_file(&path).expect("remove temp native rich-text layer mask source");
-    fs::remove_dir_all(&dir).expect("remove temp native rich-text layer mask dir");
+    assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+    assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 0));
 }
 
 #[test]
@@ -5600,7 +4939,7 @@ flow main {
 "#,
     );
     let dir = temp_dir("agent-observe-native-rich-text-layer-object-id");
-    let raw_path = dir.join("native-rich-text-layer-object-id.rgba");
+    let raw_path = dir.path().join("native-rich-text-layer-object-id.rgba");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
@@ -5649,11 +4988,18 @@ flow main {
     assert!(content_pixels > 0);
     assert!(content_pixels < width * height);
     let bytes = fs::read(&raw_path).expect("read native rich-text layer object-id raw crop");
-    let opaque = bytes.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
-    let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
+    let opaque = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count();
+    let transparent = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] == 0)
+        .count();
     assert_eq!(opaque as u64, content_pixels);
     assert!(transparent > 0);
-
-    fs::remove_file(&path).expect("remove temp native rich-text layer object-id source");
-    fs::remove_dir_all(&dir).expect("remove temp native rich-text layer object-id dir");
 }

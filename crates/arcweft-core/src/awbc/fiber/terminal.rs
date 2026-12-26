@@ -83,10 +83,7 @@ impl FiberStatus {
         if valid {
             Ok(())
         } else {
-            Err(FiberStateError::InvalidStatus {
-                actual: self,
-                expected: self,
-            })
+            Err(FiberStateError::InvalidTerminalShape { status: self })
         }
     }
 }
@@ -309,10 +306,7 @@ impl<V> FiberTerminalValue<V> {
                         .as_ref(),
                 )
         {
-            return Err(FiberStateError::InvalidStatus {
-                actual: FiberStatus::Returned,
-                expected: FiberStatus::Returned,
-            });
+            return Err(FiberStateError::ReturnSummaryMismatch);
         }
         Ok(())
     }

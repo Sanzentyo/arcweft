@@ -64,11 +64,13 @@ pub(crate) fn effective_controller_budget(
 pub(crate) fn effective_wait_request(
     mut request: WaitRequest,
     logical_timeout_millis: Option<u64>,
-) -> WaitRequest {
+) -> Option<WaitRequest> {
     if let Some(limit) = logical_timeout_millis {
-        request.timeout_millis = request.timeout_millis.min(limit);
+        request.timeout_millis = request
+            .timeout_millis
+            .min(std::num::NonZeroU64::new(limit)?);
     }
-    request
+    Some(request)
 }
 
 pub(crate) fn record_budget_u32<SessionError, DebugError, RagError>(

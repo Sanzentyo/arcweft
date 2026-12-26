@@ -1,0 +1,7 @@
+struct State { route: String }
+fn route_title(route: String) -> String { route }
+
+flow example() {
+    let state = State { route: "opening" }
+    // @example
+}

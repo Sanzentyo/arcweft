@@ -196,7 +196,7 @@ fn shape_merge_rejects_non_finite_float_values() {
         [FieldShape::new(
             "threshold",
             "threshold",
-            TypeShape::option(TypeShape::F64),
+            TypeShape::option(TypeShape::Float(arcweft_data::FloatFormat::F64)),
         )],
     );
 

@@ -4,7 +4,7 @@
 value block during compilation and replaces the source expression with the
 resulting typed constant.
 
-```arcw
+```arcw fragment flow
 let answer = const {
     let base = 40
     base + 2
@@ -40,8 +40,8 @@ fence.
 An empty const block evaluates to `Unit`. A Result- or Option-valued tail is
 not wrapped or flattened:
 
-```arcw
-const {
+```arcw fragment const
+let parsed = const {
     parse(TEXT)
 }
 // Result<T, E>, when parse(TEXT): Result<T, E>
@@ -89,10 +89,10 @@ Const participates in the same checked lexical-boundary walk as Try, but it is
 a hard phase fence. A residual cannot escape from const evaluation to a runtime
 callable:
 
-```arcw
+```arcw error text sema.const.residual_escape
 fn load() -> Result<Model, LoadError> {
     const {
-        try parse_model(TEXT)
+        try parse_model("42")
     }
 }
 // error: residual crosses the const phase fence
@@ -100,7 +100,7 @@ fn load() -> Result<Model, LoadError> {
 
 Complete the carrier inside the const phase:
 
-```arcw
+```arcw fragment const
 let parsed = const {
     result {
         try parse_model(TEXT)
@@ -128,7 +128,7 @@ const-callables, registered immutable const values, and previously evaluated
 const-block values. It may not capture runtime parameters, mutable locals,
 Signal/state/View state, capabilities, devices, resources, or handles.
 
-```arcw
+```arcw fragment flow
 let base = const { 40 }
 let answer = const { base + 2 }
 ```
@@ -185,6 +185,19 @@ path is introduced.
 ConstEval uses deterministic instruction fuel, call-depth, value-depth,
 node-count, byte-count, and sequence-size limits. It does not use wall-clock
 timeouts. Float results retain exact bits, including NaN payloads.
+
+The compiler checks the constant's exact executable type and hashes
+its literal encoding in the same traversal. This preserves each sign of
+zero and distinguishes NaNs with different payloads in cache entries.
+Range values include both endpoints and their inclusivity. External
+[typed data](../schemas/floating-point-data.md) keeps its finite-value
+restriction.
+
+```arcw fragment flow
+let sample = const { std.bf16.from_bits(0x7fc4u16) }
+let original = std.bf16.to_bits(sample) == 0x7fc4u16
+let sign = const { std.f128.to_bits(-0f128) }
+```
 
 The v1 production limits are fixed build inputs:
 

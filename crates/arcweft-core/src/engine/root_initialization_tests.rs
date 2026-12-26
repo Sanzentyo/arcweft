@@ -1,6 +1,6 @@
 use super::*;
 use crate::entry::{RootExecutionLimits, RuntimeTypeSchema};
-use crate::root::RootPhase;
+use crate::root::{RootEventInput, RootPhase};
 
 fn fixture() -> (Arc<RuntimePlan>, Engine) {
     let plan = Arc::new(crate::plan::body_semantic::stateful_root_fixture(
@@ -149,17 +149,15 @@ fn native_save_resumes_stateful_entry_and_rejects_a_redirected_frame_atomically(
     assert_eq!(outcome.entry, plan.entries()[0].id);
     let ready = restored.snapshot_for_save().unwrap();
     let refused = restored
-        .prepare_save_restore(
-            ready.clone(),
-            Some(Box::new(|_| {
-                Err("external retained-value validation refused".into())
-            })),
-        )
+        .prepare_save_restore(ready.clone(), Some(Box::new(|_| Err("catalog".into()))))
         .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("external retained-value validation refused")
+    assert_eq!(
+        refused,
+        NativeEngineSaveError::from(AwbcRuntimeValueSnapshotError::Resource(
+            crate::entry::RuntimeSchemaError::RetainedValueValidation {
+                message: "catalog".into()
+            }
+        ))
     );
     assert_eq!(restored.snapshot_for_save().unwrap(), ready);
 
@@ -173,24 +171,23 @@ fn native_save_resumes_stateful_entry_and_rejects_a_redirected_frame_atomically(
         .unwrap();
     let before = destination.snapshot().unwrap();
     let refused = destination
-        .restore_native_session(
-            ready.clone(),
-            |_| Ok(()),
-            |_| Err("host dispatch journal refused before publication".into()),
-        )
+        .restore_native_session(ready.clone(), |_| Ok(()), |_| Err("journal".into()))
         .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("host dispatch journal refused before publication")
+    assert_eq!(
+        refused,
+        crate::executor::ArcweftRuntimeExecutorSnapshotError::DispatchRejected {
+            message: "journal".into()
+        }
     );
     assert_eq!(destination.snapshot().unwrap(), before);
     let mut forged = serde_json::to_value(&snapshot).unwrap();
     forged["state"]["fiber"]["parent"] = serde_json::json!(1);
-    assert!(matches!(
+    assert_eq!(
         restored.restore_save_snapshot(serde_json::from_value(forged).unwrap()),
-        Err(NativeEngineSaveError::State(_)),
-    ));
+        Err(NativeEngineSaveError::from(
+            AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::FiberIdentity)
+        )),
+    );
     assert_eq!(restored.snapshot_for_save().unwrap(), ready);
 
     let mut unselected = Engine::new_with_generation(plan, GenerationId::new(0));

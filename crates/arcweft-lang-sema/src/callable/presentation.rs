@@ -134,14 +134,18 @@ impl PresentationArgumentValuePolicy {
 }
 
 fn ratio_or_milli() -> TypeKind {
-    TypeKind::Choice(vec![TypeKind::I32, TypeKind::F64, TypeKind::String])
+    TypeKind::Choice(vec![
+        TypeKind::I32,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
+        TypeKind::String,
+    ])
 }
 
 fn playback_time() -> TypeKind {
     TypeKind::Choice(vec![
         TypeKind::Duration,
         TypeKind::I32,
-        TypeKind::F64,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
         TypeKind::String,
     ])
 }
@@ -152,7 +156,7 @@ fn viewport_dimension(scalars: &crate::registration::RegisteredCompileTimeScalar
             .type_for(crate::registration::CompileTimeScalarTypeRoleId::Length)
             .clone(),
         TypeKind::I32,
-        TypeKind::F64,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
         TypeKind::String,
     ])
 }

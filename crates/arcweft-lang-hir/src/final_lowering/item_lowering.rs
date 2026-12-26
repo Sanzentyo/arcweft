@@ -22,10 +22,10 @@ use crate::expr::{
 use crate::identity::SyntheticOwner;
 use crate::identity::{HirLimit, ScopeId};
 use crate::item::{
-    HirAttribute, HirDeclarationMemberArena, HirDocumentation, HirErrorItem, HirGenericParameter,
-    HirItem, HirItemIssue, HirItemKind, HirItemPoisonState, HirItemPrefix, HirModuleDeclaration,
-    HirRequiredName, HirUseBinding, HirUseBindingKind, HirUseDeclaration, HirVisibility,
-    HirWherePredicate,
+    HirAttribute, HirAttributeArguments, HirDeclarationMemberArena, HirDocumentation, HirErrorItem,
+    HirGenericParameter, HirItem, HirItemIssue, HirItemKind, HirItemPoisonState, HirItemPrefix,
+    HirModuleDeclaration, HirRequiredName, HirUseBinding, HirUseBindingKind, HirUseDeclaration,
+    HirVisibility, HirWherePredicate,
 };
 use crate::leaf::{HirName, HirPathIssue, HirPathValue};
 use crate::lowering::{HirInvariantFailure, HirLowerFailure, HirLoweringCheckpoint};
@@ -506,6 +506,24 @@ impl StagedHirModuleTransaction<'_> {
             }
         };
 
+        if let Some(directive) = attached.lint_directive() {
+            return match path {
+                Some(path)
+                    if !recovered
+                        && !matches!(
+                            directive,
+                            arcweft_lang_syntax::lint::SyntaxLintDirective::Invalid
+                        ) =>
+                {
+                    Ok(ItemProjection::resolved(Some(HirAttribute::new(
+                        path,
+                        HirAttributeArguments::Lint(directive.clone()),
+                    ))))
+                }
+                _ => Ok(ItemProjection::recovered(None, HirItemIssue::Recovery)),
+            };
+        }
+
         let mut arguments = Vec::with_capacity(attached.arguments().len());
         let mut child_states = Vec::with_capacity(attached.arguments().len());
         for source_argument in attached.arguments() {
@@ -557,7 +575,7 @@ impl StagedHirModuleTransaction<'_> {
         match (path, recovered) {
             (Some(path), false) => Ok(ItemProjection::resolved(Some(HirAttribute::new(
                 path,
-                arguments.into_boxed_slice(),
+                HirAttributeArguments::Values(arguments.into_boxed_slice()),
             )))),
             _ => Ok(ItemProjection::recovered(None, HirItemIssue::Recovery)),
         }

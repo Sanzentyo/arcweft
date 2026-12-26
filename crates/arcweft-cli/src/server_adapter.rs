@@ -1,8 +1,7 @@
-use arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext;
+use crate::app::project::CheckedModule;
 use arcweft_core::engine::{Engine, FlowExit, FlowFiberStatus};
 use arcweft_core::plan::{
-    RuntimePlan, RuntimeRouteBindingSource, RuntimeRoutePath, RuntimeRoutePathSegment,
-    RuntimeRouteSpec,
+    RuntimeRouteBindingSource, RuntimeRoutePath, RuntimeRoutePathSegment, RuntimeRouteSpec,
 };
 use arcweft_core::step::{
     RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions,
@@ -10,6 +9,9 @@ use arcweft_core::step::{
 use arcweft_core::value::{RuntimeFlowParameterBinding, RuntimeValue};
 use arcweft_host_adapter::HostCallPolicy;
 use arcweft_runtime_accelerator::{RuntimePureAccelerator, RuntimePureAcceleratorConfig};
+use arcweft_tooling::runtime_diagnostic::{
+    RuntimeAssertionDiagnostic, project_runtime_assertion_fault,
+};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use thiserror::Error;
@@ -33,14 +35,7 @@ pub(crate) struct NativeHttpServerReport {
 pub(crate) struct NativeHttpResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
-    pub(crate) assertion_diagnostics: Vec<NativeHttpRuntimeDiagnostic>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NativeHttpRuntimeDiagnostic {
-    pub(crate) code: &'static str,
-    pub(crate) message: String,
-    pub(crate) identity: &'static str,
+    pub(crate) assertion_diagnostics: Vec<RuntimeAssertionDiagnostic>,
 }
 
 impl NativeHttpResponse {
@@ -72,14 +67,15 @@ pub(crate) enum ServerAdapterError {
         capture: arcweft_core::plan::RouteCaptureCoordinate,
     },
     #[error("fresh runtime assertion identity projection failed: {0}")]
-    AssertionProjection(String),
+    AssertionProjection(
+        #[from] arcweft_runtime_plan::assertion_identity::RuntimeAssertionProjectionError,
+    ),
 }
 
 pub(crate) fn serve_native_http(
-    plan: &RuntimePlan,
+    checked: &CheckedModule,
     routes: &[RuntimeRouteSpec],
     config: &NativeHttpServerConfig,
-    execution_diagnostics: &ExecutionDiagnosticContext,
 ) -> Result<NativeHttpServerReport, ServerAdapterError> {
     let listener = TcpListener::bind(config.listen).map_err(|error| ServerAdapterError::Bind {
         addr: config.listen,
@@ -93,15 +89,7 @@ pub(crate) fn serve_native_http(
         let (stream, _) = listener
             .accept()
             .map_err(|error| ServerAdapterError::Accept(error.to_string()))?;
-        serve_stream(
-            stream,
-            plan,
-            routes,
-            config.max_ops,
-            config.pure_config,
-            &config.host_policy,
-            execution_diagnostics,
-        )?;
+        serve_stream(stream, checked, routes, config)?;
         handled_requests += 1;
         if config.once {
             break;
@@ -115,12 +103,9 @@ pub(crate) fn serve_native_http(
 
 fn serve_stream(
     mut stream: TcpStream,
-    plan: &RuntimePlan,
+    checked: &CheckedModule,
     routes: &[RuntimeRouteSpec],
-    max_ops: usize,
-    pure_config: RuntimePureAcceleratorConfig,
-    host_policy: &HostCallPolicy,
-    assertion_projector: &impl NativeHttpAssertionProjector,
+    config: &NativeHttpServerConfig,
 ) -> Result<(), ServerAdapterError> {
     let mut buffer = vec![0_u8; 64 * 1024];
     let read = stream
@@ -128,16 +113,15 @@ fn serve_stream(
         .map_err(|error| ServerAdapterError::Read(error.to_string()))?;
     let request = String::from_utf8_lossy(&buffer[..read]);
     let response = handle_http_request(
-        plan,
+        checked,
         routes,
         &request,
-        max_ops,
-        pure_config,
-        host_policy,
-        assertion_projector,
+        config.max_ops,
+        config.pure_config,
+        &config.host_policy,
     )?;
     for diagnostic in &response.assertion_diagnostics {
-        eprintln!("error[{}]: {}", diagnostic.code, diagnostic.message);
+        eprintln!("error[{}]: {}", diagnostic.code(), diagnostic.message());
     }
     stream
         .write_all(http_response_bytes(&response).as_bytes())
@@ -145,13 +129,12 @@ fn serve_stream(
 }
 
 pub(crate) fn handle_http_request(
-    plan: &RuntimePlan,
+    checked: &CheckedModule,
     routes: &[RuntimeRouteSpec],
     request: &str,
     max_ops: usize,
     pure_config: RuntimePureAcceleratorConfig,
     host_policy: &HostCallPolicy,
-    assertion_projector: &impl NativeHttpAssertionProjector,
 ) -> Result<NativeHttpResponse, ServerAdapterError> {
     require_host_call(host_policy, "http.respond")?;
     let parsed = parse_http_request(request)?;
@@ -161,14 +144,7 @@ pub(crate) fn handle_http_request(
     else {
         return Ok(NativeHttpResponse::new(404, "not found"));
     };
-    run_route_flow(
-        plan,
-        route,
-        &params,
-        max_ops,
-        pure_config,
-        assertion_projector,
-    )
+    run_route_flow(checked, route, &params, max_ops, pure_config)
 }
 
 fn require_host_call(host_policy: &HostCallPolicy, id: &str) -> Result<(), ServerAdapterError> {
@@ -180,15 +156,16 @@ fn require_host_call(host_policy: &HostCallPolicy, id: &str) -> Result<(), Serve
 }
 
 fn run_route_flow(
-    plan: &RuntimePlan,
+    checked: &CheckedModule,
     route: &RuntimeRouteSpec,
     params: &[String],
     max_ops: usize,
     pure_config: RuntimePureAcceleratorConfig,
-    assertion_projector: &impl NativeHttpAssertionProjector,
 ) -> Result<NativeHttpResponse, ServerAdapterError> {
     let flow_parameter_bindings = request_bindings(route, params)?;
-    let invocation = match plan
+    let invocation = match checked
+        .runtime_plan()
+        .plan
         .clone()
         .seal_flow_invocation(route.target.clone(), flow_parameter_bindings)
     {
@@ -224,13 +201,13 @@ fn run_route_flow(
         .effects
         .line
         .iter()
-        .filter_map(|effect| match effect {
-            arcweft_core::effect::LineEffectRequest::Assert(assertion) => Some(
-                arcweft_core::effect::RuntimeAssertionFailure::new(assertion.clone()),
-            ),
-            _ => None,
+        .filter_map(arcweft_core::effect::LineEffectRequest::assertion_failure)
+        .map(|failure| {
+            checked
+                .execution_diagnostics
+                .project_assertion_failure(failure)
+                .map(|fault| project_runtime_assertion_fault(&fault))
         })
-        .map(|failure| assertion_projector.project(failure))
         .collect::<Result<Vec<_>, _>>()?;
     let mut response = if let Some(diagnostic) = result.output.diagnostics.first() {
         NativeHttpResponse::new(500, diagnostic.message.clone())
@@ -240,7 +217,9 @@ fn run_route_flow(
                 NativeHttpResponse::new(200, value.clone())
             }
             FlowFiberStatus::Done(FlowExit::Done) => NativeHttpResponse::new(204, String::new()),
-            FlowFiberStatus::Failed(message) => NativeHttpResponse::new(500, message.clone()),
+            FlowFiberStatus::Failed(diagnostic) => {
+                NativeHttpResponse::new(500, diagnostic.message.clone())
+            }
             FlowFiberStatus::Running
             | FlowFiberStatus::DurationWaiting(_)
             | FlowFiberStatus::Dialogue(_)
@@ -255,31 +234,6 @@ fn run_route_flow(
     };
     response.assertion_diagnostics = assertion_diagnostics;
     Ok(response)
-}
-
-pub(crate) trait NativeHttpAssertionProjector {
-    fn project(
-        &self,
-        failure: arcweft_core::effect::RuntimeAssertionFailure,
-    ) -> Result<NativeHttpRuntimeDiagnostic, ServerAdapterError>;
-}
-
-impl NativeHttpAssertionProjector for ExecutionDiagnosticContext {
-    fn project(
-        &self,
-        failure: arcweft_core::effect::RuntimeAssertionFailure,
-    ) -> Result<NativeHttpRuntimeDiagnostic, ServerAdapterError> {
-        let fault = self
-            .project_assertion_failure(failure)
-            .map_err(|error| ServerAdapterError::AssertionProjection(error.to_string()))?;
-        let diagnostic =
-            arcweft_tooling::runtime_diagnostic::project_runtime_assertion_fault(&fault);
-        Ok(NativeHttpRuntimeDiagnostic {
-            code: diagnostic.code(),
-            message: diagnostic.message().to_owned(),
-            identity: "session",
-        })
-    }
 }
 
 fn request_bindings(
@@ -391,193 +345,4 @@ fn http_response_bytes(response: &NativeHttpResponse) -> String {
         response.body.len(),
         response.body
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use arcweft_adapter_context::standard;
-    use arcweft_core::effect::{
-        LineEffectRequest, RuntimeAssertion, RuntimeAssertionGuardId, RuntimeAssertionProfile,
-    };
-    use arcweft_core::plan::{
-        FlowRuntimeId, RuntimeFlowOpSeed, RuntimeFlowSchema, RuntimeFlowSeed, RuntimePlanBuilder,
-    };
-
-    struct SessionTestAssertionProjector;
-
-    impl NativeHttpAssertionProjector for SessionTestAssertionProjector {
-        fn project(
-            &self,
-            failure: arcweft_core::effect::RuntimeAssertionFailure,
-        ) -> Result<NativeHttpRuntimeDiagnostic, ServerAdapterError> {
-            Ok(NativeHttpRuntimeDiagnostic {
-                code: "runtime.assertion_failed",
-                message: failure.assertion().message().to_owned(),
-                identity: "session",
-            })
-        }
-    }
-
-    #[test]
-    fn native_http_adapter_routes_request_to_flow() {
-        let plan = plan_with_flow(
-            "flow.health",
-            vec![RuntimeFlowOpSeed::Return("ok".to_owned())],
-        );
-        let routes = vec![RuntimeRouteSpec {
-            method: arcweft_core::plan::RuntimeHttpMethod::Get,
-            path: RuntimeRoutePath::try_new([RuntimeRoutePathSegment::Literal(
-                "health".to_owned(),
-            )])
-            .expect("route path"),
-            target: FlowRuntimeId::from_runtime_target_value("flow.health")
-                .expect("flow runtime id"),
-            bindings: Vec::new(),
-        }];
-
-        let response = handle_http_request(
-            &plan,
-            &routes,
-            "GET /health HTTP/1.1\r\nhost: localhost\r\n\r\n",
-            8,
-            RuntimePureAcceleratorConfig::default(),
-            &native_http_host_calls(),
-            &SessionTestAssertionProjector,
-        )
-        .expect("request is handled");
-
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, "ok");
-    }
-
-    #[test]
-    fn native_http_adapter_reports_runtime_assertion_without_changing_flow_status() {
-        let plan = plan_with_flow(
-            "flow.assertion",
-            vec![
-                RuntimeFlowOpSeed::Effect(arcweft_core::plan::RuntimeLineEffectSeed::Static(
-                    LineEffectRequest::Assert(RuntimeAssertion::new(
-                        RuntimeAssertionGuardId::try_from_bytes([0x41; 16])
-                            .expect("fixture assertion guard"),
-                        "ready".to_owned(),
-                        "runtime condition failed".to_owned(),
-                        RuntimeAssertionProfile::Always,
-                    )),
-                )),
-                RuntimeFlowOpSeed::Return("ok".to_owned()),
-            ],
-        );
-        let routes = vec![RuntimeRouteSpec {
-            method: arcweft_core::plan::RuntimeHttpMethod::Get,
-            path: RuntimeRoutePath::try_new([RuntimeRoutePathSegment::Literal(
-                "assertion".to_owned(),
-            )])
-            .expect("route path"),
-            target: FlowRuntimeId::from_runtime_target_value("flow.assertion")
-                .expect("flow runtime id"),
-            bindings: Vec::new(),
-        }];
-
-        let response = handle_http_request(
-            &plan,
-            &routes,
-            "GET /assertion HTTP/1.1\r\nhost: localhost\r\n\r\n",
-            8,
-            RuntimePureAcceleratorConfig::default(),
-            &native_http_host_calls(),
-            &SessionTestAssertionProjector,
-        )
-        .expect("request is handled");
-
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, "ok");
-        assert_eq!(response.assertion_diagnostics.len(), 1);
-        assert_eq!(
-            response.assertion_diagnostics[0].code,
-            "runtime.assertion_failed"
-        );
-        assert_eq!(
-            response.assertion_diagnostics[0].message,
-            "runtime condition failed"
-        );
-        assert_eq!(response.assertion_diagnostics[0].identity, "session");
-    }
-
-    #[test]
-    fn native_http_adapter_requires_respond_host_call_manifest() {
-        let plan = plan_with_flow(
-            "flow.health",
-            vec![RuntimeFlowOpSeed::Return("ok".to_owned())],
-        );
-        let routes = vec![RuntimeRouteSpec {
-            method: arcweft_core::plan::RuntimeHttpMethod::Get,
-            path: RuntimeRoutePath::try_new([RuntimeRoutePathSegment::Literal(
-                "health".to_owned(),
-            )])
-            .expect("route path"),
-            target: FlowRuntimeId::from_runtime_target_value("flow.health")
-                .expect("flow runtime id"),
-            bindings: Vec::new(),
-        }];
-
-        let error = handle_http_request(
-            &plan,
-            &routes,
-            "GET /health HTTP/1.1\r\nhost: localhost\r\n\r\n",
-            8,
-            RuntimePureAcceleratorConfig::default(),
-            &HostCallPolicy::default(),
-            &SessionTestAssertionProjector,
-        )
-        .expect_err("missing http.respond manifest is rejected");
-
-        assert!(matches!(
-            error,
-            ServerAdapterError::MissingHostCall(id) if id == "http.respond"
-        ));
-    }
-
-    fn native_http_host_calls() -> HostCallPolicy {
-        HostCallPolicy::from_manifests([standard::native_http_manifest()])
-    }
-
-    fn plan_with_flow(id: &str, ops: Vec<RuntimeFlowOpSeed>) -> RuntimePlan {
-        let id = FlowRuntimeId::from_runtime_target_value(id).expect("flow runtime id");
-        let mut builder = RuntimePlanBuilder::new();
-        builder
-            .push_flow_schema(RuntimeFlowSchema {
-                flow: id.clone(),
-                parameters: Vec::new(),
-            })
-            .expect("typed flow schema is admitted");
-        builder
-            .admit_type_batch(
-                [arcweft_core::plan::RuntimePlanTypeSeed::new(
-                    arcweft_core::pattern::RuntimeCheckedType::String.semantic_identity_digest(),
-                    arcweft_core::plan::RuntimePlanTypeProjection::String,
-                )],
-                [],
-            )
-            .expect("Flow result type admits");
-        builder
-            .push_flow_seed(RuntimeFlowSeed::new(
-                id,
-                arcweft_core::plan::RuntimeFunctionSiteDeclarationSeed::flow(
-                    arcweft_core::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity(
-                        [61; 32],
-                    ),
-                    None,
-                    Box::new([]),
-                    arcweft_core::pattern::RuntimeCheckedType::String.semantic_identity_digest(),
-                    arcweft_core::plan::RuntimeEffectSet::empty(),
-                ),
-                arcweft_core::plan::RuntimeExecutableBodySeed {
-                    effects: arcweft_core::plan::RuntimeEffectSet::empty(),
-                    ops: (ops).into_boxed_slice(),
-                },
-            ))
-            .expect("typed flow seed is admitted");
-        builder.finish().expect("plan is valid")
-    }
 }

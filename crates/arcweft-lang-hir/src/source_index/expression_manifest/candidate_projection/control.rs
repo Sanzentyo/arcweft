@@ -368,7 +368,9 @@ impl CandidateValidationCursor<'_, '_> {
             || payload.kind() != kind
             || payload.parent() != Some(parent)
             || payload.owner() != &HirScopeOwner::Expr(expression)
-            || self.source_index_has_typed_owner(SyntheticOwner::Scope(scope))
+            || self
+                .source_index
+                .has_typed_owner(SyntheticOwner::Scope(scope))
             || !self
                 .expected
                 .provenance

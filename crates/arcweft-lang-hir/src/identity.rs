@@ -46,7 +46,7 @@ impl HirDatabaseId {
 
 fn allocate_database_id(counter: &AtomicU64) -> Option<HirDatabaseId> {
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             NonZeroU64::new(current)?;
             Some(current.checked_add(1).unwrap_or(0))
         })
@@ -262,6 +262,17 @@ impl LocalId {
 }
 
 /// Expression identity.
+///
+/// Use [the module ID](Self::module) to locate its owner. A numeric
+/// slot alone cannot identify an expression across snapshots.
+///
+/// ```compile_fail
+/// use arcweft_lang_hir::identity::ExprId;
+///
+/// fn inspect(expression: ExprId) {
+///     let _ = expression.slot();
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ExprId(RawHirId);
 
@@ -477,6 +488,17 @@ impl HirTypedId for CaptureId {
 }
 
 /// Typed owner of one source-derived synthetic HIR identity.
+///
+/// Use [the owner kind](Self::kind) and [its module](Self::module) to
+/// inspect the owner. The underlying arena slot is private.
+///
+/// ```compile_fail
+/// use arcweft_lang_hir::identity::SyntheticOwner;
+///
+/// fn inspect(owner: SyntheticOwner) {
+///     let _ = owner.slot();
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum SyntheticOwner {
     /// Top-level declaration owner.
@@ -693,6 +715,8 @@ pub enum SyntheticRole {
     DialogueRubyTarget,
     DialogueRubyReading,
     DialogueRubyApplication,
+    PipeArgument,
+    PipeApplication,
 }
 
 pub(crate) const MAX_SOURCE_ORDERED_SYNTHETIC_ORDINAL: u32 = 1_023;
@@ -725,6 +749,8 @@ impl SyntheticRole {
             Self::DialogueRubyTarget => "dialogue_ruby_target",
             Self::DialogueRubyReading => "dialogue_ruby_reading",
             Self::DialogueRubyApplication => "dialogue_ruby_application",
+            Self::PipeArgument => "pipe_argument",
+            Self::PipeApplication => "pipe_application",
         }
     }
 
@@ -740,6 +766,8 @@ impl SyntheticRole {
             | Self::DialogueContentCandidateExpression
             | Self::DialogueRubyTarget
             | Self::DialogueRubyReading
+            | Self::PipeArgument
+            | Self::PipeApplication
             | Self::DialogueRubyApplication => matches!(owner_kind, Expr),
             Self::PredicateBoolReturn
             | Self::ProofUnitReturn
@@ -786,6 +814,8 @@ impl SyntheticRole {
             | Self::IfLetScrutinee
             | Self::WhileLetScrutinee
             | Self::MatchScrutinee
+            | Self::PipeArgument
+            | Self::PipeApplication
             | Self::PatternRest => ordinal == 0,
         }
     }
@@ -819,6 +849,8 @@ impl SyntheticRole {
             Self::DialogueRubyTarget => 0x16,
             Self::DialogueRubyReading => 0x17,
             Self::DialogueRubyApplication => 0x18,
+            Self::PipeArgument => 0x19,
+            Self::PipeApplication => 0x1a,
             Self::ContentCallNominalType => 0x0a,
         }
     }

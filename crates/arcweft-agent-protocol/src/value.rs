@@ -1,5 +1,5 @@
 use crate::ids::{IdentifierError, PublicId};
-use arcweft_core::value::{RuntimeEntityReference, RuntimeValue};
+use arcweft_core::value::{F128, RuntimeEntityReference, RuntimeValue};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -13,10 +13,31 @@ pub enum AgentValue {
     I64(i64),
     U64(u64),
     F64(f64),
+    /// A decimal string retains all binary128 bits in a JSON envelope.
+    F128(#[serde(with = "finite_quad")] F128),
     String(String),
     Entity(PublicId),
     List(Vec<Self>),
     Map(BTreeMap<String, Self>),
+}
+
+mod finite_quad {
+    use arcweft_core::value::{F128, parse_f128};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(value: &F128, serializer: S) -> Result<S::Ok, S::Error> {
+        if !value.is_finite() {
+            return Err(serde::ser::Error::custom("Agent f128 must be finite"));
+        }
+        serializer.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<F128, D::Error> {
+        parse_f128(&String::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("expected a finite f128 decimal string"))
+    }
 }
 
 /// Failure to project evaluated runtime data into the closed Agent value grammar.
@@ -84,11 +105,16 @@ impl AgentValue {
                 .try_into_u64()
                 .map(Self::U64)
                 .ok_or(AgentValueProjectionError::UnsignedIntegerOutOfRange),
+            RuntimeValue::F16(value) if value.is_finite() => Ok(Self::F64(f64::from(*value))),
+            RuntimeValue::BF16(value) if value.is_finite() => Ok(Self::F64(value.to_f64())),
+            RuntimeValue::F128(value) if value.is_finite() => Ok(Self::F128(*value)),
             RuntimeValue::F32(value) if value.is_finite() => Ok(Self::F64(f64::from(*value))),
             RuntimeValue::F64(value) if value.is_finite() => Ok(Self::F64(*value)),
-            RuntimeValue::F32(_) | RuntimeValue::F64(_) => {
-                Err(AgentValueProjectionError::NonFiniteNumber)
-            }
+            RuntimeValue::F16(_)
+            | RuntimeValue::BF16(_)
+            | RuntimeValue::F128(_)
+            | RuntimeValue::F32(_)
+            | RuntimeValue::F64(_) => Err(AgentValueProjectionError::NonFiniteNumber),
             RuntimeValue::String(value) => Ok(Self::String(value.clone())),
 
             RuntimeValue::EntityRef(value) => Self::try_from(value),
@@ -125,6 +151,24 @@ mod tests {
     use arcweft_core::value::{RuntimeImportedProjectEntityReference, RuntimeSeq};
 
     #[test]
+    fn agent_binary128_values_are_exact_and_finite() {
+        use crate::predicate::CompareOp;
+        let one = AgentValue::F128(F128::ONE);
+        for bits in [1, 1 << 127, (0x3fff << 112) + 1, (0x7fff << 112) - 1] {
+            let value = AgentValue::try_from(&RuntimeValue::F128(F128::from_bits(bits))).unwrap();
+            let json = serde_json::to_string(&value).unwrap();
+            let decoded: AgentValue = serde_json::from_str(&json).unwrap();
+            let AgentValue::F128(quad) = decoded else {
+                panic!("lost binary128 type")
+            };
+            assert_eq!(quad.to_bits(), bits);
+            assert_eq!(CompareOp::Greater.matches(&decoded, &one), quad > F128::ONE);
+        }
+        assert!(serde_json::to_string(&AgentValue::F128(F128::NAN)).is_err());
+        assert!(serde_json::from_str::<AgentValue>(r#"{"kind":"f128","value":"2e4932"}"#).is_err());
+    }
+
+    #[test]
     fn runtime_projection_preserves_entities_and_literal_strings_in_nested_values() {
         let flow = FlowRuntimeId::from_checked_declaration_digest([7; 32], "flow.opening").unwrap();
         assert_ne!(flow.canonical_label(), "flow.opening");
@@ -148,6 +192,7 @@ mod tests {
             RuntimeValue::i64(42),
             RuntimeValue::u64(u64::MAX),
             RuntimeValue::F32(0.5),
+            RuntimeValue::F16(arcweft_core::value::F16::from_bits(0x3555)),
         ]));
         let projected = AgentValue::try_from(&values).unwrap();
         let wire = serde_json::to_value(&projected).unwrap();
@@ -184,6 +229,14 @@ mod tests {
             wire["value"][9],
             serde_json::json!({"kind": "f64", "value": 0.5})
         );
+        assert_eq!(
+            wire["value"][10],
+            serde_json::json!({"kind":"f64","value":0.333_251_953_125})
+        );
+        assert!(matches!(
+            AgentValue::try_from(&RuntimeValue::F16(arcweft_core::value::F16::INFINITY)),
+            Err(AgentValueProjectionError::NonFiniteNumber),
+        ));
         assert_eq!(
             serde_json::from_value::<AgentValue>(wire).unwrap(),
             projected

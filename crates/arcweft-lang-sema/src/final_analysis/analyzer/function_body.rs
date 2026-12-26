@@ -9,7 +9,7 @@ use super::state::{
 };
 use super::{
     Analyzer, ExprId, FinalSemanticAnalysisError, HirFunctionBody, HirModule, HirStmtKind, ItemId,
-    TypeKind,
+    TypeId, TypeKind,
 };
 use crate::types::PreparedEffects;
 
@@ -37,6 +37,30 @@ impl FunctionBodyInterpretation {
     }
 }
 
+impl super::super::error::ExpressionTypeMismatch {
+    /// Label only the expression whose expected type comes from this result.
+    /// A nested mismatch can have a different contract even at the same span.
+    pub(super) fn attach_result_declaration(
+        &mut self,
+        module: &HirModule,
+        result: ExprId,
+        declared: Option<TypeId>,
+    ) -> Result<(), FinalSemanticAnalysisError> {
+        if self.expression == result
+            && let Some(owner) = declared
+        {
+            self.declaration = Some(super::statements::source_span(
+                module,
+                super::HirSourceQuery::Type {
+                    owner,
+                    role: super::HirTypeSourceRole::Whole,
+                },
+            )?);
+        }
+        Ok(())
+    }
+}
+
 impl Analyzer<'_, '_, '_> {
     #[allow(
         clippy::result_large_err,
@@ -47,6 +71,7 @@ impl Analyzer<'_, '_, '_> {
         module: &HirModule,
         owner: ItemId,
         body: &HirFunctionBody,
+        declared: Option<TypeId>,
         result: TypeKind,
     ) -> Result<(), FinalSemanticAnalysisError> {
         let context = self.published_expression_context();
@@ -55,7 +80,7 @@ impl Analyzer<'_, '_, '_> {
         };
         if !matches!(result, TypeKind::Stream { .. }) {
             let yields = self
-                .check_function_body_type(&context, module, body, &result)
+                .check_function_body_type(&context, module, body, declared, &result)
                 .map_err(|error| error.into_public(*tail))?;
             return (yields == 0)
                 .then_some(())
@@ -133,6 +158,8 @@ impl Analyzer<'_, '_, '_> {
                     &context,
                     module,
                     body,
+                    // A candidate has no selected return contract yet.
+                    None,
                     interpretation.expected(result),
                 )?;
                 Ok(CandidateFactTransactionAction::Extract(
@@ -151,6 +178,7 @@ impl Analyzer<'_, '_, '_> {
         context: &AnalyzerExpressionContext<'_>,
         module: &HirModule,
         body: &HirFunctionBody,
+        declared: Option<TypeId>,
         expected: &TypeKind,
     ) -> Result<u32, AnalyzerExpressionError> {
         let HirFunctionBody::Block {
@@ -164,12 +192,23 @@ impl Analyzer<'_, '_, '_> {
         let expected = self
             .retain_source_value_type(context, *tail, expected)
             .map_err(AnalyzerExpressionError::fatal)?;
+        let annotate = |owner, mut error| {
+            if let AnalyzerExpressionError::Rejected(AnalyzerExpressionRejection::TypeMismatch(
+                mismatch,
+            )) = &mut error
+                && let Err(failure) = mismatch.attach_result_declaration(module, owner, declared)
+            {
+                return AnalyzerExpressionError::fatal(failure);
+            }
+            error
+        };
         for owner in statements {
             let statement = module.resolve_stmt(*owner).map_err(|_| {
                 AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
             })?;
             if let HirStmtKind::Return { value } = statement.kind() {
-                self.check_function_result_expression(context, *value, Some(&expected))?;
+                self.check_function_result_expression(context, *value, Some(&expected))
+                    .map_err(|error| annotate(*value, error))?;
             }
         }
         self.evaluate_block_statement_uses(context, module, statements)?;
@@ -178,7 +217,8 @@ impl Analyzer<'_, '_, '_> {
             context,
             *tail,
             completion.continues().then_some(&expected),
-        )?;
+        )
+        .map_err(|error| annotate(*tail, error))?;
         function_body_roles(module, body, self.facts.expressions())
             .map(|roles| roles.yields)
             .map_err(AnalyzerExpressionError::fatal)

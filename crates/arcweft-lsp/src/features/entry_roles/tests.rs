@@ -3,12 +3,8 @@
     reason = "WorkspaceEdit exposes the LSP Uri type as its required changes-map key"
 )]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use crate::test_support::{TestProject, file_uri, open, open_accepted};
+use std::sync::Arc;
 
 use arcweft_lang_hir::{
     item::HirItemFamily,
@@ -17,10 +13,10 @@ use arcweft_lang_hir::{
     },
     symbol::CallableDeclarationOwner,
 };
+use arcweft_lang_sema::project_index::ProjectEntryRoleKind;
 use arcweft_lang_syntax::attachment::TypedItemNode;
 use lsp_types::{
-    DidOpenTextDocumentParams, DocumentSymbolResponse, TextDocumentItem, Uri,
-    WorkspaceSymbolResponse,
+    DidOpenTextDocumentParams, DocumentSymbolResponse, TextDocumentItem, WorkspaceSymbolResponse,
 };
 
 use super::*;
@@ -29,7 +25,7 @@ use crate::{
     positions::PositionEncoding,
     profiles::{LspProfile, LspProfileResolver, LspProfileTestHarness},
 };
-use arcweft_runtime_host::RuntimeHostRunnerKind;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 
 const SOURCE: &str = r"
 fn smoke() -> Result<Unit, AgentError>
@@ -57,6 +53,35 @@ controller = smoke
 }
 ";
 
+#[track_caller]
+fn assert_role_binding<const N: usize>(
+    profile: &LspProfile,
+    document: &DocumentSnapshot,
+    offset: usize,
+    expected_role: ProjectEntryRoleKind,
+    expected_entry: &str,
+    details: [Option<&str>; N],
+) {
+    let accepted = profile.accepted_environment().unwrap();
+    let index = accepted.analysis().unwrap().semantic_index();
+    let symbol = symbol_at(profile, document, offset, index).unwrap();
+    let mut selected = index.entry_role_edges().iter().filter(|edge| {
+        edge.source().source() == document.source_document().identity()
+            && contains_source(edge.source().range(), offset)
+    });
+    let edge = selected.next().unwrap();
+    assert!(selected.next().is_none());
+    assert_eq!(edge.role(), expected_role);
+    assert_eq!(edge.entry().public_id().as_str(), expected_entry);
+    assert_eq!(edge.source().range().as_range(), symbol.source_range);
+    assert!(symbol.symbol.bindings(index).eq([edge]));
+    for detail in details {
+        let label = detail.expect("the binding is visible");
+        assert!(label.contains(expected_role.as_str()), "{label}");
+        assert!(label.contains(expected_entry), "{label}");
+    }
+}
+
 #[test]
 #[allow(
     clippy::too_many_lines,
@@ -82,13 +107,22 @@ fn role_rhs_uses_the_ordinary_callable_for_definition_hover_and_rename() {
     let document = open_accepted(&profile, &source_path, SOURCE, PositionEncoding::Utf16);
     let offset = SOURCE.rfind("smoke").expect("controller role");
 
-    assert!(definition(&profile, &document, offset).is_some());
-    let HoverContents::Scalar(MarkedString::String(hover_text)) =
-        hover(&profile, &document, offset).expect("hover").contents
+    let Some(GotoDefinitionResponse::Scalar(definition)) = definition(&profile, &document, offset)
     else {
+        panic!("role must resolve to the callable declaration");
+    };
+    let hover = hover(&profile, &document, offset).expect("hover");
+    assert_eq!(
+        hover.range,
+        Some(
+            document
+                .line_index()
+                .range_from_byte_span(offset, offset + "smoke".len())
+        )
+    );
+    let HoverContents::Scalar(MarkedString::String(hover_text)) = hover.contents else {
         panic!("expected string hover");
     };
-    assert!(hover_text.contains("bound as `controller`"));
     let DocumentSymbolResponse::Nested(outline) = document_symbols(&profile, &document) else {
         panic!("expected nested outline");
     };
@@ -97,34 +131,31 @@ fn role_rhs_uses_the_ordinary_callable_for_definition_hover_and_rename() {
         .filter(|symbol| symbol.name == "smoke")
         .collect::<Vec<_>>();
     assert_eq!(smoke.len(), 1, "one ordinary callable symbol");
-    assert!(
-        smoke[0]
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("bound as `controller`"))
-    );
+    assert_eq!(smoke[0].selection_range, definition.range);
     let WorkspaceSymbolResponse::Nested(workspace) =
         workspace_symbols(&profile, "smoke", PositionEncoding::Utf16).expect("workspace symbols")
     else {
         panic!("expected nested workspace symbols");
     };
     assert_eq!(workspace.len(), 1, "one ordinary workspace symbol");
-    assert!(
-        workspace[0]
-            .container_name
-            .as_deref()
-            .is_some_and(|detail| detail.contains("bound as `controller`"))
-    );
+    assert_eq!(workspace[0].location, lsp_types::OneOf::Left(definition));
     let completions = callable_completions(&profile)
         .into_iter()
         .filter(|item| item.label == "smoke")
         .collect::<Vec<_>>();
     assert_eq!(completions.len(), 1, "one ordinary callable completion");
-    assert!(
-        completions[0]
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("bound as `controller`"))
+    assert_role_binding(
+        &profile,
+        &document,
+        offset,
+        ProjectEntryRoleKind::Controller,
+        "entry.agent.main",
+        [
+            Some(hover_text.as_str()),
+            smoke[0].detail.as_deref(),
+            workspace[0].container_name.as_deref(),
+            completions[0].detail.as_deref(),
+        ],
     );
     let edits = rename(
         &profile,
@@ -509,12 +540,6 @@ source = "src/main.arcw"
         .iter()
         .find(|symbol| symbol.name == "reduce_game")
         .expect("ordinary reducer function symbol");
-    assert!(
-        reducer
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("bound as `reducer`"))
-    );
     let reducer_completions = callable_completions(&profile)
         .into_iter()
         .filter(|completion| completion.label == "reduce_game")
@@ -524,12 +549,16 @@ source = "src/main.arcw"
         1,
         "one ordinary callable completion represents the reducer"
     );
-    assert!(
-        reducer_completions[0]
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("bound as `reducer`")),
-        "the ordinary callable completion carries the role annotation"
+    assert_role_binding(
+        &profile,
+        &document,
+        reducer_role,
+        ProjectEntryRoleKind::Reducer,
+        "entry.game.main",
+        [
+            reducer.detail.as_deref(),
+            reducer_completions[0].detail.as_deref(),
+        ],
     );
 }
 
@@ -923,8 +952,8 @@ fn manifest_entry_token_defines_and_renames_the_source_entry() {
     .resolve_for_document_path(&source_path)
     .expect("profile construction")
     .publish_for_test();
-    let manifest = TestProject::manifest();
-    let document = open(&project.path("arcw.toml"), &manifest);
+    let manifest = TestProject::AGENT_MANIFEST;
+    let document = open(&project.path("arcw.toml"), manifest);
     let offset = manifest.find("entry.agent.main").expect("entry selection");
 
     let GotoDefinitionResponse::Scalar(manifest_definition) =
@@ -1025,121 +1054,5 @@ fn entry_reference_ranges_follow_utf8_utf16_and_utf32_encodings() {
             current.iter().any(|edit| edit.range.start == expected),
             "{encoding:?} must preserve the exact entry-reference start"
         );
-    }
-}
-
-fn open(path: &Path, source: &str) -> DocumentSnapshot {
-    open_with_encoding(path, source, PositionEncoding::Utf16)
-}
-
-fn open_accepted(
-    profile: &LspProfile,
-    path: &Path,
-    source: &str,
-    encoding: PositionEncoding,
-) -> DocumentSnapshot {
-    let uri = file_uri(path);
-    let accepted = profile.accepted_environment().expect("accepted profile");
-    let accepted_source = accepted
-        .project()
-        .sources()
-        .by_uri(&uri)
-        .expect("accepted source");
-    let authority = AcceptedOpenDocument::new(Arc::clone(accepted_source.document()), None);
-    let mut store = DocumentStore::default();
-    store
-        .open_with_authority(
-            DidOpenTextDocumentParams {
-                text_document: TextDocumentItem {
-                    uri,
-                    language_id: "arcweft".to_owned(),
-                    version: 1,
-                    text: source.to_owned(),
-                },
-            },
-            encoding,
-            Some(&authority),
-        )
-        .expect("accepted document open")
-}
-
-fn open_with_encoding(path: &Path, source: &str, encoding: PositionEncoding) -> DocumentSnapshot {
-    let mut store = DocumentStore::default();
-    store
-        .open(
-            DidOpenTextDocumentParams {
-                text_document: TextDocumentItem {
-                    uri: file_uri(path),
-                    language_id: "arcweft".to_owned(),
-                    version: 1,
-                    text: source.to_owned(),
-                },
-            },
-            encoding,
-        )
-        .expect("document parse")
-}
-
-fn file_uri(path: &Path) -> Uri {
-    format!(
-        "file:///{}",
-        path.to_string_lossy()
-            .replace('\\', "/")
-            .trim_start_matches('/')
-    )
-    .parse()
-    .expect("file URI")
-}
-
-struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    fn new(label: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{label}-{unique}"));
-        fs::create_dir_all(&root).expect("root");
-        Self { root }
-    }
-
-    fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.root.join(path)
-    }
-
-    fn manifest() -> String {
-        r#"schema = 1
-
-[package]
-id = "org.arcweft.tests.entry-role-tooling"
-version = "0.1.0"
-
-[profiles.agent]
-kind = "agent"
-entry = "@entry.agent.main"
-source = "src/main.arcw"
-"#
-        .to_owned()
-    }
-
-    fn write_manifest(&self) {
-        self.write("arcw.toml", &Self::manifest());
-    }
-
-    fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(path, contents).expect("write");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }

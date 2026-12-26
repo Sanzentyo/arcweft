@@ -1348,7 +1348,7 @@ fn checked_match_for_retains_builtin_iteration_and_iterable_meaning() {
             matches!(
                 observation.iterations.as_slice(),
                 [CheckedIteration::Builtin {
-                    family: CheckedIteratorFamily::Vec,
+                    family: crate::types::IteratorStateKind::Vec,
                     item,
                 }] if item == &crate::types::TypeKind::Bool
             ),

@@ -1,0 +1,4 @@
+flow example() {
+    let outcome: Result<String, String> = .Ok("loaded")
+    // @example
+}

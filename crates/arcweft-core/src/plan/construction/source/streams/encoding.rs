@@ -1,9 +1,7 @@
 //! Source bytes are emitted only after the complete counted traversal succeeds.
 //! Nested grammars keep their existing owners and the original work bank.
 
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimeStreamSourceLimits, charge, limit, reference,
-};
+use super::{Counts, DOMAIN, Error, RuntimeStreamSourceLimits, limit, reference};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::RuntimePattern;
 use crate::plan::RuntimePlan;
@@ -12,45 +10,14 @@ use crate::stream::StreamOp;
 use crate::task::semantic::TaskSemanticMeter;
 use crate::value::RuntimeExpr;
 
-pub(in crate::plan) struct EncodedRuntimeStreamSources {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeStreamSources {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimePlan {
     pub(in crate::plan) fn encode_stream_sources(
         &self,
         limits: RuntimeStreamSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeStreamSources, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             if self.type_table().len() != limits.expression.type_count
@@ -66,7 +33,7 @@ impl RuntimePlan {
             };
             emit(self, &mut writer, &mut counts, resources, meter)?;
             let n = writer.length;
-            charge(meter, n)?;
+            meter.charge_source_passes(n, 3)?;
             let mut bytes = Vec::with_capacity(n);
             let mut emitted = Counts::new(limits);
             let mut writer = Writer {
@@ -77,10 +44,7 @@ impl RuntimePlan {
             emit(self, &mut writer, &mut emitted, resources, meter)?;
             debug_assert_eq!(writer.length, n);
             debug_assert_eq!(emitted.footprint, counts.footprint);
-            Ok(EncodedRuntimeStreamSources {
-                bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

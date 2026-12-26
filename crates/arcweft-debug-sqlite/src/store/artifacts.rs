@@ -221,7 +221,9 @@ impl DebugStore {
                         },
                         title,
                         body,
-                        source_kind: "history".to_owned(),
+                        source_kind: super::SearchSource::Chunk(
+                            arcweft_debug_model::chunk::ChunkSourceKind::History,
+                        ),
                         source_key: history_id,
                         privacy: PrivacyClass::Project,
                     })
@@ -385,7 +387,7 @@ impl DebugStore {
                         },
                         title,
                         body,
-                        source_kind: "diagnostic".to_owned(),
+                        source_kind: super::SearchSource::Diagnostic { code },
                         source_key: diagnostic_id,
                         privacy: PrivacyClass::Project,
                     })
@@ -519,7 +521,9 @@ impl DebugStore {
                         },
                         title,
                         body,
-                        source_kind: "test_result".to_owned(),
+                        source_kind: super::SearchSource::Chunk(
+                            arcweft_debug_model::chunk::ChunkSourceKind::TestResult,
+                        ),
                         source_key: test_result_id,
                         privacy: PrivacyClass::Project,
                     })

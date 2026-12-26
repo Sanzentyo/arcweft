@@ -339,6 +339,7 @@ impl<Ty> RuntimeTaskRequestTemplate<Ty> {
 impl RuntimeBodySemanticContext<'_> {
     /// Reads original function inputs or operation arguments through F's proof.
     /// Literal/evaluated payloads and display names never supply Q evidence.
+    #[cfg(test)]
     pub(crate) fn static_request_template_digest(
         &self,
         meter: &mut TaskSemanticMeter,

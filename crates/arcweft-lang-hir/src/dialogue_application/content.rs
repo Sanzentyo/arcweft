@@ -727,10 +727,10 @@ fn validate_content_ids(
         if node.id.content != content || node.id.ordinal != expected {
             return Err(HirDialogueInvariantError::NonContiguousNodeOrdinal);
         }
-        if let HirDialogueNodeKind::PointAction(action) = node.kind() {
-            if action.id() != node.id {
-                return Err(HirDialogueInvariantError::InvalidArgumentReference);
-            }
+        if let HirDialogueNodeKind::PointAction(action) = node.kind()
+            && action.id() != node.id
+        {
+            return Err(HirDialogueInvariantError::InvalidArgumentReference);
         }
     }
 

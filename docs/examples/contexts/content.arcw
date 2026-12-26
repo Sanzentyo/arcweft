@@ -1,0 +1,9 @@
+pub character alice { display = "アリス" }
+
+flow opening() {
+    let name = "Alice"
+    let player_name = "光"
+    alice()[
+        // @example
+    ]
+}

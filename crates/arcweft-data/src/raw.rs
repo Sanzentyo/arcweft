@@ -16,6 +16,9 @@ pub enum RawValue {
     Bool(bool),
     Signed(i128),
     Unsigned(u128),
+    F16(arcweft_primitives::float::F16),
+    BF16(arcweft_primitives::float::BF16),
+    F128(arcweft_primitives::float::F128),
     F32(f32),
     F64(f64),
     String(String),
@@ -26,6 +29,35 @@ pub enum RawValue {
 }
 
 impl RawValue {
+    /// Project a decimal token directly to its declared width.
+    pub fn parse_float(text: &str, shape: &TypeShape) -> Result<Self> {
+        let TypeShape::Float(format) = shape else {
+            return Err(DataError::invalid_type("float", shape.type_name()));
+        };
+        let raw = format.parse_finite(text).map(Self::from);
+        raw.ok_or_else(|| {
+            DataError::new(
+                DataErrorKind::NumberOutOfRange,
+                format!("invalid or out-of-range {}", shape.type_name()),
+            )
+        })
+    }
+
+    /// A codec may already have parsed the token into a binary64 number.
+    /// Round once from that value, and reject overflow at the target width.
+    pub fn from_float(value: f64, shape: &TypeShape) -> Result<Self> {
+        let TypeShape::Float(format) = shape else {
+            return Err(DataError::invalid_type("float", shape.type_name()));
+        };
+        let bits = crate::FloatBits::F64(value.to_bits()).converted(*format);
+        bits.is_finite().then(|| Self::from(bits)).ok_or_else(|| {
+            DataError::new(
+                DataErrorKind::NumberOutOfRange,
+                format!("number is out of range for {format}"),
+            )
+        })
+    }
+
     /// Rewrites explicit option values into collision-safe tagged maps for formats whose
     /// native value model has no option node.
     #[must_use]
@@ -53,6 +85,9 @@ impl RawValue {
             Self::Bool(_) => "bool",
             Self::Signed(_) => "signed integer",
             Self::Unsigned(_) => "unsigned integer",
+            Self::F16(_) => "f16",
+            Self::BF16(_) => "bf16",
+            Self::F128(_) => "f128",
             Self::F32(_) => "f32",
             Self::F64(_) => "f64",
             Self::String(_) => "string",
@@ -248,8 +283,7 @@ fn encode_inner(
         | TypeShape::U64
         | TypeShape::U128
         | TypeShape::Usize
-        | TypeShape::F32
-        | TypeShape::F64 => encode_number(value, shape.as_ref()),
+        | TypeShape::Float(_) => encode_number(value, shape.as_ref()),
     }
 }
 
@@ -390,8 +424,7 @@ fn decode_inner(
         | TypeShape::U64
         | TypeShape::U128
         | TypeShape::Usize
-        | TypeShape::F32
-        | TypeShape::F64 => decode_number(raw, shape.as_ref()),
+        | TypeShape::Float(_) => decode_number(raw, shape.as_ref()),
     }
 }
 
@@ -408,7 +441,7 @@ fn validate_unique_map_keys(entries: &[(Value, Value)]) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         hash_value_key(key, &mut hasher);
         let equal_keys = keys_by_fingerprint.entry(hasher.finish()).or_default();
-        if equal_keys.iter().any(|previous| *previous == key) {
+        if equal_keys.contains(&key) {
             return Err(DataError::new(
                 DataErrorKind::DuplicateField,
                 format!("duplicate map key in entry {index}"),
@@ -420,88 +453,62 @@ fn validate_unique_map_keys(entries: &[(Value, Value)]) -> Result<()> {
     Ok(())
 }
 
+// These fingerprints only group candidates for the equality check above.
+// They are never persisted, so the enum discriminants are the type tags.
 fn hash_value_key(value: &Value, hasher: &mut impl Hasher) {
+    std::mem::discriminant(value).hash(hasher);
     match value {
-        Value::Unit => hasher.write_u8(0),
-        Value::Bool(value) => {
-            hasher.write_u8(1);
-            value.hash(hasher);
-        }
-        Value::Number(Number::I(value)) => {
-            hasher.write_u8(2);
-            value.hash(hasher);
-        }
-        Value::Number(Number::U(value)) => {
-            hasher.write_u8(3);
-            value.hash(hasher);
-        }
-        Value::Number(Number::F32(value)) => {
-            hasher.write_u8(4);
-            (if *value == 0.0 { 0 } else { value.to_bits() }).hash(hasher);
-        }
-        Value::Number(Number::F64(value)) => {
-            hasher.write_u8(5);
-            (if *value == 0.0 { 0 } else { value.to_bits() }).hash(hasher);
-        }
-        Value::String(value) => {
-            hasher.write_u8(6);
-            value.hash(hasher);
-        }
-        Value::Char(value) => {
-            hasher.write_u8(7);
-            value.hash(hasher);
-        }
-        Value::Bytes(value) => {
-            hasher.write_u8(8);
-            value.as_slice().hash(hasher);
-        }
-        Value::Option(None) => hasher.write_u8(9),
-        Value::Option(Some(value)) => {
-            hasher.write_u8(10);
-            hash_value_key(value, hasher);
-        }
-        Value::Seq(values) => {
-            hasher.write_u8(11);
+        Value::Unit => {}
+        Value::Bool(value) => value.hash(hasher),
+        Value::Number(number) => hash_number_key(number, hasher),
+        Value::String(value) => value.hash(hasher),
+        Value::Char(value) => value.hash(hasher),
+        Value::Bytes(value) => value.as_slice().hash(hasher),
+        Value::Option(value) => hash_optional_key(value.as_deref(), hasher),
+        Value::Seq(values) | Value::Tuple(values) => {
             values.len().hash(hasher);
-            values
-                .iter()
-                .for_each(|value| hash_value_key(value, hasher));
-        }
-        Value::Tuple(values) => {
-            hasher.write_u8(12);
-            values.len().hash(hasher);
-            values
-                .iter()
-                .for_each(|value| hash_value_key(value, hasher));
-        }
-        Value::Map { kind, entries } => {
-            hasher.write_u8(13);
-            kind.hash(hasher);
-            entries.len().hash(hasher);
-            entries.iter().for_each(|(key, value)| {
-                hash_value_key(key, hasher);
-                hash_value_key(value, hasher);
-            });
-        }
-        Value::Record(fields) => {
-            hasher.write_u8(14);
-            fields.len().hash(hasher);
-            fields.iter().for_each(|(name, value)| {
-                name.hash(hasher);
-                hash_value_key(value, hasher);
-            });
-        }
-        Value::Enum { variant, payload } => {
-            hasher.write_u8(15);
-            variant.hash(hasher);
-            match payload {
-                Some(value) => {
-                    hasher.write_u8(1);
-                    hash_value_key(value, hasher);
-                }
-                None => hasher.write_u8(0),
+            for item in values {
+                hash_value_key(item, hasher);
             }
         }
+        Value::Map { kind, entries } => {
+            kind.hash(hasher);
+            entries.len().hash(hasher);
+            for (key, value) in entries {
+                hash_value_key(key, hasher);
+                hash_value_key(value, hasher);
+            }
+        }
+        Value::Record(fields) => {
+            fields.len().hash(hasher);
+            for (name, value) in fields {
+                name.hash(hasher);
+                hash_value_key(value, hasher);
+            }
+        }
+        Value::Enum { variant, payload } => {
+            variant.hash(hasher);
+            hash_optional_key(payload.as_deref(), hasher);
+        }
+    }
+}
+
+fn hash_optional_key(value: Option<&Value>, hasher: &mut impl Hasher) {
+    value.is_some().hash(hasher);
+    if let Some(value) = value {
+        hash_value_key(value, hasher);
+    }
+}
+
+fn hash_number_key(number: &Number, hasher: &mut impl Hasher) {
+    std::mem::discriminant(number).hash(hasher);
+    match number {
+        Number::I(value) => value.hash(hasher),
+        Number::U(value) => value.hash(hasher),
+        _ => number
+            .float_bits()
+            .map(crate::FloatBits::normalized_zero)
+            .hash(hasher),
     }
 }
 
@@ -1035,16 +1042,9 @@ fn encode_number(value: &Value, shape: &TypeShape) -> Result<RawValue> {
         return Err(DataError::invalid_type("number", value.type_name()));
     };
     match (shape, number) {
-        (TypeShape::F32, Number::F32(value)) if value.is_finite() => Ok(RawValue::F32(*value)),
-        (TypeShape::F64, Number::F64(value)) if value.is_finite() => Ok(RawValue::F64(*value)),
-        (TypeShape::F32 | TypeShape::F64, Number::F32(_) | Number::F64(_)) => Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "non-finite floats are not valid Arcweft data values",
-        )),
-        (TypeShape::F32 | TypeShape::F64, _) => Err(DataError::invalid_type(
-            shape.type_name(),
-            number.type_name(),
-        )),
+        (TypeShape::Float(format), number) => {
+            number.finite_float_bits(Some(*format)).map(RawValue::from)
+        }
         (shape, Number::I(value))
             if shape
                 .signed_bounds()
@@ -1059,26 +1059,35 @@ fn encode_number(value: &Value, shape: &TypeShape) -> Result<RawValue> {
             DataErrorKind::NumberOutOfRange,
             format!("number is out of range for {}", shape.type_name()),
         )),
-        (_, Number::F32(_) | Number::F64(_)) => {
-            Err(DataError::invalid_type("integer", number.type_name()))
-        }
+        _ => Err(DataError::invalid_type("integer", number.type_name())),
     }
 }
 
 fn decode_number(raw: &RawValue, shape: &TypeShape) -> Result<Value> {
-    match (shape, raw) {
-        (TypeShape::F32, RawValue::F32(value)) if value.is_finite() => {
-            Ok(Value::Number(Number::F32(*value)))
-        }
-        (TypeShape::F64, RawValue::F64(value)) if value.is_finite() => {
-            Ok(Value::Number(Number::F64(*value)))
-        }
-        (TypeShape::F32 | TypeShape::F64, RawValue::F32(_) | RawValue::F64(_)) => {
-            Err(DataError::new(
+    if let TypeShape::Float(target) = shape
+        && let Some(source) = raw.float_bits()
+    {
+        if !source.is_finite() {
+            return Err(DataError::new(
                 DataErrorKind::InvalidEncoding,
                 "non-finite floats are not valid Arcweft data values",
-            ))
+            ));
         }
+        // Binary transports may provide an exact embedding in a wider
+        // format. Equal-size bfloat16 and binary16 are never interchangeable.
+        if source.format() != *target && source.format().bytes() <= target.bytes() {
+            return Err(DataError::invalid_type(shape.type_name(), raw.type_name()));
+        }
+        let restored = source.converted(*target);
+        if !restored.is_finite() || restored.converted(source.format()) != source {
+            return Err(DataError::new(
+                DataErrorKind::NumberOutOfRange,
+                format!("inexact {target} encoding"),
+            ));
+        }
+        return Ok(Value::Number(Number::from(restored)));
+    }
+    match (shape, raw) {
         (shape, RawValue::Signed(value))
             if shape
                 .signed_bounds()
@@ -1109,7 +1118,7 @@ fn decode_number(raw: &RawValue, shape: &TypeShape) -> Result<Value> {
         {
             Ok(Value::Number(Number::U(*value)))
         }
-        (TypeShape::F32 | TypeShape::F64, other) => Err(DataError::invalid_type(
+        (TypeShape::Float(_), other) => Err(DataError::invalid_type(
             shape.type_name(),
             other.type_name(),
         )),

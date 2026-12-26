@@ -1,51 +1,20 @@
 //! Borrowed commands use the owning ABI traversal in both counted passes.
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeAudioCommandSourceLimits, charge, limit};
+use super::{Counts, DOMAIN, Error, RuntimeAudioCommandSourceLimits, limit};
 use crate::audio::RuntimeAudioCommand as Command;
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::task::semantic::TaskSemanticMeter;
 use crate::value::RuntimeExpr;
 use arcweft_interaction_model::audio::AudioLoopMode;
 
-pub(in crate::plan) struct EncodedRuntimeAudioCommandSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeAudioCommandSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl Command {
     pub(in crate::plan) fn encode_source(
         &self,
         limits: RuntimeAudioCommandSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeAudioCommandSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             self.validate_metadata()?;
@@ -57,7 +26,7 @@ impl Command {
             };
             emit(self, &mut writer, &mut counts, resources, meter)?;
             let length = writer.length;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits)?;
             let mut writer = Writer {
@@ -68,10 +37,7 @@ impl Command {
             emit(self, &mut writer, &mut emitted, resources, meter)?;
             debug_assert_eq!(writer.length, length);
             debug_assert_eq!(counts.footprint, emitted.footprint);
-            Ok(EncodedRuntimeAudioCommandSource {
-                bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

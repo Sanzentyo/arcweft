@@ -1,14 +1,10 @@
+use crate::test_support::TestProject;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_character::id::CharacterId;
 use arcweft_lang_sema::types::TypeKind;
 use arcweft_lsp::{
     features::{character_metadata::character_hover_markdown, completion::completions},
     profiles::{LspProfileResolver, LspProfileTestHarness},
-};
-use arcweft_runtime_host::RuntimeHostRunnerKind;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[test]
@@ -42,8 +38,8 @@ compression = "none"
         "src/main.arcw",
         "flow @flow.main main() -> String { return \"ok\" }\n",
     );
-    project.write_manifest("akane");
-    project.write_manifest("aoi");
+    write_character(&project, "akane");
+    write_character(&project, "aoi");
 
     let mut resolver = LspProfileTestHarness::new(LspProfileResolver::new(
         RuntimeHostRunnerKind::Native,
@@ -87,38 +83,11 @@ compression = "none"
     );
 }
 
-struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    fn new(label: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{label}-{unique}"));
-        fs::create_dir_all(&root).expect("root");
-        Self { root }
-    }
-
-    fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.root.join(path)
-    }
-
-    fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(path, contents).expect("write");
-    }
-
-    fn write_manifest(&self, local: &str) {
-        self.write(
-            &format!("assets/{local}.awchar/character.awchar.json"),
-            &format!(
-                r#"{{
+fn write_character(project: &TestProject, local: &str) {
+    project.write(
+        &format!("assets/{local}.awchar/character.awchar.json"),
+        &format!(
+            r#"{{
   "format": "arcweft.character",
   "version": 1,
   "character": "character.{local}",
@@ -142,27 +111,12 @@ impl TestProject {
     {{ "id": "smile", "select": [{{ "part": "body", "variant": "smile" }}] }}
   ]
 }}"#
-            ),
-        );
-        self.write_bytes(
-            &format!("assets/{local}.awchar/layers/{local}-body.png"),
-            include_bytes!(
-                "../../arcweft-character/tests/fixtures/zundamon.awchar/layers/body--default.png"
-            ),
-        );
-    }
-
-    fn write_bytes(&self, path: &str, contents: &[u8]) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(path, contents).expect("write");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+        ),
+    );
+    project.write(
+        &format!("assets/{local}.awchar/layers/{local}-body.png"),
+        include_bytes!(
+            "../../arcweft-character/tests/fixtures/zundamon.awchar/layers/body--default.png"
+        ),
+    );
 }

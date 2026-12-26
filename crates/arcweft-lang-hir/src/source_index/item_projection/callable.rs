@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcweft_lang_syntax::attachment::{
-    AttachedCallableContentParameter, AttachedCallableContractClause, AttachedCallableParameter,
-    AttachedCallableParameterKind, AttachedContentPresenceSyntax, AttachedContentRoleSyntax,
-    AttachedFixedParameterGroup, SyntaxNodeId,
+    AttachedCallableContentParameter, AttachedCallableContractClause, AttachedCallableContractKind,
+    AttachedCallableParameter, AttachedCallableParameterKind, AttachedContentPresenceSyntax,
+    AttachedContentRoleSyntax, AttachedFixedParameterGroup, SyntaxNodeId,
 };
 use arcweft_lang_syntax::grammar::SyntaxKind;
 use arcweft_lang_syntax::incremental::ParsedSource;
@@ -528,8 +528,8 @@ pub(super) fn parameters_match<'a, 'b>(
 )]
 pub(super) fn contracts_match(
     attached: &[AttachedCallableContractClause],
-    retained_requires: &[ExprId],
-    retained_ensures: &[ExprId],
+    mut retained_requires: impl Iterator<Item = crate::item::HirContractCondition>,
+    mut retained_ensures: impl Iterator<Item = crate::item::HirContractCondition>,
     retained_effects: &[HirContractOperandList],
     requires_scope: ScopeId,
     ensures_scope: ScopeId,
@@ -544,30 +544,20 @@ pub(super) fn contracts_match(
         if usize::from(clause.source_ordinal()) != source_position {
             return None;
         }
-        let (retained, scope, family_position, condition) = match clause {
-            AttachedCallableContractClause::Requires { .. } => {
-                let retained = *retained_requires.get(requires_position)?;
+        let (retained, scope, family_position, condition) = match clause.kind() {
+            AttachedCallableContractKind::Requires { condition, .. } => {
+                let retained = retained_requires.next()?;
                 let family_position = requires_position;
                 requires_position += 1;
-                (
-                    retained,
-                    requires_scope,
-                    family_position,
-                    clause.condition().expect("requires condition"),
-                )
+                (retained, requires_scope, family_position, condition)
             }
-            AttachedCallableContractClause::Ensures { .. } => {
-                let retained = *retained_ensures.get(ensures_position)?;
+            AttachedCallableContractKind::Ensures { condition, .. } => {
+                let retained = retained_ensures.next()?;
                 let family_position = ensures_position;
                 ensures_position += 1;
-                (
-                    retained,
-                    ensures_scope,
-                    family_position,
-                    clause.condition().expect("ensures condition"),
-                )
+                (retained, ensures_scope, family_position, condition)
             }
-            AttachedCallableContractClause::Effects { operands, .. } => {
+            AttachedCallableContractKind::Effects { operands, .. } => {
                 let retained = retained_effects.get(effects_position)?;
                 let family_position = effects_position;
                 effects_position += 1;
@@ -594,14 +584,21 @@ pub(super) fn contracts_match(
             }
         };
         if usize::from(clause.family_ordinal()) != family_position
-            || !source_expression_matches(slots, arenas.expressions, retained, condition, scope)
+            || retained.mode() != crate::item::HirContractMode::from(clause.mode())
+            || !source_expression_matches(
+                slots,
+                arenas.expressions,
+                retained.expression(),
+                condition,
+                scope,
+            )
         {
             return None;
         }
-        recovered |= clause.has_recovery() || slot_is_poisoned(slots, retained);
+        recovered |= clause.has_recovery() || slot_is_poisoned(slots, retained.expression());
     }
-    (requires_position == retained_requires.len()
-        && ensures_position == retained_ensures.len()
+    (retained_requires.next().is_none()
+        && retained_ensures.next().is_none()
         && effects_position == retained_effects.len())
     .then_some(recovered)
 }

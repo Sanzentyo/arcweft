@@ -87,18 +87,24 @@ impl TaskSubmissionSaveSnapshot {
     }
 }
 
-impl<S: TaskSnapshotSource> TaskSpec<AwbcRuntimeValueSnapshot, super::TaskPlanSemanticDigest, S> {
+impl<S> TaskSpec<AwbcRuntimeValueSnapshot, super::TaskPlanSemanticDigest, S> {
     pub(crate) fn from_admitted_live(
         spec: &TaskSpec,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskSnapshotSource,
+    {
         Self::from_admitted_storage(spec, Some(owner))
     }
 
     pub(crate) fn from_admitted_storage(
         spec: &TaskSpec,
         owner: Option<&RuntimeProgramOwner>,
-    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskSnapshotSource,
+    {
         Ok(Self {
             generation: spec.generation,
             producer: spec.producer.clone(),
@@ -119,7 +125,10 @@ impl<S: TaskSnapshotSource> TaskSpec<AwbcRuntimeValueSnapshot, super::TaskPlanSe
         self,
         owner: &RuntimeProgramOwner,
         source_context: Option<TaskSourceRestore<'_>>,
-    ) -> Result<TaskSpec, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<TaskSpec, AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskSnapshotSource,
+    {
         Ok(TaskSpec {
             generation: self.generation,
             producer: self.producer,
@@ -146,7 +155,10 @@ impl<S: TaskSnapshotSource> TaskSpec<AwbcRuntimeValueSnapshot, super::TaskPlanSe
     pub(crate) fn from_live(
         spec: &TaskSpec,
         owner: Option<&RuntimeProgramOwner>,
-    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskSnapshotSource,
+    {
         let limits = crate::entry::RuntimeSchemaLimits::engine_default();
         let mut admission = match owner {
             Some(owner) => {
@@ -162,7 +174,10 @@ impl<S: TaskSnapshotSource> TaskSpec<AwbcRuntimeValueSnapshot, super::TaskPlanSe
     pub(crate) fn into_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<TaskSpec, AwbcRuntimeValueSnapshotError> {
+    ) -> Result<TaskSpec, AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskSnapshotSource,
+    {
         self.admit_retained(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),

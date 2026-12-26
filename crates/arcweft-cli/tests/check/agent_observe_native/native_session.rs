@@ -1,19 +1,22 @@
 /// Owns one public MCP transport and its issued frame/resource context.
-struct NativeMcpDialogueSession {
+struct NativeMcpSession {
     child: std::process::Child,
     input: Option<std::process::ChildStdin>,
     output: std::io::BufReader<std::process::ChildStdout>,
     stderr: Option<std::thread::JoinHandle<String>>,
     next_id: u64,
-    _guard: std::sync::MutexGuard<'static, ()>,
 }
 
-impl NativeMcpDialogueSession {
-    fn new() -> Self {
+impl NativeMcpSession {
+    fn local_dev() -> Self {
+        Self::start(&["--content-policy-mode", "local-dev"])
+    }
+
+    fn start(args: &[&str]) -> Self {
         use std::io::Read as _;
-        let guard = super::agent_mcp_stdio_guard();
         let mut child = Command::new(env!("CARGO_BIN_EXE_arcw"))
-            .args(["agent", "mcp", "--content-policy-mode", "local-dev"])
+            .args(["agent", "mcp"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -35,40 +38,70 @@ impl NativeMcpDialogueSession {
             output,
             stderr: Some(stderr),
             next_id: 0,
-            _guard: guard,
         };
-        session.rpc("initialize", serde_json::json!({}));
+        let reply = session.rpc(
+            "initialize",
+            serde_json::json!(InitializeRequest::default()),
+        );
+        let negotiated: InitializeResult = serde_json::from_value(reply).unwrap();
+        assert_eq!(negotiated, InitializeResult::arcweft());
+        session.send(&serde_json::json!({"jsonrpc":"2.0", "method":"notifications/initialized"}));
         session
     }
 
-    fn rpc(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        use std::io::{BufRead as _, Write as _};
-        self.next_id += 1;
-        let request = serde_json::json!({ "jsonrpc":"2.0", "id":self.next_id, "method":method, "params":params });
+    fn send(&mut self, request: &serde_json::Value) {
+        use std::io::Write as _;
         let input = self.input.as_mut().expect("MCP fixture is open");
         writeln!(input, "{request}").expect("write native MCP request");
         input.flush().expect("flush native MCP request");
-        let mut line = String::new();
-        assert!(
-            self.output
-                .read_line(&mut line)
-                .expect("read native MCP response")
-                > 0,
-            "native MCP closed stdout"
-        );
-        let response: serde_json::Value =
-            serde_json::from_str(&line).expect("native MCP JSON response");
-        assert_eq!(response["id"], self.next_id);
-        assert!(
-            response.get("error").is_none(),
-            "native MCP rejected {method}: {response}"
-        );
-        let result = response["result"].clone();
+    }
+
+    fn rpc_response(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        use std::io::BufRead as _;
+        self.next_id += 1;
+        let mut request =
+            serde_json::json!({ "jsonrpc":"2.0", "id":self.next_id, "method":method });
+        request["params"] = params;
+        self.send(&request);
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.output
+                    .read_line(&mut line)
+                    .expect("read native MCP response")
+                    > 0,
+                "native MCP closed stdout"
+            );
+            let message: Message = serde_json::from_str(&line).expect("native MCP message");
+            match message.reply_to(self.next_id) {
+                Ok(Some(result)) => return Ok(result),
+                Ok(None) => {}
+                Err(ReplyError::Remote(error)) => return Err(error),
+                Err(error) => panic!("MCP response for {method}: {error}"),
+            }
+        }
+    }
+
+    fn rpc(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let result = self
+            .rpc_response(method, params)
+            .unwrap_or_else(|error| panic!("native MCP rejected {method}: {error}"));
         assert_ne!(
             result["isError"], true,
             "native MCP tool rejected: {result}"
         );
         result
+    }
+
+    fn assert_tool_available(&mut self, name: &str) {
+        let list = self.rpc("tools/list", serde_json::json!({}));
+        let tools: Vec<arcweft_agent_mcp::model::McpToolDescriptor> =
+            serde::Deserialize::deserialize(&list["tools"]).unwrap();
+        assert!(tools.iter().any(|tool| tool.name == name), "{name}");
     }
 
     fn tool(&mut self, name: &str, arguments: serde_json::Value) -> serde_json::Value {
@@ -83,7 +116,11 @@ impl NativeMcpDialogueSession {
         let resources = list["resources"].as_array().unwrap();
         let latest = resources
             .iter()
-            .filter(|resource| resource["title"] == "Latest observation")
+            .filter(|resource| {
+                resource["title"]
+                    == arcweft_agent_protocol::resource::AgentResourceKind::ObservationLatest
+                        .title()
+            })
             .collect::<Vec<_>>();
         assert_eq!(latest.len(), 1, "one advertised current observation");
         let read = self.rpc(
@@ -98,7 +135,7 @@ impl NativeMcpDialogueSession {
 
     fn observe_fixture(&mut self, fixture: &NativeCliFixture, sample: Option<f32>, max_ops: u64) {
         let mut args = serde_json::json!({
-            "source": fixture.path, "entry": fixture.entry.public_label().as_str(),
+            "source": fixture.path(), "entry": fixture.entry.public_label().as_str(),
             "page": 0, "steps": 4, "max_ops": max_ops,
             "viewport_width": 1280, "viewport_height": 720,
         });
@@ -206,7 +243,7 @@ impl NativeMcpDialogueSession {
     }
 }
 
-impl Drop for NativeMcpDialogueSession {
+impl Drop for NativeMcpSession {
     fn drop(&mut self) {
         self.input.take();
         if self.child.try_wait().ok().flatten().is_none() {
@@ -214,13 +251,68 @@ impl Drop for NativeMcpDialogueSession {
         }
         let _ = self.child.wait();
         if let Some(stderr) = self.stderr.take() {
-            if let Ok(text) = stderr.join() {
-                if !text.is_empty() {
-                    eprintln!("native MCP fixture stderr: {text}");
-                }
+            if let Ok(text) = stderr.join()
+                && !text.is_empty()
+            {
+                eprintln!("native MCP fixture stderr: {text}");
             }
         }
     }
+}
+
+#[test]
+fn native_wait_polls_the_final_partial_interval_and_rejects_invalid_counts_before_stepping() {
+    use serde_json::json;
+    let fixture = temp_authored_native_cli_fixture(
+        "native-mcp-bounded-wait",
+        "pub character alice { display = \"Alice\" }\nflow main() -> Unit {\n    alice: Ready[p]\n}\nentry cli @entry.main { goto @flow.main }\n",
+        "entry.main",
+    );
+    let mut session = NativeMcpSession::local_dev();
+    session.observe_fixture(&fixture, None, 128);
+    let initial = session.observation();
+    let start = initial["tick"].as_u64().unwrap();
+    let predicate = json!({"kind":"exists","probe":{"kind":"observation_field","path":"tick"}});
+    let wait = json!({"predicate":predicate,"timeout_millis":5,"poll_frames":2,"stable_frames":3});
+    for key in ["timeout_millis", "stable_frames", "poll_frames"] {
+        let mut invalid = wait.clone();
+        invalid[key] = json!(0);
+        let rejected = session.rpc_response(
+            "tools/call",
+            json!({"name":"arcweft.wait", "arguments":invalid}),
+        );
+        assert_eq!(rejected.unwrap_err().code, -32602);
+    }
+    for count in [0, u64::from(u32::MAX) + 1] {
+        let rejected = session.rpc_response(
+            "tools/call",
+            json!({
+                "name":"arcweft.session.step_frames", "arguments":{"count":count},
+            }),
+        );
+        assert_eq!(rejected.unwrap_err().code, -32602);
+    }
+    assert_eq!(session.observation()["frame_id"], initial["frame_id"]);
+
+    let reached = session.tool("arcweft.wait", wait);
+    let report = mcp_content_metadata(&reached["content"][0], "wait result");
+    assert_eq!(report["polls"], 3);
+    assert_eq!(report["stable_seen"], 3);
+    assert_eq!(report["observation"]["stable_seen_before"], 2);
+    assert_eq!(report["observation"]["tick"], start + 5);
+    let expired = session.rpc_response("tools/call", json!({
+        "name":"arcweft.wait",
+        "arguments":{"predicate":predicate,"timeout_millis":1,"poll_frames":4,"stable_frames":2},
+    })).unwrap();
+    assert_eq!(expired["isError"], true);
+    let timeout = mcp_content_metadata(&expired["content"][0], "wait timeout");
+    assert_eq!(timeout["polls"], 1);
+    assert_eq!(timeout["stable_seen"], 1);
+    assert_eq!(timeout["observation"]["tick"], start + 6);
+    let latest = session.observation();
+    assert_eq!(latest["frame_id"], timeout["observation"]["frame_id"]);
+    assert_eq!(latest["tick"], start + 6);
+    session.close();
 }
 
 #[test]
@@ -237,11 +329,11 @@ entry cli @entry.main { goto @flow.main }
 "#,
         "entry.main",
     );
-    let mut session = NativeMcpDialogueSession::new();
+    let mut session = NativeMcpSession::local_dev();
     session.tool(
         "arcweft.observe",
         serde_json::json!({
-            "source":fixture.path, "entry":"entry.main", "image":"png",
+            "source":fixture.path(), "entry":"entry.main", "image":"png",
             "layer":"dialogue.rich_text", "page":0, "steps":4, "max_ops":128,
         }),
     );
@@ -283,5 +375,24 @@ entry cli @entry.main { goto @flow.main }
         current["diagnostics"].as_array().unwrap().is_empty(),
         "no stale initial-layer diagnostics: {current}"
     );
+    let rejected = session.rpc_response(
+        "tools/call",
+        serde_json::json!({
+            "name":"arcweft.capture",
+            "arguments":{
+                "source":fixture.path(), "entry":"entry.main", "steps":4, "max_ops":128,
+                "object":"absent.on.first.frame",
+            }
+        }),
+    );
+    assert_eq!(rejected.unwrap_err().code, -32603);
+    let retained = session.observation();
+    assert_eq!(retained["frame_id"], current["frame_id"]);
+    assert_eq!(retained["state_hash"], current["state_hash"]);
+    assert_eq!(
+        observed_object_rich_text_line(&retained, find_dialogue_view_object(&retained)),
+        fixture_runtime_line("say.progress.second")
+    );
+    session.assert_rich_text_layer_capture_has_content();
     session.close();
 }

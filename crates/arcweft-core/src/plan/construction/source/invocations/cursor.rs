@@ -18,11 +18,11 @@ pub(super) struct Flow<'a> {
     label: &'a str,
 }
 impl Flow<'_> {
-    pub fn materialize(
+    pub(super) fn materialize(
         &self,
         limits: RuntimeInvocationSourceLimits,
     ) -> Result<FlowRuntimeId, Error> {
-        let mut reader = Cursor::new(self.segments, limits);
+        let mut reader = Cursor::with_limits(self.segments, limits);
         let mut segments = Vec::with_capacity(self.count);
         for index in 0..self.count {
             let text = reader.string()?;
@@ -48,7 +48,7 @@ pub(super) struct Role<'a> {
     contract: CallableContractHash,
 }
 impl Role<'_> {
-    pub fn materialize(self) -> Result<RuntimeCallableRole, Error> {
+    pub(super) fn materialize(self) -> Result<RuntimeCallableRole, Error> {
         Ok(RuntimeCallableRole {
             callable: RuntimeCallableId::try_new(self.callable)?,
             contract: self.contract,
@@ -87,7 +87,7 @@ pub(super) struct Parameter<'a> {
     semantic_identity: RuntimeSemanticTypeId,
 }
 impl Parameter<'_> {
-    pub fn materialize(self) -> RuntimeFlowExecutableParameter {
+    pub(super) fn materialize(self) -> RuntimeFlowExecutableParameter {
         RuntimeFlowExecutableParameter {
             identity: self.identity,
             coordinate: self.coordinate,
@@ -98,41 +98,11 @@ impl Parameter<'_> {
         }
     }
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimeInvocationSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimeInvocationSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8], limits: RuntimeInvocationSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    fn slice(&mut self, length: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(length).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    fn digest(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.slice(32)?.try_into().expect("source identity width"))
-    }
     fn string(&mut self) -> Result<&'a str, Error> {
         let n = self.u32()? as usize;
-        Ok(std::str::from_utf8(self.slice(n)?)?)
+        Ok(std::str::from_utf8(self.raw(n)?)?)
     }
     fn text(&mut self, counts: &mut Counts) -> Result<&'a str, Error> {
         let text = self.string()?;
@@ -146,7 +116,7 @@ impl<'a> Cursor<'a> {
             tag => Err(Error::Tag { kind: "flag", tag }),
         }
     }
-    pub fn function(&mut self) -> Result<u32, Error> {
+    pub(super) fn function(&mut self) -> Result<u32, Error> {
         let id = self.u32()?;
         reference("function", id, self.limits.function_count)?;
         Ok(id)
@@ -183,11 +153,11 @@ impl<'a> Cursor<'a> {
         RuntimeCallableId::validate_source(callable)?;
         Ok(Role {
             callable,
-            contract: CallableContractHash::from_bytes(self.digest()?),
+            contract: CallableContractHash::from_bytes(self.fixed::<32>()?),
         })
     }
-    pub fn header(&mut self, counts: &mut Counts) -> Result<usize, Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+    pub(super) fn header(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -198,7 +168,7 @@ impl<'a> Cursor<'a> {
         counts.roots(n)?;
         Ok(n)
     }
-    pub fn root(&mut self, counts: &mut Counts) -> Result<Root<'a>, Error> {
+    pub(super) fn root(&mut self, counts: &mut Counts) -> Result<Root<'a>, Error> {
         let flow = self.flow(counts)?;
         let function = self.function()?;
         let parameters = self.u32()? as usize;
@@ -209,12 +179,12 @@ impl<'a> Cursor<'a> {
             parameters,
         })
     }
-    pub fn schema_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+    pub(super) fn schema_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         counts.schemas(n)?;
         Ok(n)
     }
-    pub fn schema(&mut self, counts: &mut Counts) -> Result<Schema<'a>, Error> {
+    pub(super) fn schema(&mut self, counts: &mut Counts) -> Result<Schema<'a>, Error> {
         let flow = self.flow(counts)?;
         let parameter_count = self.u32()? as usize;
         counts.schema_parameters(parameter_count)?;
@@ -229,8 +199,9 @@ impl<'a> Cursor<'a> {
             parameters: &self.bytes[start..self.offset],
         })
     }
-    pub fn parameter(&mut self) -> Result<Parameter<'a>, Error> {
-        let identity = RuntimeFunctionParameterIdentity::from_accepted_identity(self.digest()?);
+    pub(super) fn parameter(&mut self) -> Result<Parameter<'a>, Error> {
+        let identity =
+            RuntimeFunctionParameterIdentity::from_accepted_identity(self.fixed::<32>()?);
         let coordinate = FlowParameterCoordinate::from_position(self.u32()?);
         let name = self.string()?;
         let mode = match self.byte()? {
@@ -250,7 +221,7 @@ impl<'a> Cursor<'a> {
                 kind: "parameter passing",
                 tag,
             })?;
-        let semantic_identity = RuntimeSemanticTypeId::from_bytes(self.digest()?);
+        let semantic_identity = RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
         Ok(Parameter {
             identity,
             coordinate,
@@ -260,14 +231,17 @@ impl<'a> Cursor<'a> {
             semantic_identity,
         })
     }
-    pub fn flow_executable_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+    pub(super) fn flow_executable_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         counts.flow_executables(n)?;
         Ok(n)
     }
-    pub fn flow_executable(&mut self, counts: &mut Counts) -> Result<FlowExecutable<'a>, Error> {
+    pub(super) fn flow_executable(
+        &mut self,
+        counts: &mut Counts,
+    ) -> Result<FlowExecutable<'a>, Error> {
         let flow = self.flow(counts)?;
-        let contract = FlowContractHash::from_bytes(self.digest()?);
+        let contract = FlowContractHash::from_bytes(self.fixed::<32>()?);
         let controller = if self.flag()? {
             Some(self.role(counts)?)
         } else {
@@ -279,12 +253,12 @@ impl<'a> Cursor<'a> {
             controller,
         })
     }
-    pub fn callable_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+    pub(super) fn callable_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         counts.callables(n)?;
         Ok(n)
     }
-    pub fn callable(&mut self, counts: &mut Counts) -> Result<Callable<'a>, Error> {
+    pub(super) fn callable(&mut self, counts: &mut Counts) -> Result<Callable<'a>, Error> {
         let role = self.role(counts)?;
         let code = match self.byte()? {
             1 => Code::Function(self.function()?),
@@ -298,17 +272,9 @@ impl<'a> Cursor<'a> {
         };
         Ok(Callable { role, code })
     }
-    pub fn defer_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+    pub(super) fn defer_count(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         counts.defers(n)?;
         Ok(n)
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

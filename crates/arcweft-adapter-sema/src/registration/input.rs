@@ -735,8 +735,21 @@ fn adapter_type_node(
         AdapterTypeKind::U64 => EnvironmentTypeProjectionKind::U64,
         AdapterTypeKind::U128 => EnvironmentTypeProjectionKind::U128,
         AdapterTypeKind::USize => EnvironmentTypeProjectionKind::USize,
-        AdapterTypeKind::F32 => EnvironmentTypeProjectionKind::F32,
-        AdapterTypeKind::F64 => EnvironmentTypeProjectionKind::F64,
+        AdapterTypeKind::F16 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F16)
+        }
+        AdapterTypeKind::BF16 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::BF16)
+        }
+        AdapterTypeKind::F128 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F128)
+        }
+        AdapterTypeKind::F32 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F32)
+        }
+        AdapterTypeKind::F64 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F64)
+        }
         AdapterTypeKind::DenseNumeric { ty } => EnvironmentTypeProjectionKind::DenseNumeric(*ty),
         AdapterTypeKind::String => EnvironmentTypeProjectionKind::String,
         AdapterTypeKind::Char => EnvironmentTypeProjectionKind::Char,
@@ -862,8 +875,21 @@ fn rust_type_node(
         ArcweftRustTypeRef::U64 => EnvironmentTypeProjectionKind::U64,
         ArcweftRustTypeRef::U128 => EnvironmentTypeProjectionKind::U128,
         ArcweftRustTypeRef::USize => EnvironmentTypeProjectionKind::USize,
-        ArcweftRustTypeRef::F32 => EnvironmentTypeProjectionKind::F32,
-        ArcweftRustTypeRef::F64 => EnvironmentTypeProjectionKind::F64,
+        ArcweftRustTypeRef::F16 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F16)
+        }
+        ArcweftRustTypeRef::BF16 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::BF16)
+        }
+        ArcweftRustTypeRef::F128 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F128)
+        }
+        ArcweftRustTypeRef::F32 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F32)
+        }
+        ArcweftRustTypeRef::F64 => {
+            EnvironmentTypeProjectionKind::Float(arcweft_core::value::FloatFormat::F64)
+        }
         ArcweftRustTypeRef::String => EnvironmentTypeProjectionKind::String,
         ArcweftRustTypeRef::Char => EnvironmentTypeProjectionKind::Char,
         ArcweftRustTypeRef::Bytes => EnvironmentTypeProjectionKind::Bytes,

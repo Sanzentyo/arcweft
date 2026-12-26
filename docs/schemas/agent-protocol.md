@@ -157,7 +157,13 @@ capability. A literal string such as "@flow.opening", "true", or "42" remains
 a tagged string. Agent predicates compare these typed values directly.
 
 Signed values that fit i64 and unsigned values that fit u64 use those wire
-kinds regardless of their Core integer width. Finite f32 values widen to f64.
+kinds regardless of their Core integer width. Finite `f16`, `bf16` and
+`f32` values widen exactly to `f64`. Finite `f128` values retain their own
+kind and use a decimal string as the payload, for example
+`{"kind":"f128","value":"1.0000000000000000000000000000000002"}`.
+Predicates compare two `f128` operands at binary128 precision. Equality
+requires the same value kind. Ordering also supports mixed signed and
+unsigned integers when the magnitudes cross the `i64` boundary.
 Tuples and all sequence storage forms project to lists, and structural records
 project to maps. Unsupported values, non-finite numbers, out-of-range integers,
 and affine graphs fail projection without publishing a replacement report.

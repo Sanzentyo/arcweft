@@ -57,6 +57,30 @@ impl From<RuntimeTaskProducerSourceError> for AwbcRuntimeValueSnapshotError {
     }
 }
 
+impl NeedProducerSpec<RuntimeTaskSource> {
+    /// Finish an admitted Program request without cloning its original Source.
+    /// Only this module can associate the declaration with its checked operands.
+    fn into_program_request(
+        self,
+        generation: crate::task::GenerationId,
+        definition: &crate::task::NeedProducerDefinition,
+    ) -> Result<crate::task::TaskSpec, RuntimeTaskProducerSourceError> {
+        let spec = crate::task::TaskSpec {
+            generation,
+            producer: crate::task::NeedProducerInstance::try_from(&self)?,
+            class: definition.class.clone(),
+            priority: definition.priority,
+            cancel_scope: definition.cancel_scope.clone(),
+            policy: definition.policy,
+            outcome: definition.outcome(),
+            request: crate::task::TaskRequest::Program(self.plan),
+            debug_label: definition.debug_label.clone(),
+        };
+        spec.validate_outcome()?;
+        Ok(spec)
+    }
+}
+
 pub(crate) struct PreparedRuntimeSelectedProducer<'source, 'bank> {
     pub(super) source: &'source RuntimeTaskSourceRef<'source>,
     pub(super) program: &'source RuntimeTaskSourceProgram,
@@ -109,7 +133,7 @@ impl PreparedRuntimeSelectedProducer<'_, '_> {
                 binding,
             )?;
         }
-        let arguments = super::need_producer_arguments_digest(
+        let arguments = crate::entry::schema::canonical_runtime_tuple_digest(
             arguments.iter().map(|argument| &argument.value),
             admission.work().limits().platform_encoded_bytes(),
         )
@@ -254,6 +278,7 @@ impl RuntimeTaskSourceRef<'_> {
         })
     }
 
+    #[cfg(test)]
     /// Uses the original issued row, canonical request and existing value bank.
     pub(crate) fn selected_producer_spec<V: RuntimeStoredValue>(
         &self,
@@ -268,6 +293,7 @@ impl RuntimeTaskSourceRef<'_> {
     /// Admits source operands before host argument expansion or request
     /// projection. The original operand grammar and the actual backend's value
     /// authority remain distinct, including for a compiled AWBC execution.
+    #[cfg(test)]
     pub(crate) fn host_producer_spec<V: RuntimeStoredValue>(
         &self,
         program: &RuntimeTaskSourceProgram,
@@ -328,7 +354,7 @@ impl RuntimeTaskSourceRef<'_> {
                 binding,
             )?;
         }
-        let arguments = super::need_producer_arguments_digest(
+        let arguments = crate::entry::schema::canonical_runtime_tuple_digest(
             arguments.iter().map(RuntimeHostArgumentTemplate::value),
             admission.work().limits().platform_encoded_bytes(),
         )

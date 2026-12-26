@@ -171,13 +171,16 @@ fn trap_unwinds_actual_callee_lexical_and_caller_scopes_and_checkpoint_restores_
     let checkpoint = executor
         .execution_checkpoint(ProductCheckpointTarget::Main)
         .unwrap();
-    executor.step(Default::default(), one_op());
+    let result = executor.step(Default::default(), one_op());
     assert_eq!(executor.fiber.status, FiberStatus::Trapped);
     let Some(FiberTerminalValue::Trapped(trap)) = &executor.fiber.terminal else {
         panic!("the actual trap must survive resource retirement")
     };
     assert_eq!(trap.code, AwbcTrapCode::ExplicitPanic);
-    assert_eq!(trap.message.as_deref(), Some("nested presentation trap"));
+    let [diagnostic] = result.output.diagnostics.as_slice() else {
+        panic!("the retired callee must publish exactly one trap");
+    };
+    assert_eq!(diagnostic.trap_code(), Some(trap.code));
     let retired = executor.presentation.as_ref().unwrap().retirements();
     assert_eq!(
         retired
@@ -229,10 +232,11 @@ fn product_trap_capacity_refusal_preserves_the_complete_continuation_and_retries
     for _ in 0..2 {
         let output = executor.step(Default::default(), one_op());
         assert_eq!(output.output.diagnostics.len(), 1);
-        assert!(
+        assert_eq!(
+            output.output.diagnostics[0].presentation_error(),
+            Some(RuntimePresentationError::RetirementCapacity),
+            "{:?}",
             output.output.diagnostics[0]
-                .message
-                .contains(&RuntimePresentationError::RetirementCapacity.to_string())
         );
         assert_eq!(
             executor.snapshot().unwrap(),

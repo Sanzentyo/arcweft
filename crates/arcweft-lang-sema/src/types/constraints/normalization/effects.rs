@@ -523,6 +523,7 @@ impl<D: ConstraintDomain> ConstraintClosedEffects<D> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(in crate::types::constraints) fn require_path(
         &self,
         path: &ConstraintPath<D>,

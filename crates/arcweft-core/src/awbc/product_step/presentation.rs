@@ -165,11 +165,7 @@ impl<'a, V, O, N, B, R, G> ProductPresentationContour<'a, FiberState<V, O, N, B,
         }
         // The bank/allocator and the original activation root authenticate
         // the frame before any suspension on that frame can supply an edge.
-        frame
-            .original_content_group(self.program)
-            .map_err(|error| AwbcRuntimeValueSnapshotError::Message {
-                message: error.to_string(),
-            })?;
+        frame.original_content_group(self.program)?;
         self.receivers.register_dialogue(activation, frame)?;
         Ok(())
     }
@@ -316,8 +312,21 @@ impl ProductChildFiberOwner {
 }
 
 impl AwbcProductChildFiberOwnerSnapshot {
-    fn presentation_role(&self) -> PresentationExecutionRole {
-        match self {
+    fn admitted_role(
+        &self,
+        root: crate::awbc::fiber::AwbcFiberRoot,
+        child: crate::runtime_id::RuntimeFiberInstanceId,
+    ) -> Result<PresentationExecutionRole, AwbcRuntimeValueSnapshotError> {
+        use crate::awbc::fiber::AwbcFiberRoot;
+        if let AwbcFiberRoot::Task(task) = root
+            && !matches!(self, Self::Program { .. })
+        {
+            return Err(AwbcRuntimeValueSnapshotError::MissingProgramOwner { task, child });
+        }
+        if matches!(root, AwbcFiberRoot::RootReducer(_)) {
+            return Ok(PresentationExecutionRole::Root);
+        }
+        Ok(match self {
             Self::Independent => PresentationExecutionRole::Independent,
             Self::Program { parent, .. } => {
                 PresentationExecutionRole::AttachedChild { parent: *parent }
@@ -336,7 +345,7 @@ impl AwbcProductChildFiberOwnerSnapshot {
             Self::Deferred { activation, .. } | Self::ScopedDeferred { activation, .. } => {
                 PresentationExecutionRole::Dialogue(*activation)
             }
-        }
+        })
     }
 }
 
@@ -396,7 +405,9 @@ impl AwbcProductStepExecutor {
         })?;
         context
             .finish(
-                self.presentation.iter().flat_map(|banks| banks.bank_ids()),
+                self.presentation
+                    .iter()
+                    .flat_map(PresentationBanks::bank_ids),
                 admission,
             )
             .map(|_| ())
@@ -412,10 +423,6 @@ impl AwbcProductExecutorSnapshot {
         dialogue::ProductDialogueReceivers<'a, crate::awbc::fiber::AwbcFiberStateSnapshot>,
         AwbcProductStepBuildError,
     > {
-        let invalid =
-            |error: AwbcRuntimeValueSnapshotError| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            };
         let mut context = ProductPresentationContour::new(
             program,
             PresentationExecutionAdmission::new(
@@ -424,39 +431,27 @@ impl AwbcProductExecutorSnapshot {
                     .iter()
                     .map(|row| (row.owner, row.content, &row.next)),
                 admission,
-            )
-            .map_err(invalid)?,
+            )?,
         );
-        context
-            .register_fiber(&self.fiber, PresentationExecutionRole::Root, admission)
-            .map_err(invalid)?;
-        admission
-            .validate_metadata_collection(self.child_fibers.len())
-            .map_err(invalid)?;
+        context.register_fiber(&self.fiber, PresentationExecutionRole::Root, admission)?;
+        admission.validate_metadata_collection(self.child_fibers.len())?;
         for child in &self.child_fibers {
-            let role = if matches!(
-                child.fiber.root,
-                crate::awbc::fiber::AwbcFiberRoot::RootReducer(_)
-            ) {
-                PresentationExecutionRole::Root
-            } else {
-                child.owner.presentation_role()
-            };
-            context
-                .register_fiber(&child.fiber, role, admission)
-                .map_err(invalid)?;
+            let role = child
+                .owner
+                .admitted_role(child.fiber.root, child.fiber.instance)?;
+            context.register_fiber(&child.fiber, role, admission)?;
         }
-        self.dialogues
-            .try_visit_active(|activation, frame, _| {
-                context.register_dialogue(*activation, frame, admission)
-            })
-            .map_err(invalid)?;
+        self.dialogues.try_visit_active(|activation, frame, _| {
+            context.register_dialogue(*activation, frame, admission)
+        })?;
         context
             .finish(
-                self.presentation.iter().flat_map(|banks| banks.bank_ids()),
+                self.presentation
+                    .iter()
+                    .flat_map(PresentationBanks::bank_ids),
                 admission,
             )
-            .map_err(invalid)
+            .map_err(Into::into)
     }
 }
 
@@ -466,10 +461,6 @@ impl AwbcProductExecutorSaveSnapshot {
         program: &crate::awbc::schema::AwbcProgram,
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcProductStepBuildError> {
-        let invalid =
-            |error: AwbcRuntimeValueSnapshotError| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            };
         let mut context = ProductPresentationContour::new(
             program,
             PresentationExecutionAdmission::new(
@@ -478,39 +469,27 @@ impl AwbcProductExecutorSaveSnapshot {
                     .iter()
                     .map(|row| (row.owner, row.content, &row.next)),
                 admission,
-            )
-            .map_err(invalid)?,
+            )?,
         );
-        context
-            .register_fiber(&self.fiber, PresentationExecutionRole::Root, admission)
-            .map_err(invalid)?;
-        admission
-            .validate_metadata_collection(self.child_fibers.len())
-            .map_err(invalid)?;
+        context.register_fiber(&self.fiber, PresentationExecutionRole::Root, admission)?;
+        admission.validate_metadata_collection(self.child_fibers.len())?;
         for child in &self.child_fibers {
-            let role = if matches!(
-                child.fiber.root,
-                crate::awbc::fiber::AwbcFiberRoot::RootReducer(_)
-            ) {
-                PresentationExecutionRole::Root
-            } else {
-                child.owner.presentation_role()
-            };
-            context
-                .register_fiber(&child.fiber, role, admission)
-                .map_err(invalid)?;
+            let role = child
+                .owner
+                .admitted_role(child.fiber.root, child.fiber.instance)?;
+            context.register_fiber(&child.fiber, role, admission)?;
         }
-        self.dialogues
-            .try_visit_active(|activation, frame, _| {
-                context.register_dialogue(*activation, frame, admission)
-            })
-            .map_err(invalid)?;
+        self.dialogues.try_visit_active(|activation, frame, _| {
+            context.register_dialogue(*activation, frame, admission)
+        })?;
         context
             .finish(
-                self.presentation.iter().flat_map(|banks| banks.bank_ids()),
+                self.presentation
+                    .iter()
+                    .flat_map(PresentationBanks::bank_ids),
                 admission,
             )
             .map(|_| ())
-            .map_err(invalid)
+            .map_err(Into::into)
     }
 }

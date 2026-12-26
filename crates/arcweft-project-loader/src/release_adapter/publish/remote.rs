@@ -177,6 +177,9 @@ pub struct ReleaseRemotePublishedArtifact {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ReleaseRemotePublishEvent {
+    /// One-based failure count when this event schedules another attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_attempt: Option<u8>,
     pub operation: ReleaseRemotePublishOperation,
     pub kind: ReleasePublishArtifactKind,
     pub destination_key: String,
@@ -269,15 +272,73 @@ pub struct ReleaseRemoteBackendError {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct VisibleRemoteObject {
-    destination_key: ReleaseRemoteObjectKey,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// One validated row in the report's immutable commit order. Both phases
+/// share the same keys, including retries and reverse-order recovery.
 struct StagedRemoteObject {
+    index: usize,
     destination_key: ReleaseRemoteObjectKey,
     staging_key: ReleaseRemoteObjectKey,
+}
+
+impl StagedRemoteObject {
+    fn key(&self, operation: ReleaseRemotePublishOperation) -> &ReleaseRemoteObjectKey {
+        use ReleaseRemotePublishOperation::{
+            CheckExists, DeleteCommitted, DeleteStaged, PutStaged, ReadCommitted, ReadStaged,
+            UploadCommitted,
+        };
+        match operation {
+            PutStaged | ReadStaged | DeleteStaged => &self.staging_key,
+            CheckExists | UploadCommitted | ReadCommitted | DeleteCommitted => {
+                &self.destination_key
+            }
+        }
+    }
+
+    fn event(
+        &self,
+        report: &mut ReleaseRemotePublishReport,
+        operation: ReleaseRemotePublishOperation,
+        state: ReleaseRemoteArtifactState,
+        message: Option<String>,
+    ) {
+        let row = &mut report.artifacts[self.index];
+        if row.state != ReleaseRemoteArtifactState::Abandoned {
+            row.state = state;
+        }
+        report
+            .events
+            .push(row.event(operation, state, None, message));
+    }
+
+    fn verify(
+        &self,
+        report: &ReleaseRemotePublishReport,
+        operation: ReleaseRemotePublishOperation,
+        actual: &[u8],
+    ) -> Result<(), ReleaseRemotePublishErrorKind> {
+        let row = &report.artifacts[self.index];
+        verify_digest_and_size(self.key(operation), &row.digest, row.byte_len, actual)
+    }
+}
+
+impl ReleaseRemotePublishedArtifact {
+    fn event(
+        &self,
+        operation: ReleaseRemotePublishOperation,
+        state: ReleaseRemoteArtifactState,
+        retry_after_attempt: Option<u8>,
+        message: Option<String>,
+    ) -> ReleaseRemotePublishEvent {
+        ReleaseRemotePublishEvent {
+            operation,
+            kind: self.kind,
+            destination_key: self.destination_key.clone(),
+            staging_key: self.staging_key.clone(),
+            state,
+            retry_after_attempt,
+            message,
+        }
+    }
 }
 
 impl ReleaseRemoteObjectKey {
@@ -581,13 +642,13 @@ pub fn dry_run_release_remote_publication(
         events: report
             .artifacts
             .iter()
-            .map(|artifact| ReleaseRemotePublishEvent {
-                operation: ReleaseRemotePublishOperation::CheckExists,
-                kind: artifact.kind,
-                destination_key: artifact.destination_key.clone(),
-                staging_key: None,
-                state: ReleaseRemoteArtifactState::Planned,
-                message: Some("dry-run only; remote backend not touched".to_owned()),
+            .map(|artifact| {
+                artifact.event(
+                    ReleaseRemotePublishOperation::CheckExists,
+                    artifact.state,
+                    None,
+                    Some("dry-run only, remote backend not touched".to_owned()),
+                )
             })
             .collect(),
         ..report
@@ -628,14 +689,9 @@ pub fn publish_release_to_remote<B: ReleaseRemotePublicationBackend>(
         recover_after_failure(backend, plan, &mut report, deadline, &visible, &staged);
         return Err(failure_with_report(report, error));
     }
-    if let Err(error) = commit_remote_artifacts(
-        backend,
-        plan,
-        &mut report,
-        deadline,
-        &staging_prefix,
-        &mut visible,
-    ) {
+    if let Err(error) =
+        commit_remote_artifacts(backend, plan, &mut report, deadline, &staged, &mut visible)
+    {
         recover_after_failure(backend, plan, &mut report, deadline, &visible, &staged);
         return Err(failure_with_report(report, error));
     }
@@ -653,120 +709,77 @@ fn stage_remote_artifacts<B: ReleaseRemotePublicationBackend>(
     staging_prefix: &ReleaseRemoteObjectKey,
     staged: &mut Vec<StagedRemoteObject>,
 ) -> Result<(), ReleaseRemotePublishErrorKind> {
+    use ReleaseRemotePublishOperation::{PutStaged, ReadStaged};
     for artifact in &plan.artifacts {
         let destination_key = plan.target.destination_key(&artifact.object_key);
-        let staging_key = staging_prefix.join(&destination_key);
-        retry_backend_operation(
-            report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::PutStaged,
-            &staging_key,
-            || backend.put_object(&staging_key, &artifact.bytes),
-        )?;
-        staged.push(StagedRemoteObject {
-            destination_key: destination_key.clone(),
-            staging_key: staging_key.clone(),
-        });
-        set_artifact_state(report, &destination_key, ReleaseRemoteArtifactState::Staged);
-        push_event(
-            report,
-            artifact.kind,
-            &destination_key,
-            Some(&staging_key),
-            ReleaseRemotePublishOperation::PutStaged,
-            ReleaseRemoteArtifactState::Staged,
-            None,
-        );
-        let staged_bytes = retry_backend_operation(
-            report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::ReadStaged,
-            &staging_key,
-            || backend.read_object(&staging_key),
-        )?;
-        verify_remote_bytes(&staging_key, &artifact.bytes, &staged_bytes)?;
+        let index = report
+            .artifacts
+            .binary_search_by(|row| {
+                row.commit_rank
+                    .cmp(&artifact.kind.commit_rank())
+                    .then_with(|| row.destination_key.as_str().cmp(destination_key.as_str()))
+            })
+            .expect("each validated plan entry has a unique report row");
+        let object = StagedRemoteObject {
+            index,
+            staging_key: staging_prefix.join(&destination_key),
+            destination_key,
+        };
+        retry_backend_operation(report, plan, deadline, PutStaged, &object, || {
+            backend.put_object(&object.staging_key, &artifact.bytes)
+        })?;
+        object.event(report, PutStaged, ReleaseRemoteArtifactState::Staged, None);
+        staged.push(object);
+        let object = staged
+            .last()
+            .expect("the uploaded object participates in recovery");
+        let bytes = retry_backend_operation(report, plan, deadline, ReadStaged, object, || {
+            backend.read_object(&object.staging_key)
+        })?;
+        object.verify(report, ReadStaged, &bytes)?;
     }
     Ok(())
 }
 
-fn commit_remote_artifacts<B: ReleaseRemotePublicationBackend>(
+fn commit_remote_artifacts<'a, B: ReleaseRemotePublicationBackend>(
     backend: &mut B,
     plan: &ReleaseRemotePublishPlan,
     report: &mut ReleaseRemotePublishReport,
     deadline: Option<Instant>,
-    staging_prefix: &ReleaseRemoteObjectKey,
-    visible: &mut Vec<VisibleRemoteObject>,
+    staged: &'a [StagedRemoteObject],
+    visible: &mut Vec<&'a StagedRemoteObject>,
 ) -> Result<(), ReleaseRemotePublishErrorKind> {
-    for artifact in ordered_artifacts(plan) {
-        let destination_key = ReleaseRemoteObjectKey::new(artifact.destination_key.clone())?;
-        let staging_key = staging_prefix.join(&destination_key);
-        let exists = retry_backend_operation(
-            report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::CheckExists,
-            &destination_key,
-            || backend.object_exists(&destination_key),
-        )?;
+    use ReleaseRemotePublishOperation::{CheckExists, ReadCommitted, UploadCommitted};
+    let mut ordered: Vec<_> = staged.iter().collect();
+    ordered.sort_unstable_by_key(|object| object.index);
+    for object in ordered {
+        let exists = retry_backend_operation(report, plan, deadline, CheckExists, object, || {
+            backend.object_exists(&object.destination_key)
+        })?;
         if exists {
             return Err(ReleaseRemotePublishErrorKind::DestinationExists {
-                key: destination_key.to_string(),
+                key: object.destination_key.to_string(),
             });
         }
-        retry_backend_operation(
+        retry_backend_operation(report, plan, deadline, UploadCommitted, object, || {
+            backend.copy_object(&object.staging_key, &object.destination_key)
+        })?;
+        visible.push(object);
+        object.event(
             report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::UploadCommitted,
-            &destination_key,
-            || backend.copy_object(&staging_key, &destination_key),
-        )?;
-        visible.push(VisibleRemoteObject {
-            destination_key: destination_key.clone(),
-        });
-        set_artifact_state(
-            report,
-            &destination_key,
-            ReleaseRemoteArtifactState::Uploaded,
-        );
-        push_event(
-            report,
-            artifact.kind,
-            &destination_key,
-            Some(&staging_key),
-            ReleaseRemotePublishOperation::UploadCommitted,
+            UploadCommitted,
             ReleaseRemoteArtifactState::Uploaded,
             None,
         );
-        let committed_bytes = retry_backend_operation(
+        let bytes = retry_backend_operation(report, plan, deadline, ReadCommitted, object, || {
+            backend.read_object(&object.destination_key)
+        })?;
+        object.verify(report, ReadCommitted, &bytes)?;
+        object.event(
             report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::ReadCommitted,
-            &destination_key,
-            || backend.read_object(&destination_key),
-        )?;
-        verify_digest_and_size(
-            &destination_key,
-            &artifact.digest,
-            artifact.byte_len,
-            &committed_bytes,
-        )?;
-        set_artifact_state(
-            report,
-            &destination_key,
+            ReadCommitted,
             ReleaseRemoteArtifactState::Committed,
-        );
-        push_event(
-            report,
-            artifact.kind,
-            &destination_key,
-            Some(&staging_key),
-            ReleaseRemotePublishOperation::ReadCommitted,
-            ReleaseRemoteArtifactState::Committed,
-            Some("uploaded bytes verified by digest and size".to_owned()),
+            None,
         );
     }
     Ok(())
@@ -779,14 +792,14 @@ fn cleanup_staged_objects<B: ReleaseRemotePublicationBackend>(
     deadline: Option<Instant>,
     staged: &[StagedRemoteObject],
 ) {
-    for staged_object in staged.iter().rev() {
+    for object in staged.iter().rev() {
         let _ = retry_backend_operation(
             report,
             plan,
             deadline,
             ReleaseRemotePublishOperation::DeleteStaged,
-            &staged_object.staging_key,
-            || backend.delete_object(&staged_object.staging_key),
+            object,
+            || backend.delete_object(&object.staging_key),
         );
     }
 }
@@ -903,10 +916,10 @@ fn retry_backend_operation<T>(
     plan: &ReleaseRemotePublishPlan,
     deadline: Option<Instant>,
     operation: ReleaseRemotePublishOperation,
-    key: &ReleaseRemoteObjectKey,
+    object: &StagedRemoteObject,
     mut action: impl FnMut() -> Result<T, ReleaseRemoteBackendError>,
 ) -> Result<T, ReleaseRemotePublishErrorKind> {
-    let mut last_error = None;
+    let key = object.key(operation);
     for attempt in 1..=plan.policy.max_attempts {
         if deadline.is_some_and(|deadline| Instant::now() > deadline) {
             return Err(ReleaseRemotePublishErrorKind::Timeout {
@@ -919,40 +932,22 @@ fn retry_backend_operation<T>(
             Err(error) => {
                 let retryable = error.kind == ReleaseRemoteBackendErrorKind::Retryable;
                 let redacted = plan.credentials.redact(error.message);
-                last_error = Some(ReleaseRemotePublishErrorKind::Backend {
-                    operation,
-                    key: key.to_string(),
-                    retryable,
-                    message: redacted.clone(),
-                });
                 if !retryable || attempt == plan.policy.max_attempts {
-                    break;
+                    return Err(ReleaseRemotePublishErrorKind::Backend {
+                        operation,
+                        key: key.to_string(),
+                        retryable,
+                        message: redacted,
+                    });
                 }
-                push_backend_retry_event(report, operation, key, attempt, &redacted);
+                let row = &report.artifacts[object.index];
+                report
+                    .events
+                    .push(row.event(operation, row.state, Some(attempt), Some(redacted)));
             }
         }
     }
-    Err(
-        last_error.unwrap_or(ReleaseRemotePublishErrorKind::Backend {
-            operation,
-            key: key.to_string(),
-            retryable: false,
-            message: "backend operation did not run".to_owned(),
-        }),
-    )
-}
-
-fn verify_remote_bytes(
-    key: &ReleaseRemoteObjectKey,
-    expected: &[u8],
-    actual: &[u8],
-) -> Result<(), ReleaseRemotePublishErrorKind> {
-    verify_digest_and_size(
-        key,
-        &BundleDigest::of(expected).to_string(),
-        u64::try_from(expected.len()).unwrap_or(u64::MAX),
-        actual,
-    )
+    unreachable!("validated policy permits at least one attempt")
 }
 
 fn verify_digest_and_size(
@@ -980,66 +975,27 @@ fn recover_after_failure<B: ReleaseRemotePublicationBackend>(
     plan: &ReleaseRemotePublishPlan,
     report: &mut ReleaseRemotePublishReport,
     deadline: Option<Instant>,
-    visible: &[VisibleRemoteObject],
+    visible: &[&StagedRemoteObject],
     staged: &[StagedRemoteObject],
 ) {
-    for object in visible.iter().rev() {
-        let state = match retry_backend_operation(
-            report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::DeleteCommitted,
-            &object.destination_key,
-            || backend.delete_object(&object.destination_key),
-        ) {
-            Ok(()) => ReleaseRemoteArtifactState::RolledBack,
-            Err(error) => {
-                report.error = Some(error);
-                ReleaseRemoteArtifactState::Abandoned
-            }
+    use ReleaseRemotePublishOperation::{DeleteCommitted, DeleteStaged};
+    let committed = visible
+        .iter()
+        .rev()
+        .map(|&object| (object, DeleteCommitted));
+    let pending = staged.iter().rev().map(|object| (object, DeleteStaged));
+    for (object, operation) in committed.chain(pending) {
+        let result = retry_backend_operation(report, plan, deadline, operation, object, || {
+            backend.delete_object(object.key(operation))
+        });
+        let (state, message) = match result {
+            Ok(()) => (ReleaseRemoteArtifactState::RolledBack, None),
+            Err(error) => (
+                ReleaseRemoteArtifactState::Abandoned,
+                Some(error.to_string()),
+            ),
         };
-        set_artifact_state(report, &object.destination_key, state);
-        let kind = artifact_kind_for_key(report, &object.destination_key);
-        push_event(
-            report,
-            kind,
-            &object.destination_key,
-            None,
-            ReleaseRemotePublishOperation::DeleteCommitted,
-            state,
-            None,
-        );
-    }
-    for object in staged.iter().rev() {
-        let state = match retry_backend_operation(
-            report,
-            plan,
-            deadline,
-            ReleaseRemotePublishOperation::DeleteStaged,
-            &object.staging_key,
-            || backend.delete_object(&object.staging_key),
-        ) {
-            Ok(()) => ReleaseRemoteArtifactState::RolledBack,
-            Err(error) => {
-                report.error = Some(error);
-                ReleaseRemoteArtifactState::Abandoned
-            }
-        };
-        if artifact_state_for_key(report, &object.destination_key)
-            != ReleaseRemoteArtifactState::Abandoned
-        {
-            set_artifact_state(report, &object.destination_key, state);
-        }
-        let kind = artifact_kind_for_key(report, &object.destination_key);
-        push_event(
-            report,
-            kind,
-            &object.destination_key,
-            Some(&object.staging_key),
-            ReleaseRemotePublishOperation::DeleteStaged,
-            state,
-            None,
-        );
+        object.event(report, operation, state, message);
     }
 }
 
@@ -1053,83 +1009,6 @@ fn failure_with_report(
         error,
         report: Box::new(report),
     }
-}
-
-fn set_artifact_state(
-    report: &mut ReleaseRemotePublishReport,
-    key: &ReleaseRemoteObjectKey,
-    state: ReleaseRemoteArtifactState,
-) {
-    if let Some(artifact) = report
-        .artifacts
-        .iter_mut()
-        .find(|artifact| artifact.destination_key == key.as_str())
-    {
-        artifact.state = state;
-    }
-}
-
-fn artifact_state_for_key(
-    report: &ReleaseRemotePublishReport,
-    key: &ReleaseRemoteObjectKey,
-) -> ReleaseRemoteArtifactState {
-    report
-        .artifacts
-        .iter()
-        .find(|artifact| artifact.destination_key == key.as_str())
-        .map_or(ReleaseRemoteArtifactState::Planned, |artifact| {
-            artifact.state
-        })
-}
-
-fn artifact_kind_for_key(
-    report: &ReleaseRemotePublishReport,
-    key: &ReleaseRemoteObjectKey,
-) -> ReleasePublishArtifactKind {
-    report
-        .artifacts
-        .iter()
-        .find(|artifact| artifact.destination_key == key.as_str())
-        .map_or(ReleasePublishArtifactKind::AwfrArchive, |artifact| {
-            artifact.kind
-        })
-}
-
-fn push_event(
-    report: &mut ReleaseRemotePublishReport,
-    kind: ReleasePublishArtifactKind,
-    destination_key: &ReleaseRemoteObjectKey,
-    staging_key: Option<&ReleaseRemoteObjectKey>,
-    operation: ReleaseRemotePublishOperation,
-    state: ReleaseRemoteArtifactState,
-    message: Option<String>,
-) {
-    report.events.push(ReleaseRemotePublishEvent {
-        operation,
-        kind,
-        destination_key: destination_key.to_string(),
-        staging_key: staging_key.map(ToString::to_string),
-        state,
-        message,
-    });
-}
-
-fn push_backend_retry_event(
-    report: &mut ReleaseRemotePublishReport,
-    operation: ReleaseRemotePublishOperation,
-    key: &ReleaseRemoteObjectKey,
-    attempt: u8,
-    message: &str,
-) {
-    let kind = artifact_kind_for_key(report, key);
-    report.events.push(ReleaseRemotePublishEvent {
-        operation,
-        kind,
-        destination_key: key.to_string(),
-        staging_key: None,
-        state: ReleaseRemoteArtifactState::Planned,
-        message: Some(format!("retrying after attempt {attempt}: {message}")),
-    });
 }
 
 fn staging_prefix(

@@ -9,8 +9,11 @@ mod callable_sources;
 mod callable_values;
 mod character_dialogue;
 use arcweft_lang_hir::identity::HirValueTypeOwner;
+use arcweft_lang_sema::final_analysis::CheckedExpressionExecutionPlan;
 pub(crate) use character_dialogue::project_character_catalog;
 mod closure_instances;
+mod content_style;
+mod dialogue_content;
 mod display_text;
 #[cfg(test)]
 #[path = "lower/environment_record_pattern_tests.rs"]
@@ -28,7 +31,10 @@ mod nominals;
 mod presentation_tests;
 pub(crate) mod programs;
 pub use programs::{CompiledDeterministicProgram, DeterministicProgramCompileError};
+mod constants;
 mod project_instances;
+pub(crate) use constants::RuntimeProjection;
+mod iteration;
 #[path = "lower/reachability.rs"]
 mod reachability;
 mod scopes;
@@ -97,9 +103,9 @@ use arcweft_core::{
     step::RuntimeHostCallMode,
     time::LogicalDuration,
     value::{
-        RuntimeHandleKind, RuntimeInt, RuntimeIntrinsic, RuntimeNominalRecordLayout,
+        RuntimeHandleKind, RuntimeIntrinsic, RuntimeNominalRecordLayout,
         RuntimeNominalRecordLayoutError, RuntimeNominalRecordLayoutField, RuntimeOpaquePersistence,
-        RuntimeOpaqueValueClass, RuntimeRecordFieldId, RuntimeSignedIntWidth, RuntimeUInt,
+        RuntimeOpaqueValueClass, RuntimeRecordFieldId, RuntimeSignedIntWidth,
         RuntimeUnsignedIntWidth, RuntimeValue, runtime_sequence_from_literal_values,
     },
 };
@@ -144,9 +150,8 @@ use arcweft_lang_sema::{
         CheckedCallableExecution, CheckedProjectFunctionInstanceSolution,
         CheckedProjectFunctionRuntimeInput, CheckedProjectFunctionRuntimeOutcome,
         CheckedProjectFunctionRuntimeSelection, CollectionMethodId, DomainMethodId,
-        LineContextMethodId, LineScheduleCallableId, MathCallableId, ProbeComparisonOperator,
+        LineContextMethodId, LineScheduleCallableId, ProbeComparisonOperator,
         ReductionConstructorKind, ResolvedCallableOrigin, ResolvedCallableState, StageMethodId,
-        StandardMapFamily, StdFloatOperation,
     },
     checked_rich_text::{
         CheckedContentEmission, CheckedContentModifier, CheckedContentParameter,
@@ -167,7 +172,7 @@ use arcweft_lang_sema::{
         CheckedExecutableRuntimeExpressionFactFamily, CheckedExecutableRuntimePatternFactFamily,
         CheckedExecutableRuntimeStatementFactFamily, CheckedExplicitDropPolicy,
         CheckedExpressionEdgeError, CheckedExpressionExecution, CheckedExpressionResolution,
-        CheckedItemRole, CheckedIteration, CheckedIteratorFamily, CheckedLocalUseInstantiation,
+        CheckedItemRole, CheckedIteration, CheckedLocalUseInstantiation,
         CheckedOrdinaryFunctionEmission, CheckedPatternResolution, CheckedProjectItemOwner,
         CheckedProjectNominal, CheckedRecordPattern, CheckedRecordPatternOwner,
         CheckedRecordPatternRest, CheckedRecordPatternSourceRef, CheckedRecordValueSource,
@@ -201,23 +206,22 @@ use arcweft_runtime_plan::{
         RuntimeBuiltinIteratorFact, RuntimeCallParameterCoordinate, RuntimeCallResultShape,
         RuntimeCallableAttachedContentAbi, RuntimeCallableAttachedContentDefault,
         RuntimeCallableValueSpecialization, RuntimeCheckedCapture,
-        RuntimeCheckedTypeProjectionError, RuntimeChoiceFact, RuntimeChoiceGotoFact,
-        RuntimeClosureCaptureFact, RuntimeClosureInstanceFact, RuntimeClosureInstanceKey,
-        RuntimeClosureLexicalOwner, RuntimeClosureParameterFact, RuntimeContentFragmentFact,
-        RuntimeDeferFact, RuntimeDialogueApplication, RuntimeDialogueEffectOperationFact,
-        RuntimeDialogueEffectProgramFact, RuntimeDialogueEffectTrigger, RuntimeDialogueMarkFact,
-        RuntimeDialogueMarkKey, RuntimeDialogueValueExpression, RuntimeDropFadeFact,
-        RuntimeDropPolicyFact, RuntimeEffectFieldFact, RuntimeEvaluatedEffect,
-        RuntimeEvaluatedEffectFact, RuntimeEvaluatedEffectOperandFact,
-        RuntimeExecutableCaptureFact, RuntimeExecutableSemanticScope, RuntimeFormatExecutableScope,
-        RuntimeFormatTemplateFact, RuntimeFormatTemplateKey, RuntimeImplicitCallableBodyFact,
-        RuntimeImplicitCallableFact, RuntimeIteratorFact, RuntimeIteratorWitnessExecutableFact,
-        RuntimeIteratorWitnessFact, RuntimeLineCallable, RuntimeLogLevel, RuntimeMapKind,
-        RuntimeNominalRecordFactError, RuntimeNormalizedType, RuntimeNormalizedVariantCase,
-        RuntimePipeFact, RuntimePlanSemanticFactInput, RuntimePlanSemanticFacts,
-        RuntimePositionedAttachedContent, RuntimeProjectAttachedDefaultCapture,
-        RuntimeProjectAttachedDefaultFunctionFact, RuntimeProjectCallable,
-        RuntimeProjectCallableValueTarget, RuntimeProjectContinuationAbi,
+        RuntimeCheckedTypeProjectionError, RuntimeClosureCaptureFact, RuntimeClosureInstanceFact,
+        RuntimeClosureInstanceKey, RuntimeClosureLexicalOwner, RuntimeClosureParameterFact,
+        RuntimeContentFragmentFact, RuntimeDeferFact, RuntimeDialogueApplication,
+        RuntimeDialogueEffectOperationFact, RuntimeDialogueEffectProgramFact,
+        RuntimeDialogueEffectTrigger, RuntimeDialogueMarkFact, RuntimeDialogueMarkKey,
+        RuntimeDialogueValueExpression, RuntimeDropFadeFact, RuntimeDropPolicyFact,
+        RuntimeEffectFieldFact, RuntimeEvaluatedEffect, RuntimeEvaluatedEffectFact,
+        RuntimeEvaluatedEffectOperandFact, RuntimeExecutableCaptureFact,
+        RuntimeExecutableSemanticScope, RuntimeFormatExecutableScope, RuntimeFormatTemplateFact,
+        RuntimeFormatTemplateKey, RuntimeImplicitCallableBodyFact, RuntimeImplicitCallableFact,
+        RuntimeIteratorFact, RuntimeIteratorWitnessExecutableFact, RuntimeIteratorWitnessFact,
+        RuntimeLineCallable, RuntimeLogLevel, RuntimeMapKind, RuntimeNominalRecordFactError,
+        RuntimeNormalizedType, RuntimeNormalizedVariantCase, RuntimePipeFact,
+        RuntimePlanSemanticFactInput, RuntimePlanSemanticFacts, RuntimePositionedAttachedContent,
+        RuntimeProjectAttachedDefaultCapture, RuntimeProjectAttachedDefaultFunctionFact,
+        RuntimeProjectCallable, RuntimeProjectCallableValueTarget, RuntimeProjectContinuationAbi,
         RuntimeProjectFunctionCallInput, RuntimeProjectFunctionCallOutcome,
         RuntimeProjectFunctionCallPlan, RuntimeProjectFunctionCallSpecialization,
         RuntimeProjectFunctionExecution, RuntimeProjectFunctionExpressionPayload,
@@ -241,11 +245,9 @@ use arcweft_runtime_plan::{
         RuntimeResolvedPlace, RuntimeResolvedSelect, RuntimeResolvedSpreadContainer,
         RuntimeResolvedStaticCallTarget, RuntimeResolvedValue, RuntimeResolvedVariant,
         RuntimeSemanticFactsError, RuntimeSemanticTypeId, RuntimeSequenceKind,
-        RuntimeStandardMapCall, RuntimeStandardMapCollection, RuntimeStandardMapFamily,
-        RuntimeStandardMapOperandOrder, RuntimeStandardMapPrefix, RuntimeTraitIdentity,
-        RuntimeTraitMethodFact, RuntimeTraitMethodInstanceKey, RuntimeTraitMethodInstanceUse,
-        RuntimeTraitMethodUseScope, RuntimeTriggerAdmission, RuntimeTryBoundaryOwner,
-        RuntimeTryCarrierFact, RuntimeTryFact, RuntimeTypeProjectionPath,
+        RuntimeTraitIdentity, RuntimeTraitMethodFact, RuntimeTraitMethodInstanceKey,
+        RuntimeTraitMethodInstanceUse, RuntimeTraitMethodUseScope, RuntimeTriggerAdmission,
+        RuntimeTryBoundaryOwner, RuntimeTryCarrierFact, RuntimeTryFact, RuntimeTypeProjectionPath,
         RuntimeTypeProjectionStep, RuntimeTypeShape,
     },
 };
@@ -272,6 +274,12 @@ pub enum RuntimeRecordExecutableOwner {
 /// fact vocabulary.
 #[derive(Debug, Error)]
 pub enum RuntimeSemanticProjectionError {
+    #[error("const block failed to evaluate ({reason})")]
+    ConstEval {
+        span: arcweft_source::SourceSpan,
+        code: &'static str,
+        reason: String,
+    },
     #[error(transparent)]
     RuntimeVerification(Box<arcweft_verify::RuntimeVerificationError>),
     #[error("accepted entity pattern {owner:?} has no sealed runtime projection: {source}")]
@@ -439,6 +447,14 @@ pub enum RuntimeSemanticProjectionError {
     InvalidEvaluatedEffectDisposition { owner: StmtId },
     #[error("Try expression {owner:?} has no exact checked propagation boundary")]
     InvalidTryBoundary { owner: ExprId },
+    #[error("closed interpolation {owner:?} has no supported DisplayText witness")]
+    MissingInterpolationWitness { owner: ExprId },
+    #[error("cannot resolve the character display name for dialogue: {source}")]
+    CharacterDisplayName {
+        owner: ExprId,
+        #[source]
+        source: Box<arcweft_character::presentation_name::CharacterDisplayNameLookupError>,
+    },
     #[error("dialogue projection failed for {owner:?}: {reason}")]
     Dialogue {
         owner: Option<ExprId>,
@@ -450,13 +466,16 @@ impl RuntimeSemanticProjectionError {
     /// Stable compiler diagnostic identity for this projection failure.
     pub const fn diagnostic_code(&self) -> &'static str {
         match self {
+            Self::ConstEval { code, .. } => code,
             Self::ProjectInstantiation(ProjectInstantiationError::Cancelled { .. }) => {
                 "compiler.project_instantiation.cancelled"
             }
             Self::ProjectInstantiation(
-                ProjectInstantiationError::LimitExceeded { .. }
-                | ProjectInstantiationError::ArithmeticOverflow { .. },
-            ) => "compiler.project_instantiation.limit",
+                ProjectInstantiationError::LimitExceeded { kind, .. }
+                | ProjectInstantiationError::ArithmeticOverflow { kind, .. },
+            ) => kind.diagnostic_code(),
+            Self::CharacterDisplayName { .. } => "compiler.dialogue.display_name",
+            Self::MissingInterpolationWitness { .. } => "compiler.dialogue.missing_display_text",
             Self::OpaqueProjectNominalLayout { .. } => {
                 "compiler.runtime_nominal.opaque_leaf_has_no_schema_layout"
             }
@@ -486,14 +505,6 @@ impl From<RuntimeSemanticFactsError> for RuntimeSemanticProjectionError {
 /// lease before it is returned. No partially projected fact set is observable.
 /// Dialogue projection retains the admitted profile's exact View/Style product
 /// through the projection transaction.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the final semantic fact admission matrix is intentionally exhaustive and atomic"
-)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one projection transaction receives the same accepted project, semantic world, reachability, presentation inputs and discovery control"
-)]
 pub fn project_runtime_semantic_facts(
     project: HirAnalysisProjectView<'_>,
     symbols: &ProjectSymbolTable,
@@ -510,104 +521,41 @@ pub fn project_runtime_semantic_facts(
             reason: error.to_string(),
         }
     })?;
-    let facts = project_runtime_semantic_fact_inventories(
+    let facts = RuntimeProjection {
         project,
         symbols,
         world,
         analysis,
-        &verification,
-        runtime_owners,
-        None,
-        &[],
+        verification: &verification,
         dialogue_profile,
-        &fx_catalog,
+        fx_catalog: &fx_catalog,
         instantiation_control,
-    )?;
+    }
+    .project_products(runtime_owners, None, &[], None)?;
     Ok((
         facts,
         Arc::from(fx_catalog.definitions().definitions().to_vec()),
     ))
 }
 
-/// Projects runtime facts and the presentation-owned Fx definitions emitted
-/// by accepted RichText effects in the same lowering transaction.
-pub(crate) fn project_runtime_semantic_facts_with_programs_and_fx(
-    project: HirAnalysisProjectView<'_>,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    verification: &arcweft_verify::RuntimeProjectVerification<'_>,
+fn project_runtime_semantic_fact_inventories(
+    inputs: RuntimeProjection<'_, '_>,
     runtime_owners: &HirRuntimeSemanticReachability<'_>,
-    program_owners: &HirRuntimeSemanticReachability<'_>,
+    program_owners: Option<&HirRuntimeSemanticReachability<'_>>,
     pure_programs: &[RuntimePureProgramFact],
-    dialogue_profile: Option<&CheckedDialogueProfile>,
-    fx_catalog: &crate::fx_catalog::CompiledFxCatalog,
-    instantiation_control: &ProjectInstantiationControl,
+    captures: &BTreeMap<LocalId, RuntimeValue>,
 ) -> Result<RuntimePlanSemanticFacts, RuntimeSemanticProjectionError> {
-    project_runtime_semantic_fact_inventories(
+    let RuntimeProjection {
         project,
         symbols,
         world,
         analysis,
         verification,
-        runtime_owners,
-        Some(program_owners),
-        pure_programs,
         dialogue_profile,
         fx_catalog,
         instantiation_control,
-    )
-}
-
-fn project_runtime_semantic_fact_inventories(
-    project: HirAnalysisProjectView<'_>,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    verification: &arcweft_verify::RuntimeProjectVerification<'_>,
-    runtime_owners: &HirRuntimeSemanticReachability<'_>,
-    program_owners: Option<&HirRuntimeSemanticReachability<'_>>,
-    pure_programs: &[RuntimePureProgramFact],
-    dialogue_profile: Option<&CheckedDialogueProfile>,
-    fx_catalog: &crate::fx_catalog::CompiledFxCatalog,
-    instantiation_control: &ProjectInstantiationControl,
-) -> Result<RuntimePlanSemanticFacts, RuntimeSemanticProjectionError> {
+    } = inputs;
     analysis.validate_generation(project, symbols)?;
-    // Runtime and extracted-program publication share the complete checked
-    // Match transaction, including guards, unreachable arms and nested bodies.
-    // Input layout alone never grants exhaustiveness or semantic publication.
-    for (_, module) in project.modules() {
-        let expression_matches = module.expressions().filter_map(|(owner, expression)| {
-            (matches!(expression.kind(), HirExprKind::Match(_))
-                && (runtime_owners.contains_expression(owner)
-                    || program_owners.is_some_and(|owners| owners.contains_expression(owner))))
-            .then_some(arcweft_lang_hir::project::HirMatchOwner::Expression(owner))
-        });
-        let statement_matches = module.statements().filter_map(|(owner, statement)| {
-            (matches!(
-                statement.kind(),
-                arcweft_lang_hir::stmt::HirStmtKind::Match(_)
-            ) && (runtime_owners.contains_statement(owner)
-                || program_owners.is_some_and(|owners| owners.contains_statement(owner))))
-            .then_some(arcweft_lang_hir::project::HirMatchOwner::Statement(owner))
-        });
-        for owner in expression_matches.chain(statement_matches) {
-            analysis
-                .checked_match(
-                    project,
-                    symbols,
-                    owner,
-                    arcweft_lang_sema::final_analysis::CheckedMatchLimits::PRODUCTION,
-                )
-                .map_err(|error| {
-                    RuntimeSemanticProjectionError::ExecutionContext(Box::new(
-                        arcweft_lang_sema::final_analysis::CheckedExecutionContextError::MatchTranscript(
-                            Box::new(error),
-                        ),
-                    ))
-                })?;
-        }
-    }
     let execution_projection = analysis.execution_projection();
     let mut instance_owned_expression_owners =
         closed_project_callable_expression_owners(project, runtime_owners, analysis)?;
@@ -957,6 +905,7 @@ fn project_runtime_semantic_fact_inventories(
             annotation_error,
         )?);
     }
+    input.attach_contracts(Arc::clone(analysis.contracts()));
     input.attach_checked_local_uses(Arc::clone(analysis.checked_local_uses()));
     for template in format_templates {
         input.push_format_template(template);
@@ -1286,6 +1235,15 @@ fn project_runtime_semantic_fact_inventories(
         {
             input.push_expression_scope(owner, scope);
         }
+        if let Some(plan) = expression.execution_plan() {
+            if let Some(value) = plan.numeric_literal() {
+                input.push_expression_literal(owner, value);
+                continue;
+            }
+            if matches!(plan.structural_reason(), Some(arcweft_lang_sema::final_analysis::CheckedStructuralExecutionReason::IntegerMagnitude)) {
+                continue;
+            }
+        }
         match expression.resolution() {
             CheckedExpressionResolution::Scope(_) => {}
             CheckedExpressionResolution::RegistryAddress(_) => {}
@@ -1351,7 +1309,11 @@ fn project_runtime_semantic_fact_inventories(
                 {
                     continue;
                 }
-                let projected = if let Some(value) = runtime_callable_values.get(&owner) {
+                let projected = if let CheckedValueResolution::Local(local) = value
+                    && let Some(constant) = captures.get(local)
+                {
+                    Some(RuntimeResolvedValue::Constant(constant.clone()))
+                } else if let Some(value) = runtime_callable_values.get(&owner) {
                     Some(value.clone())
                 } else {
                     runtime_value_resolution(
@@ -1427,21 +1389,7 @@ fn project_runtime_semantic_fact_inventories(
                 );
             }
             CheckedExpressionResolution::Choice(choice) => {
-                input.push_choice(
-                    owner,
-                    RuntimeChoiceFact::new(
-                        choice.public_id().cloned(),
-                        choice.option_ids().to_vec(),
-                        choice
-                            .gotos()
-                            .iter()
-                            .map(|goto| {
-                                runtime_project_item(goto.target())
-                                    .map(|target| RuntimeChoiceGotoFact::new(goto.arm(), target))
-                            })
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ),
-                );
+                input.push_choice(owner, choice.routes().try_map(runtime_project_item)?);
             }
             CheckedExpressionResolution::Try(_) => {
                 let tried = execution_projection.try_expression(owner)?;
@@ -2722,39 +2670,42 @@ fn project_runtime_dialogue_projection_catalog<'analysis>(
     let mut fragments = BTreeMap::new();
     let mut mark_coordinates = BTreeSet::new();
     for projection in projections {
-        let missing_name = match projection.target.character().exact() {
-            Some(character) => character_catalog.record(character).err().map(|_| character),
+        let require_name = |character: &CharacterId| {
+            character_catalog
+                .record(character)
+                .map(|_| ())
+                .map_err(
+                    |source| RuntimeSemanticProjectionError::CharacterDisplayName {
+                        owner: projection.owner,
+                        source: Box::new(source),
+                    },
+                )
+        };
+        match projection.target.character().exact() {
+            Some(character) => require_name(character)?,
             None => producer_generation
                 .characters()
                 .keys()
-                .find(|character| character_catalog.record(character).is_err()),
-        };
-        if let Some(character) = missing_name {
-            return Err(RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(projection.owner),
-                reason: format!(
-                    "Character `{character}` has no accepted display-name declaration for dialogue presentation"
-                ),
-            });
+                .try_for_each(require_name)?,
         }
-        let (_, application, projected_fragments) = project_dialogue_application(
+        let projector = dialogue_content::DialogueProjector {
             project,
-            projection.owner,
-            projection.target,
-            projection.report,
-            projection.line_result,
             symbols,
             world,
             analysis,
-            &projection.local_uses,
-            projection.solution,
-            generation,
-            producer_generation,
-            presentation.clone(),
-            &projection.scope,
-            &template_ids,
+            application: &projection,
+            template_ids: &template_ids,
             fx_catalog,
-        )?;
+            cue_handle_type: runtime_type_under(
+                &TypeKind::CueHandle,
+                projection.solution,
+                symbols,
+                world,
+                analysis,
+            )?,
+        };
+        let (application, projected_fragments) =
+            projector.project(generation, producer_generation, presentation.clone())?;
         if applications
             .insert((projection.scope.clone(), projection.owner), application)
             .is_some()
@@ -2936,196 +2887,6 @@ fn executable_dialogue_applications<'analysis>(
         })
 }
 
-fn project_dialogue_application(
-    project: HirAnalysisProjectView<'_>,
-    owner: ExprId,
-    target: &CheckedCharacterDialogueTarget,
-    rich_text: &CheckedRichTextReport,
-    line_result: &TypeKind,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-    generation: CharacterPresentationCatalogGeneration,
-    producer_generation: &arcweft_dialogue::CharacterDialogueGenerationDeclaration<
-        RuntimeNormalizedType,
-    >,
-    presentation: DialoguePresentationSnapshot,
-    scope: &RuntimeDialogueProjectionScope,
-    template_ids: &RuntimeDialogueTemplateIdCatalog,
-    fx_catalog: &crate::fx_catalog::CompiledFxCatalog,
-) -> Result<
-    (
-        ExprId,
-        RuntimeDialogueApplication,
-        Vec<RuntimeContentFragmentFact>,
-    ),
-    RuntimeSemanticProjectionError,
-> {
-    let evidence = match target {
-        CheckedCharacterDialogueTarget::Character { character, .. }
-            if character.exact().is_some() =>
-        {
-            CharacterPresentationTargetEvidence::Exact(
-                character.exact().expect("exact Character guard").clone(),
-            )
-        }
-        CheckedCharacterDialogueTarget::Character { .. }
-        | CheckedCharacterDialogueTarget::Dialogue { .. } => {
-            CharacterPresentationTargetEvidence::RuntimeCharacterDialogue {
-                generation: producer_generation.digest(),
-            }
-        }
-    };
-    let plan =
-        CheckedCharacterPresentationPlan::try_new(evidence, generation).map_err(|error| {
-            RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: error.to_string(),
-            }
-        })?;
-    let line = analysis
-        .dialogue_lines()
-        .for_semantic_expr(owner)
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "dialogue application has no accepted line identity".to_owned(),
-        })?;
-    let runtime_line =
-        RuntimeLineId::from_source_entity_body(line.id().as_str()).map_err(|error| {
-            RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: error.to_string(),
-            }
-        })?;
-    let cue_handle_type =
-        runtime_type_under(&TypeKind::CueHandle, instance, symbols, world, analysis)?;
-    let template_id = template_ids.id(scope, rich_text)?;
-    let (content, values, effects, marks, slots, nested_fragments) = lower_checked_rich_text(
-        owner,
-        project,
-        rich_text,
-        &cue_handle_type,
-        symbols,
-        world,
-        analysis,
-        local_uses,
-        instance,
-        scope,
-        template_ids,
-        fx_catalog,
-    )?;
-    let mut mark_labels = Vec::new();
-    collect_mark_labels(&content.nodes, &mut mark_labels);
-    let template = DialogueContentFragmentTemplate::try_new_canonical(
-        template_id,
-        slots,
-        mark_labels
-            .into_iter()
-            .enumerate()
-            .map(|(index, label)| {
-                DialogueContentTemplateMark::new(
-                    RuntimeDialogueMarkId::from_zero_based(index)
-                        .expect("checked dialogue mark ordinals fit runtime IDs"),
-                    label,
-                )
-            })
-            .collect(),
-        effects
-            .iter()
-            .enumerate()
-            .map(|(index, _)| {
-                DialogueContentTemplateEffect::new(
-                    arcweft_core::runtime_id::RuntimeDialogueEffectSiteId::from_zero_based(index)
-                        .expect("checked dialogue effect ordinals fit runtime IDs"),
-                )
-            })
-            .collect(),
-        content,
-    )
-    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: error.to_string(),
-    })?;
-    let source = ProductSourceRef::try_for_identity(line.source().application_span().source())
-        .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: error.to_string(),
-        })?;
-    let voice_location =
-        line.voice_location()
-            .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: error.to_string(),
-            })?;
-    let mut fragments = Vec::with_capacity(nested_fragments.len() + 1);
-    let spec = DialogueContentSpec::try_new(
-        runtime_line,
-        line.text_key().as_text_key().clone(),
-        &template,
-        plan,
-        presentation,
-        source,
-    )
-    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: error.to_string(),
-    })?
-    .with_voice_location(voice_location);
-    let fragment = RuntimeContentFragmentFact::try_new(
-        owner,
-        rich_text.fragment_coordinate().clone(),
-        template,
-        values,
-        effects,
-        runtime_dialogue_mark_facts(template_id, &marks),
-    )
-    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: error.to_string(),
-    })?;
-    fragments.push(fragment);
-    fragments.extend(nested_fragments);
-    let checked =
-        analysis
-            .expression(owner)
-            .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: "checked dialogue application has no effect row".to_owned(),
-            })?;
-    let effects =
-        arcweft_core::plan::RuntimeEffectSet::try_from_effects(checked.effects().iter().cloned())
-            .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: error.to_string(),
-        })?;
-    Ok((
-        owner,
-        RuntimeDialogueApplication::new(
-            character_dialogue::runtime_dialogue_target(
-                target, symbols, world, analysis, instance,
-            )?,
-            spec,
-            runtime_type_under(line_result, instance, symbols, world, analysis)?,
-            effects,
-            analysis
-                .statements()
-                .filter_map(|(statement, checked)| match checked.payload() {
-                    CheckedStatementPayload::ControlTransfer(target) => {
-                        target.output().and_then(|output| {
-                            (output.application() == owner)
-                                .then_some((statement, output.application()))
-                        })
-                    }
-                    _ => None,
-                })
-                .collect(),
-        ),
-        fragments,
-    ))
-}
-
 fn expression_belongs_to_non_product_plan(
     module: &arcweft_lang_hir::module::HirModule,
     owner: ExprId,
@@ -3273,1959 +3034,6 @@ fn character_presentation_record(
     )
     .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
         owner: None,
-        reason: error.to_string(),
-    })
-}
-
-fn lower_content_style_origin(
-    project: HirAnalysisProjectView<'_>,
-    application: ExprId,
-) -> Result<arcweft_text_model::RichTextStyleOrigin, RuntimeSemanticProjectionError> {
-    use arcweft_lang_hir::source_index::{HirExprSourceRole, HirSourceQuery};
-
-    let error = |reason: String| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(application),
-        reason,
-    };
-    let module = project
-        .modules()
-        .find_map(|(_, module)| (module.module_id() == application.module()).then_some(module))
-        .ok_or_else(|| error("content style application module is absent".to_owned()))?;
-    let span = module
-        .source_anchor(HirSourceQuery::Expr {
-            owner: application,
-            role: HirExprSourceRole::Whole,
-        })
-        .map_err(|cause| error(cause.to_string()))?
-        .ok_or_else(|| error("content style application has no original source span".to_owned()))?;
-    Ok(arcweft_text_model::RichTextStyleOrigin::Authored {
-        source: Box::new(
-            arcweft_text_model::RichTextStyleSource::try_from(&span)
-                .map_err(|cause| error(cause.to_string()))?,
-        ),
-    })
-}
-
-fn lower_checked_rich_text(
-    owner: ExprId,
-    project: HirAnalysisProjectView<'_>,
-    report: &CheckedRichTextReport,
-    cue_handle_type: &RuntimeNormalizedType,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-    scope: &RuntimeDialogueProjectionScope,
-    template_ids: &RuntimeDialogueTemplateIdCatalog,
-    fx_catalog: &crate::fx_catalog::CompiledFxCatalog,
-) -> Result<
-    (
-        RichTextDocument,
-        Vec<RuntimeDialogueValueExpression>,
-        Vec<RuntimeDialogueEffectProgramFact>,
-        BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-        Vec<DialogueContentTemplateSlot>,
-        Vec<RuntimeContentFragmentFact>,
-    ),
-    RuntimeSemanticProjectionError,
-> {
-    let effect_sites = report.effect_plan().effect_sites();
-    let direct_mark_count = report
-        .content()
-        .tokens()
-        .iter()
-        .filter(|token| {
-            matches!(
-                token,
-                CheckedDialogueToken::PointAction(CheckedRichTextAction::Marker(_))
-            )
-        })
-        .count();
-    let mut nodes = Vec::new();
-    let mut values = Vec::new();
-    let mut effects = Vec::new();
-    let mut next_effect = 0_usize;
-    let mut next_mark = 0_usize;
-    let mut marks = BTreeMap::new();
-    let mut nested_fragments = Vec::new();
-    for token in report.content().tokens() {
-        match token {
-            CheckedDialogueToken::Text(text) => nodes.push(RichTextNode::Text {
-                text: text.to_string(),
-            }),
-            CheckedDialogueToken::RawLiteral(text) => nodes.push(RichTextNode::Raw {
-                text: text.to_string(),
-            }),
-            CheckedDialogueToken::Escape(value) => nodes.push(RichTextNode::Text {
-                text: value.to_string(),
-            }),
-            CheckedDialogueToken::Interpolation {
-                expression,
-                source,
-                witness,
-            } => {
-                if source.raw() != *expression {
-                    return Err(RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "checked interpolation source disagrees with its expression"
-                            .to_owned(),
-                    });
-                }
-                let witness =
-                    witness
-                        .as_ref()
-                        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                            owner: Some(owner),
-                            reason: "accepted interpolation lacks selected DisplayText evidence"
-                                .to_owned(),
-                        })?;
-                let source_type = analysis
-                    .expression(*expression)
-                    .and_then(|checked| checked.value_type())
-                    .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "interpolation has no checked source value type".to_owned(),
-                    })?;
-                let closed_source = instance
-                    .map(|instance| instance.instantiate_type(source_type))
-                    .transpose()?
-                    .unwrap_or_else(|| source_type.clone());
-                let closed_witness = analysis
-                    .display_witness_for_interpolation_type(&closed_source)
-                    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: error.to_string(),
-                    })?
-                    .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "closed generic interpolation has no supported DisplayText witness"
-                            .to_owned(),
-                    })?;
-                let slot = next_dialogue_slot(owner, values.len())?;
-                let projected = runtime_dialogue_value_expression(
-                    owner,
-                    slot,
-                    RuntimeDialogueValueRole::Interpolation,
-                    *expression,
-                    symbols,
-                    world,
-                    analysis,
-                    instance,
-                )?;
-                let is_content = projected.ty().identity()
-                    == arcweft_core::value::RuntimeDialogueOpaqueRole::Content.semantic_identity();
-                if witness.is_content() && !is_content {
-                    return Err(RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "checked Content interpolation has a different runtime type"
-                            .to_owned(),
-                    });
-                }
-                if let Some(conformance) = closed_witness.project_conformance() {
-                    let (method, _) = display_text::runtime_display_method_key(
-                        conformance,
-                        symbols,
-                        world,
-                        analysis,
-                    )?;
-                    let content_type = display_text::runtime_display_method_content_type(
-                        conformance,
-                        project,
-                        symbols,
-                        world,
-                        analysis,
-                    )?;
-                    let template = RuntimeFormatTemplateKey::new(
-                        match scope {
-                            RuntimeDialogueProjectionScope::Program(program) => {
-                                RuntimeFormatExecutableScope::Program(*program)
-                            }
-                            RuntimeDialogueProjectionScope::Global => {
-                                RuntimeFormatExecutableScope::Global
-                            }
-                            RuntimeDialogueProjectionScope::ProjectInstance(key) => {
-                                RuntimeFormatExecutableScope::ProjectFunction(key.clone())
-                            }
-                            RuntimeDialogueProjectionScope::TraitMethod(key) => {
-                                RuntimeFormatExecutableScope::TraitMethod(key.clone())
-                            }
-                        },
-                        StableCheckedValueCoordinate::Expression(source.path().clone()),
-                    );
-                    values.push(RuntimeDialogueValueExpression::new_project_display(
-                        slot,
-                        *expression,
-                        projected.ty().clone(),
-                        content_type,
-                        method,
-                        template,
-                    ));
-                    nodes.push(RichTextNode::ContentInsert {
-                        slot,
-                        on_error: InlineFailureSelection::InheritCharacterDialogue,
-                    });
-                    continue;
-                }
-                let is_content =
-                    closed_witness.is_content() || witness.is_deferred_generic() && is_content;
-                let role = if is_content {
-                    RuntimeDialogueValueRole::Content
-                } else {
-                    RuntimeDialogueValueRole::Interpolation
-                };
-                let value = RuntimeDialogueValueExpression::new(
-                    slot,
-                    role,
-                    *expression,
-                    projected.ty().clone(),
-                );
-                values.push(value);
-                nodes.push(if is_content {
-                    RichTextNode::ContentInsert {
-                        slot,
-                        on_error: InlineFailureSelection::InheritCharacterDialogue,
-                    }
-                } else {
-                    RichTextNode::Interpolation {
-                        slot,
-                        label: format!("{expression:?}"),
-                        on_error: InlineFailureSelection::InheritCharacterDialogue,
-                    }
-                });
-            }
-            CheckedDialogueToken::LineBreak(kind) => match kind {
-                arcweft_lang_hir::dialogue_application::HirLineBreakKind::Line => {
-                    nodes.push(RichTextNode::Control {
-                        control: RichTextControl::HardBreak,
-                    });
-                }
-                arcweft_lang_hir::dialogue_application::HirLineBreakKind::Paragraph => {
-                    nodes.push(RichTextNode::Text {
-                        text: "\n\n".to_owned(),
-                    });
-                }
-                arcweft_lang_hir::dialogue_application::HirLineBreakKind::Page => {
-                    nodes.push(RichTextNode::Control {
-                        control: RichTextControl::Page,
-                    });
-                }
-            },
-            CheckedDialogueToken::PointAction(action) => {
-                let output_effect_index = effects.len();
-                let output_mark_index = marks.len();
-                lower_rich_text_action(
-                    owner,
-                    action,
-                    &mut nodes,
-                    &mut effects,
-                    effect_sites,
-                    output_effect_index,
-                    output_mark_index,
-                    &mut next_effect,
-                    &mut next_mark,
-                    &mut marks,
-                    cue_handle_type,
-                    symbols,
-                    world,
-                    analysis,
-                    local_uses,
-                    instance,
-                )?;
-            }
-            CheckedDialogueToken::ContentInsert(insertion) => {
-                let body = insertion.argument().checked_content();
-                match insertion.emission() {
-                    CheckedContentEmission::ContentResult => {
-                        let expression = match analysis.expression(insertion.site().raw()) {
-                            Some(checked) => match checked.resolution() {
-                                CheckedExpressionResolution::ContentApplication(application) => {
-                                    match application.as_ref() {
-                                        CheckedContentApplication::Value { source, .. } => {
-                                            source.raw()
-                                        }
-                                        CheckedContentApplication::ContentResultCall { .. } => {
-                                            insertion.site().raw()
-                                        }
-                                        CheckedContentApplication::EmissionCall { .. } => {
-                                            return Err(RuntimeSemanticProjectionError::Dialogue {
-                                                owner: Some(owner),
-                                                reason: "content-result insertion has an emission execution authority".to_owned(),
-                                            });
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    return Err(RuntimeSemanticProjectionError::Dialogue {
-                                        owner: Some(owner),
-                                        reason: "content insertion site has no content execution authority".to_owned(),
-                                    });
-                                }
-                            },
-                            None => {
-                                return Err(RuntimeSemanticProjectionError::Dialogue {
-                                    owner: Some(owner),
-                                    reason: format!(
-                                        "content insertion site {:?} has no checked expression fact",
-                                        insertion.site().raw()
-                                    ),
-                                });
-                            }
-                        };
-                        let checked = analysis.expression(expression).ok_or_else(|| {
-                            RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason: format!(
-                                    "content insertion producer {expression:?} has no checked expression fact"
-                                ),
-                            }
-                        })?;
-                        let ty = checked.value_type().ok_or_else(|| {
-                            RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason: format!(
-                                    "content insertion producer {expression:?} has no runtime value type"
-                                ),
-                            }
-                        })?;
-                        let runtime_ty =
-                            runtime_type_under(ty, instance, symbols, world, analysis)?;
-                        let semantic_type = runtime_ty.identity();
-                        if semantic_type
-                            != arcweft_core::value::RuntimeDialogueOpaqueRole::Content
-                                .semantic_identity()
-                        {
-                            return Err(RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason: format!(
-                                    "content insertion producer {expression:?} is not the exact Content opaque type"
-                                ),
-                            });
-                        }
-                        let slot = next_dialogue_slot(owner, values.len())?;
-                        values.push(RuntimeDialogueValueExpression::new(
-                            slot,
-                            RuntimeDialogueValueRole::Content,
-                            expression,
-                            runtime_ty,
-                        ));
-                        nodes.push(RichTextNode::ContentInsert {
-                            slot,
-                            on_error: insertion.failure_selection().clone(),
-                        });
-
-                        // A ContentResult body is the immutable template used by
-                        // the produced Content value. It remains a separate
-                        // template; structural modifier bodies are flattened
-                        // below into their owning node.
-                        if let Some(child) = body {
-                            let child_owner = child.content().id().owner();
-                            let child_template_id = template_ids.id(scope, child)?;
-                            let (
-                                child_document,
-                                child_values,
-                                child_effects,
-                                child_marks,
-                                child_slots,
-                                child_nested_fragments,
-                            ) = lower_checked_rich_text(
-                                child_owner,
-                                project,
-                                child,
-                                cue_handle_type,
-                                symbols,
-                                world,
-                                analysis,
-                                local_uses,
-                                instance,
-                                scope,
-                                template_ids,
-                                fx_catalog,
-                            )?;
-                            let child_template = make_dialogue_content_template(
-                                child_owner,
-                                child_template_id,
-                                child_document,
-                                &child_effects,
-                                &child_marks,
-                                child_slots,
-                            )?;
-                            nested_fragments.push(
-                                RuntimeContentFragmentFact::try_new(
-                                    child_owner,
-                                    child.fragment_coordinate().clone(),
-                                    child_template,
-                                    child_values,
-                                    child_effects,
-                                    runtime_dialogue_mark_facts(child_template_id, &child_marks),
-                                )
-                                .map_err(|error| {
-                                    RuntimeSemanticProjectionError::Dialogue {
-                                        owner: Some(child_owner),
-                                        reason: error.to_string(),
-                                    }
-                                })?,
-                            );
-                            nested_fragments.extend(child_nested_fragments);
-                        }
-                    }
-                    CheckedContentEmission::Modifier(modifier) => {
-                        let (body, child_values, child_effects, child_marks, child_nested) =
-                            lower_attached_content_body(
-                                owner,
-                                project,
-                                body,
-                                cue_handle_type,
-                                symbols,
-                                world,
-                                analysis,
-                                local_uses,
-                                instance,
-                                scope,
-                                template_ids,
-                                fx_catalog,
-                            )?;
-                        let (body, child_values, child_effects, child_marks) = rebase_child_body(
-                            owner,
-                            body,
-                            child_values,
-                            child_effects,
-                            child_marks,
-                            values.len(),
-                            marks.len(),
-                            effects.len(),
-                        )?;
-                        values.extend(child_values);
-                        effects.extend(child_effects);
-                        merge_child_marks(owner, &mut marks, child_marks)?;
-                        nodes.push(RichTextNode::Scope {
-                            style: Box::new(lower_content_modifier(owner, modifier)?),
-                            origin: lower_content_style_origin(project, insertion.site().raw())?,
-                            body,
-                        });
-                        nested_fragments.extend(child_nested);
-                    }
-                    CheckedContentEmission::Fx(application) => {
-                        let (body, child_values, child_effects, child_marks, child_nested) =
-                            lower_attached_content_body(
-                                owner,
-                                project,
-                                body,
-                                cue_handle_type,
-                                symbols,
-                                world,
-                                analysis,
-                                local_uses,
-                                instance,
-                                scope,
-                                template_ids,
-                                fx_catalog,
-                            )?;
-                        let (body, child_values, child_effects, child_marks) = rebase_child_body(
-                            owner,
-                            body,
-                            child_values,
-                            child_effects,
-                            child_marks,
-                            values.len(),
-                            marks.len(),
-                            effects.len(),
-                        )?;
-                        values.extend(child_values);
-                        effects.extend(child_effects);
-                        merge_child_marks(owner, &mut marks, child_marks)?;
-                        nodes.push(RichTextNode::Scope {
-                            origin: lower_content_style_origin(project, insertion.site().raw())?,
-                            style: Box::new(lower_content_fx_application(
-                                owner,
-                                application,
-                                fx_catalog,
-                                analysis.checked_fx_definitions(),
-                            )?),
-                            body,
-                        });
-                        nested_fragments.extend(child_nested);
-                    }
-                    CheckedContentEmission::Ruby(ruby) => {
-                        let (body, child_values, child_effects, child_marks, child_nested) =
-                            lower_attached_content_body(
-                                owner,
-                                project,
-                                body,
-                                cue_handle_type,
-                                symbols,
-                                world,
-                                analysis,
-                                local_uses,
-                                instance,
-                                scope,
-                                template_ids,
-                                fx_catalog,
-                            )?;
-                        let mark_offset = marks.len();
-                        let effect_offset = effects.len();
-                        let (body, child_values, child_effects, child_marks) = rebase_child_body(
-                            owner,
-                            body,
-                            child_values,
-                            child_effects,
-                            child_marks,
-                            values.len(),
-                            mark_offset,
-                            effect_offset,
-                        )?;
-                        values.extend(child_values);
-                        effects.extend(child_effects);
-                        merge_child_marks(owner, &mut marks, child_marks)?;
-                        nodes.push(RichTextNode::Ruby {
-                            body,
-                            ruby: ruby.reading().to_owned(),
-                        });
-                        nested_fragments.extend(child_nested);
-                    }
-                    CheckedContentEmission::Raw => {
-                        let Some(checked) = body else {
-                            return Err(RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason: "raw Content emission has no checked literal body"
-                                    .to_owned(),
-                            });
-                        };
-                        if checked.admission() != CheckedAttachedContentAdmission::Literal {
-                            return Err(RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason: "raw Content emission has a non-literal checked body"
-                                    .to_owned(),
-                            });
-                        }
-                        let [CheckedDialogueToken::RawLiteral(text)] = checked.content().tokens()
-                        else {
-                            return Err(RuntimeSemanticProjectionError::Dialogue {
-                                owner: Some(owner),
-                                reason:
-                                    "raw Content emission requires exactly one checked raw literal"
-                                        .to_owned(),
-                            });
-                        };
-                        nodes.push(RichTextNode::Raw {
-                            text: text.to_string(),
-                        });
-                    }
-                    CheckedContentEmission::ObjectSpan(_) => {
-                        let (body, child_values, child_effects, child_marks, child_nested) =
-                            lower_attached_content_body(
-                                owner,
-                                project,
-                                body,
-                                cue_handle_type,
-                                symbols,
-                                world,
-                                analysis,
-                                local_uses,
-                                instance,
-                                scope,
-                                template_ids,
-                                fx_catalog,
-                            )?;
-                        let mark_offset = marks.len();
-                        let effect_offset = effects.len();
-                        let (body, child_values, child_effects, child_marks) = rebase_child_body(
-                            owner,
-                            body,
-                            child_values,
-                            child_effects,
-                            child_marks,
-                            values.len(),
-                            mark_offset,
-                            effect_offset,
-                        )?;
-                        let proxy = text_proxy::lower_checked_object_emission(
-                            owner,
-                            insertion.emission(),
-                            analysis,
-                        )?;
-                        values.extend(child_values);
-                        effects.extend(child_effects);
-                        merge_child_marks(owner, &mut marks, child_marks)?;
-                        nodes.push(RichTextNode::Scope {
-                            style: Box::new(RichTextStyle::Object { proxy }),
-                            origin: lower_content_style_origin(project, insertion.site().raw())?,
-                            body,
-                        });
-                        nested_fragments.extend(child_nested);
-                    }
-                }
-            }
-        }
-    }
-    if next_effect != effect_sites.len() {
-        return Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "checked RichText effect-site inventory was not consumed exactly".to_owned(),
-        });
-    }
-    if next_mark != direct_mark_count {
-        return Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "checked RichText marker coordinates were not projected bijectively".to_owned(),
-        });
-    }
-    let slots = values
-        .iter()
-        .map(|value| {
-            Ok(DialogueContentTemplateSlot::new(
-                value.slot(),
-                value.role(),
-                value.ty().identity(),
-            ))
-        })
-        .collect::<Result<Vec<_>, RuntimeSemanticProjectionError>>()?;
-    Ok((
-        RichTextDocument::new(nodes),
-        values,
-        effects,
-        marks,
-        slots,
-        nested_fragments,
-    ))
-}
-
-type LoweredContentParts = (
-    Vec<RichTextNode>,
-    Vec<RuntimeDialogueValueExpression>,
-    Vec<RuntimeDialogueEffectProgramFact>,
-    BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    Vec<RuntimeContentFragmentFact>,
-);
-
-fn lower_attached_content_body(
-    owner: ExprId,
-    project: HirAnalysisProjectView<'_>,
-    body: Option<&CheckedRichTextReport>,
-    cue_handle_type: &RuntimeNormalizedType,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-    scope: &RuntimeDialogueProjectionScope,
-    template_ids: &RuntimeDialogueTemplateIdCatalog,
-    fx_catalog: &crate::fx_catalog::CompiledFxCatalog,
-) -> Result<LoweredContentParts, RuntimeSemanticProjectionError> {
-    let body = body.ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: "content emission has no checked attached body".to_owned(),
-    })?;
-    let body_owner = body.content().id().owner();
-    let (document, values, effects, marks, _slots, nested_fragments) = lower_checked_rich_text(
-        body_owner,
-        project,
-        body,
-        cue_handle_type,
-        symbols,
-        world,
-        analysis,
-        local_uses,
-        instance,
-        scope,
-        template_ids,
-        fx_catalog,
-    )?;
-    Ok((document.nodes, values, effects, marks, nested_fragments))
-}
-
-fn rebase_child_body(
-    owner: ExprId,
-    body: Vec<RichTextNode>,
-    values: Vec<RuntimeDialogueValueExpression>,
-    effects: Vec<RuntimeDialogueEffectProgramFact>,
-    marks: BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    slot_offset: usize,
-    mark_offset: usize,
-    effect_offset: usize,
-) -> Result<
-    (
-        Vec<RichTextNode>,
-        Vec<RuntimeDialogueValueExpression>,
-        Vec<RuntimeDialogueEffectProgramFact>,
-        BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    ),
-    RuntimeSemanticProjectionError,
-> {
-    let body = body
-        .into_iter()
-        .map(|node| rebase_structured_node(owner, node, slot_offset, mark_offset, effect_offset))
-        .collect::<Result<Vec<_>, _>>()?;
-    let values = values
-        .into_iter()
-        .map(|value| {
-            Ok(RuntimeDialogueValueExpression::new(
-                rebase_dialogue_slot(owner, value.slot(), slot_offset)?,
-                value.role(),
-                value.expression(),
-                value.ty().clone(),
-            ))
-        })
-        .collect::<Result<Vec<_>, RuntimeSemanticProjectionError>>()?;
-    let effects = effects
-        .into_iter()
-        .map(|effect| {
-            RuntimeDialogueEffectProgramFact::try_new(
-                rebase_effect_site(owner, effect.site(), effect_offset)?,
-                effect.trigger().clone(),
-                effect.definition().clone(),
-                effect.callable_type().clone(),
-                effect.operation().clone(),
-                effect.captures().to_vec(),
-            )
-            .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: error.to_string(),
-            })
-        })
-        .collect::<Result<Vec<_>, RuntimeSemanticProjectionError>>()?;
-    let marks = marks
-        .into_iter()
-        .map(|(coordinate, mark)| Ok((coordinate, rebase_mark_id(owner, mark, mark_offset)?)))
-        .collect::<Result<BTreeMap<_, _>, RuntimeSemanticProjectionError>>()?;
-    Ok((body, values, effects, marks))
-}
-
-fn merge_child_marks(
-    owner: ExprId,
-    target: &mut BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    child: BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-) -> Result<(), RuntimeSemanticProjectionError> {
-    for (coordinate, mark) in child {
-        if target.insert(coordinate, mark).is_some() {
-            return Err(RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: "attached content body repeats a dialogue marker coordinate".to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn next_dialogue_slot(
-    owner: ExprId,
-    index: usize,
-) -> Result<RuntimeDialogueValueSlotId, RuntimeSemanticProjectionError> {
-    RuntimeDialogueValueSlotId::from_zero_based(index).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "dialogue value slot count exceeds u32".to_owned(),
-        }
-    })
-}
-
-fn runtime_dialogue_value_expression(
-    owner: ExprId,
-    slot: RuntimeDialogueValueSlotId,
-    role: RuntimeDialogueValueRole,
-    expression: ExprId,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    instance: Option<ProjectInstanceTypes<'_>>,
-) -> Result<RuntimeDialogueValueExpression, RuntimeSemanticProjectionError> {
-    let checked = analysis.expression(expression).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: format!("dialogue value {expression:?} has no checked expression"),
-        }
-    })?;
-    let ty = checked
-        .value_type()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: format!("dialogue value {expression:?} has no runtime value type"),
-        })?;
-    Ok(RuntimeDialogueValueExpression::new(
-        slot,
-        role,
-        expression,
-        runtime_type_under(ty, instance, symbols, world, analysis)?,
-    ))
-}
-
-fn make_dialogue_content_template(
-    owner: ExprId,
-    id: RuntimeDialogueContentTemplateId,
-    document: RichTextDocument,
-    effects: &[RuntimeDialogueEffectProgramFact],
-    marks: &BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    slots: Vec<DialogueContentTemplateSlot>,
-) -> Result<DialogueContentFragmentTemplate, RuntimeSemanticProjectionError> {
-    let mut mark_labels = Vec::new();
-    collect_mark_labels(&document.nodes, &mut mark_labels);
-    if mark_labels.len() != marks.len() {
-        return Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "nested dialogue content mark inventory is not bijective".to_owned(),
-        });
-    }
-    let template_marks = mark_labels
-        .into_iter()
-        .enumerate()
-        .map(|(index, label)| {
-            RuntimeDialogueMarkId::from_zero_based(index)
-                .map(|mark| DialogueContentTemplateMark::new(mark, label))
-                .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "nested dialogue mark identity exceeds the runtime domain".to_owned(),
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let template_effects = effects
-        .iter()
-        .enumerate()
-        .map(|(index, effect)| {
-            let expected =
-                arcweft_core::runtime_id::RuntimeDialogueEffectSiteId::from_zero_based(index)
-                    .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "nested dialogue effect identity exceeds the runtime domain"
-                            .to_owned(),
-                    })?;
-            if effect.site() != expected {
-                return Err(RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "nested dialogue effect inventory is not canonical".to_owned(),
-                });
-            }
-            Ok(DialogueContentTemplateEffect::new(expected))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    DialogueContentFragmentTemplate::try_new_canonical(
-        id,
-        slots,
-        template_marks,
-        template_effects,
-        document,
-    )
-    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: error.to_string(),
-    })
-}
-
-fn runtime_dialogue_mark_facts(
-    template: RuntimeDialogueContentTemplateId,
-    marks: &BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-) -> Box<[RuntimeDialogueMarkFact]> {
-    let mut facts = marks
-        .iter()
-        .map(|(coordinate, mark)| {
-            RuntimeDialogueMarkFact::new(
-                coordinate.clone(),
-                RuntimeDialogueMarkKey::new(template, *mark),
-            )
-        })
-        .collect::<Vec<_>>();
-    facts.sort_by_key(|fact| fact.key().mark());
-    facts.into_boxed_slice()
-}
-
-fn collect_mark_labels(nodes: &[RichTextNode], labels: &mut Vec<String>) {
-    for node in nodes {
-        match node {
-            RichTextNode::Control {
-                control:
-                    RichTextControl::Mark {
-                        diagnostic_name, ..
-                    },
-            } => labels.push(diagnostic_name.clone()),
-            RichTextNode::Scope { body, .. } | RichTextNode::Ruby { body, .. } => {
-                collect_mark_labels(body, labels);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rebase_structured_node(
-    owner: ExprId,
-    node: RichTextNode,
-    slot_offset: usize,
-    mark_offset: usize,
-    effect_offset: usize,
-) -> Result<RichTextNode, RuntimeSemanticProjectionError> {
-    let rebase_slot = |slot| rebase_dialogue_slot(owner, slot, slot_offset);
-    Ok(match node {
-        RichTextNode::Interpolation {
-            slot,
-            label,
-            on_error,
-        } => RichTextNode::Interpolation {
-            slot: rebase_slot(slot)?,
-            label,
-            on_error,
-        },
-        RichTextNode::ContentInsert { slot, on_error } => RichTextNode::ContentInsert {
-            slot: rebase_slot(slot)?,
-            on_error,
-        },
-        RichTextNode::Scope {
-            style,
-            origin,
-            body,
-        } => RichTextNode::Scope {
-            style,
-            origin,
-            body: body
-                .into_iter()
-                .map(|node| {
-                    rebase_structured_node(owner, node, slot_offset, mark_offset, effect_offset)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        },
-        RichTextNode::Ruby { body, ruby } => RichTextNode::Ruby {
-            body: body
-                .into_iter()
-                .map(|node| {
-                    rebase_structured_node(owner, node, slot_offset, mark_offset, effect_offset)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            ruby,
-        },
-        RichTextNode::Control { control } => RichTextNode::Control {
-            control: match control {
-                RichTextControl::Mark {
-                    mark,
-                    diagnostic_name,
-                } => RichTextControl::Mark {
-                    mark: rebase_mark_id(owner, mark, mark_offset)?,
-                    diagnostic_name,
-                },
-                RichTextControl::Effect { site } => RichTextControl::Effect {
-                    site: rebase_effect_site(owner, site, effect_offset)?,
-                },
-                other => other,
-            },
-        },
-        other => other,
-    })
-}
-
-fn rebase_dialogue_slot(
-    owner: ExprId,
-    slot: RuntimeDialogueValueSlotId,
-    offset: usize,
-) -> Result<RuntimeDialogueValueSlotId, RuntimeSemanticProjectionError> {
-    let index = slot.index().checked_add(offset).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object slot identity overflows usize".to_owned(),
-        }
-    })?;
-    RuntimeDialogueValueSlotId::from_zero_based(index).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object slot identity exceeds the runtime domain".to_owned(),
-        }
-    })
-}
-
-fn rebase_mark_id(
-    owner: ExprId,
-    mark: RuntimeDialogueMarkId,
-    offset: usize,
-) -> Result<RuntimeDialogueMarkId, RuntimeSemanticProjectionError> {
-    let index = mark.index().checked_add(offset).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object mark identity overflows usize".to_owned(),
-        }
-    })?;
-    RuntimeDialogueMarkId::from_zero_based(index).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object mark identity exceeds the runtime domain".to_owned(),
-        }
-    })
-}
-
-fn rebase_effect_site(
-    owner: ExprId,
-    site: arcweft_core::runtime_id::RuntimeDialogueEffectSiteId,
-    offset: usize,
-) -> Result<arcweft_core::runtime_id::RuntimeDialogueEffectSiteId, RuntimeSemanticProjectionError> {
-    let index = site.index().checked_add(offset).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object effect identity overflows usize".to_owned(),
-        }
-    })?;
-    arcweft_core::runtime_id::RuntimeDialogueEffectSiteId::from_zero_based(index).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "flattened object effect identity exceeds the runtime domain".to_owned(),
-        }
-    })
-}
-
-fn lower_content_modifier(
-    owner: ExprId,
-    modifier: &CheckedContentModifier,
-) -> Result<RichTextStyle, RuntimeSemanticProjectionError> {
-    let value = |id| required_modifier_value(owner, modifier, id);
-    match modifier.definition() {
-        PresentationContentCallableDefinitionId::Strong => Ok(RichTextStyle::Strong),
-        PresentationContentCallableDefinitionId::Em => Ok(RichTextStyle::Em),
-        PresentationContentCallableDefinitionId::Color => Ok(RichTextStyle::Color {
-            value: lower_checked_color(value(PresentationContentCallableParameterId::Value)?)?,
-        }),
-        PresentationContentCallableDefinitionId::Font => Ok(RichTextStyle::Font {
-            family: match value(PresentationContentCallableParameterId::Value)? {
-                CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::FontFamily(family)) => {
-                    family.clone()
-                }
-                _ => {
-                    return Err(content_modifier_error(
-                        owner,
-                        "font modifier has a different checked value kind",
-                    ));
-                }
-            },
-        }),
-        PresentationContentCallableDefinitionId::Size => {
-            let length =
-                lower_checked_length(value(PresentationContentCallableParameterId::Value)?)?;
-            Ok(RichTextStyle::Size {
-                length: arcweft_primitives::CheckedLength {
-                    milli: length.0,
-                    unit: length.1,
-                },
-            })
-        }
-        PresentationContentCallableDefinitionId::Style(selector) => {
-            lower_style_modifier(owner, selector, modifier)
-        }
-        PresentationContentCallableDefinitionId::Layout(selector) => {
-            lower_layout_modifier(owner, selector, modifier)
-        }
-        PresentationContentCallableDefinitionId::Transform(selector) => {
-            lower_transform_modifier(owner, selector, modifier)
-        }
-        PresentationContentCallableDefinitionId::Fx => Err(content_modifier_error(
-            owner,
-            "Fx adapter reached scalar Content modifier lowering",
-        )),
-        PresentationContentCallableDefinitionId::Ruby
-        | PresentationContentCallableDefinitionId::Raw => Err(content_modifier_error(
-            owner,
-            "non-modifier Content emission reached modifier lowering",
-        )),
-    }
-}
-
-fn lower_content_fx_application(
-    owner: ExprId,
-    application: &arcweft_lang_sema::final_analysis::CheckedContentFxApplication,
-    catalog: &crate::fx_catalog::CompiledFxCatalog,
-    checked_catalog: &arcweft_lang_sema::final_analysis::CheckedFxDefinitionCatalog,
-) -> Result<RichTextStyle, RuntimeSemanticProjectionError> {
-    use arcweft_lang_sema::final_analysis::{CheckedContentFxBinding, CheckedFxBindingDecision};
-    use arcweft_presentation::fx::{FxApplication, FxApplicationDraft};
-
-    let definition_id = application.definition().definition();
-    let definition = catalog.get(definition_id).ok_or_else(|| {
-        content_modifier_error(
-            owner,
-            "checked Fx definition is absent from the compiled catalog",
-        )
-    })?;
-    if application.definition().layout() != definition.parameter_layout().digest() {
-        return Err(content_modifier_error(
-            owner,
-            "checked Fx application layout does not match the compiled definition",
-        ));
-    }
-
-    let mut arguments = vec![None; definition.parameters().len()];
-    for argument in application.arguments() {
-        let parameter = checked_catalog
-            .abi_parameter(application.definition(), argument.parameter())
-            .map_err(|error| content_modifier_error_owned(owner, error.to_string()))?;
-        match argument.decision() {
-            CheckedFxBindingDecision::Explicit(CheckedContentFxBinding::Abi(value)) => {
-                let parameter = parameter.ok_or_else(|| {
-                    content_modifier_error(owner, "checked Fx ABI value has no ABI parameter")
-                })?;
-                let definition_parameter = definition
-                    .parameters()
-                    .get(usize::from(parameter.get()))
-                    .filter(|row| row.index() == parameter)
-                    .ok_or_else(|| {
-                        content_modifier_error(
-                            owner,
-                            "checked Fx parameter index exceeds its compiled definition",
-                        )
-                    })?;
-                if definition_parameter.parameter_type() != value.parameter_type() {
-                    return Err(content_modifier_error(
-                        owner,
-                        "checked Fx argument type differs from its compiled definition",
-                    ));
-                }
-                let slot = arguments
-                    .get_mut(usize::from(parameter.get()))
-                    .ok_or_else(|| {
-                        content_modifier_error(
-                            owner,
-                            "checked Fx parameter index exceeds its compiled definition",
-                        )
-                    })?;
-                if slot.replace(value.clone()).is_some() {
-                    return Err(content_modifier_error(
-                        owner,
-                        "checked Fx application repeats an ABI parameter",
-                    ));
-                }
-            }
-            CheckedFxBindingDecision::Explicit(
-                CheckedContentFxBinding::Phase(_)
-                | CheckedContentFxBinding::Target(_)
-                | CheckedContentFxBinding::MotionFunction(_),
-            ) => {
-                if parameter.is_some() {
-                    return Err(content_modifier_error(
-                        owner,
-                        "checked structural Fx selector aliases an ABI parameter",
-                    ));
-                }
-            }
-            CheckedFxBindingDecision::Defaulted | CheckedFxBindingDecision::Omitted => {}
-        }
-    }
-    let draft = FxApplicationDraft::try_new(
-        definition_id.clone(),
-        arguments,
-        application.ordinal().get(),
-        None,
-    )
-    .map_err(|error| content_modifier_error_owned(owner, error.to_string()))?;
-    let bound = FxApplication::bind(definition, draft)
-        .map_err(|error| content_modifier_error_owned(owner, error.to_string()))?;
-    bound
-        .validate_for_definition(definition)
-        .map_err(|error| content_modifier_error_owned(owner, error.to_string()))?;
-    Ok(RichTextStyle::Fx { application: bound })
-}
-
-fn lower_style_modifier(
-    owner: ExprId,
-    selector: RichTextStyleSelector,
-    modifier: &CheckedContentModifier,
-) -> Result<RichTextStyle, RuntimeSemanticProjectionError> {
-    let value = |id| required_modifier_value(owner, modifier, id);
-    match selector {
-        RichTextStyleSelector::Italic => Ok(RichTextStyle::Italic),
-        RichTextStyleSelector::Oblique => Ok(RichTextStyle::Oblique {
-            angle: RichTextAngle {
-                degrees: Milli(lower_checked_angle(value(
-                    PresentationContentCallableParameterId::Style(RichTextStyleProperty::Angle),
-                )?)?),
-            },
-        }),
-        RichTextStyleSelector::Opacity => Ok(RichTextStyle::Presentation {
-            presentation: RichTextPresentationStyle {
-                opacity: Some(Milli(i32::from(lower_checked_ratio(value(
-                    PresentationContentCallableParameterId::Style(RichTextStyleProperty::Opacity),
-                )?)?))),
-                ..RichTextPresentationStyle::default()
-            },
-        }),
-        RichTextStyleSelector::Layer => Ok(RichTextStyle::Presentation {
-            presentation: RichTextPresentationStyle {
-                layer: Some(lower_checked_public_id(value(
-                    PresentationContentCallableParameterId::Style(RichTextStyleProperty::Layer),
-                )?)?),
-                ..RichTextPresentationStyle::default()
-            },
-        }),
-        RichTextStyleSelector::ZIndex => {
-            let value = lower_checked_int(value(PresentationContentCallableParameterId::Style(
-                RichTextStyleProperty::ZIndex,
-            ))?)?;
-            let z_index = i16::try_from(value).map_err(|_| {
-                content_modifier_error(owner, "RichText z-index is outside the runtime range")
-            })?;
-            Ok(RichTextStyle::Presentation {
-                presentation: RichTextPresentationStyle {
-                    z_index: Some(z_index),
-                    ..RichTextPresentationStyle::default()
-                },
-            })
-        }
-    }
-}
-
-fn lower_layout_modifier(
-    owner: ExprId,
-    selector: RichTextLayoutSelector,
-    modifier: &CheckedContentModifier,
-) -> Result<RichTextStyle, RuntimeSemanticProjectionError> {
-    let value = |id| required_modifier_value(owner, modifier, id);
-    let mut layout = RichTextLayoutUpdate::default();
-    match selector {
-        RichTextLayoutSelector::HorizontalTb => {
-            layout.writing_mode = Some(RichTextWritingMode::HorizontalTb);
-        }
-        RichTextLayoutSelector::VerticalRl => {
-            layout.writing_mode = Some(RichTextWritingMode::VerticalRl);
-        }
-        RichTextLayoutSelector::VerticalLr => {
-            layout.writing_mode = Some(RichTextWritingMode::VerticalLr);
-        }
-        RichTextLayoutSelector::Direction => {
-            layout.direction = Some(lower_layout_direction(value(
-                PresentationContentCallableParameterId::Layout(RichTextLayoutProperty::Direction),
-            )?)?);
-        }
-        RichTextLayoutSelector::RubyOver => {
-            layout.ruby_position = Some(RichTextRubyPosition::Over);
-        }
-        RichTextLayoutSelector::RubyUnder => {
-            layout.ruby_position = Some(RichTextRubyPosition::Under);
-        }
-        RichTextLayoutSelector::RubyInterCharacter => {
-            layout.ruby_position = Some(RichTextRubyPosition::InterCharacter);
-        }
-    }
-    let authored = |property| {
-        modifier
-            .authored_parameter(PresentationContentCallableParameterId::Layout(property))
-            .map(CheckedContentParameter::value)
-    };
-    layout.vertical_latin = authored(RichTextLayoutProperty::Latin)
-        .map(lower_vertical_latin)
-        .transpose()?;
-    layout.jlreq_strictness = authored(RichTextLayoutProperty::Jlreq)
-        .map(lower_jlreq)
-        .transpose()?;
-    layout.column_gap = lower_optional_length(modifier, RichTextLayoutProperty::ColumnGap)?;
-    layout.ruby_font_size = lower_optional_length(modifier, RichTextLayoutProperty::RubySize)?;
-    layout.ruby_gap = lower_optional_length(modifier, RichTextLayoutProperty::RubyGap)?;
-    layout.ruby_overhang = lower_optional_length(modifier, RichTextLayoutProperty::RubyOverhang)?;
-    layout.ruby_collision_gap =
-        lower_optional_length(modifier, RichTextLayoutProperty::RubyCollisionGap)?;
-    Ok(RichTextStyle::Layout { layout })
-}
-
-fn lower_transform_modifier(
-    owner: ExprId,
-    selector: RichTextTransformSelector,
-    modifier: &CheckedContentModifier,
-) -> Result<RichTextStyle, RuntimeSemanticProjectionError> {
-    let value = |id| required_modifier_value(owner, modifier, id);
-    let mut transform = RichTextTransform::default();
-    match selector {
-        RichTextTransformSelector::Offset => {
-            transform.translate = RichTextVec2::new(
-                Milli(
-                    lower_checked_length(value(
-                        PresentationContentCallableParameterId::Transform(
-                            RichTextTransformProperty::X,
-                        ),
-                    )?)?
-                    .0,
-                ),
-                Milli(
-                    lower_checked_length(value(
-                        PresentationContentCallableParameterId::Transform(
-                            RichTextTransformProperty::Y,
-                        ),
-                    )?)?
-                    .0,
-                ),
-            );
-        }
-        RichTextTransformSelector::Rotate => {
-            transform.rotate = RichTextAngle {
-                degrees: Milli(lower_checked_angle(value(
-                    PresentationContentCallableParameterId::Transform(
-                        RichTextTransformProperty::Angle,
-                    ),
-                )?)?),
-            };
-        }
-        RichTextTransformSelector::Scale => {
-            transform.scale = RichTextVec2::new(
-                Milli(lower_checked_milli(value(
-                    PresentationContentCallableParameterId::Transform(RichTextTransformProperty::X),
-                )?)?),
-                Milli(lower_checked_milli(value(
-                    PresentationContentCallableParameterId::Transform(RichTextTransformProperty::Y),
-                )?)?),
-            );
-        }
-        RichTextTransformSelector::Skew => {
-            transform.skew = RichTextVec2::new(
-                Milli(lower_checked_angle(value(
-                    PresentationContentCallableParameterId::Transform(RichTextTransformProperty::X),
-                )?)?),
-                Milli(lower_checked_angle(value(
-                    PresentationContentCallableParameterId::Transform(RichTextTransformProperty::Y),
-                )?)?),
-            );
-        }
-    }
-    transform.target = lower_transform_target(value(
-        PresentationContentCallableParameterId::Transform(RichTextTransformProperty::Target),
-    )?)?;
-    transform.origin = lower_transform_origin(value(
-        PresentationContentCallableParameterId::Transform(RichTextTransformProperty::Origin),
-    )?)?;
-    Ok(RichTextStyle::Transform { transform })
-}
-
-fn lower_optional_length(
-    modifier: &CheckedContentModifier,
-    property: RichTextLayoutProperty,
-) -> Result<Option<arcweft_primitives::CheckedLength>, RuntimeSemanticProjectionError> {
-    modifier
-        .authored_parameter(PresentationContentCallableParameterId::Layout(property))
-        .map(|parameter| {
-            lower_checked_length(parameter.value())
-                .map(|(milli, unit)| arcweft_primitives::CheckedLength { milli, unit })
-        })
-        .transpose()
-}
-
-fn required_modifier_value<'a>(
-    owner: ExprId,
-    modifier: &'a CheckedContentModifier,
-    id: PresentationContentCallableParameterId,
-) -> Result<&'a CheckedCompileTimeValue, RuntimeSemanticProjectionError> {
-    modifier
-        .parameters()
-        .iter()
-        .find(|parameter| parameter.id() == id)
-        .map(CheckedContentParameter::value)
-        .ok_or_else(|| {
-            content_modifier_error(owner, "checked Content modifier omits a schema parameter")
-        })
-}
-
-fn lower_checked_color(
-    value: &CheckedCompileTimeValue,
-) -> Result<RichTextColor, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Color(value)) => {
-            Ok(match value {
-                arcweft_lang_sema::checked_rich_text::CheckedColor::Rgba8(value) => {
-                    RichTextColor::Rgba8 { value: *value }
-                }
-                arcweft_lang_sema::checked_rich_text::CheckedColor::Resource(id) => {
-                    RichTextColor::Resource {
-                        id: id.as_str().to_owned(),
-                    }
-                }
-            })
-        }
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier color parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_public_id(
-    value: &CheckedCompileTimeValue,
-) -> Result<String, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::PublicId(value)) => {
-            Ok(value.as_str().to_owned())
-        }
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier public-id parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_int(
-    value: &CheckedCompileTimeValue,
-) -> Result<i64, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Int(value)) => Ok(*value),
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier integer parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_milli(
-    value: &CheckedCompileTimeValue,
-) -> Result<i32, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Milli(value)) => Ok(value.0),
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier fixed parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_ratio(
-    value: &CheckedCompileTimeValue,
-) -> Result<u16, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Ratio(value)) => Ok(value.get()),
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier ratio parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_length(
-    value: &CheckedCompileTimeValue,
-) -> Result<(i32, arcweft_primitives::LengthUnit), RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Length(value)) => {
-            Ok((value.milli, value.unit))
-        }
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier length parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_checked_angle(
-    value: &CheckedCompileTimeValue,
-) -> Result<i32, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Angle(value)) => {
-            Ok(value.milli_degrees)
-        }
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier angle parameter has the wrong type".to_owned(),
-        }),
-    }
-}
-
-fn lower_enum_variant(
-    value: &CheckedCompileTimeValue,
-    domain: ClosedEnumDomainId,
-) -> Result<arcweft_id::closed_enum::ClosedEnumValueId, RuntimeSemanticProjectionError> {
-    match value {
-        CheckedCompileTimeValue::Enum(value) if value.domain() == domain => Ok(*value),
-        _ => Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked Content modifier enum parameter has the wrong domain".to_owned(),
-        }),
-    }
-}
-
-fn lower_layout_direction(
-    value: &CheckedCompileTimeValue,
-) -> Result<RichTextInlineDirection, RuntimeSemanticProjectionError> {
-    let value = lower_enum_variant(
-        value,
-        arcweft_rich_text_schema::RichTextEnumDomain::LayoutDirection.domain_id(),
-    )?;
-    let value = LayoutDirection::ALL
-        .get(usize::from(value.variant()))
-        .copied()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked layout direction enum ordinal is outside its owner domain".to_owned(),
-        })?;
-    match value {
-        LayoutDirection::Auto => Ok(RichTextInlineDirection::Auto),
-        LayoutDirection::Ltr => Ok(RichTextInlineDirection::Ltr),
-        LayoutDirection::Rtl => Ok(RichTextInlineDirection::Rtl),
-    }
-}
-
-fn lower_vertical_latin(
-    value: &CheckedCompileTimeValue,
-) -> Result<RichTextVerticalLatinMode, RuntimeSemanticProjectionError> {
-    let value = lower_enum_variant(
-        value,
-        arcweft_rich_text_schema::RichTextEnumDomain::VerticalLatin.domain_id(),
-    )?;
-    let value = VerticalLatin::ALL
-        .get(usize::from(value.variant()))
-        .copied()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked vertical-latin enum ordinal is outside its owner domain".to_owned(),
-        })?;
-    match value {
-        VerticalLatin::Mixed => Ok(RichTextVerticalLatinMode::Mixed),
-        VerticalLatin::Upright => Ok(RichTextVerticalLatinMode::Upright),
-        VerticalLatin::Sideways => Ok(RichTextVerticalLatinMode::Sideways),
-    }
-}
-
-fn lower_jlreq(
-    value: &CheckedCompileTimeValue,
-) -> Result<RichTextJlreqStrictness, RuntimeSemanticProjectionError> {
-    let value = lower_enum_variant(
-        value,
-        arcweft_rich_text_schema::RichTextEnumDomain::Jlreq.domain_id(),
-    )?;
-    let value = Jlreq::ALL
-        .get(usize::from(value.variant()))
-        .copied()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked JLREQ enum ordinal is outside its owner domain".to_owned(),
-        })?;
-    match value {
-        Jlreq::Auto => Ok(RichTextJlreqStrictness::Auto),
-        Jlreq::Loose => Ok(RichTextJlreqStrictness::Loose),
-        Jlreq::Normal => Ok(RichTextJlreqStrictness::Normal),
-        Jlreq::Strict => Ok(RichTextJlreqStrictness::Strict),
-    }
-}
-
-fn lower_transform_target(
-    value: &CheckedCompileTimeValue,
-) -> Result<arcweft_presentation::fx::FxTarget, RuntimeSemanticProjectionError> {
-    let value = lower_enum_variant(
-        value,
-        arcweft_rich_text_schema::RichTextEnumDomain::TransformTarget.domain_id(),
-    )?;
-    let value = TransformTarget::ALL
-        .get(usize::from(value.variant()))
-        .copied()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked transform-target enum ordinal is outside its owner domain".to_owned(),
-        })?;
-    Ok(match value {
-        TransformTarget::Node => FxTarget::Node,
-        TransformTarget::Content => FxTarget::Content,
-        TransformTarget::Background => FxTarget::Background,
-        TransformTarget::Line => FxTarget::Line,
-        TransformTarget::Glyph => FxTarget::Glyph,
-        TransformTarget::Viewport => FxTarget::Viewport,
-    })
-}
-
-fn lower_transform_origin(
-    value: &CheckedCompileTimeValue,
-) -> Result<RichTextTransformOrigin, RuntimeSemanticProjectionError> {
-    let value = lower_enum_variant(
-        value,
-        arcweft_rich_text_schema::RichTextEnumDomain::TransformOrigin.domain_id(),
-    )?;
-    let value = TransformOrigin::ALL
-        .get(usize::from(value.variant()))
-        .copied()
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: None,
-            reason: "checked transform-origin enum ordinal is outside its owner domain".to_owned(),
-        })?;
-    Ok(match value {
-        TransformOrigin::BaselineStart => RichTextTransformOrigin::BaselineStart,
-        TransformOrigin::BaselineCenter => RichTextTransformOrigin::BaselineCenter,
-        TransformOrigin::Center => RichTextTransformOrigin::Center,
-        TransformOrigin::GlyphCenter => RichTextTransformOrigin::GlyphCenter,
-    })
-}
-
-fn content_modifier_error(owner: ExprId, reason: &'static str) -> RuntimeSemanticProjectionError {
-    RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason: reason.to_owned(),
-    }
-}
-
-fn content_modifier_error_owned(owner: ExprId, reason: String) -> RuntimeSemanticProjectionError {
-    RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
-        reason,
-    }
-}
-
-fn lower_rich_text_action(
-    owner: ExprId,
-    action: &CheckedRichTextAction,
-    nodes: &mut Vec<RichTextNode>,
-    effects: &mut Vec<RuntimeDialogueEffectProgramFact>,
-    effect_sites: &[CheckedDialogueEffectSite],
-    output_effect_index: usize,
-    output_mark_index: usize,
-    next_effect: &mut usize,
-    next_mark: &mut usize,
-    marks: &mut BTreeMap<StableCheckedDialogueMarkCoordinate, RuntimeDialogueMarkId>,
-    cue_handle_type: &RuntimeNormalizedType,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-) -> Result<(), RuntimeSemanticProjectionError> {
-    match action {
-        CheckedRichTextAction::Control { action, .. } => {
-            let control = match action {
-                CheckedDialogueControl::Page => RichTextControl::Page,
-                CheckedDialogueControl::LineWait => RichTextControl::LineWait,
-                CheckedDialogueControl::HardBreak => RichTextControl::HardBreak,
-                CheckedDialogueControl::TimedWait { duration } => RichTextControl::TimedWait {
-                    duration_millis: duration.millis,
-                },
-                CheckedDialogueControl::Clear => RichTextControl::Clear,
-                CheckedDialogueControl::Reset => RichTextControl::Reset,
-                CheckedDialogueControl::RevealRate { milli_cps } => RichTextControl::RevealRate {
-                    milli_cps: Milli(milli_cps.0),
-                },
-            };
-            nodes.push(RichTextNode::Control { control });
-        }
-        CheckedRichTextAction::Host { action, .. } => {
-            lower_dialogue_host_action(
-                owner,
-                action,
-                nodes,
-                effects,
-                effect_sites,
-                output_effect_index,
-                next_effect,
-                cue_handle_type,
-                symbols,
-                world,
-                analysis,
-                local_uses,
-                instance,
-            )?;
-        }
-        CheckedRichTextAction::Marker(marker) => {
-            let expected = u32::try_from(*next_mark).map_err(|_| {
-                RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "checked RichText mark ordinal exceeds u32".to_owned(),
-                }
-            })?;
-            if marker.coordinate().ordinal().get() != expected {
-                return Err(RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "checked RichText marker coordinate is not in content order".to_owned(),
-                });
-            }
-            let mark =
-                RuntimeDialogueMarkId::from_zero_based(output_mark_index).ok_or_else(|| {
-                    RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "checked RichText mark ordinal exceeds the runtime domain"
-                            .to_owned(),
-                    }
-                })?;
-            if marks.insert(marker.coordinate().clone(), mark).is_some() {
-                return Err(RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "checked RichText marker coordinate occurs more than once".to_owned(),
-                });
-            }
-            *next_mark = next_mark.checked_add(1).ok_or_else(|| {
-                RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "checked RichText mark cursor overflow".to_owned(),
-                }
-            })?;
-            nodes.push(RichTextNode::Control {
-                control: RichTextControl::Mark {
-                    mark,
-                    diagnostic_name: marker.diagnostic_name().as_str().to_owned(),
-                },
-            });
-        }
-    }
-    Ok(())
-}
-
-fn lower_dialogue_host_action(
-    owner: ExprId,
-    event: &CheckedDialogueHostEvent,
-    nodes: &mut Vec<RichTextNode>,
-    effects: &mut Vec<RuntimeDialogueEffectProgramFact>,
-    effect_sites: &[CheckedDialogueEffectSite],
-    output_effect_index: usize,
-    next_effect: &mut usize,
-    cue_handle_type: &RuntimeNormalizedType,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-) -> Result<(), RuntimeSemanticProjectionError> {
-    let static_event = match event {
-        CheckedDialogueHostEvent::Voice { source } => DialogueHostEvent::Voice {
-            source: match source {
-                CheckedVoiceSource::Auto => DialogueVoiceSource::Auto,
-                CheckedVoiceSource::Identity(id) => DialogueVoiceSource::Identity {
-                    id: id.as_str().to_owned(),
-                },
-            },
-        },
-        CheckedDialogueHostEvent::Face { expression } => DialogueHostEvent::Face {
-            expression: expression.as_str().to_owned(),
-        },
-        CheckedDialogueHostEvent::Pose { pose } => DialogueHostEvent::Pose {
-            pose: pose.as_str().to_owned(),
-        },
-        CheckedDialogueHostEvent::Show { entity } => DialogueHostEvent::Show {
-            entity: entity.as_str().to_owned(),
-        },
-        CheckedDialogueHostEvent::Hide { entity } => DialogueHostEvent::Hide {
-            entity: entity.as_str().to_owned(),
-        },
-        CheckedDialogueHostEvent::Move { x, y } => DialogueHostEvent::Move {
-            x: Milli(x.milli),
-            y: Milli(y.milli),
-        },
-        CheckedDialogueHostEvent::Scale { x, y } => DialogueHostEvent::Scale {
-            x: Milli(x.0),
-            y: Milli(y.0),
-        },
-        CheckedDialogueHostEvent::Rotate { angle } => DialogueHostEvent::Rotate {
-            angle: RichTextAngle {
-                degrees: Milli(angle.milli_degrees),
-            },
-        },
-        CheckedDialogueHostEvent::Animation { animation } => DialogueHostEvent::Anim {
-            animation: animation.as_str().to_owned(),
-        },
-        CheckedDialogueHostEvent::Shake { amplitude } => DialogueHostEvent::Shake {
-            amplitude: Milli(amplitude.milli),
-        },
-        CheckedDialogueHostEvent::TimedCue { .. } => {
-            let site = checked_dialogue_effect_site(
-                owner,
-                effect_sites,
-                next_effect,
-                CheckedDialogueEffectTriggerKind::Delay,
-            )?;
-            let runtime_site = runtime_dialogue_effect_site_id(owner, output_effect_index)?;
-            effects.push(runtime_dialogue_effect(
-                owner,
-                site,
-                runtime_site,
-                cue_handle_type,
-                symbols,
-                world,
-                analysis,
-                local_uses,
-                instance,
-            )?);
-            return Ok(());
-        }
-        CheckedDialogueHostEvent::Call { .. } => {
-            let site = checked_dialogue_effect_site(
-                owner,
-                effect_sites,
-                next_effect,
-                CheckedDialogueEffectTriggerKind::Content,
-            )?;
-            let runtime_site = runtime_dialogue_effect_site_id(owner, output_effect_index)?;
-            nodes.push(RichTextNode::Control {
-                control: RichTextControl::Effect { site: runtime_site },
-            });
-            effects.push(runtime_dialogue_effect(
-                owner,
-                site,
-                runtime_site,
-                cue_handle_type,
-                symbols,
-                world,
-                analysis,
-                local_uses,
-                instance,
-            )?);
-            return Ok(());
-        }
-        CheckedDialogueHostEvent::Signal { signal } => DialogueHostEvent::Signal {
-            signal: signal.as_str().to_owned(),
-        },
-    };
-    nodes.push(RichTextNode::HostEvent {
-        event: static_event,
-    });
-    Ok(())
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum CheckedDialogueEffectTriggerKind {
-    Content,
-    Delay,
-}
-
-fn checked_dialogue_effect_site<'a>(
-    owner: ExprId,
-    sites: &'a [CheckedDialogueEffectSite],
-    next: &mut usize,
-    expected: CheckedDialogueEffectTriggerKind,
-) -> Result<&'a CheckedDialogueEffectSite, RuntimeSemanticProjectionError> {
-    let site = sites
-        .get(*next)
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "RichText effect has no checked source-ordered site".to_owned(),
-        })?;
-    *next = next
-        .checked_add(1)
-        .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "RichText effect-site cursor overflow".to_owned(),
-        })?;
-    let trigger_matches = matches!(
-        (site.trigger(), expected),
-        (
-            CheckedDialogueEffectTrigger::Content,
-            CheckedDialogueEffectTriggerKind::Content
-        ) | (
-            CheckedDialogueEffectTrigger::Delay(_),
-            CheckedDialogueEffectTriggerKind::Delay
-        )
-    );
-    if !trigger_matches {
-        return Err(RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "RichText effect differs from its checked source-ordered site".to_owned(),
-        });
-    }
-    Ok(site)
-}
-
-fn runtime_dialogue_effect_site_id(
-    owner: ExprId,
-    index: usize,
-) -> Result<arcweft_core::runtime_id::RuntimeDialogueEffectSiteId, RuntimeSemanticProjectionError> {
-    arcweft_core::runtime_id::RuntimeDialogueEffectSiteId::from_zero_based(index).ok_or_else(|| {
-        RuntimeSemanticProjectionError::Dialogue {
-            owner: Some(owner),
-            reason: "checked RichText effect-site ordinal exceeds the runtime domain".to_owned(),
-        }
-    })
-}
-
-fn runtime_dialogue_effect(
-    owner: ExprId,
-    site: &CheckedDialogueEffectSite,
-    runtime_site: arcweft_core::runtime_id::RuntimeDialogueEffectSiteId,
-    cue_handle_type: &RuntimeNormalizedType,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    local_uses: &CheckedLocalUseAuthority,
-    instance: Option<ProjectInstanceTypes<'_>>,
-) -> Result<RuntimeDialogueEffectProgramFact, RuntimeSemanticProjectionError> {
-    let operation = match site.operation() {
-        CheckedDialogueEffectOperation::EvaluatedEffect(effect) => {
-            RuntimeDialogueEffectOperationFact::evaluated_effect(runtime_evaluated_effect_under(
-                effect, symbols, world, analysis, instance,
-            )?)
-        }
-        CheckedDialogueEffectOperation::Call {
-            application,
-            application_digest,
-            result,
-        } => {
-            let call_owner = application.raw().expression();
-            let checked_application = analysis
-                .call(call_owner)
-                .and_then(|facts| facts.selected_application())
-                .ok_or_else(|| RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: format!(
-                        "dialogue point-action call {call_owner:?} has no selected application"
-                    ),
-                })?;
-            if checked_application.digest() != *application_digest || *result != TypeKind::Unit {
-                return Err(RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: format!(
-                        "dialogue point-action call {call_owner:?} disagrees with its checked application or Unit result"
-                    ),
-                });
-            }
-            RuntimeDialogueEffectOperationFact::ordinary_call(
-                site.root(),
-                call_owner,
-                runtime_type_under(result, instance, symbols, world, analysis)?,
-            )
-        }
-    };
-    let trigger = match site.trigger() {
-        CheckedDialogueEffectTrigger::Content => RuntimeDialogueEffectTrigger::Content,
-        CheckedDialogueEffectTrigger::Delay(at) => {
-            let nanos = at.millis.checked_mul(1_000_000).ok_or_else(|| {
-                RuntimeSemanticProjectionError::Dialogue {
-                    owner: Some(owner),
-                    reason: "checked RichText cue duration exceeds logical time".to_owned(),
-                }
-            })?;
-            RuntimeDialogueEffectTrigger::Delay {
-                duration: LogicalDuration::from_nanos(nanos),
-                duration_type: runtime_type_under(
-                    &TypeKind::Duration,
-                    instance,
-                    symbols,
-                    world,
-                    analysis,
-                )?,
-                schedule_handle_type: cue_handle_type.clone(),
-            }
-        }
-    };
-    let captures = site
-        .captures()
-        .iter()
-        .map(|capture| {
-            let site = arcweft_lang_sema::final_analysis::CheckedLocalUseSite::Capture {
-                owner: site.root(),
-                local: capture.local(),
-            };
-            RuntimeExecutableCaptureFact::try_new(
-                capture.local(),
-                analysis
-                    .local_binding_origin(capture.local())
-                    .map_err(|error| RuntimeSemanticProjectionError::Type {
-                        reason: error.to_string(),
-                    })?,
-                local_uses.value_transfer_at(site).ok_or_else(|| {
-                    RuntimeSemanticProjectionError::Dialogue {
-                        owner: Some(owner),
-                        reason: "dialogue effect capture has no selected value transfer".to_owned(),
-                    }
-                })?,
-                runtime_type_under(capture.ty(), instance, symbols, world, analysis)?,
-            )
-            .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-                owner: Some(owner),
-                reason: error.to_string(),
-            })
-        })
-        .collect::<Result<Vec<_>, RuntimeSemanticProjectionError>>()?;
-    RuntimeDialogueEffectProgramFact::try_new(
-        runtime_site,
-        trigger,
-        site.clone(),
-        runtime_type_under(
-            &TypeKind::function_with_effects(
-                [],
-                TypeKind::Unit,
-                arcweft_lang_sema::effect_row::EffectRow::closed(site.effects().clone()),
-            ),
-            instance,
-            symbols,
-            world,
-            analysis,
-        )?,
-        operation,
-        captures,
-    )
-    .map_err(|error| RuntimeSemanticProjectionError::Dialogue {
-        owner: Some(owner),
         reason: error.to_string(),
     })
 }
@@ -5567,8 +3375,7 @@ fn runtime_type_scoped_at(
         TypeKind::U64 => RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U64),
         TypeKind::U128 => RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U128),
         TypeKind::USize => RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::USize),
-        TypeKind::F32 => RuntimeTypeShape::F32,
-        TypeKind::F64 => RuntimeTypeShape::F64,
+        TypeKind::Float(format) => RuntimeTypeShape::Float(*format),
         TypeKind::String => RuntimeTypeShape::String,
         TypeKind::Char => RuntimeTypeShape::Char,
         TypeKind::Bytes => RuntimeTypeShape::Bytes,
@@ -6060,66 +3867,19 @@ fn runtime_integer_magnitude(
     magnitude: &HirBigUint,
     ty: &TypeKind,
 ) -> Result<RuntimeValue, String> {
-    let value = big_uint_to_u128(magnitude)
-        .ok_or_else(|| "integer literal exceeds the runtime u128 magnitude domain".to_owned())?;
-    let signed = |width| {
-        let value = i128::try_from(value)
-            .map_err(|_| "positive integer literal exceeds the runtime i128 domain".to_owned())?;
-        RuntimeInt::from_i128(width, value)
-            .map(RuntimeValue::Int)
-            .ok_or_else(|| format!("integer literal does not fit {width:?}"))
-    };
-    let unsigned = |width| {
-        RuntimeUInt::from_u128(width, value)
-            .map(RuntimeValue::UInt)
-            .ok_or_else(|| format!("integer literal does not fit {width:?}"))
-    };
-    match ty {
-        TypeKind::I8 => signed(RuntimeSignedIntWidth::I8),
-        TypeKind::I16 => signed(RuntimeSignedIntWidth::I16),
-        TypeKind::I32 => signed(RuntimeSignedIntWidth::I32),
-        TypeKind::I64 => signed(RuntimeSignedIntWidth::I64),
-        TypeKind::I128 => signed(RuntimeSignedIntWidth::I128),
-        TypeKind::ISize => signed(RuntimeSignedIntWidth::ISize),
-        TypeKind::U8 => unsigned(RuntimeUnsignedIntWidth::U8),
-        TypeKind::U16 => unsigned(RuntimeUnsignedIntWidth::U16),
-        TypeKind::U32 => unsigned(RuntimeUnsignedIntWidth::U32),
-        TypeKind::U64 => unsigned(RuntimeUnsignedIntWidth::U64),
-        TypeKind::U128 => unsigned(RuntimeUnsignedIntWidth::U128),
-        TypeKind::USize => unsigned(RuntimeUnsignedIntWidth::USize),
-        _ => Err("integer literal has a non-integer checked type".to_owned()),
-    }
-}
-
-fn big_uint_to_u128(value: &HirBigUint) -> Option<u128> {
-    if value.limbs_le().len() > 4 {
-        return None;
-    }
-    Some(
-        value
-            .limbs_le()
-            .iter()
-            .rev()
-            .fold(0_u128, |accumulator, limb| {
-                (accumulator << 32) | u128::from(*limb)
-            }),
-    )
+    arcweft_lang_sema::final_analysis::CheckedInteger::nonnegative(magnitude, ty)
+        .map(Into::into)
+        .ok_or_else(|| format!("integer literal does not fit {}", ty.source_label()))
 }
 
 fn runtime_decimal(decimal: &HirDecimal, ty: &TypeKind) -> Result<RuntimeValue, String> {
-    match ty {
-        TypeKind::F32 => decimal
-            .to_finite_f32()
-            .map(RuntimeValue::F32)
-            .ok_or_else(|| "decimal literal is outside the finite f32 domain".to_owned()),
-        TypeKind::F64 => decimal
-            .to_finite_f64()
-            .map(RuntimeValue::F64)
-            .ok_or_else(|| "decimal literal is outside the finite f64 domain".to_owned()),
-        _ => Err(
-            "decimal literal has no runtime scalar representation for its checked type".to_owned(),
-        ),
-    }
+    let width = ty
+        .float_format()
+        .ok_or_else(|| "no float width for the checked decimal".to_owned())?;
+    decimal
+        .float_bits(width)
+        .map(Into::into)
+        .ok_or_else(|| format!("decimal literal is outside the finite {width} domain"))
 }
 
 fn runtime_value_resolution(
@@ -6192,6 +3952,7 @@ fn runtime_value_resolution(
         CheckedValueResolution::Registered(registered) => RuntimeResolvedValue::Registered(
             RuntimeRegisteredValueId::from_bytes(*registered.as_bytes()),
         ),
+        CheckedValueResolution::StandardFloat(value) => RuntimeResolvedValue::Constant((*value).into()),
         CheckedValueResolution::Constant(literal) => {
             RuntimeResolvedValue::Constant(RuntimeLiteralContext::new(world, analysis).literal(literal, ty)?)
         }
@@ -6749,47 +4510,11 @@ fn runtime_iteration_under(
     instance: Option<ProjectInstanceTypes<'_>>,
 ) -> Result<RuntimeIteratorFact, RuntimeSemanticProjectionError> {
     match iteration {
-        CheckedIteration::Builtin { family, item } => {
-            let (family, state_family) = match family {
-                CheckedIteratorFamily::Range => (
-                    RuntimeBuiltinIteratorFamily::Range,
-                    IteratorStateKind::Range,
-                ),
-                CheckedIteratorFamily::Seq => {
-                    (RuntimeBuiltinIteratorFamily::Seq, IteratorStateKind::Seq)
-                }
-                CheckedIteratorFamily::Stream => (
-                    RuntimeBuiltinIteratorFamily::Stream,
-                    IteratorStateKind::Stream,
-                ),
-                CheckedIteratorFamily::Vec => {
-                    (RuntimeBuiltinIteratorFamily::Vec, IteratorStateKind::Vec)
-                }
-                CheckedIteratorFamily::Array => (
-                    RuntimeBuiltinIteratorFamily::Array,
-                    IteratorStateKind::Array,
-                ),
-                CheckedIteratorFamily::Slice => (
-                    RuntimeBuiltinIteratorFamily::Slice,
-                    IteratorStateKind::Slice,
-                ),
-            };
-            let iterator = TypeKind::IteratorState {
-                family: state_family,
-                item: Box::new(item.clone()),
-            };
-            let next_value = TypeKind::Option(Box::new(item.clone()));
-            let step = TypeKind::Tuple(vec![iterator.clone(), next_value.clone()]);
-            Ok(RuntimeIteratorFact::Builtin(Box::new(
-                RuntimeBuiltinIteratorFact::new(
-                    family,
-                    runtime_type_under(item, instance, symbols, world, analysis)?,
-                    runtime_type_under(&iterator, instance, symbols, world, analysis)?,
-                    runtime_type_under(&next_value, instance, symbols, world, analysis)?,
-                    runtime_type_under(&step, instance, symbols, world, analysis)?,
-                ),
-            )))
-        }
+        CheckedIteration::Builtin { family, item } => Ok(RuntimeIteratorFact::Builtin(Box::new(
+            iteration::builtin(*family, item, |ty| {
+                runtime_type_under(ty, instance, symbols, world, analysis)
+            })?,
+        ))),
         CheckedIteration::Witness {
             item,
             into_iter,
@@ -7093,7 +4818,7 @@ fn runtime_call(
                 let key = RuntimeProjectFunctionInstanceKey::new(
                     callable.runtime().clone(),
                     solution.instantiation(),
-                    selection.group(),
+                    solution.group(),
                 );
                 ensure_runtime_project_function_instance(
                     origin,
@@ -8069,7 +5794,7 @@ fn discover_runtime_project_executable_dependencies(
                     let key = RuntimeProjectFunctionInstanceKey::new(
                         callable.runtime().clone(),
                         solution.instantiation(),
-                        selection.group(),
+                        solution.group(),
                     );
                     ensure_runtime_project_function_instance(
                         ProjectInstantiationOrigin::Call(owner),
@@ -8960,67 +6685,84 @@ fn runtime_local_expression_payload(
                 error(owner, "instance literal has no checked runtime value type")
             })?;
             let closed_ty = lexical.instantiate_type(checked_ty)?;
-            let value = match (checked.resolution(), hir.kind()) {
-                (CheckedExpressionResolution::Literal(literal), _) => {
-                    RuntimeLiteralContext::new(world, analysis)
-                        .literal(literal, &closed_ty)
-                        .map_err(|reason| RuntimeSemanticProjectionError::ExpressionLiteral {
-                            owner,
-                            reason,
-                        })?
-                }
-                (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
-                    if matches!(scalar.value(), CheckedCompileTimeScalar::FontFamily(_)) =>
-                {
-                    let CheckedCompileTimeScalar::FontFamily(family) = scalar.value() else {
-                        unreachable!()
-                    };
-                    RuntimeLiteralContext::new(world, analysis)
-                        .font_family(family, &closed_ty)
-                        .map_err(|failure| error(owner, &failure))?
-                }
-                (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
-                    if scalar.value().runtime_quantity().is_some() =>
-                {
-                    scalar
-                        .value()
-                        .runtime_quantity()
-                        .expect("matched runtime quantity")
-                        .into_runtime_value(RuntimeSemanticTypeId::from(
-                            closed_ty
-                                .semantic_identity_digest()
-                                .map_err(|failure| error(owner, &failure.to_string()))?,
-                        ))
-                        .map_err(|failure| error(owner, &failure.to_string()))?
-                }
-                (
-                    CheckedExpressionResolution::Structural,
-                    HirExprKind::NumericBracketSequence(sequence),
-                ) => {
-                    let TypeKind::Vec(item) = &closed_ty else {
+            let value = if let Some(value) = checked
+                .execution_plan()
+                .and_then(CheckedExpressionExecutionPlan::numeric_literal)
+            {
+                value
+            } else {
+                match (checked.resolution(), hir.kind()) {
+                    (CheckedExpressionResolution::Literal(literal), _) => {
+                        RuntimeLiteralContext::new(world, analysis)
+                            .literal(literal, &closed_ty)
+                            .map_err(|reason| RuntimeSemanticProjectionError::ExpressionLiteral {
+                                owner,
+                                reason,
+                            })?
+                    }
+                    (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
+                        if let CheckedCompileTimeScalar::Color(
+                            arcweft_lang_sema::checked_rich_text::CheckedColor::Rgba8(rgba),
+                        ) = scalar.value() =>
+                    {
+                        RuntimeValue::Color(arcweft_core::value::RuntimeColor::from_rgba8(*rgba))
+                    }
+                    (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
+                        if matches!(scalar.value(), CheckedCompileTimeScalar::FontFamily(_)) =>
+                    {
+                        let CheckedCompileTimeScalar::FontFamily(family) = scalar.value() else {
+                            unreachable!()
+                        };
+                        RuntimeLiteralContext::new(world, analysis)
+                            .font_family(family, &closed_ty)
+                            .map_err(|failure| error(owner, &failure))?
+                    }
+                    (CheckedExpressionResolution::CompileTimeScalar(scalar), _)
+                        if scalar.value().runtime_quantity().is_some() =>
+                    {
+                        scalar
+                            .value()
+                            .runtime_quantity()
+                            .expect("matched runtime quantity")
+                            .into_runtime_value(RuntimeSemanticTypeId::from(
+                                closed_ty
+                                    .semantic_identity_digest()
+                                    .map_err(|failure| error(owner, &failure.to_string()))?,
+                            ))
+                            .map_err(|failure| error(owner, &failure.to_string()))?
+                    }
+                    (
+                        CheckedExpressionResolution::Structural,
+                        HirExprKind::NumericBracketSequence(sequence),
+                    ) => {
+                        let TypeKind::Vec(item) = &closed_ty else {
+                            return Err(error(
+                                owner,
+                                "instance numeric sequence is not a closed Vec value",
+                            ));
+                        };
+                        runtime_sequence_from_literal_values(
+                            sequence
+                                .elements()
+                                .iter()
+                                .map(|element| {
+                                    runtime_integer_magnitude(element.magnitude(), item.as_ref())
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(|reason| {
+                                    RuntimeSemanticProjectionError::ExpressionLiteral {
+                                        owner,
+                                        reason,
+                                    }
+                                })?,
+                        )
+                    }
+                    _ => {
                         return Err(error(
                             owner,
-                            "instance numeric sequence is not a closed Vec value",
+                            "instance literal family disagrees with checked expression",
                         ));
-                    };
-                    runtime_sequence_from_literal_values(
-                        sequence
-                            .elements()
-                            .iter()
-                            .map(|element| {
-                                runtime_integer_magnitude(element.magnitude(), item.as_ref())
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(|reason| {
-                                RuntimeSemanticProjectionError::ExpressionLiteral { owner, reason }
-                            })?,
-                    )
-                }
-                _ => {
-                    return Err(error(
-                        owner,
-                        "instance literal family disagrees with checked expression",
-                    ));
+                    }
                 }
             };
             RuntimeProjectFunctionExpressionPayload::Literal(value)
@@ -9237,18 +6979,9 @@ fn runtime_local_expression_payload(
                     "instance Choice family disagrees with checked expression",
                 ));
             };
-            RuntimeProjectFunctionExpressionPayload::Choice(RuntimeChoiceFact::new(
-                choice.public_id().cloned(),
-                choice.option_ids().to_vec(),
-                choice
-                    .gotos()
-                    .iter()
-                    .map(|goto| {
-                        runtime_project_item(goto.target())
-                            .map(|target| RuntimeChoiceGotoFact::new(goto.arm(), target))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ))
+            RuntimeProjectFunctionExpressionPayload::Choice(
+                choice.routes().try_map(runtime_project_item)?,
+            )
         }
         CheckedExecutableRuntimeExpressionFactFamily::Try => {
             RuntimeProjectFunctionExpressionPayload::Try(runtime_try_fact(
@@ -9878,139 +7611,6 @@ fn checked_call_receiver_expression(
     Ok(source)
 }
 
-fn runtime_standard_map_target(
-    owner: ExprId,
-    application: &CheckedCallApplication,
-    family: StandardMapFamily,
-    symbols: &ProjectSymbolTable,
-    world: &RegisteredSemanticWorld,
-    analysis: &FinalSemanticAnalysis,
-    lexical: RuntimeExecutableInstantiation<'_>,
-) -> Result<RuntimeResolvedStaticCallTarget, RuntimeSemanticProjectionError> {
-    let mapping = checked_call_parameter_expression(owner, application, 0, 0)?;
-    let family = match family {
-        StandardMapFamily::Vec => RuntimeStandardMapFamily::Vec,
-        StandardMapFamily::Seq => RuntimeStandardMapFamily::Seq,
-        StandardMapFamily::Array => RuntimeStandardMapFamily::Array,
-        StandardMapFamily::Slice => RuntimeStandardMapFamily::Slice,
-        StandardMapFamily::Option => RuntimeStandardMapFamily::Option,
-        StandardMapFamily::Result => RuntimeStandardMapFamily::Result,
-        StandardMapFamily::Need | StandardMapFamily::Parser | StandardMapFamily::Stream => {
-            return Err(RuntimeSemanticProjectionError::Call {
-                owner,
-                reason: format!(
-                    "standard map family {family:?} has no accepted producer/parser runtime transform"
-                ),
-            });
-        }
-    };
-    let collection = match family {
-        RuntimeStandardMapFamily::Vec
-        | RuntimeStandardMapFamily::Seq
-        | RuntimeStandardMapFamily::Slice
-        | RuntimeStandardMapFamily::Array => {
-            let operand = application
-                .core()
-                .runtime_operands()
-                .into_vec()
-                .into_iter()
-                .find(|operand| {
-                    operand
-                        .execution_source()
-                        .is_some_and(|source| source.owner() == mapping)
-                })
-                .ok_or_else(|| RuntimeSemanticProjectionError::Call {
-                    owner,
-                    reason: "standard map has no checked callback operand".to_owned(),
-                })?;
-            let TypeKind::Function {
-                params,
-                return_type,
-                ..
-            } = operand.inferred()
-            else {
-                return Err(RuntimeSemanticProjectionError::Call {
-                    owner,
-                    reason: "standard map callback is not a checked function".to_owned(),
-                });
-            };
-            let [item] = params.as_slice() else {
-                return Err(RuntimeSemanticProjectionError::Call {
-                    owner,
-                    reason: "standard map callback does not have one complete parameter".to_owned(),
-                });
-            };
-            let (runtime_family, state_family) = match family {
-                RuntimeStandardMapFamily::Vec => {
-                    (RuntimeBuiltinIteratorFamily::Vec, IteratorStateKind::Vec)
-                }
-                RuntimeStandardMapFamily::Seq => {
-                    (RuntimeBuiltinIteratorFamily::Seq, IteratorStateKind::Seq)
-                }
-                RuntimeStandardMapFamily::Slice => (
-                    RuntimeBuiltinIteratorFamily::Slice,
-                    IteratorStateKind::Slice,
-                ),
-                RuntimeStandardMapFamily::Array => (
-                    RuntimeBuiltinIteratorFamily::Array,
-                    IteratorStateKind::Array,
-                ),
-                _ => unreachable!("sequence map family selected above"),
-            };
-            let iterator = TypeKind::IteratorState {
-                family: state_family,
-                item: Box::new(item.clone()),
-            };
-            let next_value = TypeKind::Option(Box::new(item.clone()));
-            let step = TypeKind::Tuple(vec![iterator.clone(), next_value.clone()]);
-            let iteration = RuntimeBuiltinIteratorFact::new(
-                runtime_family,
-                lexical.runtime_type(item, symbols, world, analysis)?,
-                lexical.runtime_type(&iterator, symbols, world, analysis)?,
-                lexical.runtime_type(&next_value, symbols, world, analysis)?,
-                lexical.runtime_type(&step, symbols, world, analysis)?,
-            );
-            let accumulator = match family {
-                RuntimeStandardMapFamily::Seq => TypeKind::Seq(return_type.clone()),
-                _ => TypeKind::Vec(return_type.clone()),
-            };
-            Some(RuntimeStandardMapCollection::new(
-                iteration,
-                lexical.runtime_type(&accumulator, symbols, world, analysis)?,
-            ))
-        }
-        RuntimeStandardMapFamily::Option | RuntimeStandardMapFamily::Result => None,
-    };
-    if matches!(
-        application.result(),
-        arcweft_lang_sema::callable::CheckedCallResult::Continuation(_)
-    ) {
-        return Ok(RuntimeResolvedStaticCallTarget::StandardMapPrefix(
-            RuntimeStandardMapPrefix::new(family, mapping, collection),
-        ));
-    }
-    let (receiver, order) = match application.core().execution().receiver() {
-        CheckedCallReceiverProjection::Operand { .. } => (
-            checked_call_receiver_expression(owner, application)?,
-            RuntimeStandardMapOperandOrder::ReceiverThenMapping,
-        ),
-        CheckedCallReceiverProjection::None => (
-            checked_call_parameter_expression(owner, application, 1, 0)?,
-            RuntimeStandardMapOperandOrder::MappingThenReceiver,
-        ),
-        CheckedCallReceiverProjection::SemanticOnly { .. }
-        | CheckedCallReceiverProjection::Contextual { .. } => {
-            return Err(RuntimeSemanticProjectionError::Call {
-                owner,
-                reason: "standard map requires one value receiver operand".to_owned(),
-            });
-        }
-    };
-    Ok(RuntimeResolvedStaticCallTarget::StandardMap(
-        RuntimeStandardMapCall::new(family, mapping, receiver, order, collection),
-    ))
-}
-
 /// Projects one checked project callable and its declaration-side attached
 /// ABI from the final callable interface. Call sites and Entry lowering share
 /// this boundary; neither may derive a callee ABI from an observed call.
@@ -10383,8 +7983,8 @@ fn runtime_call_target(
             RuntimeReductionConstructor::Unchanged,
         ));
     }
-    if let CallableValidator::StandardMap(family) = selected.schema().validator() {
-        return runtime_standard_map_target(
+    if let CallableValidator::StandardTransform(family) = selected.schema().validator() {
+        return iteration::transform(
             owner,
             application,
             *family,
@@ -10853,10 +8453,6 @@ const fn runtime_agent_probe_comparison(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the builtin-to-runtime intrinsic table is intentionally exhaustive and declarative"
-)]
 fn runtime_intrinsic(
     candidate: &arcweft_lang_sema::callable::CallableCandidateId,
 ) -> Option<RuntimeIntrinsic> {
@@ -10866,10 +8462,11 @@ fn runtime_intrinsic(
     if let CallableCandidateId::CollectionMethod(method) = candidate {
         return match method {
             CollectionMethodId::Len => Some(RuntimeIntrinsic::CoreSeqLen),
-            CollectionMethodId::Sum => Some(RuntimeIntrinsic::CoreSeqSum),
+            CollectionMethodId::Sum(accumulator) => {
+                Some(RuntimeIntrinsic::CoreSeqSum(*accumulator))
+            }
             CollectionMethodId::Collect { .. } => Some(RuntimeIntrinsic::CoreIterCollect),
-            CollectionMethodId::Filter
-            | CollectionMethodId::Contains
+            CollectionMethodId::Contains
             | CollectionMethodId::Traverse { .. }
             | CollectionMethodId::Parallel { .. } => None,
         };
@@ -10896,174 +8493,8 @@ fn runtime_intrinsic(
         _ => return None,
     };
     Some(match builtin {
-        BuiltinCallableId::Math(MathCallableId::MatMulF32) => RuntimeIntrinsic::MathMatmulF32,
-        BuiltinCallableId::Math(MathCallableId::MatrixAddF32) => RuntimeIntrinsic::MathMatrixAddF32,
-        BuiltinCallableId::Math(MathCallableId::TensorAddF32) => RuntimeIntrinsic::MathTensorAddF32,
-        BuiltinCallableId::Math(MathCallableId::MatMulF64) => RuntimeIntrinsic::MathMatmulF64,
-        BuiltinCallableId::Math(MathCallableId::MatrixAddF64) => RuntimeIntrinsic::MathMatrixAddF64,
-        BuiltinCallableId::Math(MathCallableId::TensorAddF64) => RuntimeIntrinsic::MathTensorAddF64,
-        BuiltinCallableId::StdFloat(float) => match (float.width(), float.operation()) {
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Abs) => {
-                RuntimeIntrinsic::StdF32Abs
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Floor) => {
-                RuntimeIntrinsic::StdF32Floor
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Ceil) => {
-                RuntimeIntrinsic::StdF32Ceil
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Round) => {
-                RuntimeIntrinsic::StdF32Round
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Trunc) => {
-                RuntimeIntrinsic::StdF32Trunc
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Fract) => {
-                RuntimeIntrinsic::StdF32Fract
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Sqrt) => {
-                RuntimeIntrinsic::StdF32Sqrt
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Sin) => {
-                RuntimeIntrinsic::StdF32Sin
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Cos) => {
-                RuntimeIntrinsic::StdF32Cos
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Tan) => {
-                RuntimeIntrinsic::StdF32Tan
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Exp) => {
-                RuntimeIntrinsic::StdF32Exp
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Exp2) => {
-                RuntimeIntrinsic::StdF32Exp2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Ln) => {
-                RuntimeIntrinsic::StdF32Ln
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Log2) => {
-                RuntimeIntrinsic::StdF32Log2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Log10) => {
-                RuntimeIntrinsic::StdF32Log10
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Powf) => {
-                RuntimeIntrinsic::StdF32Powf
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::Atan2) => {
-                RuntimeIntrinsic::StdF32Atan2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::MulAdd) => {
-                RuntimeIntrinsic::StdF32MulAdd
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::IsNan) => {
-                RuntimeIntrinsic::StdF32IsNan
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::IsInfinite) => {
-                RuntimeIntrinsic::StdF32IsInfinite
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::IsFinite) => {
-                RuntimeIntrinsic::StdF32IsFinite
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::IsSignPositive) => {
-                RuntimeIntrinsic::StdF32IsSignPositive
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::IsSignNegative) => {
-                RuntimeIntrinsic::StdF32IsSignNegative
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::ToBits) => {
-                RuntimeIntrinsic::StdF32ToBits
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::FromBits) => {
-                RuntimeIntrinsic::StdF32FromBits
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::ToF64) => {
-                RuntimeIntrinsic::StdF32ToF64
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Abs) => {
-                RuntimeIntrinsic::StdF64Abs
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Floor) => {
-                RuntimeIntrinsic::StdF64Floor
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Ceil) => {
-                RuntimeIntrinsic::StdF64Ceil
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Round) => {
-                RuntimeIntrinsic::StdF64Round
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Trunc) => {
-                RuntimeIntrinsic::StdF64Trunc
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Fract) => {
-                RuntimeIntrinsic::StdF64Fract
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Sqrt) => {
-                RuntimeIntrinsic::StdF64Sqrt
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Sin) => {
-                RuntimeIntrinsic::StdF64Sin
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Cos) => {
-                RuntimeIntrinsic::StdF64Cos
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Tan) => {
-                RuntimeIntrinsic::StdF64Tan
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Exp) => {
-                RuntimeIntrinsic::StdF64Exp
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Exp2) => {
-                RuntimeIntrinsic::StdF64Exp2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Ln) => {
-                RuntimeIntrinsic::StdF64Ln
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Log2) => {
-                RuntimeIntrinsic::StdF64Log2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Log10) => {
-                RuntimeIntrinsic::StdF64Log10
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Powf) => {
-                RuntimeIntrinsic::StdF64Powf
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::Atan2) => {
-                RuntimeIntrinsic::StdF64Atan2
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::MulAdd) => {
-                RuntimeIntrinsic::StdF64MulAdd
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::IsNan) => {
-                RuntimeIntrinsic::StdF64IsNan
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::IsInfinite) => {
-                RuntimeIntrinsic::StdF64IsInfinite
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::IsFinite) => {
-                RuntimeIntrinsic::StdF64IsFinite
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::IsSignPositive) => {
-                RuntimeIntrinsic::StdF64IsSignPositive
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::IsSignNegative) => {
-                RuntimeIntrinsic::StdF64IsSignNegative
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::ToBits) => {
-                RuntimeIntrinsic::StdF64ToBits
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::FromBits) => {
-                RuntimeIntrinsic::StdF64FromBits
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::ToF32) => {
-                RuntimeIntrinsic::StdF64ToF32
-            }
-            (arcweft_lang_sema::callable::FloatWidth::F32, StdFloatOperation::ToF32)
-            | (arcweft_lang_sema::callable::FloatWidth::F64, StdFloatOperation::ToF64) => {
-                return None;
-            }
-        },
+        BuiltinCallableId::Math(id) => RuntimeIntrinsic::Math(*id),
+        BuiltinCallableId::StdFloat(float) => RuntimeIntrinsic::StdFloat(*float),
         BuiltinCallableId::InlineFailureFallback
         | BuiltinCallableId::Panic
         | BuiltinCallableId::Fail

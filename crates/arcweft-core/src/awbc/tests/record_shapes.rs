@@ -243,13 +243,40 @@ fn invalid_record_length_traps_before_transferring_fields() {
     let VmExit::Trapped(trap) = output.exit else {
         panic!("invalid length must trap");
     };
-    assert!(trap.message.unwrap().contains("length 1"));
+    assert_eq!(
+        trap.code,
+        crate::awbc::schema::AwbcTrapCode::InternalInvariant
+    );
     let frame = fiber.active_frame().unwrap();
     assert_eq!(
         frame.register(AwbcRegisterId(0)).unwrap(),
         &crate::awbc::vm::constant_value(&program, AwbcConstantId(1)).unwrap()
     );
     assert!(frame.register(AwbcRegisterId(1)).is_err());
+
+    let mut valid = program;
+    valid.constants[1] = AwbcConstant::Sequence(vec![AwbcConstantId(0); 3]);
+    valid
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
+    let mut accepted = FiberState::for_entry(&valid, AwbcEntryId(0), 1, 64).unwrap();
+    let result = step(
+        &valid,
+        &mut accepted,
+        VmStepOptions {
+            max_instructions: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(result.exit, VmExit::Running);
+    assert!(matches!(
+        accepted
+            .active_frame()
+            .unwrap()
+            .register(AwbcRegisterId(1))
+            .unwrap(),
+        RuntimeValue::NominalRecord(_)
+    ));
 }
 
 #[test]

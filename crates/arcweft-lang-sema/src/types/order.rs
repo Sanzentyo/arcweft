@@ -3,8 +3,8 @@ use core::cmp::Ordering;
 use crate::effect_row::EffectRow;
 
 use super::{
-    EntityKind, EntityType, HandleState, IteratorStateKind, MapKind, StageActorHandleType,
-    TypeKind, VariantPayloadType,
+    EntityKind, EntityType, HandleState, MapKind, StageActorHandleType, TypeKind,
+    VariantPayloadType,
 };
 
 impl TypeKind {
@@ -21,6 +21,7 @@ impl TypeKind {
         type_kind_tag(self)
             .cmp(&type_kind_tag(other))
             .then_with(|| match (self, other) {
+                (Self::Float(left), Self::Float(right)) => left.cmp(right),
                 (Self::PresentationResource(left), Self::PresentationResource(right)) => {
                     left.cmp(right)
                 }
@@ -44,8 +45,8 @@ impl TypeKind {
                         family: right_family,
                         item: right_item,
                     },
-                ) => iterator_state_tag(*left_family)
-                    .cmp(&iterator_state_tag(*right_family))
+                ) => left_family
+                    .cmp(right_family)
                     .then_with(|| left_item.stable_ordering(right_item)),
                 (Self::Ref(left), Self::Ref(right)) => entity_type_ordering(left, right),
                 (Self::StageApi(left), Self::StageApi(right)) => left.as_str().cmp(right.as_str()),
@@ -330,17 +331,6 @@ fn effect_row_ordering(left: &EffectRow, right: &EffectRow) -> Ordering {
     left.semantic_cmp(right)
 }
 
-const fn iterator_state_tag(kind: IteratorStateKind) -> u8 {
-    match kind {
-        IteratorStateKind::Range => 0,
-        IteratorStateKind::Seq => 1,
-        IteratorStateKind::Stream => 2,
-        IteratorStateKind::Vec => 3,
-        IteratorStateKind::Array => 4,
-        IteratorStateKind::Slice => 5,
-    }
-}
-
 const fn map_kind_tag(kind: MapKind) -> u8 {
     match kind {
         MapKind::Ordered => 0,
@@ -415,8 +405,7 @@ const fn type_kind_tag(kind: &TypeKind) -> u8 {
         TypeKind::U64 => 10,
         TypeKind::U128 => 11,
         TypeKind::USize => 12,
-        TypeKind::F32 => 13,
-        TypeKind::F64 => 14,
+        TypeKind::Float(_) => 13,
         TypeKind::String => 15,
         TypeKind::Char => 16,
         TypeKind::Bytes => 17,

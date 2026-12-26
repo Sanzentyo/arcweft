@@ -9,7 +9,6 @@ use super::super::{
     GenericTypeReference, IteratorStateKind, LifetimeScopeKind, MapKind, OpenNominalType,
     ProjectNominalType, TypeEffectDomain, TypeKind,
 };
-use super::TypeConstraintError;
 
 pub(super) fn is_placeholder_name(name: &str) -> bool {
     name == "_"
@@ -31,8 +30,7 @@ impl<D: TypeEffectDomain> TypeKind<D> {
             Self::U64 => TypeConstraintShape::Leaf(TypeLeaf::U64),
             Self::U128 => TypeConstraintShape::Leaf(TypeLeaf::U128),
             Self::USize => TypeConstraintShape::Leaf(TypeLeaf::USize),
-            Self::F32 => TypeConstraintShape::Leaf(TypeLeaf::F32),
-            Self::F64 => TypeConstraintShape::Leaf(TypeLeaf::F64),
+            Self::Float(format) => TypeConstraintShape::Leaf(TypeLeaf::Float(*format)),
             Self::String => TypeConstraintShape::Leaf(TypeLeaf::String),
             Self::Char => TypeConstraintShape::Leaf(TypeLeaf::Char),
             Self::Bytes => TypeConstraintShape::Leaf(TypeLeaf::Bytes),
@@ -418,17 +416,17 @@ impl<'a, D: TypeEffectDomain> TypeConstraintShape<'a, D> {
         }
     }
 
-    pub(crate) fn rebuild(
-        self,
-        children: Vec<TypeKind<D>>,
-    ) -> Result<TypeKind<D>, TypeConstraintError> {
-        self.rebuild_with(
+    /// Reassemble a type with the same scalar ports and projected children.
+    /// Traversal and reconstruction share the same child grammar.
+    pub(crate) fn rebuild(self, children: Vec<TypeKind<D>>) -> TypeKind<D> {
+        let Ok(ty) = self.rebuild_with::<_, std::convert::Infallible, D>(
             children,
             &mut (),
             |(), length| Ok(length.clone()),
             |(), row| Ok(row.clone()),
             |(), predicate| Ok(predicate.clone()),
-        )
+        );
+        ty
     }
 
     /// Projects owned scalar children before constructing the result. Type
@@ -685,8 +683,7 @@ pub(crate) enum TypeLeaf<'a> {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Char,
     Bytes,
@@ -761,8 +758,7 @@ impl TypeLeaf<'_> {
             Self::U64 => TypeKind::U64,
             Self::U128 => TypeKind::U128,
             Self::USize => TypeKind::USize,
-            Self::F32 => TypeKind::F32,
-            Self::F64 => TypeKind::F64,
+            Self::Float(format) => TypeKind::Float(format),
             Self::String => TypeKind::String,
             Self::Char => TypeKind::Char,
             Self::Bytes => TypeKind::Bytes,

@@ -16,8 +16,8 @@ use crate::types::{GenericConstReference, GenericTypeReference, TypeGenericUseEr
 use super::{
     CallableAuthorityRank, CallableCandidateId, CallableFamily, CallableGroupIndex,
     CallableLookupKey, CallableMethodRole, CallableName, CallableOverloadIndex,
-    CallableParameterIndex, CallablePath, CallableProviderId, FloatWidth, ProjectCallablePath,
-    ProjectNameBinding, StdFloatOperation,
+    CallableParameterIndex, CallablePath, CallableProviderId, ProjectCallablePath,
+    ProjectNameBinding,
 };
 
 #[derive(Clone, Debug, Eq, Error, Hash, PartialEq)]
@@ -64,15 +64,6 @@ pub enum CallablePathError {
     Empty,
     #[error("callable path has {actual} segments; maximum is {limit}")]
     TooManySegments { actual: usize, limit: usize },
-}
-
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum BuiltinIdentityError {
-    #[error("unsupported {width:?} conversion operation {operation:?}")]
-    UnsupportedConversion {
-        width: FloatWidth,
-        operation: StdFloatOperation,
-    },
 }
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
@@ -477,8 +468,6 @@ pub enum SemanticSignatureError {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CallableDiagnosticCode {
-    UnknownCallable,
-    UnknownMethod,
     NonCallableTarget,
     UnknownFxConstructor,
     InvalidFxPath,

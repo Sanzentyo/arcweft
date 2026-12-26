@@ -180,6 +180,11 @@ fn nested_pattern_trailing_input_keeps_its_own_source_component() {
             .component_at(&path, PatternComponentRole::TrailingInput)
             .unwrap();
         assert_eq!(&source[recovery.start()..recovery.end()], "trailing");
+        let components = source_map.components_at(&path);
+        assert!(components.iter().all(|row| row.owner() == &path));
+        assert!(components.iter().any(
+            |row| row.role() == PatternComponentRole::TrailingInput && row.range() == recovery
+        ));
         assert!(
             source_map
                 .component_at(
@@ -655,6 +660,9 @@ fn numeric_digit_accounting_excludes_prefix_separators_suffix_and_unit() {
         ("1_2.3_4e+5_6f64", Some(6)),
         ("5ms", Some(1)),
         ("970milli", Some(3)),
+        ("0bf16", Some(1)),
+        ("0bpm", Some(1)),
+        ("0xbf16", Some(4)),
         ("0b10f32", Some(2)),
         ("0x10px", Some(2)),
         ("\"\\u{41}\"c", None),

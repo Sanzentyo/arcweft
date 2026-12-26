@@ -189,7 +189,7 @@ fn decode_revision(encoded: &str) -> Result<[u8; 32], ViewIdentityError> {
     }
 
     let mut decoded = [0; 32];
-    for (index, pair) in encoded.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in encoded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         decoded[index] = (hex_value(pair[0]) << 4) | hex_value(pair[1]);
     }
     Ok(decoded)

@@ -96,11 +96,11 @@ source = "src/opening_bench.arcw"
 
 #[test]
 fn cli_test_and_bench_profiles_use_profile_sources() {
-    let dir = temp_dir("profile-cli-test-bench");
-    let cli_source = dir.join("src/tool.arcw");
-    let test_source = dir.join("src/opening_test.arcw");
-    let bench_source = dir.join("src/opening_bench.arcw");
-    let manifest = dir.join("arcw.toml");
+    let dir = temp_project("profile-cli-test-bench");
+    let cli_source = dir.path().join("src/tool.arcw");
+    let test_source = dir.path().join("src/opening_test.arcw");
+    let bench_source = dir.path().join("src/opening_bench.arcw");
+    let manifest = dir.path().join("arcw.toml");
     fs::write(&cli_source, profiled_cli_source()).expect("write cli source");
     fs::write(&test_source, profiled_test_source()).expect("write test source");
     fs::write(&bench_source, profiled_bench_source()).expect("write bench source");
@@ -126,12 +126,8 @@ fn cli_test_and_bench_profiles_use_profile_sources() {
     );
     let cli_json: serde_json::Value =
         serde_json::from_slice(&cli.stdout).expect("cli profile output is structured JSON");
-    assert!(
-        cli_json["final_status"]
-            .as_str()
-            .is_some_and(|status| status.contains("seq/values/1")),
-        "cli profile should return the supplied args sequence with one item: {cli_json}"
-    );
+    assert_eq!(cli_json["outcome"], "completed");
+    assert_eq!(cli_json["return_value"], "seq/values/1");
     assert_eq!(
         cli_json["native_io"]["completed_tasks"],
         serde_json::json!(1),
@@ -162,7 +158,8 @@ fn cli_test_and_bench_profiles_use_profile_sources() {
     assert_eq!(tests[0]["id"], "test.opening");
     assert_eq!(tests[0]["kind"], "scenario");
     assert_eq!(tests[0]["status"], "passed");
-    assert_eq!(tests[0]["final_status"], "done Return(\"done\")");
+    let last = tests[0]["steps"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["stop_reason"], "Done");
     assert!(
         tests[0]["steps_run"]
             .as_u64()
@@ -179,7 +176,6 @@ fn cli_test_and_bench_profiles_use_profile_sources() {
         .arg("--json")
         .output()
         .expect("arcw bench --profile runs");
-    fs::remove_dir_all(&dir).expect("remove temp profile project");
     assert!(
         bench.status.success(),
         "bench profile should run, stderr: {}",

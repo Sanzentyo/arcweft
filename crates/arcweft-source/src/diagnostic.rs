@@ -1,6 +1,8 @@
 use crate::{SourceDocument, SourceSpan, SourceSpanValidationError};
+use serde::{Serialize, Serializer};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticSeverity {
     Error,
     Warning,
@@ -8,7 +10,8 @@ pub enum DiagnosticSeverity {
     Hint,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
 pub struct DiagnosticCode(String);
 
 impl DiagnosticCode {
@@ -21,13 +24,14 @@ impl DiagnosticCode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticLabelStyle {
     Primary,
     Secondary,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DiagnosticLabel {
     style: DiagnosticLabelStyle,
     span: SourceSpan,
@@ -72,6 +76,12 @@ pub enum DiagnosticApplicability {
     Unspecified,
 }
 
+impl Serialize for DiagnosticApplicability {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 impl DiagnosticApplicability {
     /// Stable protocol-facing spelling for this applicability class.
     pub const fn as_str(self) -> &'static str {
@@ -84,7 +94,7 @@ impl DiagnosticApplicability {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SourceEdit {
     span: SourceSpan,
     replacement: String,
@@ -119,11 +129,11 @@ impl SourceEdit {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DiagnosticSuggestion {
     message: String,
-    edits: Vec<SourceEdit>,
     applicability: DiagnosticApplicability,
+    edits: Vec<SourceEdit>,
 }
 
 impl DiagnosticSuggestion {
@@ -154,16 +164,32 @@ impl DiagnosticSuggestion {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Intent of a diagnostic command, independent of its host identifier or title.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticCommandKind {
+    /// Generate or apply a change that addresses the diagnostic.
+    Fix,
+    /// Show an obligation or navigate to its declaration.
+    Inspect,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DiagnosticCommand {
+    kind: DiagnosticCommandKind,
     id: String,
     title: String,
     arguments: Vec<String>,
 }
 
 impl DiagnosticCommand {
-    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+    pub fn new(
+        kind: DiagnosticCommandKind,
+        id: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
         Self {
+            kind,
             id: id.into(),
             title: title.into(),
             arguments: Vec::new(),
@@ -174,6 +200,10 @@ impl DiagnosticCommand {
     pub fn with_argument(mut self, argument: impl Into<String>) -> Self {
         self.arguments.push(argument.into());
         self
+    }
+
+    pub const fn kind(&self) -> DiagnosticCommandKind {
+        self.kind
     }
 
     pub fn id(&self) -> &str {
@@ -189,7 +219,7 @@ impl DiagnosticCommand {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Diagnostic {
     severity: DiagnosticSeverity,
     code: Option<DiagnosticCode>,
@@ -252,6 +282,25 @@ impl Diagnostic {
     pub fn with_command(mut self, command: DiagnosticCommand) -> Self {
         self.commands.push(command);
         self
+    }
+
+    /// Translate every location as a unit, including all suggested edits.
+    /// Failure discards the partial translation. For example, a generated
+    /// label must never be published against an unrelated editor document.
+    pub fn try_map_spans<E>(
+        mut self,
+        mut map: impl FnMut(&SourceSpan) -> Result<SourceSpan, E>,
+    ) -> Result<Self, E> {
+        self.span = self.span.as_ref().map(&mut map).transpose()?;
+        for label in &mut self.labels {
+            label.span = map(&label.span)?;
+        }
+        for suggestion in &mut self.suggestions {
+            for edit in &mut suggestion.edits {
+                edit.span = map(&edit.span)?;
+            }
+        }
+        Ok(self)
     }
 
     pub const fn severity(&self) -> DiagnosticSeverity {
@@ -335,8 +384,9 @@ impl<'a> IntoIterator for &'a DiagnosticBag {
 #[cfg(test)]
 mod tests {
     use super::{
-        Diagnostic, DiagnosticApplicability, DiagnosticBag, DiagnosticCommand, DiagnosticLabel,
-        DiagnosticSeverity, DiagnosticSuggestion, SourceEdit,
+        Diagnostic, DiagnosticApplicability, DiagnosticBag, DiagnosticCommand,
+        DiagnosticCommandKind, DiagnosticLabel, DiagnosticSeverity, DiagnosticSuggestion,
+        SourceEdit,
     };
     use crate::{
         SourceDocument, SourceDocumentId, SourceName, SourceRange, SourceSpanValidationError,
@@ -360,125 +410,91 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_preserves_revision_bound_span() {
-        let document = SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-project://game/game.arcw").expect("id"),
-            SourceName::path("game.arcw"),
-            "0123456789",
-        )
-        .expect("document");
-        let span = document.span(SourceRange::new(2, 8)).expect("source span");
-        let suggestion = DiagnosticSuggestion::new(
-            "replace with compact form",
-            DiagnosticApplicability::MachineApplicable,
-        )
-        .with_edit(SourceEdit::new(span.clone(), "flow opening"));
-        let diagnostic = Diagnostic::new(DiagnosticSeverity::Warning, "check")
-            .with_code("AWF0103")
-            .with_label(DiagnosticLabel::primary(
-                span.clone(),
-                Some("explicit id".to_owned()),
-            ))
-            .with_note("style lint")
-            .with_suggestion(suggestion)
-            .with_command(
-                DiagnosticCommand::new("arcweft.verify.showObligation", "Show proof obligation")
-                    .with_argument("obligation.0001"),
-            );
+    fn diagnostic_mapping_moves_labels_and_suggested_edits_to_one_revision() {
+        let id = SourceDocumentId::try_new("arcweft-test://diagnostic/span").unwrap();
+        let text = "猫と犬";
+        let original = SourceDocument::try_new(id.clone(), SourceName::Generated, text).unwrap();
+        let primary = original.span(SourceRange::new(0, "猫".len())).unwrap();
+        let insertion = original
+            .span(SourceRange::new("猫と".len(), "猫と".len()))
+            .unwrap();
         let mut bag = DiagnosticBag::default();
-        bag.push(diagnostic);
-        let diagnostic = bag.iter().next().expect("diagnostic");
-        assert_eq!(diagnostic.severity(), DiagnosticSeverity::Warning);
-        assert_eq!(diagnostic.message(), "check");
-        assert_eq!(diagnostic.code().expect("code").as_str(), "AWF0103");
-        assert_eq!(
-            diagnostic.span().expect("span").source(),
-            document.identity()
+        bag.push(
+            Diagnostic::new(DiagnosticSeverity::Warning, "check")
+                .with_code("sample")
+                .with_label(DiagnosticLabel::primary(primary, None))
+                .with_note("context")
+                .with_suggestion(
+                    DiagnosticSuggestion::new("insert", DiagnosticApplicability::MachineApplicable)
+                        .with_edit(SourceEdit::new(insertion, "子")),
+                )
+                .with_command(
+                    DiagnosticCommand::new(DiagnosticCommandKind::Inspect, "open", "Open")
+                        .with_argument("item"),
+                ),
         );
-        assert_eq!(diagnostic.span().expect("span").range().as_range(), 2..8);
-        assert_eq!(diagnostic.labels().len(), 1);
-        assert_eq!(diagnostic.notes(), &["style lint".to_owned()]);
-        assert_eq!(diagnostic.suggestions().len(), 1);
-        assert_eq!(diagnostic.commands().len(), 1);
-    }
+        let diagnostic = bag.iter().next().unwrap();
+        assert_eq!(diagnostic.validate_source(&original), Ok(()));
+        let edit = &diagnostic.suggestions()[0].edits()[0];
+        assert_eq!(edit.apply(&original).unwrap(), "猫と子犬");
+        let prefix = "🐾 ";
+        let current =
+            SourceDocument::try_new(id, SourceName::Generated, format!("{prefix}{text}")).unwrap();
+        let stale = SourceSpanValidationError::WrongRevision {
+            expected: current.identity().revision(),
+            actual: original.identity().revision(),
+        };
+        assert_eq!(edit.apply(&current).unwrap_err(), stale);
+        assert_eq!(diagnostic.validate_source(&current).unwrap_err(), stale);
 
-    #[test]
-    fn parser_diagnostic_test_only_edit_is_separate_and_exactly_applicable() {
-        const SOURCE: &str =
-            "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
-        const CORRECTED_SOURCE: &str =
-            "pub view Card() {\n    export part タイトル as heading\n    Panel()\n}\n";
-        let document = SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-generated://parser-diagnostic-edit/0")
-                .expect("fixture source id"),
-            SourceName::Generated,
-            SOURCE,
-        )
-        .expect("fixture source document");
-        let edit = SourceEdit::new(
-            document
-                .span(SourceRange::new(47, 47))
-                .expect("UTF-8 insertion boundary"),
-            "as ",
-        );
-        let suggestion = DiagnosticSuggestion::new(
-            "insert missing `as` keyword",
-            DiagnosticApplicability::MachineApplicable,
-        )
-        .with_edit(edit.clone());
-
+        let mapped = diagnostic
+            .clone()
+            .try_map_spans(|span| {
+                let range = span.range();
+                current.span(SourceRange::new(
+                    prefix.len() + range.start(),
+                    prefix.len() + range.end(),
+                ))
+            })
+            .unwrap();
+        assert_eq!(mapped.validate_source(&current), Ok(()));
+        let label = mapped.labels()[0].span();
+        assert_eq!(mapped.span(), Some(label));
+        assert_eq!(&current.text()[label.range().as_range()], "猫");
+        let [suggestion] = mapped.suggestions() else {
+            panic!("the edit must survive remapping");
+        };
         assert_eq!(
             suggestion.applicability(),
             DiagnosticApplicability::MachineApplicable
         );
-        assert_eq!(suggestion.edits(), std::slice::from_ref(&edit));
-        assert_eq!(edit.span().range(), SourceRange::new(47, 47));
-        assert_eq!(edit.replacement(), "as ");
         assert_eq!(
-            edit.apply(&document).expect("exact revision edit applies"),
-            CORRECTED_SOURCE
+            suggestion.edits()[0].apply(&current).unwrap(),
+            "🐾 猫と子犬"
         );
-
-        let diagnostic = Diagnostic::new(
-            DiagnosticSeverity::Error,
-            "View part export needs `as` before its public name",
-        )
-        .with_label(DiagnosticLabel::primary(
-            document
-                .span(SourceRange::new(47, 54))
-                .expect("fixture diagnostic span"),
-            None,
-        ))
-        .with_suggestion(suggestion);
-        assert_eq!(diagnostic.validate_source(&document), Ok(()));
-    }
-
-    #[test]
-    fn parser_diagnostic_test_edit_rejects_a_stale_revision() {
-        const SOURCE: &str =
-            "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
-        let id = SourceDocumentId::try_new("arcweft-generated://parser-diagnostic-edit/0")
-            .expect("fixture source id");
-        let original = SourceDocument::try_new(id.clone(), SourceName::Generated, SOURCE)
-            .expect("original fixture source");
-        let edit = SourceEdit::new(
-            original
-                .span(SourceRange::new(47, 47))
-                .expect("original insertion span"),
-            "as ",
+        let restored = mapped
+            .clone()
+            .try_map_spans(|span| {
+                let range = span.range();
+                original.span(SourceRange::new(
+                    range.start() - prefix.len(),
+                    range.end() - prefix.len(),
+                ))
+            })
+            .unwrap();
+        assert_eq!(restored, *diagnostic);
+        assert_eq!(
+            mapped
+                .clone()
+                .try_map_spans(|span| {
+                    if span.range().is_empty() {
+                        Err(span.range())
+                    } else {
+                        Ok(span.clone())
+                    }
+                })
+                .unwrap_err(),
+            suggestion.edits()[0].span().range()
         );
-        let current = SourceDocument::try_new(
-            id,
-            SourceName::Generated,
-            "pub view Card() {\n    export part タイトル as heading\n    Panel()\n}\n",
-        )
-        .expect("current fixture source");
-
-        assert!(matches!(
-            edit.apply(&current),
-            Err(SourceSpanValidationError::WrongRevision { expected, actual })
-                if expected == current.identity().revision()
-                    && actual == original.identity().revision()
-        ));
     }
 }

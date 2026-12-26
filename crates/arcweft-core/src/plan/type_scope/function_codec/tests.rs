@@ -438,7 +438,7 @@ fn source_passes_keep_the_original_work_bank_and_first_error() {
     let root = RuntimeTypeScope::root();
     let contract = RuntimeFunctionTypeContract::default();
     let bytes = encode(&contract, &root);
-    let work = 3 * u64::try_from(bytes.len()).unwrap();
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
     let mut bank = TaskSemanticMeter::new(work + 1, u64::MAX);
     bank.charge_work(1).unwrap();
     RuntimeFunctionTypeContract::preflight_source(&bytes, &root, limits(), &mut bank)
@@ -511,7 +511,12 @@ fn effect_argument_source_preserves_the_actual_target_scope_and_original_graph()
     assert_eq!(&retained, formula);
     assert_eq!(encode_formula(&retained, &target), bytes);
     let encoding = contract
-        .prepare_argument_source_encoding(formula, &incoming, limits(), &mut meter())
+        .prepare_argument_source_in_frame(
+            formula,
+            &incoming,
+            limits(),
+            Some(&mut meter().source_frame(3)),
+        )
         .unwrap();
     let mut borrowed_context = Vec::with_capacity(encoding.encoded_bytes());
     encoding.append_to(&mut borrowed_context).unwrap();
@@ -685,7 +690,7 @@ fn effect_argument_source_keeps_parent_prefix_capacity_and_original_work_bank() 
     let scope = contract.child_scope(&incoming).unwrap();
     let formula = contract.invocation();
     let bytes = encode_formula(formula, &scope);
-    let work = 3 * bytes.len() as u64;
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
     let mut bank = TaskSemanticMeter::new(work, u64::MAX);
     let prepared = formula
         .prepare_source_encoding(&scope, limits(), &mut bank)

@@ -48,6 +48,24 @@ pub fn format_document(
         canonical_environment_edits(source, &parsed)
             .map_err(|error| syntax_attachment_error(&error))?,
     );
+    for (operator, span) in parsed.infix_operators() {
+        if !operator.needs_spacing() {
+            continue;
+        }
+        let range = span.range();
+        for (offset, adjacent) in [
+            (range.start(), source[..range.start()].chars().next_back()),
+            (range.end(), source[range.end()..].chars().next()),
+        ] {
+            if adjacent.is_some_and(|ch| !ch.is_whitespace()) {
+                edits.push(TextEdit {
+                    start: offset,
+                    end: offset,
+                    replacement: " ".to_owned(),
+                });
+            }
+        }
+    }
     let mut report = report_from_edits(source, edits)?;
     report.diagnostics = parsed
         .diagnostics()

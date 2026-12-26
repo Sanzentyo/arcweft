@@ -192,7 +192,7 @@ where
                     let left = stereo[frame_index * 2];
                     let right = stereo[frame_index * 2 + 1];
                     if device_channels == 1 {
-                        frame[0] = T::from_sample((left + right) * 0.5);
+                        frame[0] = T::from_sample(f32::midpoint(left, right));
                     } else {
                         frame[0] = T::from_sample(left);
                         frame[1] = T::from_sample(right);

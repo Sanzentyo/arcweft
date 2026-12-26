@@ -22,8 +22,8 @@ use crate::expressions::{
     SyntaxDialoguePointActionProjection, SyntaxDialoguePointActionSourcePart, SyntaxExpressionSlot,
     SyntaxLineBreakKind, SyntaxRawLiteralBody, SyntaxRichTextHostEvent, SyntaxRichTextIssue,
 };
-use crate::grammar::event::{ExpectedToken, PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::name::SyntaxName;
 use crate::text::{
     DialogueTextDiagnosticCode, MAX_DIALOGUE_ACTION_ARGUMENTS_TOTAL,
@@ -32,7 +32,7 @@ use crate::text::{
     ScannedDialogueActionArgumentValue, ScannedDialogueActionArguments, ScannedDialogueSurface,
     ScannedDialogueSurfaceKind, find_dialogue_bracket_boundary, is_dialogue_action_whitespace,
     scan_dialogue_action_argument_value_if_valid, scan_dialogue_action_arguments,
-    scan_dialogue_surface, trim_dialogue_action_whitespace, utf8_boundary_at_or_before,
+    scan_dialogue_surface, trim_dialogue_action_whitespace,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -584,7 +584,7 @@ fn emit_point_action_syntax(
         | SyntaxDialoguePointActionPayload::None => SyntaxKind::DialogueControl,
     };
     parser.start(kind, SyntaxRole::DialogueNode(ordinal));
-    emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     bump_to_range_start(parser, open.name_range);
     emit_range_node(
         parser,
@@ -680,8 +680,7 @@ fn emit_point_action_close(
     bump_until_offset(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.dialogue.point_action.missing_close",
     );
     emit_unterminated_quote_diagnostic(parser, surface.unterminated_quote);
@@ -704,8 +703,7 @@ fn next_dialogue_surface_start(parser: &DocumentParser<'_, '_>, end: usize) -> u
                 || scan_dialogue_surface(parser.source(), start, content_end).is_some()
                 || parser.source()[start..].starts_with('[')
         })
-        .map(|token| token.range().start())
-        .unwrap_or(content_end)
+        .map_or(content_end, |token| token.range().start())
 }
 
 fn is_real_dialogue_text(source: &str) -> bool {
@@ -834,7 +832,6 @@ fn emit_scanned_surface(
             open,
             payload,
             close,
-            ..
         } => {
             emit_scanned_interpolation(
                 parser,
@@ -931,7 +928,7 @@ fn emit_scanned_ruby(
 struct ScannedInterpolationSource {
     open: TextRange,
     payload: TextRange,
-    close: TextRange,
+    close: Option<TextRange>,
     whole: SourceRange,
 }
 
@@ -970,7 +967,7 @@ fn emit_scanned_content_application(
     let (content, mut body_components) = if let Some(body) = source.body {
         let open = body.open();
         debug_assert_eq!(parser.current_offset(), open.start());
-        emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+        emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
         parser.start(SyntaxKind::PostfixBracketPayload, SyntaxRole::Payload);
         let is_raw_literal = is_raw_content_target(parser, target, &source.callee);
         let (content, nested_components) = if is_raw_literal {
@@ -1018,8 +1015,7 @@ fn emit_scanned_content_application(
         if body.close().is_some() {
             emit_close_delimiter(
                 parser,
-                SyntaxKind::CloseBracketNode,
-                "]",
+                FixedPunctuation::CLOSE_BRACKET,
                 "syntax.expression.missing_postfix_bracket_close",
             );
         }
@@ -1129,8 +1125,7 @@ fn is_raw_content_target(
 fn emit_missing_content_application_close(parser: &mut DocumentParser<'_, '_>, at: usize) {
     parser.start(SyntaxKind::CloseBracketNode, SyntaxRole::CloseDelimiter);
     parser.push(SyntaxEvent::MissingToken {
-        expected: ExpectedToken::try_with_spelling(SyntaxKind::PunctuationToken, "]")
-            .expect("real grammar punctuation token"),
+        expected: FixedPunctuation::CLOSE_BRACKET.expected(),
         at,
     });
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -1152,24 +1147,31 @@ fn emit_scanned_interpolation(
         SyntaxKind::DialogueInterpolation,
         SyntaxRole::DialogueNode(ordinal),
     );
-    emit_range_node(
-        parser,
-        SyntaxKind::OpenBracketNode,
-        SyntaxRole::OpenDelimiter,
-        source.open,
-    );
+    if source.close.is_some() {
+        emit_range_node(
+            parser,
+            SyntaxKind::OpenBracketNode,
+            SyntaxRole::OpenDelimiter,
+            source.open,
+        );
+    } else {
+        debug_assert!(parser.at("#"));
+        parser.bump();
+    }
     let expression_end = parser
         .token_boundary_index(source.payload.end())
         .expect("interpolation payload ends at a lexer boundary");
     let expression = emit_expression_node(parser, expression_end, SyntaxRole::Operand);
     let slot = completed_slot(parser, expression);
-    bump_until_offset(parser, source.close.start());
-    emit_range_node(
-        parser,
-        SyntaxKind::CloseBracketNode,
-        SyntaxRole::CloseDelimiter,
-        source.close,
-    );
+    if let Some(close) = source.close {
+        bump_until_offset(parser, close.start());
+        emit_range_node(
+            parser,
+            SyntaxKind::CloseBracketNode,
+            SyntaxRole::CloseDelimiter,
+            close,
+        );
+    }
     parser.finish();
     nodes.push(SyntaxDialogueNodeProjection::Interpolation(slot));
     components.extend(dialogue_node_components(
@@ -1331,7 +1333,7 @@ fn emit_overlong_action(
     if inside.len() <= MAX_DIALOGUE_ACTION_HEAD_BYTES {
         return false;
     }
-    let limit = utf8_boundary_at_or_before(inside, MAX_DIALOGUE_ACTION_HEAD_BYTES);
+    let limit = inside.floor_char_boundary(MAX_DIALOGUE_ACTION_HEAD_BYTES);
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
         DialogueTextDiagnosticCode::DialogueActionHeadTooLong.as_str(),
         SourceRange::new(

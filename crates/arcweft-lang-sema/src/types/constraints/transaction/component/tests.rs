@@ -530,7 +530,7 @@ fn foreign_references_and_ticket_misuse_do_not_create_checked_results() {
         .admit_value(&mut context, effects.read(), value_output)
         .unwrap();
     assert!(matches!(
-        second.issue_fixture_use(&mut context, &[value.clone()]),
+        second.issue_fixture_use(&mut context, std::slice::from_ref(&value)),
         Err(PreparedValueFailure::ForeignIssuer)
     ));
     let mut use_ = first.issue_fixture_use(&mut context, &[value]).unwrap();
@@ -589,7 +589,7 @@ fn conditional_use_keeps_rejection_without_constraining_the_producer_scheme() {
         )
         .unwrap();
     let mut use_ = component
-        .issue_fixture_use(&mut context, &[producer.clone()])
+        .issue_fixture_use(&mut context, std::slice::from_ref(&producer))
         .unwrap();
     let alternative = component
         .next_use_alternative(&mut context, &mut effects, &mut use_)
@@ -784,7 +784,7 @@ fn separate_value_components_share_the_actual_declaration_graph_without_sharing_
         .admit_value(&mut context, effects.read(), arrow(original.clone(), row))
         .unwrap();
     assert!(matches!(
-        second.issue_fixture_use(&mut context, &[first_value.clone()]),
+        second.issue_fixture_use(&mut context, std::slice::from_ref(&first_value)),
         Err(PreparedValueFailure::ForeignIssuer)
     ));
     let foreign = PreparedEffectGraph::default();
@@ -1551,7 +1551,7 @@ fn derived_value_reads_visit_one_original_path_and_do_not_invent_diagnostic_path
         .admit_fixture_roots(&mut context, &mut effects, vec![root], "original")
         .unwrap();
     let mut first = component
-        .issue_fixture_use(&mut context, &[producer.clone()])
+        .issue_fixture_use(&mut context, std::slice::from_ref(&producer))
         .unwrap();
     while let Some(alternative) = component
         .next_use_alternative(&mut context, &mut effects, &mut first)

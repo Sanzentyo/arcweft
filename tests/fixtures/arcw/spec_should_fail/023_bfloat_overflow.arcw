@@ -1,0 +1,1 @@
+fn maximum() -> bf16 { 4.0e38bf16 }

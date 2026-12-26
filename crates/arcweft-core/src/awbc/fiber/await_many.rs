@@ -120,7 +120,7 @@ impl<V, N> FiberAwaitManyState<V, N> {
                 .collection(count)
                 .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         }
-        let program = frame.program;
+        let program = frame.program();
         let plan = program
             .task_plans
             .get(self.plan.index())

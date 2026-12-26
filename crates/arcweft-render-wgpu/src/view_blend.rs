@@ -1,5 +1,6 @@
 //! Shader blend-mode classification for View compositing.
 
+use crate::view_effects::ViewFilterPassPlan;
 use crate::view_scene::ViewBlendMode;
 
 /// Blend modes implemented by the first compositor shader path.
@@ -34,7 +35,25 @@ pub struct ViewBlendPassPlan {
     pub samples_backdrop: bool,
 }
 
+/// The sampled input for one group. Only filters need a copy they can replace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GroupBackdrop {
+    None,
+    Parent,
+    Filtered,
+}
+
 impl ViewBlendPassPlan {
+    pub(crate) fn backdrop(self, filters: &ViewFilterPassPlan) -> GroupBackdrop {
+        if !filters.is_empty() {
+            GroupBackdrop::Filtered
+        } else if self.samples_backdrop {
+            GroupBackdrop::Parent
+        } else {
+            GroupBackdrop::None
+        }
+    }
+
     pub fn from_mode(mode: ViewBlendMode) -> Option<Self> {
         let shader_mode = ViewBlendShaderMode::from_blend_mode(mode)?;
         Some(Self {

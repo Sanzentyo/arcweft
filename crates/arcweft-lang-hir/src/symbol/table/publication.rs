@@ -302,11 +302,7 @@ impl ProjectSymbolTable {
                 *impl_ordinal = impl_ordinal
                     .checked_add(1)
                     .expect("accepted Impl declaration limit fits u32");
-                let kind = if declaration.trait_ref().is_some() {
-                    ImplMethodKind::Trait
-                } else {
-                    ImplMethodKind::Inherent
-                };
+                let kind = ImplMethodKind::from(declaration);
                 for (position, member) in declaration.members().iter().enumerate() {
                     let HirImplMember::Function(function) = member else {
                         continue;
@@ -816,13 +812,11 @@ impl ProjectSymbolTable {
                 item_ref.id(),
                 item_ref.item(),
                 hir,
-                source,
                 diagnostics,
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert_nominal_declaration(
         &mut self,
         module_path: &CanonicalModulePath,
@@ -830,7 +824,6 @@ impl ProjectSymbolTable {
         owner: ItemId,
         item: &HirItem,
         hir: NominalHir<'_>,
-        source: SourceSpan,
         diagnostics: &mut Vec<ProjectSymbolLinkError>,
     ) {
         // An Action payload is projected only from its admitted retained row.
@@ -874,7 +867,6 @@ impl ProjectSymbolTable {
             }
             Err(reason) => {
                 diagnostics.push(ProjectSymbolLinkError::InvalidNominalDeclaration {
-                    source,
                     reason: Box::new(reason),
                 });
                 return;

@@ -1,6 +1,6 @@
 //! One borrowed counted writer for sizing and reserved-capacity emission.
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeEntrySourceLimits, charge, limit};
+use super::{Counts, DOMAIN, Error, Footprint, RuntimeEntrySourceLimits, limit};
 use crate::entry::{
     AgentBudget, RootExecutionLimits, RuntimeAgentEntryRoles, RuntimeCallableId,
     RuntimeCallableRole, RuntimeCommandConstructorId, RuntimeCommandContract,
@@ -13,7 +13,7 @@ use crate::plan::{
     RuntimeRouteSpec,
 };
 use crate::runtime_id::{RuntimeIdFamily, RuntimeIdPath, RuntimeIdSegment};
-use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticMeter, TaskSourceFrame};
 
 pub(in crate::plan) struct PreparedRuntimeEntrySourceEncoding<'a> {
     entries: &'a [RuntimeEntrySpec],
@@ -65,7 +65,7 @@ impl RuntimePlan {
         let result = (|| {
             let mut writer = Writer {
                 output: None,
-                meter: Some(&mut *meter),
+                meter: Some(meter.source_frame(1)),
                 bytes: 0,
                 limits,
                 counts: Counts::new(limits),
@@ -83,7 +83,7 @@ impl RuntimePlan {
 }
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     bytes: usize,
     limits: RuntimeEntrySourceLimits,
     counts: Counts,
@@ -96,7 +96,7 @@ impl Writer<'_> {
     fn raw(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.extent(bytes.len())?;
         if let Some(meter) = self.meter.as_mut() {
-            charge(meter, bytes.len())?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = self.output.as_mut() {
             output.extend_from_slice(bytes);
@@ -284,13 +284,9 @@ impl Writer<'_> {
         self.text(command.target.as_str())?;
         self.raw(command.payload_layout.as_bytes())?;
         let limits = self.counts.schema_limits()?;
-        let prepared = if let Some(meter) = self.meter.as_mut() {
-            command
-                .payload_schema
-                .prepare_source_encoding(limits, meter)?
-        } else {
-            command.payload_schema.prepare_source_in_frame(limits)?
-        };
+        let prepared = command
+            .payload_schema
+            .prepare_source_in_frame(limits, self.meter.as_mut())?;
         self.counts.schema(
             prepared.nodes(),
             prepared.elements(),

@@ -1146,7 +1146,14 @@ mod tests {
             ))
             .expect_err("late callbacks reject after runtime blur");
 
-        assert!(error.to_string().contains("no active text-input session"));
+        assert!(matches!(
+            error,
+            WebRuntimeTextInputBridgeError::EditContext(WebEditContextError::Dispatch(
+                arcweft_player_text_input::TextInputDispatchError::NoActiveSession
+            ))
+        ));
+        assert!(bridge.active_session().is_none());
+        assert!(bridge.drain_pending_edits().is_empty());
     }
 
     #[test]

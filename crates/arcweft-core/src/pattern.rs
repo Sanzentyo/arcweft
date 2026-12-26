@@ -29,9 +29,8 @@ use crate::value::runtime_value_views_equal;
 use crate::value::{
     LiveRuntimeValueView, RuntimeEntityReference, RuntimeEvalError, RuntimeExpr,
     RuntimeLocalBinding, RuntimeLocalReadMode, RuntimeOpaquePersistence, RuntimeOpaqueValue,
-    RuntimeOpaqueValueClass, RuntimeOpaqueValueError, RuntimePayload, RuntimeRecordFieldId,
-    RuntimeScalarView, RuntimeSignedIntWidth, RuntimeUnsignedIntWidth, RuntimeValue,
-    RuntimeValueView,
+    RuntimeOpaqueValueClass, RuntimeOpaqueValueError, RuntimeRecordFieldId, RuntimeScalarView,
+    RuntimeSignedIntWidth, RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView,
 };
 pub use arcweft_id::RuntimeSemanticTypeId;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -40,6 +39,8 @@ use thiserror::Error;
 
 mod binding;
 mod declarations;
+mod identity;
+pub use identity::{RuntimeSemanticTypeIdentityEncoder, RuntimeSemanticTypeTag};
 
 pub use binding::{
     MAX_RUNTIME_PATTERN_BINDING_DEPTH, RuntimePatternBindingCoordinate,
@@ -47,84 +48,6 @@ pub use binding::{
     RuntimePatternBindingPathError, RuntimePatternBindingStep, RuntimePatternBindingWireError,
 };
 pub use declarations::{RuntimePatternBindingDeclaration, RuntimePatternBindingDeclarations};
-
-/// Canonical semantic-type identity encoder shared by semantic producers.
-///
-/// The domain is fixed at version 1. Producers own their typed fragments while
-/// this lower-layer encoder owns the common byte grammar and digest algorithm.
-pub struct RuntimeSemanticTypeIdentityEncoder(blake3::Hasher);
-
-impl RuntimeSemanticTypeIdentityEncoder {
-    #[must_use]
-    pub fn new() -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"arcweft.semantic-type.identity.v1\0");
-        Self(hasher)
-    }
-
-    pub fn write_tag(&mut self, value: u16) {
-        self.write_u16(value);
-    }
-
-    pub fn write_u8(&mut self, value: u8) {
-        self.0.update(&[value]);
-    }
-
-    pub fn write_u16(&mut self, value: u16) {
-        self.0.update(&value.to_le_bytes());
-    }
-
-    pub fn write_u32(&mut self, value: u32) {
-        self.0.update(&value.to_le_bytes());
-    }
-
-    pub fn write_u64(&mut self, value: u64) {
-        self.0.update(&value.to_le_bytes());
-    }
-
-    /// Writes a sequence length in the canonical `u32` representation.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `value` exceeds the semantic identity grammar's `u32`
-    /// sequence-length bound.
-    pub fn write_len(&mut self, value: usize) {
-        self.write_u32(
-            u32::try_from(value).expect("accepted semantic sequences fit the u32 contract"),
-        );
-    }
-
-    pub fn write_str(&mut self, value: &str) {
-        self.write_len(value.len());
-        self.write_bytes(value.as_bytes());
-    }
-
-    /// Writes the header of an accepted standard nominal in the implicit
-    /// root with a single path segment. Type arguments follow this header.
-    pub fn write_standard_nominal(&mut self, name: &str, arguments: usize) {
-        self.write_tag(65);
-        self.write_u8(0); // Standard owner
-        self.write_u8(0); // Implicit root
-        self.write_len(1);
-        self.write_str(name);
-        self.write_len(arguments);
-    }
-
-    pub fn write_bytes(&mut self, value: &[u8]) {
-        self.0.update(value);
-    }
-
-    #[must_use]
-    pub fn finish(self) -> RuntimeSemanticTypeId {
-        RuntimeSemanticTypeId::from_bytes(*self.0.finalize().as_bytes())
-    }
-}
-
-impl Default for RuntimeSemanticTypeIdentityEncoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// Stable identity of a producer that validates opaque runtime payloads.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -230,7 +153,7 @@ impl RuntimeStandardOpaqueTypeSpec {
             return None;
         }
         let mut encoder = RuntimeSemanticTypeIdentityEncoder::new();
-        encoder.write_tag(65);
+        encoder.write_tag(RuntimeSemanticTypeTag::AcceptedNominal);
         encoder.write_u8(0);
         encoder.write_u8(0);
         encoder.write_len(self.path.len());
@@ -943,8 +866,7 @@ pub enum RuntimeCheckedType {
     Bool,
     Signed(RuntimeSignedIntWidth),
     Unsigned(RuntimeUnsignedIntWidth),
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Color,
     Char,
@@ -993,30 +915,6 @@ pub enum RuntimeCheckedType {
 }
 
 impl RuntimeCheckedType {
-    /// Admits a complete value against this exact checked payload contract.
-    pub fn try_payload(&self, value: RuntimeValue) -> Result<RuntimePayload, String> {
-        if self.accepts_value(&value) {
-            Ok(RuntimePayload::new(value))
-        } else {
-            Err("runtime payload does not satisfy its checked type".to_owned())
-        }
-    }
-
-    /// Constructs and admits a domain result. Transport failures do not pass
-    /// through this value boundary; the caller owns their control outcome.
-    pub fn try_result_payload(
-        &self,
-        value: Result<RuntimeValue, RuntimeValue>,
-    ) -> Result<RuntimePayload, String> {
-        if !matches!(self, Self::Result { .. }) {
-            return Err("checked payload contract is not a Result type".to_owned());
-        }
-        self.try_payload(match value {
-            Ok(value) => RuntimeValue::result_ok(value),
-            Err(value) => RuntimeValue::result_err(value),
-        })
-    }
-
     pub fn try_record(
         fields: impl IntoIterator<Item = (RuntimeRecordFieldId, String, RuntimeCheckedType)>,
     ) -> Result<Self, RuntimeCheckedRecordTypeError> {
@@ -1207,8 +1105,11 @@ impl RuntimeCheckedType {
             (RuntimeValueView::DenseNumeric(value), Self::DenseNumeric(expected)) => value.ty() == *expected,
             (RuntimeValueView::Scalar(RuntimeScalarView::Unit), Self::Unit)
             | (RuntimeValueView::Scalar(RuntimeScalarView::Bool(_)), Self::Bool)
-            | (RuntimeValueView::Scalar(RuntimeScalarView::F32(_)), Self::F32)
-            | (RuntimeValueView::Scalar(RuntimeScalarView::F64(_)), Self::F64)
+            | (RuntimeValueView::Scalar(RuntimeScalarView::F16(_)), Self::Float(arcweft_primitives::float::FloatFormat::F16))
+            | (RuntimeValueView::Scalar(RuntimeScalarView::BF16(_)), Self::Float(arcweft_primitives::float::FloatFormat::BF16))
+            | (RuntimeValueView::Scalar(RuntimeScalarView::F128(_)), Self::Float(arcweft_primitives::float::FloatFormat::F128))
+            | (RuntimeValueView::Scalar(RuntimeScalarView::F32(_)), Self::Float(arcweft_primitives::float::FloatFormat::F32))
+            | (RuntimeValueView::Scalar(RuntimeScalarView::F64(_)), Self::Float(arcweft_primitives::float::FloatFormat::F64))
             | (RuntimeValueView::Scalar(RuntimeScalarView::String(_)), Self::String)
             | (RuntimeValueView::Scalar(RuntimeScalarView::Color(_)), Self::Color)
             | (RuntimeValueView::Scalar(RuntimeScalarView::Char(_)), Self::Char)
@@ -1360,18 +1261,18 @@ fn write_checked_type_identity(
 ) {
     match ty {
         RuntimeCheckedType::PresentationResource(kind) => {
-            encoder.write_tag(28);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedPresentationResource);
             encoder.write_u8(kind.semantic_tag());
         }
         RuntimeCheckedType::ExecutableRef(identity) => {
-            encoder.write_tag(27);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedExecutableRef);
             encoder.write_bytes(identity.as_bytes());
         }
-        RuntimeCheckedType::Never => encoder.write_tag(0),
-        RuntimeCheckedType::Unit => encoder.write_tag(1),
-        RuntimeCheckedType::Bool => encoder.write_tag(2),
+        RuntimeCheckedType::Never => encoder.write_tag(RuntimeSemanticTypeTag::Never),
+        RuntimeCheckedType::Unit => encoder.write_tag(RuntimeSemanticTypeTag::Unit),
+        RuntimeCheckedType::Bool => encoder.write_tag(RuntimeSemanticTypeTag::Bool),
         RuntimeCheckedType::Signed(width) => {
-            encoder.write_tag(3);
+            encoder.write_tag(RuntimeSemanticTypeTag::Signed);
             encoder.write_u8(match width {
                 RuntimeSignedIntWidth::I8 => 0,
                 RuntimeSignedIntWidth::I16 => 1,
@@ -1382,7 +1283,7 @@ fn write_checked_type_identity(
             });
         }
         RuntimeCheckedType::Unsigned(width) => {
-            encoder.write_tag(4);
+            encoder.write_tag(RuntimeSemanticTypeTag::Unsigned);
             encoder.write_u8(match width {
                 RuntimeUnsignedIntWidth::U8 => 0,
                 RuntimeUnsignedIntWidth::U16 => 1,
@@ -1392,21 +1293,23 @@ fn write_checked_type_identity(
                 RuntimeUnsignedIntWidth::USize => 5,
             });
         }
-        RuntimeCheckedType::F32 => encoder.write_tag(5),
-        RuntimeCheckedType::F64 => encoder.write_tag(6),
-        RuntimeCheckedType::String => encoder.write_tag(7),
-        RuntimeCheckedType::Color => encoder.write_tag(26),
-        RuntimeCheckedType::Char => encoder.write_tag(8),
-        RuntimeCheckedType::Duration => encoder.write_tag(9),
-        RuntimeCheckedType::Progress => encoder.write_tag(10),
+        RuntimeCheckedType::Float(format) => {
+            encoder.write_tag(RuntimeSemanticTypeTag::Float);
+            encoder.write_u8(format.semantic_tag());
+        }
+        RuntimeCheckedType::String => encoder.write_tag(RuntimeSemanticTypeTag::String),
+        RuntimeCheckedType::Color => encoder.write_tag(RuntimeSemanticTypeTag::CheckedColor),
+        RuntimeCheckedType::Char => encoder.write_tag(RuntimeSemanticTypeTag::Char),
+        RuntimeCheckedType::Duration => encoder.write_tag(RuntimeSemanticTypeTag::Duration),
+        RuntimeCheckedType::Progress => encoder.write_tag(RuntimeSemanticTypeTag::Progress),
         RuntimeCheckedType::DenseNumeric(dense) => {
-            encoder.write_tag(27);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedDenseNumeric);
             for role in dense.semantic_parts() {
                 encoder.write_u8(role);
             }
         }
         RuntimeCheckedType::EntityReference(reference) => {
-            encoder.write_tag(11);
+            encoder.write_tag(RuntimeSemanticTypeTag::EntityReference);
             encoder.write_u8(reference.kind_tag());
             if let Some(character) = reference.look_owner() {
                 encoder.write_str(character.as_str());
@@ -1420,31 +1323,31 @@ fn write_checked_type_identity(
                 encoder.write_bytes(payload.as_bytes());
             }
         }
-        RuntimeCheckedType::Bytes => encoder.write_tag(12),
+        RuntimeCheckedType::Bytes => encoder.write_tag(RuntimeSemanticTypeTag::Bytes),
         RuntimeCheckedType::Sequence(inner) => {
-            encoder.write_tag(13);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedSequence);
             write_checked_type_identity(encoder, inner);
         }
         RuntimeCheckedType::Map { kind, key, value } => {
-            encoder.write_tag(25);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedMap);
             encoder.write_u8(kind.semantic_tag());
             write_checked_type_identity(encoder, key);
             write_checked_type_identity(encoder, value);
         }
         RuntimeCheckedType::Array { item, length } => {
-            encoder.write_tag(24);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedArray);
             encoder.write_u64(*length);
             write_checked_type_identity(encoder, item);
         }
         RuntimeCheckedType::Tuple(items) => {
-            encoder.write_tag(14);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedTuple);
             encoder.write_len(items.len());
             for item in items {
                 write_checked_type_identity(encoder, item);
             }
         }
         RuntimeCheckedType::Record(fields) => {
-            encoder.write_tag(23);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedRecord);
             encoder.write_len(fields.len());
             for field in fields {
                 encoder.write_u32(field.field.zero_based());
@@ -1453,7 +1356,7 @@ fn write_checked_type_identity(
             }
         }
         RuntimeCheckedType::Choice(items) => {
-            encoder.write_tag(15);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedChoice);
             encoder.write_len(items.len());
             for item in items {
                 write_checked_type_identity(encoder, item);
@@ -1465,7 +1368,7 @@ fn write_checked_type_identity(
             arguments,
             ..
         } => {
-            encoder.write_tag(16);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedNominal);
             encoder.write_bytes(semantic_identity.as_bytes());
             encoder.write_bytes(layout.as_bytes());
             encoder.write_len(arguments.len());
@@ -1474,7 +1377,7 @@ fn write_checked_type_identity(
             }
         }
         RuntimeCheckedType::Opaque { owner } => {
-            encoder.write_tag(17);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedOpaque);
             encoder.write_str(owner.producer().as_str());
             encoder.write_bytes(owner.semantic_identity().as_bytes());
             encoder.write_u8(owner.admission().encoded());
@@ -1486,7 +1389,7 @@ fn write_checked_type_identity(
             arguments,
             cases,
         } => {
-            encoder.write_tag(18);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedVariant);
             write_variant_identity(encoder, owner);
             encoder.write_len(arguments.len());
             for argument in arguments {
@@ -1505,16 +1408,16 @@ fn write_checked_type_identity(
             }
         }
         RuntimeCheckedType::Result { ok, error } => {
-            encoder.write_tag(19);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedResult);
             write_checked_type_identity(encoder, ok);
             write_checked_type_identity(encoder, error);
         }
         RuntimeCheckedType::Option(inner) => {
-            encoder.write_tag(20);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedOption);
             write_checked_type_identity(encoder, inner);
         }
         RuntimeCheckedType::Agent(agent) => {
-            encoder.write_tag(21);
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedAgent);
             encoder.write_u8(agent.operational_type().semantic_tag());
             if let crate::plan::RuntimeAgentTypeProjection::Probe(result)
             | crate::plan::RuntimeAgentTypeProjection::DataShape(result) = agent
@@ -1522,7 +1425,9 @@ fn write_checked_type_identity(
                 write_checked_type_identity(encoder, result);
             }
         }
-        RuntimeCheckedType::AgentValue => encoder.write_tag(22),
+        RuntimeCheckedType::AgentValue => {
+            encoder.write_tag(RuntimeSemanticTypeTag::CheckedAgentValue);
+        }
     }
 }
 
@@ -1591,23 +1496,6 @@ impl RuntimeRecordPatternField {
     #[must_use]
     pub const fn pattern(&self) -> &RuntimePattern {
         &self.pattern
-    }
-}
-
-pub(crate) fn match_runtime_pattern(
-    plan: &RuntimePlan,
-    pattern: &RuntimePattern,
-    value: &RuntimeValue,
-) -> Result<Option<Vec<RuntimeLocalBinding>>, RuntimePatternMatchError> {
-    validate_runtime_pattern(plan, pattern)?;
-    if !plan.value_matches_type(pattern.ty(), value)? {
-        return Ok(None);
-    }
-    let mut bindings = Vec::with_capacity(pattern_binding_capacity(pattern));
-    if collect_pattern_bindings(plan, pattern, value, &mut bindings)? {
-        Ok(Some(bindings))
-    } else {
-        Ok(None)
     }
 }
 
@@ -2544,34 +2432,6 @@ impl RuntimeRecordPatternDomain<'_> {
             Self::Record(fields) => fields.get(ordinal).map(|field| *field.ty()),
         }
     }
-
-    fn value_field_count(&self, value: &RuntimeValue) -> Option<usize> {
-        match (self, value) {
-            (Self::ProjectNominal(_), RuntimeValue::NominalRecord(record)) => {
-                Some(record.fields().len())
-            }
-            (Self::Record(_), RuntimeValue::Record(fields)) => Some(fields.len()),
-            (Self::ProjectNominal(_) | Self::Record(_), _) => None,
-        }
-    }
-
-    fn value_field<'value>(
-        &self,
-        value: &'value RuntimeValue,
-        field: RuntimeRecordFieldId,
-    ) -> Option<&'value RuntimeValue> {
-        match (self, value) {
-            (Self::ProjectNominal(_), RuntimeValue::NominalRecord(record)) => record.field(field),
-            (Self::Record(_), RuntimeValue::Record(fields)) => {
-                let ordinal = usize::try_from(field.zero_based()).ok()?;
-                fields
-                    .get(ordinal)
-                    .filter(|value| value.field() == field)
-                    .map(crate::value::RuntimeFieldValue::value)
-            }
-            (Self::ProjectNominal(_) | Self::Record(_), _) => None,
-        }
-    }
 }
 
 fn runtime_record_pattern_domain(
@@ -2596,8 +2456,7 @@ fn runtime_record_pattern_domain(
         | RuntimePlanTypeProjection::Bool
         | RuntimePlanTypeProjection::Signed(_)
         | RuntimePlanTypeProjection::Unsigned(_)
-        | RuntimePlanTypeProjection::F32
-        | RuntimePlanTypeProjection::F64
+        | RuntimePlanTypeProjection::Float(_)
         | RuntimePlanTypeProjection::String
         | RuntimePlanTypeProjection::Color
         | RuntimePlanTypeProjection::Char
@@ -2772,152 +2631,6 @@ fn validate_child_type(
     } else {
         Err(RuntimePatternMatchError::ChildType { expected, actual })
     }
-}
-
-fn collect_pattern_bindings(
-    plan: &RuntimePlan,
-    pattern: &RuntimePattern,
-    value: &RuntimeValue,
-    bindings: &mut Vec<RuntimeLocalBinding>,
-) -> Result<bool, RuntimePatternMatchError> {
-    match pattern.kind() {
-        RuntimePatternKind::Or(alternatives) => {
-            for alternative in alternatives {
-                if pattern_matches_borrowed(alternative, value) {
-                    return collect_pattern_bindings(plan, alternative, value, bindings);
-                }
-            }
-            Ok(false)
-        }
-        RuntimePatternKind::Bind { binding, .. } | RuntimePatternKind::Typed { binding } => {
-            bindings.push(RuntimeLocalBinding {
-                local: binding.local(),
-                value: value.clone(),
-            });
-            Ok(true)
-        }
-        RuntimePatternKind::Discard => Ok(true),
-        RuntimePatternKind::Literal(expected) => Ok(expected == value),
-        RuntimePatternKind::Entity(expected) => Ok(matches!(
-            value,
-            RuntimeValue::EntityRef(actual) if actual == expected
-        )),
-        RuntimePatternKind::Tuple(patterns) => {
-            let RuntimeValue::Tuple(values) = value else {
-                return Ok(false);
-            };
-            collect_pattern_list(plan, patterns, values, bindings)
-        }
-        RuntimePatternKind::Record { fields, rest } => {
-            collect_record_pattern_bindings(plan, pattern.ty(), fields, rest, value, bindings)
-        }
-        RuntimePatternKind::Sequence { items, rest } => {
-            collect_sequence_pattern_bindings(plan, items, rest, value, bindings)
-        }
-        RuntimePatternKind::Variant {
-            ordinal, payload, ..
-        } => {
-            let RuntimeValue::Variant(variant) = value else {
-                return Ok(false);
-            };
-            if *ordinal != variant.ordinal() {
-                return Ok(false);
-            }
-            match (payload.as_deref(), variant.payload()) {
-                (Some(pattern), Some(value)) => {
-                    collect_pattern_bindings(plan, pattern, value, bindings)
-                }
-                (None, None) => Ok(true),
-                (Some(_), None) | (None, Some(_)) => Ok(false),
-            }
-        }
-        RuntimePatternKind::Whole {
-            binding,
-            pattern: inner,
-        } => {
-            if !collect_pattern_bindings(plan, inner, value, bindings)? {
-                return Ok(false);
-            }
-            bindings.push(RuntimeLocalBinding {
-                local: binding.local(),
-                value: value.clone(),
-            });
-            Ok(true)
-        }
-    }
-}
-
-fn collect_record_pattern_bindings(
-    plan: &RuntimePlan,
-    ty: RuntimePlanTypeId,
-    fields: &[RuntimeRecordPatternField],
-    rest: &RuntimePatternRest,
-    value: &RuntimeValue,
-    bindings: &mut Vec<RuntimeLocalBinding>,
-) -> Result<bool, RuntimePatternMatchError> {
-    let domain = runtime_record_pattern_domain(plan, ty)?;
-    let Some(field_count) = domain.value_field_count(value) else {
-        return Ok(false);
-    };
-    if !rest.accepts_len(fields.len(), field_count) {
-        return Ok(false);
-    }
-    for field in fields {
-        let Some(value) = domain.value_field(value, field.field()) else {
-            return Ok(false);
-        };
-        if !collect_pattern_bindings(plan, field.pattern(), value, bindings)? {
-            return Ok(false);
-        }
-    }
-    if let Some(binding) = rest.binding() {
-        bindings.push(RuntimeLocalBinding {
-            local: binding.local(),
-            value: value.clone(),
-        });
-    }
-    Ok(true)
-}
-
-fn collect_sequence_pattern_bindings(
-    plan: &RuntimePlan,
-    items: &[RuntimePattern],
-    rest: &RuntimePatternRest,
-    value: &RuntimeValue,
-    bindings: &mut Vec<RuntimeLocalBinding>,
-) -> Result<bool, RuntimePatternMatchError> {
-    let RuntimeValue::Seq(sequence) = value else {
-        return Ok(false);
-    };
-    if !rest.accepts_len(items.len(), sequence.len()) {
-        return Ok(false);
-    }
-    for (index, pattern) in items.iter().enumerate() {
-        if !collect_pattern_bindings(plan, pattern, &sequence.value_at(index), bindings)? {
-            return Ok(false);
-        }
-    }
-    if let Some(binding) = rest.binding() {
-        bindings.push(RuntimeLocalBinding {
-            local: binding.local(),
-            value: RuntimeValue::Seq(sequence.tail_from(items.len())),
-        });
-    }
-    Ok(true)
-}
-
-fn collect_pattern_list(
-    plan: &RuntimePlan,
-    patterns: &[RuntimePattern],
-    values: &[RuntimeValue],
-    bindings: &mut Vec<RuntimeLocalBinding>,
-) -> Result<bool, RuntimePatternMatchError> {
-    for (pattern, value) in patterns.iter().zip(values) {
-        if !collect_pattern_bindings(plan, pattern, value, bindings)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 impl RuntimePlan {
@@ -3463,7 +3176,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            match_runtime_pattern(&plan, &pattern, &value),
+            match_runtime_pattern_owned(&plan, &pattern, value, None),
             Ok(Some(vec![
                 RuntimeLocalBinding {
                     local: bool_local,
@@ -3693,7 +3406,7 @@ mod tests {
         assert_eq!(destinations, [rest_local, selected_local]);
 
         assert_eq!(
-            match_runtime_pattern(&plan, &pattern, &value),
+            match_runtime_pattern_owned(&plan, &pattern, value.clone(), None),
             Ok(Some(vec![
                 RuntimeLocalBinding {
                     local: selected_local,
@@ -3887,7 +3600,7 @@ mod tests {
         ));
 
         assert_eq!(
-            match_runtime_pattern(&plan, &pattern, &value),
+            match_runtime_pattern_owned(&plan, &pattern, value, None),
             Ok(Some(vec![RuntimeLocalBinding {
                 local,
                 value: RuntimeValue::Bool(true),

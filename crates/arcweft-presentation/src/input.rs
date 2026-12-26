@@ -101,7 +101,13 @@ pub enum InputEventKind {
 pub struct Action {
     target: ActionTarget,
     kind: PublicId,
-    payload: Option<String>,
+    payload: Option<ActionPayload>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ActionPayload {
+    Text(String),
+    Choice(arcweft_interaction_model::choice::ChoiceSelection),
 }
 
 /// Target family for semantic actions. This is intentionally not named
@@ -285,7 +291,7 @@ impl Action {
 
     #[must_use]
     pub fn with_payload(mut self, payload: impl Into<String>) -> Self {
-        self.payload = Some(payload.into());
+        self.payload = Some(ActionPayload::Text(payload.into()));
         self
     }
 
@@ -298,7 +304,28 @@ impl Action {
     }
 
     pub const fn payload(&self) -> Option<&String> {
-        self.payload.as_ref()
+        match &self.payload {
+            Some(ActionPayload::Text(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_choice(
+        mut self,
+        selection: arcweft_interaction_model::choice::ChoiceSelection,
+    ) -> Self {
+        self.payload = Some(ActionPayload::Choice(selection));
+        self
+    }
+
+    pub const fn choice_selection(
+        &self,
+    ) -> Option<&arcweft_interaction_model::choice::ChoiceSelection> {
+        match &self.payload {
+            Some(ActionPayload::Choice(value)) => Some(value),
+            _ => None,
+        }
     }
 }
 

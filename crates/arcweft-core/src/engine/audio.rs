@@ -23,10 +23,14 @@ mod tests;
 pub(super) enum RuntimeEffectExecutionError {
     #[error(transparent)]
     Admission(#[from] crate::value::AwbcRuntimeValueSnapshotError),
-    #[error("effect execution checkpoint failed: {message}")]
-    Checkpoint { message: String },
-    #[error("{cause}; effect rollback failed: {message}")]
-    Rollback { cause: Box<Self>, message: String },
+    #[error("effect execution checkpoint failed: {0}")]
+    Checkpoint(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
+    #[error("{cause}; effect rollback failed: {source}")]
+    Rollback {
+        cause: Box<Self>,
+        #[source]
+        source: Box<crate::value::AwbcRuntimeValueSnapshotError>,
+    },
     #[error(transparent)]
     Evaluation(#[from] RuntimeEvalError),
     #[error(transparent)]
@@ -35,12 +39,41 @@ pub(super) enum RuntimeEffectExecutionError {
     Line(#[from] LineRuntimeError),
 }
 
+impl From<RuntimeEffectExecutionError> for RuntimeDiagnostic {
+    fn from(error: RuntimeEffectExecutionError) -> Self {
+        match error {
+            RuntimeEffectExecutionError::Evaluation(source) => source.into(),
+            RuntimeEffectExecutionError::Admission(source) => source.into(),
+            RuntimeEffectExecutionError::Checkpoint(source) => (*source).into(),
+            _ => Self::new(error.to_string()),
+        }
+    }
+}
+
 pub(super) struct RuntimeEvaluatedEffectOutcome {
     pub(super) request: Option<LineEffectRequest>,
     pub(super) drop_policy: Option<RuntimeDropPolicy>,
 }
 
 impl Engine {
+    pub(super) fn rollback_effect(
+        &mut self,
+        image: super::NativeEngineRollbackImage,
+        owner: &crate::task::RuntimeProgramOwner,
+        cause: RuntimeEffectExecutionError,
+    ) -> RuntimeEffectExecutionError {
+        match Self::from_rollback_image(image, owner) {
+            Ok(restored) => {
+                *self = restored;
+                cause
+            }
+            Err(source) => RuntimeEffectExecutionError::Rollback {
+                cause: Box::new(cause),
+                source: Box::new(source),
+            },
+        }
+    }
+
     /// Executes one typed effect at its owning instruction. Native dispatch
     /// and pre-lowered AOT dispatch share materialization and policy transfer.
     pub(super) fn execute_evaluated_effect(
@@ -166,11 +199,7 @@ impl Engine {
                 command,
             )),
             Err(error) => {
-                let message = error.to_string();
-                output
-                    .diagnostics
-                    .push(RuntimeDiagnostic::new(message.clone()));
-                self.fiber.frame.status = FlowFiberStatus::Failed(message);
+                self.fail_immediately(error.into(), output);
             }
         }
     }

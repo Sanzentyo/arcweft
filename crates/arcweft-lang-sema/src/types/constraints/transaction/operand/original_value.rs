@@ -11,7 +11,9 @@ use crate::types::{GenericScope, TypeProjectionControl, TypeProjectionNodeKind};
 
 use std::sync::Arc;
 
-use super::{ConstraintOperand, ConstraintOperandOrigin};
+use super::ConstraintOperand;
+#[cfg(test)]
+use super::ConstraintOperandOrigin;
 #[cfg(test)]
 use crate::effect_row::EffectPredicate;
 #[cfg(test)]

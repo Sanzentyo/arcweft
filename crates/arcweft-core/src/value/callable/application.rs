@@ -159,7 +159,7 @@ struct RuntimeCallablePendingInputs<'a, V> {
 pub(crate) enum RuntimeCallableGroupInspection {
     Retain,
     Invoke(RuntimeCallableBodyReference),
-    AttachedDefault(RuntimeCallableBodyReference),
+    AttachedDefault,
 }
 
 /// Sealed proof that one zero-argument callable layout can invoke now.
@@ -303,44 +303,6 @@ impl RuntimeCallablePendingGroup {
 
     pub(crate) const fn attached(&self) -> Option<&RuntimeValue> {
         self.attached.as_ref()
-    }
-
-    /// Reclaims the original callable and group inputs only if no projection
-    /// has moved an indexed owner out of this packet. A partially projected
-    /// failure remains an owned pending packet for the caller to preserve.
-    pub(crate) fn try_reclaim_inputs(
-        self,
-    ) -> Result<
-        (
-            RuntimeCallableValue,
-            Vec<RuntimeValue>,
-            Option<RuntimeValue>,
-            RuntimeInputOrder,
-        ),
-        Self,
-    > {
-        if self.retained.iter().any(Option::is_none) || self.arguments.iter().any(Option::is_none) {
-            return Err(self);
-        }
-        let retained_order = self
-            .input_order
-            .project(0..self.retained.len())
-            .expect("original retained slots are present in the pending input order");
-        let argument_order = self
-            .input_order
-            .project(self.retained.len()..self.retained.len() + self.arguments.len())
-            .expect("original argument slots are present in the pending input order");
-        Ok((
-            RuntimeCallableValue {
-                owner: self.owner,
-                state: self.state,
-                retained_order,
-                retained: self.retained.into_iter().map(Option::unwrap).collect(),
-            },
-            self.arguments.into_iter().map(Option::unwrap).collect(),
-            self.attached,
-            argument_order,
-        ))
     }
 
     fn validate_packet<V>(
@@ -608,7 +570,8 @@ impl RuntimeCallablePendingGroup {
     ) -> Result<RuntimeCallableApplication, RuntimeCallableOwnedInputError<Self>> {
         let owner = self.owner.clone();
         let state_id = self.state;
-        let result = match owner {
+
+        match owner {
             RuntimeProgramOwner::Plan(plan) => {
                 let Some(state) = plan.callable_states().get(state_id) else {
                     return Err(RuntimeCallableOwnedInputError::new(
@@ -648,8 +611,7 @@ impl RuntimeCallablePendingGroup {
                     RuntimeCallableBodyReference::Awbc,
                 )
             }
-        };
-        result
+        }
     }
 
     fn prepare_definition<T: Copy, F: Copy>(
@@ -715,13 +677,17 @@ impl RuntimeCallablePendingGroup {
                 return Err(RuntimeCallableValueError::InputProjection { state: self.state });
             }
             match (&state.attached, self.attached.as_ref()) {
-                (RuntimeCallableAttachedContract::None, None)
-                | (RuntimeCallableAttachedContract::Optional { .. }, None)
-                | (RuntimeCallableAttachedContract::Defaulted { .. }, None) => {}
-                (RuntimeCallableAttachedContract::Required { ty }, Some(value))
-                | (RuntimeCallableAttachedContract::Defaulted { ty, .. }, Some(value)) => {
-                    check(*ty, value, self.arguments.len())?
-                }
+                (
+                    RuntimeCallableAttachedContract::None
+                    | RuntimeCallableAttachedContract::Optional { .. }
+                    | RuntimeCallableAttachedContract::Defaulted { .. },
+                    None,
+                ) => {}
+                (
+                    RuntimeCallableAttachedContract::Required { ty }
+                    | RuntimeCallableAttachedContract::Defaulted { ty, .. },
+                    Some(value),
+                ) => check(*ty, value, self.arguments.len())?,
                 (RuntimeCallableAttachedContract::Optional { value: ty, .. }, Some(value)) => {
                     check(*ty, value, self.arguments.len())?
                 }
@@ -824,6 +790,7 @@ impl RuntimeCallablePendingGroup {
 }
 
 impl RuntimeCallablePendingSnapshot {
+    #[cfg(test)]
     pub(crate) fn from_live(
         pending: &RuntimeCallablePendingGroup,
         owner: &RuntimeProgramOwner,
@@ -879,6 +846,7 @@ impl RuntimeCallablePendingSnapshot {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn into_live<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
@@ -935,7 +903,7 @@ impl RuntimeCallableValue {
                 })
             }
             RuntimeCallableGroupInspection::Retain
-            | RuntimeCallableGroupInspection::AttachedDefault(_) => {
+            | RuntimeCallableGroupInspection::AttachedDefault => {
                 Err(RuntimeCallableValueError::RequiresControlTransfer { state: self.state })
             }
         }
@@ -1105,17 +1073,6 @@ impl RuntimeCallableValue {
         Ok(())
     }
 
-    /// Validates one group without materializing or duplicating any owner.
-    /// Snapshot and continuation checks use this view of the same state row.
-    pub(crate) fn inspect_group(
-        &self,
-        arguments: &[RuntimeValue],
-        attached: Option<&RuntimeValue>,
-    ) -> Result<RuntimeCallableGroupInspection, RuntimeCallableValueError> {
-        let references = arguments.iter().collect::<Vec<_>>();
-        self.inspect_group_refs(&references, attached)
-    }
-
     /// Borrowed logical argument view used before a register-file transaction
     /// commits physical values into owned rest packs.
     pub(crate) fn inspect_group_refs(
@@ -1243,12 +1200,18 @@ impl RuntimeCallableValue {
             }
         }
         match (&state.attached, attached) {
-            (RuntimeCallableAttachedContract::None, None)
-            | (RuntimeCallableAttachedContract::Optional { .. }, None)
-            | (RuntimeCallableAttachedContract::Defaulted { .. }, None) => {}
-            (RuntimeCallableAttachedContract::Required { ty }, Some(value))
-            | (RuntimeCallableAttachedContract::Defaulted { ty, .. }, Some(value))
-            | (RuntimeCallableAttachedContract::Optional { value: ty, .. }, Some(value)) => {
+            (
+                RuntimeCallableAttachedContract::None
+                | RuntimeCallableAttachedContract::Optional { .. }
+                | RuntimeCallableAttachedContract::Defaulted { .. },
+                None,
+            ) => {}
+            (
+                RuntimeCallableAttachedContract::Required { ty }
+                | RuntimeCallableAttachedContract::Defaulted { ty, .. }
+                | RuntimeCallableAttachedContract::Optional { value: ty, .. },
+                Some(value),
+            ) => {
                 self.owner
                     .types()
                     .validate_live_value(
@@ -1297,7 +1260,7 @@ impl RuntimeCallableValue {
                 Ok(())
             };
         if let RuntimeCallableAttachedContract::Defaulted {
-            default: crate::plan::RuntimeCallableDefault::Body { function, captures },
+            default: crate::plan::RuntimeCallableDefault::Body { captures, .. },
             ..
         } = &state.attached
             && attached.is_none()
@@ -1306,9 +1269,7 @@ impl RuntimeCallableValue {
                 captures,
                 &state.transition.input_sources().collect::<Vec<_>>(),
             )?;
-            return Ok(RuntimeCallableGroupInspection::AttachedDefault(body(
-                *function,
-            )));
+            return Ok(RuntimeCallableGroupInspection::AttachedDefault);
         }
         match &state.transition {
             RuntimeCallableTransition::RequiresSpecialization => {

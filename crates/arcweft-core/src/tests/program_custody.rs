@@ -528,7 +528,7 @@ fn detached_nested_need_requires_its_own_producer_context() {
     assert_eq!(
         error,
         crate::value::ownership::RuntimeDetachedValueError::NeedProducerCustodyRequired {
-            correlation: need.correlation(),
+            correlation: Box::new(need.correlation()),
             path: crate::value::ownership::RuntimeValuePath::root()
                 .child(crate::value::ownership::RuntimeValuePathSegment::TupleElement(1))
                 .unwrap()
@@ -656,7 +656,7 @@ fn detached_nested_handle_reports_its_original_path_and_preserves_ledger() {
     assert_eq!(
         error,
         crate::value::ownership::RuntimeDetachedValueError::LineHandleCustodyRequired {
-            token: fixture.token,
+            token: Box::new(fixture.token),
             path: handle.path().clone(),
         }
     );

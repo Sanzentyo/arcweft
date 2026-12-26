@@ -3,9 +3,7 @@
 
 use super::super::RuntimePlanSourceConstruction;
 use super::cursor::{Cursor, Row};
-use super::{
-    Counts, Error, PreparedRuntimeExpressionSource, RuntimeExpressionSourceLimits, charge,
-};
+use super::{Counts, Error, PreparedRuntimeExpressionSource, RuntimeExpressionSourceLimits};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::{RuntimeOpaqueTypeProducerId, RuntimePattern, RuntimeSemanticTypeId};
 use crate::plan::value_admission::PlanValueAuthority;
@@ -21,9 +19,9 @@ pub(in crate::plan) struct RuntimeExpressionSourceHandles<'a> {
     pub attempts: &'a [RuntimeFormatAttemptSeedId],
 }
 impl RuntimeExpressionSourceHandles<'_> {
-    pub(in crate::plan::construction::source) fn validate(
+    pub(in crate::plan::construction::source) fn check_namespaces(
         &self,
-        source: &mut RuntimePlanSourceConstruction,
+        source: &RuntimePlanSourceConstruction,
         limits: RuntimeExpressionSourceLimits,
     ) -> Result<(), Error> {
         for (kind, expected, actual) in [
@@ -77,6 +75,15 @@ impl RuntimeExpressionSourceHandles<'_> {
                 });
             }
         }
+        Ok(())
+    }
+
+    pub(in crate::plan::construction::source) fn validate(
+        &self,
+        source: &mut RuntimePlanSourceConstruction,
+        limits: RuntimeExpressionSourceLimits,
+    ) -> Result<(), Error> {
+        self.check_namespaces(source, limits)?;
         let count = self
             .states
             .len()
@@ -146,8 +153,8 @@ impl PreparedRuntimeExpressionSource<'_> {
         source.meter.status()?;
         let result = (|| {
             handles.validate(source, self.limits)?;
-            charge(&mut source.meter, self.bytes.len())?;
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let count = cursor.header()?;
             let mut counts = Counts::new(self.limits, count)?;
             let mut rows = Vec::with_capacity(count);
@@ -220,12 +227,10 @@ impl Decoder<'_, '_> {
     fn fields(&self, cursor: &mut Cursor<'_>) -> Result<Box<[RuntimeRecordFieldSeedId]>, Error> {
         Ok(cursor
             .fields()?
-            .chunks_exact(4)
-            .map(|field| {
-                RuntimeRecordFieldSeedId::from_zero_based(
-                    u32::from_le_bytes(field.try_into().expect("field width")) - 1,
-                )
-            })
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
+            .map(|field| RuntimeRecordFieldSeedId::from_zero_based(field - 1))
             .collect())
     }
     fn value_target(&mut self, cursor: &mut Cursor<'_>) -> Result<RuntimeValueTargetSeed, Error> {
@@ -308,7 +313,7 @@ impl Decoder<'_, '_> {
     )]
     fn row(&mut self, row: &Row<'_>) -> Result<RuntimeExprSeed, Error> {
         use RuntimeExprSeedKind as K;
-        let mut r = Cursor::new(row.payload, self.limits);
+        let mut r = Cursor::with_limits(row.payload, self.limits);
         let kind = match row.tag {
             0 => K::Value(self.literal(&mut r, row.ty)?),
             6 => {
@@ -423,7 +428,7 @@ impl Decoder<'_, '_> {
                 let operands = (0..n)
                     .map(|_| {
                         let definition = RuntimeFunctionDefinitionIdentity::from_accepted_identity(
-                            r.slice(32)?.try_into().expect("definition width"),
+                            r.fixed::<32>()?,
                         );
                         let parameter = RuntimeFmtParameterId::from_index(usize::from(r.byte()?))
                             .expect("checked parameter");
@@ -603,7 +608,7 @@ impl Decoder<'_, '_> {
                 }
             }
             22 => {
-                let callee = self.call_target(&mut r)?;
+                let callee = Self::call_target(&mut r)?;
                 K::Call {
                     callee,
                     args: self.arguments(&mut r)?,
@@ -711,15 +716,17 @@ impl Decoder<'_, '_> {
         r.finish()?;
         let guards = row
             .guards
-            .chunks_exact(4)
-            .map(|raw| self.local(u32::from_le_bytes(raw.try_into().expect("guard width"))))
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
+            .map(|raw| self.local(raw))
             .collect::<Vec<_>>();
         Ok(RuntimeExprSeed::new(self.semantic(row.ty), kind).with_guard_copy_locals(guards))
     }
-    fn call_target(&self, r: &mut Cursor<'_>) -> Result<RuntimeCallTarget, Error> {
+    fn call_target(r: &mut Cursor<'_>) -> Result<RuntimeCallTarget, Error> {
         Ok(match r.byte()? {
             0 => RuntimeCallTarget::Intrinsic(
-                RuntimeIntrinsic::from_source_tag(r.byte()?).expect("checked intrinsic"),
+                RuntimeIntrinsic::from_source_tag(r.fixed()?).expect("checked intrinsic"),
             ),
             1 => {
                 RuntimeCallTarget::Callable(crate::entry::RuntimeCallableId::try_new(r.string()?)?)
@@ -729,16 +736,12 @@ impl Decoder<'_, '_> {
                     .map_err(|_| r.invalid("View identity"))?;
                 let definition =
                     crate::presentation::RuntimePresentationViewIdentity::from_checked_declaration(
-                        r.slice(32)?.try_into().expect("definition identity width"),
+                        r.fixed::<32>()?,
                     )
                     .map_err(|_| r.invalid("View definition"))?;
                 let parameters = r.u32()?;
-                let resource = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    r.slice(32)?.try_into().expect("semantic identity width"),
-                );
-                let body = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    r.slice(32)?.try_into().expect("semantic identity width"),
-                );
+                let resource = crate::pattern::RuntimeSemanticTypeId::from_bytes(r.fixed::<32>()?);
+                let body = crate::pattern::RuntimeSemanticTypeId::from_bytes(r.fixed::<32>()?);
                 let count = r.count()?;
                 let supplied = (0..count)
                     .map(|_| r.u32())
@@ -762,12 +765,9 @@ impl Decoder<'_, '_> {
                 };
                 let callable = PresentationCallableId::from_semantic_tag(r.byte()?)
                     .ok_or_else(|| r.invalid("presentation factory"))?;
-                let resource_type = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    r.slice(32)?.try_into().expect("semantic identity width"),
-                );
-                let body_type = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    r.slice(32)?.try_into().expect("semantic identity width"),
-                );
+                let resource_type =
+                    crate::pattern::RuntimeSemanticTypeId::from_bytes(r.fixed::<32>()?);
+                let body_type = crate::pattern::RuntimeSemanticTypeId::from_bytes(r.fixed::<32>()?);
                 let n = r.count()?;
                 let mut keys = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -845,7 +845,7 @@ impl Decoder<'_, '_> {
                         }
                     }
                     1 => RuntimeExternalCallableExport::Method {
-                        receiver: r.slice(32)?.try_into().expect("receiver identity width"),
+                        receiver: r.fixed::<32>()?,
                         name: r.string()?.to_owned(),
                     },
                     _ => return Err(r.invalid("external export")),

@@ -468,8 +468,8 @@ fn type_ref_one_over_generic_argument_limit() {
     assert_eq!(
         parse_attached_type_for_test(&too_many_arguments)
             .expect_err("257 arguments exceed the limit")
-            .to_string(),
-        "type constructor exceeds the 256 argument limit"
+            .code(),
+        "syntax.type.generic_argument_limit"
     );
 }
 
@@ -496,7 +496,7 @@ fn type_ref_one_over_type_node_limit() {
     assert_eq!(
         parse_attached_type_for_test(&too_many_nodes)
             .expect_err("4097 nodes exceed the limit")
-            .to_string(),
-        "type exceeds the 4096 node limit"
+            .code(),
+        "syntax.type.node_limit"
     );
 }

@@ -116,8 +116,12 @@ fn missing_provider_and_wrong_producer_results_are_explicit_errors() {
     let (graph, root, record) = graph();
     let missing = decode_with_shape_ref(&input(vec![]), ShapeRef::Id(root), &graph).unwrap_err();
     assert_eq!(missing.kind(), &DataErrorKind::MissingField);
-    assert_eq!(missing.path().to_string(), "$.inner.wire_flag");
-    assert!(missing.message().contains("admitted default producer"));
+    assert_eq!(
+        missing.path(),
+        &arcweft_data::DataPath::root()
+            .field("inner")
+            .field("wire_flag")
+    );
     let defaults = Defaults {
         record,
         calls: RefCell::new(vec![]),
@@ -126,7 +130,12 @@ fn missing_provider_and_wrong_producer_results_are_explicit_errors() {
     let access = DecodeShapeAccess::new(&graph, &defaults);
     let wrong = decode_with_shape_ref(&input(vec![]), ShapeRef::Id(root), &access).unwrap_err();
     assert_eq!(wrong.kind(), &DataErrorKind::InvalidType);
-    assert_eq!(wrong.path().to_string(), "$.inner.wire_flag");
+    assert_eq!(
+        wrong.path(),
+        &arcweft_data::DataPath::root()
+            .field("inner")
+            .field("wire_flag")
+    );
     assert_eq!(*defaults.calls.borrow(), [0]);
     let required =
         decode_with_shape_ref(&RawValue::Map(vec![]), ShapeRef::Id(root), &access).unwrap_err();

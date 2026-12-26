@@ -30,7 +30,10 @@ fn lifecycle_trap_retires_the_original_nested_contour_once_and_public_save_resto
         unreachable!()
     };
     assert_eq!(trap.code, AwbcTrapCode::HostAbiMismatch);
-    assert_eq!(trap.message.as_deref(), Some("outside VM"));
+    let [diagnostic] = output.diagnostics.as_slice() else {
+        panic!("expected one failure for the retired scopes");
+    };
+    assert_eq!(diagnostic.trap_code(), Some(trap.code));
     assert_eq!(
         executor
             .presentation
@@ -50,6 +53,7 @@ fn lifecycle_trap_retires_the_original_nested_contour_once_and_public_save_resto
         &mut output,
     );
     assert_eq!(executor.snapshot().unwrap(), after);
+    assert_eq!(output.diagnostics.len(), 1);
     roundtrip(executor);
 }
 
@@ -66,10 +70,11 @@ fn lifecycle_trap_refusal_preserves_all_grants_and_retries_without_a_fresh_owner
             &mut output,
         );
         assert_eq!(output.diagnostics.len(), 1);
-        assert!(
+        assert_eq!(
+            output.diagnostics[0].presentation_error(),
+            Some(RuntimePresentationError::RetirementCapacity),
+            "{:?}",
             output.diagnostics[0]
-                .message
-                .contains(&RuntimePresentationError::RetirementCapacity.to_string())
         );
         assert!(output.requests.line_commands.is_empty());
         assert!(output.flow_events.is_empty());
@@ -114,10 +119,11 @@ fn lifecycle_trap_cannot_discard_real_grants_when_the_bank_is_unavailable() {
         &mut output,
     );
     assert_eq!(output.diagnostics.len(), 1);
-    assert!(
+    assert_eq!(
+        output.diagnostics[0].presentation_error(),
+        Some(RuntimePresentationError::MissingLedger),
+        "{:?}",
         output.diagnostics[0]
-            .message
-            .contains(&RuntimePresentationError::MissingLedger.to_string())
     );
     assert_eq!(executor.fiber.status, FiberStatus::Running);
     assert_eq!(
@@ -232,10 +238,11 @@ fn actual_independent_child_vm_refusal_keeps_its_checkpoint_queue_and_original_b
             &mut Vec::new()
         ));
         assert_eq!(output.diagnostics.len(), 1);
-        assert!(
+        assert_eq!(
+            output.diagnostics[0].presentation_error(),
+            Some(RuntimePresentationError::RetirementCapacity),
+            "{:?}",
             output.diagnostics[0]
-                .message
-                .contains(&RuntimePresentationError::RetirementCapacity.to_string())
         );
         assert!(output.flow_events.is_empty());
         assert_eq!(executor.snapshot().unwrap(), before);
@@ -379,8 +386,7 @@ pub(super) fn dialogue_fixture_with_program(
         .dialogues
         .active_frame()
         .expect("actual dialogue instruction issued its activation")
-        .activation
-        .clone();
+        .activation;
     let owner = crate::task::RuntimeProgramOwner::Awbc(executor.program_arc());
     let mut banks = banks(&executor, blocked);
     let mut transaction = executor.dialogues.begin_transaction(&activation).unwrap();
@@ -412,10 +418,11 @@ fn actual_dialogue_vm_refusal_retains_the_activation_instead_of_starting_failure
             },
         );
         assert_eq!(output.output.diagnostics.len(), 1);
-        assert!(
+        assert_eq!(
+            output.output.diagnostics[0].presentation_error(),
+            Some(RuntimePresentationError::RetirementCapacity),
+            "{:?}",
             output.output.diagnostics[0]
-                .message
-                .contains(&RuntimePresentationError::RetirementCapacity.to_string())
         );
         assert!(output.output.requests.line_commands.is_empty());
         assert_eq!(executor.snapshot().unwrap(), before);
@@ -433,11 +440,15 @@ fn actual_dialogue_vm_refusal_retains_the_activation_instead_of_starting_failure
             ..Default::default()
         },
     );
-    assert!(!output.output.diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains(&RuntimePresentationError::RetirementCapacity.to_string())
-    }));
+    assert!(
+        output
+            .output
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.presentation_error().is_none()),
+        "{:?}",
+        output.output.diagnostics
+    );
     assert_eq!(
         executor.presentation.as_ref().unwrap().retirements()[0].token,
         token

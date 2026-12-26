@@ -1,4 +1,4 @@
-use arcweft_agent_protocol::ids::{AgentRunId, PublicId, SessionId};
+use arcweft_agent_protocol::ids::{AgentRunId, SessionId};
 use arcweft_debug_model::{
     chunk::PrivacyClass, embedding::EmbeddingModelDescriptor, rag::RagContextPack,
 };
@@ -8,11 +8,7 @@ use super::DebugStore;
 use super::{
     DebugRagQueryAudit, DebugStoreError, DebugTimelineEvent,
     convert::sqlite_i64,
-    helpers::{debug_event_payload_privacy, search_channel_label},
-    rag::{
-        RagHitRow, RagQueryRow, rag_context_items_from_hit_rows, rag_policy_u32,
-        rag_query_from_audit_row,
-    },
+    rag::{RagHitRow, RagPolicy, RagQueryRow},
 };
 
 impl DebugStore {
@@ -58,7 +54,7 @@ impl DebugStore {
                     })
                     .transpose()?,
                 event_kind: row.get(4)?,
-                privacy: debug_event_payload_privacy(&payload),
+                privacy: PrivacyClass::for_payload(&payload),
                 payload,
                 created_unix_ms,
             })
@@ -97,24 +93,12 @@ impl DebugStore {
         status: &str,
         created_unix_ms: i64,
     ) -> Result<(), DebugStoreError> {
+        let policy = RagPolicy::try_from(pack)?;
+        let transaction = self.connection.unchecked_transaction()?;
         let program_id =
             self.upsert_program(&pack.query.program_hash, None, None, created_unix_ms)?;
         let query_hash = &pack.query.query_id;
-        let policy = serde_json::json!({
-            "schema_version": pack.schema_version,
-            "program_hash": pack.query.program_hash.as_str(),
-            "roots": pack
-                .query
-                .roots
-                .iter()
-                .map(PublicId::as_str)
-                .collect::<Vec<_>>(),
-            "graph_depth": pack.query.graph_depth,
-            "limit": pack.query.limit,
-            "max_context_bytes": pack.query.max_context_bytes,
-            "truncated": pack.truncated,
-        });
-        self.connection.execute(
+        transaction.execute(
             "INSERT INTO rag_queries(
                query_id, program_id, session_id, run_id, query_text, query_hash,
                model_id, model_revision, policy_json, status, created_unix_ms
@@ -144,7 +128,7 @@ impl DebugStore {
                 created_unix_ms,
             ],
         )?;
-        self.connection.execute(
+        transaction.execute(
             "DELETE FROM rag_query_hits WHERE query_id = ?1",
             [&pack.query.query_id],
         )?;
@@ -154,19 +138,9 @@ impl DebugStore {
                     .map_err(|_| DebugStoreError::IntegerOverflow("rag_query_hits.rank"))?,
                 "rag_query_hits.rank",
             )?;
-            let explanation = serde_json::json!({
-                "title": item.title,
-                "kind": item.kind.as_str(),
-                "body_bytes": item.body.len(),
-                "entity_ids": item
-                    .entity_ids
-                    .iter()
-                    .map(PublicId::as_str)
-                    .collect::<Vec<_>>(),
-                "source_anchor": item.source_anchor,
-            });
+            let explanation = serde_json::to_string(&item.summary())?;
             for channel in &item.channels {
-                self.connection.execute(
+                transaction.execute(
                     "INSERT INTO rag_query_hits(
                        query_id, chunk_id, channel, channel_rank, channel_score,
                        fused_score, selected, explanation_json
@@ -180,14 +154,15 @@ impl DebugStore {
                     params![
                         &pack.query.query_id,
                         item.chunk_id.as_str(),
-                        search_channel_label(*channel),
+                        channel.as_str(),
                         channel_rank,
                         item.fused_score,
-                        serde_json::to_string(&explanation)?,
+                        &explanation,
                     ],
                 )?;
             }
         }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -197,17 +172,26 @@ impl DebugStore {
         max_privacy: PrivacyClass,
     ) -> Result<DebugRagQueryAudit, DebugStoreError> {
         let row = self.rag_query_row(query_id)?;
-        let policy = serde_json::from_str::<serde_json::Value>(&row.policy_json)?;
-        let query = rag_query_from_audit_row(query_id, &row, &policy)?;
-        let rows = self.selected_rag_hit_rows(query_id, max_privacy)?;
-        let (items, truncated) = rag_context_items_from_hit_rows(&query, &policy, rows)?;
+        let mut pack = row.context_pack(query_id)?;
+        let mut remaining = pack.query.max_context_bytes;
+        for hit in self.selected_rag_hit_rows(query_id, max_privacy)? {
+            let Some(mut item) = hit.selected_item(max_privacy)? else {
+                continue;
+            };
+            if pack.items.len() >= pack.query.limit || remaining == 0 {
+                pack.truncated = true;
+                break;
+            }
+            let clipped = item.truncate_body(remaining);
+            remaining -= item.body.len();
+            pack.items.push(item);
+            if clipped {
+                pack.truncated = true;
+                break;
+            }
+        }
         Ok(DebugRagQueryAudit {
-            pack: RagContextPack {
-                schema_version: rag_policy_u32(&policy, "schema_version", 1)?,
-                query,
-                items,
-                truncated,
-            },
+            pack,
             session_id: row.session_id.map(SessionId::new).transpose()?,
             run_id: row.run_id.map(AgentRunId::new).transpose()?,
             status: row.status,
@@ -248,7 +232,7 @@ impl DebugStore {
         let mut statement = self.connection.prepare(
             "SELECT c.chunk_id, c.source_kind, c.title, c.body, h.fused_score,
                     c.entity_ids_json, c.source_path, c.start_byte, c.end_byte,
-                    h.channel, h.channel_rank
+                    json_group_array(h.channel), c.privacy_class, h.explanation_json
              FROM rag_query_hits AS h
              JOIN chunks AS c ON c.chunk_id = h.chunk_id
              WHERE h.query_id = ?1
@@ -259,7 +243,8 @@ impl DebugStore {
                  OR (?2 IN ('sensitive', 'secret') AND c.privacy_class = 'sensitive')
                  OR (?2 = 'secret' AND c.privacy_class = 'secret')
                )
-             ORDER BY h.fused_score DESC, h.channel_rank, c.chunk_id, h.channel",
+             GROUP BY h.chunk_id, h.fused_score, h.channel_rank, h.explanation_json
+             ORDER BY h.channel_rank, c.chunk_id",
         )?;
         let rows = statement.query_map(params![query_id, max_privacy.as_str()], |row| {
             Ok(RagHitRow {
@@ -272,8 +257,9 @@ impl DebugStore {
                 source_path: row.get(6)?,
                 start_byte: row.get(7)?,
                 end_byte: row.get(8)?,
-                channel: row.get(9)?,
-                channel_rank: row.get(10)?,
+                channels_json: row.get(9)?,
+                privacy_class: row.get(10)?,
+                explanation_json: row.get(11)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()

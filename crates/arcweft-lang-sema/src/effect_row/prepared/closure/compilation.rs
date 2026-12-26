@@ -437,7 +437,7 @@ impl<'a> Compilation<'a> {
                         let domain = self.member(
                             self.layout.at(domain.membership(), class),
                             class,
-                            |reference| substitutions.get(reference).map(|row| row.as_ref()),
+                            |reference| substitutions.get(reference).map(AsRef::as_ref),
                             work,
                         )?;
                         work.charge(DecisionWork::Node)?;

@@ -95,23 +95,11 @@ impl StagedHirModuleTransaction<'_> {
         cursor: &mut CandidateCursor,
         source_kind: SyntaxComputationBlockKind,
     ) -> Result<(HirComputationBlockExpr, Option<HirRecoveryIssue>), HirLowerFailure> {
-        let (kind, omitted_tail) = match source_kind {
-            SyntaxComputationBlockKind::Result => (
-                HirComputationBlockKind::Result,
-                CandidateOmittedTail::MissingRequired,
-            ),
-            SyntaxComputationBlockKind::Option => (
-                HirComputationBlockKind::Option,
-                CandidateOmittedTail::MissingRequired,
-            ),
-            SyntaxComputationBlockKind::Seq => (
-                HirComputationBlockKind::Seq,
-                CandidateOmittedTail::ImplicitUnit,
-            ),
-            SyntaxComputationBlockKind::Stream => (
-                HirComputationBlockKind::Stream,
-                CandidateOmittedTail::ImplicitUnit,
-            ),
+        let kind = HirComputationBlockKind::from(source_kind);
+        let omitted_tail = if kind.is_carrier() {
+            CandidateOmittedTail::MissingRequired
+        } else {
+            CandidateOmittedTail::ImplicitUnit
         };
         let lowered =
             self.lower_candidate_value_block(expression, node, parent_scope, cursor, omitted_tail)?;

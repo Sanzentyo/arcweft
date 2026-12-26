@@ -110,6 +110,7 @@ impl RuntimeFlowBodyLocation {
         Some(body)
     }
 
+    #[cfg(test)]
     pub(crate) fn operation(self, operation: usize) -> RuntimeFlowOperationLocation {
         RuntimeFlowOperationLocation {
             body: self,
@@ -123,10 +124,12 @@ impl RuntimeFlowOperationLocation {
         self.operation = operation;
     }
 
+    #[cfg(test)]
     pub(crate) fn body(&self) -> &RuntimeFlowBodyLocation {
         &self.body
     }
 
+    #[cfg(test)]
     pub(crate) fn operation_index(&self) -> usize {
         self.operation
     }
@@ -181,11 +184,7 @@ mod tests {
         let oversized =
             serde_json::from_str::<RuntimeFlowBodyLocation>(&format!("{prefix},{parent}]}}"))
                 .unwrap_err();
-        assert!(
-            oversized
-                .to_string()
-                .contains("native body path exceeds its parent limit")
-        );
+        assert!(oversized.is_data());
     }
 
     fn scope(body: Vec<FlowOp>) -> FlowOp {

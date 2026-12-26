@@ -273,7 +273,7 @@ impl GenericApplicationIssuer {
     fn fresh() -> Result<Self, GenericScopeError> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let value = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
                 next.checked_add(1)
             })
             .map_err(|_| GenericScopeError::IssuerExhausted)?;
@@ -546,7 +546,7 @@ impl GenericScope {
         if binder.is_empty() {
             return self.clone();
         }
-        let mut binders = self.binders.to_vec();
+        let mut binders = self.binders.clone();
         binders.push(binder);
         Self { binders }
     }

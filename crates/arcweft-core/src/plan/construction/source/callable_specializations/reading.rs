@@ -8,9 +8,8 @@ use crate::plan::{
 use std::num::NonZeroU32;
 
 pub(super) struct Reader<'a, 'types> {
-    bytes: &'a [u8],
+    input: super::super::SourceCursor<'a, Error>,
     types: Types<'types>,
-    offset: usize,
     pub(super) counts: Counts,
 }
 impl<'a, 'types> Reader<'a, 'types> {
@@ -22,7 +21,7 @@ impl<'a, 'types> Reader<'a, 'types> {
         limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
         let prefix = bytes
             .get(..DOMAIN.len() + 5)
-            .ok_or(Error::Truncated { offset: 0 })?;
+            .ok_or(super::super::SourceFramingError::Truncated { offset: 0 })?;
         if &prefix[..DOMAIN.len()] != DOMAIN {
             return Err(Error::Domain);
         }
@@ -36,9 +35,8 @@ impl<'a, 'types> Reader<'a, 'types> {
                 .expect("specialization count width"),
         ) as usize;
         Ok(Self {
-            bytes,
+            input: super::super::SourceCursor::resume(bytes, DOMAIN.len() + 5),
             types,
-            offset: DOMAIN.len() + 5,
             counts: Counts::new(limits, rows)?,
         })
     }
@@ -49,36 +47,19 @@ impl<'a, 'types> Reader<'a, 'types> {
         counts: Counts,
     ) -> Self {
         Self {
-            bytes,
+            input: super::super::SourceCursor::resume(bytes, offset),
             types,
-            offset,
             counts,
         }
     }
     pub(super) fn into_parts(self) -> (usize, Counts) {
-        (self.offset, self.counts)
-    }
-    fn bytes(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn tag(&mut self) -> Result<u8, Error> {
-        Ok(self.bytes(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.bytes(4)?.try_into().expect("u32 width"),
-        ))
+        (self.input.offset, self.counts)
     }
     fn count(&mut self) -> Result<usize, Error> {
-        Ok(self.u32()? as usize)
+        Ok(self.input.u32()? as usize)
     }
     fn ty(&mut self) -> Result<RuntimePlanTypeId, Error> {
-        let value = self.u32()?;
+        let value = self.input.u32()?;
         reference("type", value as usize, self.counts.limits.type_count, true)?;
         Ok(RuntimePlanTypeId::from_accepted_ordinal(
             NonZeroU32::new(value).expect("checked source coordinate"),
@@ -105,7 +86,7 @@ impl<'a, 'types> Reader<'a, 'types> {
         states: Option<&[RuntimeCallableStateSeedId]>,
         meter: &mut TaskSemanticMeter,
     ) -> Result<Option<RuntimeCallableSpecializationSeed>, Error> {
-        let actual = self.u32()?;
+        let actual = self.input.u32()?;
         let expected = u32::try_from(index).map_err(|_| Error::Arithmetic)?;
         if actual != expected {
             return Err(Error::Ordinal { actual, expected });
@@ -126,13 +107,11 @@ impl<'a, 'types> Reader<'a, 'types> {
         let count = self.count()?;
         self.counts.array(count, size_of::<RuntimeArrayLength>())?;
         let const_lengths = self.list(count, retain, |reader| {
-            Ok(match reader.tag()? {
-                0 => RuntimeArrayLength::Constant(u64::from_le_bytes(
-                    reader.bytes(8)?.try_into().expect("u64 width"),
-                )),
+            Ok(match reader.input.byte()? {
+                0 => RuntimeArrayLength::Constant(reader.input.u64()?),
                 1 => {
-                    let depth = reader.u32()?;
-                    let slot = u16::from_le_bytes(reader.bytes(2)?.try_into().expect("u16 width"));
+                    let depth = reader.input.u32()?;
+                    let slot = reader.input.u16()?;
                     RuntimeArrayLength::Bound(RuntimeBoundConstReference::from_coordinates(
                         depth, slot,
                     ))
@@ -148,7 +127,7 @@ impl<'a, 'types> Reader<'a, 'types> {
         let mut effects = retain.then(|| Vec::with_capacity(count));
         for _ in 0..count {
             let length = self.count()?;
-            let bytes = self.bytes(length)?;
+            let bytes = self.input.raw(length)?;
             let prepared = target.preflight_argument_source_in_frame(
                 bytes,
                 scope,
@@ -193,9 +172,6 @@ impl<'a, 'types> Reader<'a, 'types> {
         }))
     }
     pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing);
-        }
-        Ok(())
+        self.input.finish()
     }
 }

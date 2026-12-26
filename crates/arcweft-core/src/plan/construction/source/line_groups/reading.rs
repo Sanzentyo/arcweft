@@ -104,25 +104,8 @@ fn read<'a>(
     Ok((groups, counts.footprint, rows))
 }
 
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-    fn raw(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
     fn tag(&mut self, kind: &'static str, count: u8) -> Result<u8, Error> {
         let tag = self.byte()?;
         if tag < count {
@@ -133,15 +116,6 @@ impl<'a> Cursor<'a> {
     }
     fn flag(&mut self) -> Result<bool, Error> {
         Ok(self.tag("optional field", 2)? == 1)
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("Source u32 width"),
-        ))
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let count = self.u32()? as usize;
-        self.raw(count)
     }
     fn text(&mut self, counts: &mut Counts) -> Result<&'a str, Error> {
         let text = std::str::from_utf8(self.frame()?)?;
@@ -170,7 +144,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(actual)
     }
-    pub fn header(&mut self) -> Result<usize, Error> {
+    pub(super) fn header(&mut self) -> Result<usize, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
@@ -179,15 +153,6 @@ impl<'a> Cursor<'a> {
             return Err(Error::Version { actual });
         }
         Ok(self.u32()? as usize)
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::Trailing {
-                offset: self.offset,
-            })
-        }
     }
     fn flow(
         &mut self,
@@ -225,7 +190,7 @@ impl<'a> Cursor<'a> {
             .ok_or(Error::Arithmetic)?;
         Ok(child)
     }
-    pub fn group(
+    pub(super) fn group(
         &mut self,
         counts: &mut Counts,
         resources: &ValueResourceAdmission,
@@ -233,7 +198,7 @@ impl<'a> Cursor<'a> {
         retain: bool,
     ) -> Result<Group<'a>, Error> {
         let before = counts.footprint;
-        let definition = self.raw(32)?.try_into().expect("Source definition width");
+        let definition = self.fixed::<32>()?;
         let effect_start = self.offset;
         let effect_count = self.u32()? as usize;
         counts.elements(effect_count)?;
@@ -273,7 +238,7 @@ impl<'a> Cursor<'a> {
         for _ in 0..input_count {
             let local =
                 self.positive("initial input", counts.limits.flow.expression.local_count)?;
-            super::charge(meter, seen.len().checked_add(1).ok_or(Error::Arithmetic)?)?;
+            meter.charge_work(seen.len().checked_add(1).ok_or(Error::Arithmetic)? as u64)?;
             if seen.contains(&local) {
                 return Err(Error::Handle {
                     kind: "initial input",
@@ -466,7 +431,7 @@ impl<'a> Cursor<'a> {
         )
         .ok_or(Error::Arithmetic)?;
         counts.storage(storage)?;
-        super::charge(meter, work)?;
+        meter.charge_work(work as u64)?;
         Ok(Group {
             definition,
             effects,

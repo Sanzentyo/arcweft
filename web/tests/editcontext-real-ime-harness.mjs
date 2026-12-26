@@ -1,12 +1,9 @@
-import { createReadStream } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, normalize, resolve } from "node:path";
 import process from "node:process";
-import { chromium } from "playwright";
+import { collectConsoleErrors, webRoot, withPlayerBrowser } from "./player-server.mjs";
+import { assertPlayerHealthy } from "./player-canvas.mjs";
 
-const webRoot = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const repoRoot = normalize(join(webRoot, ".."));
 const defaultFixtureDir = join(repoRoot, "fixtures", "web-editcontext-real-ime");
 const mode = argValue("--mode") ?? process.env.ARCWEFT_REAL_IME_MODE ?? "manual";
@@ -16,17 +13,6 @@ const expectedCommit = argValue("--expected-commit") ?? process.env.ARCWEFT_REAL
 const keepOpen = flag("--keep-open") || process.env.ARCWEFT_REAL_IME_KEEP_OPEN === "1";
 const recordVideo = flag("--video") || process.env.ARCWEFT_REAL_IME_RECORD_VIDEO === "1";
 const forceUnsupported = mode === "unsupported" || flag("--unsupported");
-const contentTypes = new Map([
-  [".awfb", "application/octet-stream"],
-  [".css", "text/css; charset=utf-8"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".json", "application/json; charset=utf-8"],
-  [".png", "image/png"],
-  [".ttf", "font/ttf"],
-  [".wasm", "application/wasm"],
-]);
-
 function argValue(name) {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] : null;
@@ -34,62 +20,6 @@ function argValue(name) {
 
 function flag(name) {
   return process.argv.includes(name);
-}
-
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  const pathname = decodeURIComponent(url.pathname);
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(webRoot, pathname === "/" ? "/ime-sample.html" : pathname));
-  return fullPath.startsWith(webRoot) ? fullPath : null;
-}
-
-async function serveFile(request, response) {
-  if (new URL(request.url, "http://127.0.0.1").pathname === "/favicon.ico") {
-    response.writeHead(204).end();
-    return;
-  }
-  const fullPath = staticPath(request.url);
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ?? "application/octet-stream",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer() {
-  const server = createServer((request, response) => {
-    serveFile(request, response).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolveServer) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolveServer({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolveClose, reject) => {
-    server.close((error) => error ? reject(error) : resolveClose());
-  });
 }
 
 function browserLaunchOptions() {
@@ -397,8 +327,8 @@ const recorderInit = ({ allowText, expectedCommit, forceUnsupported }) => {
     const { viewport, text_count: textCount } = parseDetail(event.detail);
     record("arcweft_frame_observation", { viewport, textCount });
   }, true);
-  document.addEventListener("arcweft-player-ready", () => record("arcweft_player_ready", {}), true);
-  document.addEventListener("arcweft-player-fatal", (event) => record("arcweft_player_fatal", { message: String(event.detail ?? "") }), true);
+  document.addEventListener("arcweft-player-ready", ({ detail }) => record("arcweft_player_ready", detail), true);
+  document.addEventListener("arcweft-player-fatal", (event) => record("arcweft_player_fatal", event.detail), true);
   window.addEventListener("keydown", (event) => record("keydown", {
     key: activeSecureSession === null ? event.key : undefined,
     code: activeSecureSession === null ? event.code : undefined,
@@ -468,7 +398,9 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
   const commandNames = new Set(statuses.filter((status) => status.state === "command").map((status) => status.command));
   const support = snapshot.support;
   const hiddenFallbackCount = snapshot.hiddenFallbackCount;
-  const unsupportedSuccess = forceUnsupported && ["fatal", "unsupported"].includes(snapshot.sampleState) && hiddenFallbackCount === 0 && snapshot.fallbackInstalled === false;
+  const unsupportedSuccess = forceUnsupported && support.editContextType === "undefined"
+    && statuses.some(({ state }) => state === "unsupported_no_fallback")
+    && !events.some(({ kind }) => kind === "arcweft_player_fatal");
   const checks = {
     editContextSupported: support.editContextType === "function" && support.hostHasEditContext === true,
     noHiddenFallback: hiddenFallbackCount === 0 && snapshot.fallbackInstalled === false,
@@ -491,7 +423,7 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
     unsupportedSuccess,
   };
   const required = forceUnsupported
-    ? ["unsupportedSuccess", "noHiddenFallback"]
+    ? ["unsupportedSuccess", "noHiddenFallback", "playerRenderedBoundary", "playerReady", "noBrowserErrors"]
     : [
       "editContextSupported",
       "noHiddenFallback",
@@ -514,7 +446,7 @@ function analyzeTrace(trace, snapshot, forceUnsupported) {
     ];
   const failures = required.filter((name) => !checks[name]);
   return {
-    status: failures.length === 0 ? "passed" : support.editContextType === "function" && !forceUnsupported ? "failed" : "blocked",
+    status: failures.length === 0 ? "passed" : forceUnsupported || support.editContextType === "function" ? "failed" : "blocked",
     checks,
     failures,
     commandNames: [...commandNames].sort(),
@@ -570,80 +502,73 @@ function traceFileName(kind) {
 }
 
 await mkdir(outputDir, { recursive: true });
-const { server, baseUrl } = await startServer();
-const browser = await chromium.launch(browserLaunchOptions());
-const context = await browser.newContext({
-  viewport: { width: 1120, height: 760 },
-  recordVideo: recordVideo ? { dir: outputDir } : undefined,
-});
-try {
-  const page = await context.newPage();
-  const consoleErrors = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      consoleErrors.push(message.text());
-    }
+await withPlayerBrowser(async (browser, baseUrl) => {
+  const context = await browser.newContext({
+    viewport: { width: 1120, height: 760 },
+    recordVideo: recordVideo ? { dir: outputDir } : undefined,
   });
-  page.on("pageerror", (error) => consoleErrors.push(error.message));
-  await page.addInitScript(recorderInit, { allowText, expectedCommit, forceUnsupported });
-  await page.goto(`${baseUrl}/ime-sample.html`, { waitUntil: "domcontentloaded" });
-  await page.locator("#arcweft-canvas").focus();
-  await page.waitForFunction(() => {
-    const canvas = document.getElementById("arcweft-canvas");
-    return Boolean(window.__arcweftFatal)
-      || canvas?.dataset.arcweftReady === "true"
-      || Boolean(window.__arcweftImeSample?.unsupportedNoFallback);
-  });
-  const initialSnapshot = await snapshotPage(page);
-  if (!forceUnsupported && initialSnapshot.sampleState !== "ready") {
-    const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
-    trace.result = initialSnapshot;
-    trace.analysis = analyzeTrace(trace, initialSnapshot, forceUnsupported);
-    trace.analysis.status = "blocked";
-    trace.analysis.reason = "EditContext-capable browser required for real IME validation";
-    const output = traceFileName("blocked");
-    await writeFile(output, JSON.stringify(trace, null, 2));
-    console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "blocked", output }));
-    process.exitCode = 2;
-  } else if (forceUnsupported) {
-    const snapshot = await snapshotPage(page);
-    const screenshotPath = join(outputDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-unsupported.png`);
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-    const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
-    trace.result = snapshot;
-    trace.artifacts = { screenshots: [screenshotPath] };
-    trace.consoleErrors = consoleErrors;
-    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
-    const output = traceFileName("unsupported");
-    await writeFile(output, JSON.stringify(trace, null, 2));
-    if (trace.analysis.status !== "passed") {
-      throw new Error(`unsupported browser assertion failed: ${trace.analysis.failures.join(", ")}`);
+  try {
+    const page = await context.newPage();
+    const consoleErrors = collectConsoleErrors(page);
+    await page.addInitScript(recorderInit, { allowText, expectedCommit, forceUnsupported });
+    await page.goto(`${baseUrl}/ime-sample.html`, { waitUntil: "domcontentloaded" });
+    await page.locator("#arcweft-canvas").focus();
+    await page.waitForFunction((forceUnsupported) => {
+      if (window.__arcweftFatal) return true;
+      if (forceUnsupported) return Boolean(window.__arcweftLastFrameObservation);
+      return document.getElementById("arcweft-canvas")?.dataset.arcweftReady === "true"
+        || Boolean(window.__arcweftImeSample?.unsupportedNoFallback);
+    }, forceUnsupported);
+    if (!forceUnsupported) await assertPlayerHealthy(page);
+    const initialSnapshot = await snapshotPage(page);
+    if (!forceUnsupported && initialSnapshot.sampleState !== "ready") {
+      const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
+      trace.result = initialSnapshot;
+      trace.analysis = analyzeTrace(trace, initialSnapshot, forceUnsupported);
+      trace.analysis.status = "blocked";
+      trace.analysis.reason = "EditContext-capable browser required for real IME validation";
+      const output = traceFileName("blocked");
+      await writeFile(output, JSON.stringify(trace, null, 2));
+      console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "blocked", output }));
+      process.exitCode = 2;
+    } else if (forceUnsupported) {
+      const snapshot = await snapshotPage(page);
+      const screenshotPath = join(outputDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-unsupported.png`);
+      await page.screenshot({ path: screenshotPath, fullPage: true });
+      const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
+      trace.result = snapshot;
+      trace.artifacts = { screenshots: [screenshotPath] };
+      trace.consoleErrors = consoleErrors;
+      trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
+      const output = traceFileName("unsupported");
+      await writeFile(output, JSON.stringify(trace, null, 2));
+      if (trace.analysis.status !== "passed") {
+        throw new Error(`unsupported browser assertion failed: ${trace.analysis.failures.join(", ")}`);
+      }
+      console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "passed", mode: "unsupported", output }));
+    } else {
+      console.log(`Arcweft real IME recorder is open at ${baseUrl}/ime-sample.html`);
+      console.log("Use a real Japanese IME to type and commit 日本語, then exercise ArrowLeft, Shift+ArrowLeft, pointer drag, Backspace, Delete, and Select All. Click Finish trace in the page.");
+      await page.waitForFunction(() => window.__arcweftRealImeFinished === true, null, { timeout: 0 });
+      const screenshotPath = join(outputDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-real-ime.png`);
+      await page.screenshot({ path: screenshotPath, fullPage: true });
+      const snapshot = await snapshotPage(page);
+      const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
+      trace.result = snapshot;
+      trace.artifacts = { screenshots: [screenshotPath] };
+      trace.consoleErrors = consoleErrors;
+      trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
+      const output = traceFileName("real-ime");
+      await writeFile(output, JSON.stringify(trace, null, 2));
+      if (trace.analysis.status !== "passed") {
+        throw new Error(`real IME validation failed: ${trace.analysis.failures.join(", ")}. Trace written to ${output}`);
+      }
+      console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "passed", mode: "manual", output }));
+      if (keepOpen) {
+        await page.waitForTimeout(2147483647);
+      }
     }
-    console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "passed", mode: "unsupported", output }));
-  } else {
-    console.log(`Arcweft real IME recorder is open at ${baseUrl}/ime-sample.html`);
-    console.log("Use a real Japanese IME to type and commit 日本語, then exercise ArrowLeft, Shift+ArrowLeft, pointer drag, Backspace, Delete, and Select All. Click Finish trace in the page.");
-    await page.waitForFunction(() => window.__arcweftRealImeFinished === true, null, { timeout: 0 });
-    const screenshotPath = join(outputDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-real-ime.png`);
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-    const snapshot = await snapshotPage(page);
-    const trace = await page.evaluate(() => window.__arcweftRealImeTrace);
-    trace.result = snapshot;
-    trace.artifacts = { screenshots: [screenshotPath] };
-    trace.consoleErrors = consoleErrors;
-    trace.analysis = analyzeTrace(trace, snapshot, forceUnsupported);
-    const output = traceFileName("real-ime");
-    await writeFile(output, JSON.stringify(trace, null, 2));
-    if (trace.analysis.status !== "passed") {
-      throw new Error(`real IME validation failed: ${trace.analysis.failures.join(", ")}. Trace written to ${output}`);
-    }
-    console.log(JSON.stringify({ test: "editcontext-real-ime-harness", status: "passed", mode: "manual", output }));
-    if (keepOpen) {
-      await page.waitForTimeout(2147483647);
-    }
+  } finally {
+    await context.close();
   }
-} finally {
-  await context.close();
-  await browser.close();
-  await closeServer(server);
-}
+}, { launch: browserLaunchOptions(), index: "ime-sample.html" });

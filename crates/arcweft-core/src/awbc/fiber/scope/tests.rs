@@ -85,7 +85,7 @@ fn program() -> AwbcProgram {
 
 fn context<V>(program: &AwbcProgram) -> FrameValueContext<'_, V> {
     FrameValueContext {
-        program,
+        code: program.resume_validation(),
         function: AwbcFunctionId(0),
         layout: &program.frame_layouts[0],
         binding: None,
@@ -479,6 +479,7 @@ fn invocation_body_defer_keeps_original_root_scope_and_capture_grammar() {
         crate::presentation::RuntimePresentationScopeSnapshot,
     >] = &[];
     program
+        .resume_validation()
         .verify_scope_stacks([(body.defers[0].source, no_scopes)])
         .expect("fixture has a verified original invocation-root coordinate");
     context

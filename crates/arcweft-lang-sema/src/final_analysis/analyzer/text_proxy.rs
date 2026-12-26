@@ -444,13 +444,10 @@ impl Analyzer<'_, '_, '_> {
                                 ));
                                 valid = false;
                             }
-                            Ok(CandidateFactTransactionOutcome::Committed(
-                                TextProxyDefaultAttempt::Diagnostic(_),
-                            ))
-                            | Ok(CandidateFactTransactionOutcome::RolledBack(
-                                TextProxyDefaultAttempt::Accepted(_),
-                            ))
-                            | Ok(CandidateFactTransactionOutcome::Extracted { .. }) => {
+                            Ok(CandidateFactTransactionOutcome::Committed(TextProxyDefaultAttempt::Diagnostic(_))
+|
+CandidateFactTransactionOutcome::RolledBack(TextProxyDefaultAttempt::Accepted(_))
+| CandidateFactTransactionOutcome::Extracted { .. }) => {
                                 return Err(AnalyzerExpressionError::fatal(
                                     FinalSemanticAnalysisError::WrongPayloadFamily,
                                 ));
@@ -539,8 +536,9 @@ fn text_proxy_default_expectation(
             .fields()
             .iter()
             .find(|field| field.diagnostic_name() == name)
-            .map(|field| TextProxyDefaultExpectation::Scalar(field.kind().clone()))
-            .unwrap_or(TextProxyDefaultExpectation::Unknown),
+            .map_or(TextProxyDefaultExpectation::Unknown, |field| {
+                TextProxyDefaultExpectation::Scalar(field.kind().clone())
+            }),
     }
 }
 
@@ -675,7 +673,14 @@ fn reduce_compile_time_scalar(
             ordinal,
         );
     }
-    if matches!(kind, CheckedCompileTimeScalarKind::Color) {
+    if matches!(kind, CheckedCompileTimeScalarKind::Color)
+        && !matches!(
+            fact.checked_resolution(),
+            Some(crate::final_analysis::CheckedExpressionResolution::Literal(
+                HirLiteral::String(_)
+            ))
+        )
+    {
         if !exact_rgb {
             return Err(CompileTimeScalarReductionError::WrongBuiltinCall);
         }

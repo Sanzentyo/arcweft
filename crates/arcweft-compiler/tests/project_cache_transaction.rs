@@ -476,7 +476,6 @@ fn snapshot_with_manifest(
             target_triple: "test-target".to_owned(),
             target_features: Vec::new(),
             profile: "test".to_owned(),
-            selected_entries: Vec::new(),
         },
     )
 }
@@ -1171,10 +1170,23 @@ fn failed_instance_projection_preserves_the_prior_accepted_generation() {
         .expect("accepted generation");
     let first_hash = first.analysis_lease().program_hash().clone();
     let first_hir = Arc::clone(first.analysis_lease().hir_project());
-    for limits in [
-        ProjectInstantiationLimits::new(0, 0, 100_000, 128, 100_000),
-        ProjectInstantiationLimits::new(100, 100, 1, 128, 100_000),
-        ProjectInstantiationLimits::new(100, 100, 100_000, 2, 100_000),
+    for (limits, expected) in [
+        (
+            ProjectInstantiationLimits::new(0, 0, 100_000, 128, 100_000),
+            "compiler.project_instantiation.limit.instances",
+        ),
+        (
+            ProjectInstantiationLimits::new(100, 100, 1, 128, 100_000),
+            "compiler.project_instantiation.limit.structural_nodes",
+        ),
+        (
+            ProjectInstantiationLimits::new(100, 100, 100_000, 2, 100_000),
+            "compiler.project_instantiation.limit.type_depth",
+        ),
+        (
+            ProjectInstantiationLimits::new(100, 100, 100_000, 128, 0),
+            "compiler.project_instantiation.limit.work",
+        ),
     ] {
         cache.reset_activity();
         let limited = accepted_context
@@ -1183,12 +1195,15 @@ fn failed_instance_projection_preserves_the_prior_accepted_generation() {
         let error = session
             .compile(&project, &limited, &mut cache)
             .expect_err("failed discovery or body projection must not publish a generation");
-        assert_eq!(error.stage(), "runtime-plan-lower");
+        assert_eq!(
+            error.stage(),
+            arcweft_compiler::project::ProjectCompileStage::RuntimePlanLower
+        );
         assert!(
             error.diagnostics().iter().any(|diagnostic| diagnostic
                 .diagnostic()
                 .code()
-                .is_some_and(|code| code.as_str() == "compiler.project_instantiation.limit")),
+                .is_some_and(|code| code.as_str() == expected)),
             "{error:?}"
         );
         assert_eq!(cache.stores, 0);
@@ -1586,7 +1601,10 @@ fn pending_stores_discard_on_type_error() {
         )
         .expect_err("return type mismatch rejects compilation");
 
-    assert_eq!(error.stage(), "type-check");
+    assert_eq!(
+        error.stage(),
+        arcweft_compiler::project::ProjectCompileStage::TypeCheck
+    );
     assert_eq!(cache.stores, 0);
     assert!(cache.units.is_empty());
 }
@@ -1627,7 +1645,10 @@ fn character_digest_cannot_key_semantic_reuse() {
 
     assert_eq!(cache.loads, 1, "the lowered HIR cache was consulted");
     assert_eq!(cache.stores, 0, "a hit is read-only even on later failure");
-    assert_eq!(error.stage(), "type-check");
+    assert_eq!(
+        error.stage(),
+        arcweft_compiler::project::ProjectCompileStage::TypeCheck
+    );
 }
 
 #[test]
@@ -1693,7 +1714,6 @@ fn compiled_snapshot_carries_the_registered_environment_digest() {
             target_triple: "test-target".to_owned(),
             target_features: Vec::new(),
             profile: "test".to_owned(),
-            selected_entries: Vec::new(),
         },
     );
 

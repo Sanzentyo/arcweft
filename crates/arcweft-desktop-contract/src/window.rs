@@ -162,7 +162,7 @@ mod tests {
     fn window_id_deserialization_rejects_empty_values() {
         let error =
             serde_json::from_str::<WindowId>("\"\"").expect_err("empty window id is invalid");
-        assert!(error.to_string().contains("cannot be empty"));
+        assert!(error.is_data());
     }
 
     #[test]

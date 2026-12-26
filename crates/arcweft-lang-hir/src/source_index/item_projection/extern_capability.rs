@@ -377,7 +377,7 @@ fn prefix_expression_scopes_match(
     arenas: &ItemValidationContext<'_>,
 ) -> bool {
     prefix.attributes().iter().all(|attribute| {
-        attribute.arguments().iter().all(|argument| {
+        attribute.value_arguments().iter().all(|argument| {
             arenas
                 .expressions
                 .resolve_prepared(slots, argument.value())

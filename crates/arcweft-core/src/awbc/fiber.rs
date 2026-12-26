@@ -38,6 +38,8 @@ pub(in crate::awbc) use instruction_projection::{
     FiberDeferStart, FiberInstructionProjection, FiberInstructionSite,
     FiberProjectedInstructionKind, FiberRetainedProjection,
 };
+mod register_image;
+use register_image::{RegisterImage, RollbackRegisters};
 mod return_context;
 mod scope;
 mod stream;
@@ -66,9 +68,8 @@ impl From<FiberStateError> for crate::value::AwbcRuntimeValueSnapshotError {
     fn from(error: FiberStateError) -> Self {
         match error {
             FiberStateError::Snapshot(error) => error,
-            error => Self::Message {
-                message: error.to_string(),
-            },
+            FiberStateError::InputOrder(error) => Self::InputOrder(error),
+            error => Self::Fiber(Box::new(error)),
         }
     }
 }
@@ -338,8 +339,8 @@ impl AwbcFiberRoot {
 #[serde(
     deny_unknown_fields,
     bound(
-        serialize = "V: InertRuntimeValueStorage, O: InertRuntimeValueStorage, N: InertFiberNeed, B: Serialize, FiberFrame<V, B, R, G>: Serialize",
-        deserialize = "V: InertRuntimeValueStorage, O: InertRuntimeValueStorage, N: InertFiberNeed, B: Deserialize<'de>, FiberFrame<V, B, R, G>: Deserialize<'de>"
+        serialize = "V: InertRuntimeValueStorage, O: InertRuntimeValueStorage, N: InertFiberNeed, B: Serialize, FiberFrame<V, B, R, G, Registers>: Serialize",
+        deserialize = "V: InertRuntimeValueStorage, O: InertRuntimeValueStorage, N: InertFiberNeed, B: Deserialize<'de>, FiberFrame<V, B, R, G, Registers>: Deserialize<'de>"
     )
 )]
 pub struct FiberState<
@@ -349,6 +350,7 @@ pub struct FiberState<
     B = std::sync::Arc<crate::program_types::RuntimeFunctionEffectInstantiation>,
     R = FiberReturnPoint,
     G = crate::presentation::RuntimePresentationScopeBinding,
+    Registers = Vec<RuntimePlaceStorage<V>>,
 > {
     pub instance: RuntimeFiberInstanceId,
     pub(in crate::awbc) presentation_bank: crate::runtime_id::RuntimePresentationBankId,
@@ -357,11 +359,12 @@ pub struct FiberState<
     pub generation: u64,
     pub root: AwbcFiberRoot,
     pub cursor: FiberCursor,
-    pub frames: Vec<FiberFrame<V, B, R, G>>,
+    pub frames: Vec<FiberFrame<V, B, R, G, Registers>>,
     pub status: FiberStatus,
     pub suspension: Option<FiberSuspension<V, O, N>>,
     pub terminal: Option<FiberTerminalValue<V>>,
-    pub(in crate::awbc) pending_flow_transfer: Option<FiberPendingFlowTransfer<V, B, R, G>>,
+    pub(in crate::awbc) pending_flow_transfer:
+        Option<FiberPendingFlowTransfer<V, B, R, G, Registers>>,
     /// Non-owning label retained after a return value is delivered to the caller.
     pub return_summary: Option<String>,
     pub budget: FiberBudget,
@@ -369,9 +372,9 @@ pub struct FiberState<
     pub streams: Vec<FiberStreamState<V>>,
 }
 
-impl<V, O, N, B, R, G> FiberState<V, O, N, B, R, G> {
+impl<V, O, N, B, R, G, Registers> FiberState<V, O, N, B, R, G, Registers> {
     /// The innermost actual invocation frame, for live and inert inspection.
-    pub fn active_frame(&self) -> Result<&FiberFrame<V, B, R, G>, FiberStateError> {
+    pub fn active_frame(&self) -> Result<&FiberFrame<V, B, R, G, Registers>, FiberStateError> {
         self.frames.last().ok_or(FiberStateError::MissingFrame)
     }
 
@@ -647,12 +650,22 @@ pub struct FiberCursor {
 /// use arcweft_core::awbc::fiber::FiberFrame;
 /// fn save(frame: &FiberFrame) { let _ = serde_json::to_vec(frame); }
 /// ```
+///
+/// The wire grammar requires the original register storage as well as inert values.
+///
+/// ```compile_fail
+/// use arcweft_core::awbc::fiber::FiberFrame;
+/// use arcweft_core::value::AwbcRuntimeValueSnapshot;
+/// type Alternate = FiberFrame<AwbcRuntimeValueSnapshot, (), (), (), ()>;
+/// fn serialize<T: serde::Serialize>() {}
+/// serialize::<Alternate>();
+/// ```
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     deny_unknown_fields,
     bound(
-        serialize = "V: InertRuntimeValueStorage, B: Serialize, R: Serialize, G: Serialize, RuntimePlaceStorage<V>: Serialize, FiberFormatState<V>: Serialize, FiberFormatAttemptState<V>: Serialize",
-        deserialize = "V: InertRuntimeValueStorage, B: Deserialize<'de>, R: Deserialize<'de>, G: Deserialize<'de>, RuntimePlaceStorage<V>: Deserialize<'de>, FiberFormatState<V>: Deserialize<'de>, FiberFormatAttemptState<V>: Deserialize<'de>"
+        serialize = "V: InertRuntimeValueStorage, B: Serialize, R: Serialize, G: Serialize, Registers: RegisterImage + Serialize, FiberFormatState<V>: Serialize, FiberFormatAttemptState<V>: Serialize",
+        deserialize = "V: InertRuntimeValueStorage, B: Deserialize<'de>, R: Deserialize<'de>, G: Deserialize<'de>, Registers: RegisterImage + Deserialize<'de>, FiberFormatState<V>: Deserialize<'de>, FiberFormatAttemptState<V>: Deserialize<'de>"
     )
 )]
 pub struct FiberFrame<
@@ -660,6 +673,7 @@ pub struct FiberFrame<
     B = std::sync::Arc<crate::program_types::RuntimeFunctionEffectInstantiation>,
     R = FiberReturnPoint,
     G = crate::presentation::RuntimePresentationScopeBinding,
+    Registers = Vec<RuntimePlaceStorage<V>>,
 > {
     pub instance: RuntimeFrameInstanceId,
     pub function: AwbcFunctionId,
@@ -668,7 +682,7 @@ pub struct FiberFrame<
     pub input_order: std::sync::Arc<crate::value::RuntimeInputOrder>,
     pub layout: AwbcFrameLayoutId,
     pub return_to: Option<R>,
-    pub registers: Vec<RuntimePlaceStorage<V>>,
+    pub registers: Registers,
     /// Source-order formatter operands staged at the exact instruction site.
     pub format: Option<FiberFormatState<V>>,
     /// Nested source-ordered Flow formatter transactions owned by this frame.
@@ -736,7 +750,7 @@ impl<V, O, N, B, R, G> FiberState<V, O, N, B, R, G> {
 
 impl<V, B, R, G> FiberFrame<V, B, R, G> {
     /// Visits the invocation body and its explicit scopes under one defer grammar.
-    pub(super) fn deferred_scopes(
+    pub fn deferred_scopes(
         &self,
     ) -> impl DoubleEndedIterator<Item = (Option<AwbcScopeId>, &FiberDeferredScope<V>)> {
         std::iter::once((None, &self.root_deferred)).chain(
@@ -797,12 +811,13 @@ where
     /// Borrows the frame's original storage and binding after header admission.
     fn value_context<'a>(
         &'a self,
-        program: &'a AwbcProgram,
+        code: super::verify::ResumeValidation<'a>,
     ) -> Result<FrameValueContext<'a, V>, FiberStateError> {
         Ok(FrameValueContext {
-            program,
+            code,
             function: self.function,
-            layout: program
+            layout: code
+                .program()
                 .frame_layouts
                 .get(self.layout.index())
                 .ok_or(FiberStateError::InvalidFrame)?,
@@ -819,14 +834,14 @@ where
     /// under the enclosing fiber's original program and common allowance.
     fn validate_retained_values(
         &self,
-        program: &AwbcProgram,
+        code: super::verify::ResumeValidation<'_>,
         cursor: FiberCursor,
         resources: &mut crate::entry::schema::value_encoding::ValueResourceAdmission,
         view: impl Fn(&V) -> crate::value::RuntimeValueView<'_> + Copy,
         path: &str,
         projection: Option<FiberRetainedProjection<'_>>,
     ) -> AwbcSaveResult<()> {
-        let context = self.value_context(program)?;
+        let context = self.value_context(code)?;
         context.validate_formats(self.format.as_ref(), &self.format_attempts, resources, view)?;
         let (proof_cursor, transition, deferred) = match projection {
             Some(FiberRetainedProjection::Instruction(instruction)) => {
@@ -851,7 +866,7 @@ where
             view,
             deferred,
         )?;
-        let copy_proofs = program.copy_proofs_at(proof_cursor).map_err(|error| {
+        let copy_proofs = code.copy_proofs_at(proof_cursor).map_err(|error| {
             crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(Box::new(error))
         })?;
         context
@@ -1242,21 +1257,31 @@ pub struct FiberCheckpoint {
 /// Every live runtime-value slot is replaced by the explicit AWBC value DTO;
 /// the live fiber is reconstructed only after the enclosing product has been
 /// correlated with its generation-pinned program.
-pub type AwbcFiberStateSnapshot = FiberState<
+pub type AwbcFiberStateSnapshot = FiberImage<Vec<RuntimePlaceStorage<AwbcRuntimeValueSnapshot>>>;
+
+/// Private, single-use instruction rollback. Only its register storage
+/// differs from the public save projection.
+pub(in crate::awbc) type InstructionRollback = FiberImage<RollbackRegisters>;
+
+type FiberImage<Registers> = FiberState<
     AwbcRuntimeValueSnapshot,
     AwbcRuntimeValueSnapshot,
     crate::task::RuntimeNeedHandleSaveSnapshot,
     crate::program_types::RuntimeFunctionEffectInstantiation,
     AwbcFiberReturnPointSnapshot,
     crate::presentation::RuntimePresentationScopeSnapshot,
+    Registers,
 >;
 
 /// Inert storage of the same frame, without a live binding or value owner.
-pub type AwbcFiberFrameSnapshot = FiberFrame<
+pub type AwbcFiberFrameSnapshot = FrameImage<Vec<RuntimePlaceStorage<AwbcRuntimeValueSnapshot>>>;
+
+type FrameImage<Registers> = FiberFrame<
     AwbcRuntimeValueSnapshot,
     crate::program_types::RuntimeFunctionEffectInstantiation,
     AwbcFiberReturnPointSnapshot,
     crate::presentation::RuntimePresentationScopeSnapshot,
+    Registers,
 >;
 
 /// Inert lexical scope coordinates; no live program grant can be decoded here.
@@ -1323,16 +1348,6 @@ impl Clone for AwbcFiberReturnContinuationSnapshot {
 }
 
 impl AwbcFiberStateSnapshot {
-    pub(crate) fn affine_line_handle_tokens(
-        &self,
-    ) -> Result<Vec<crate::runtime_id::RuntimeLineHandleToken>, String> {
-        let mut tokens = Vec::new();
-        self.visit_saved_value_roots(|value| {
-            extend_snapshot_line_handle_tokens(value, &mut tokens)
-        })?;
-        Ok(tokens)
-    }
-
     /// The line's ChildScope lease covers the child's own value roots. Lexical
     /// defer packets have separate ScopedDefer custody in the same line.
     pub(super) fn child_scope_affine_line_handle_tokens(
@@ -1440,15 +1455,15 @@ impl AwbcFiberStateSnapshot {
                     ..
                 } => {
                     visit(target)?;
-                    for binding in values.iter() {
+                    for binding in values {
                         visit(&binding.value)?;
                     }
-                    for effect in effects.iter() {
-                        for value in effect.captures.iter() {
+                    for effect in effects {
+                        for value in &effect.captures {
                             visit(value)?;
                         }
                     }
-                    for value in line_task_captures.iter() {
+                    for value in line_task_captures {
                         visit(value)?;
                     }
                 }
@@ -1531,20 +1546,68 @@ impl AwbcFiberStateSnapshot {
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> AwbcSaveResult<Self> {
         state.admit_retained(admission)?;
-        let owner = admission.program_owner().ok_or_else(|| {
-            crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "fiber snapshot requires its original executable".into(),
-            }
-        })?;
+        let owner = admission
+            .program_owner()
+            .ok_or(crate::value::AwbcRuntimeValueSnapshotError::MissingFiberOwner)?;
         Self::from_admitted_live(state, owner)
     }
 
+    pub(crate) fn validate_for_program(&self, owner: &RuntimeProgramOwner) -> AwbcSaveResult<()> {
+        let mut admission = crate::value::RuntimeRetainedValueAdmission::for_program(
+            owner.clone(),
+            crate::entry::RuntimeSchemaLimits::engine_default(),
+        );
+        self.admit_retained(&mut admission)
+    }
+
+    /// Admits this complete inert fiber before an enclosing owner constructs
+    /// any values. Original program, counters and sticky failures remain owned
+    /// by the enclosing admission; this issues no execution or Copy proof.
+    pub fn admit_retained(
+        &self,
+        admission: &mut crate::value::RuntimeRetainedValueAdmission,
+    ) -> AwbcSaveResult<()> {
+        for frame in self.retained_frames() {
+            admission.validate_metadata(&frame.input_order)?;
+            frame.admit_flow_registry(self.instance, admission)?;
+        }
+        admission.admit_awbc_fiber(
+            crate::entry::schema::value_encoding::ValueAdmissionOrigin::InertSnapshot,
+            |owner, code, resources| {
+                self.validate_retained(
+                    owner,
+                    code,
+                    resources,
+                    AwbcRuntimeValueSnapshot::view,
+                    crate::task::RuntimeNeedHandleSaveSnapshot::view,
+                    None,
+                )
+            },
+        )?;
+        self.admit_presentation_scopes(admission)?;
+        self.admit_task_source_templates(
+            admission,
+            crate::task::RuntimeNeedHandleSaveSnapshot::view,
+        )
+        .inspect_err(|error| admission.retain_failure(error.clone()))
+    }
+
+    pub fn into_live_for_program(self, owner: &RuntimeProgramOwner) -> AwbcSaveResult<FiberState> {
+        self.validate_for_program(owner)?;
+        self.into_admitted_live_for_program(owner)
+    }
+}
+
+impl<Registers> FiberImage<Registers> {
     /// Captures a fiber whose complete original frame inventory and retained
     /// descendants were admitted by the enclosing frame/Product allowance.
     pub(crate) fn from_admitted_live(
         state: &FiberState,
         owner: &RuntimeProgramOwner,
-    ) -> AwbcSaveResult<Self> {
+    ) -> AwbcSaveResult<Self>
+    where
+        Registers: RegisterImage,
+    {
         Ok(Self {
             instance: state.instance,
             next_frame_instance: state.next_frame_instance,
@@ -1555,7 +1618,7 @@ impl AwbcFiberStateSnapshot {
             frames: state
                 .frames
                 .iter()
-                .map(|value| AwbcFiberFrameSnapshot::from_live(value, owner))
+                .map(|value| FrameImage::<Registers>::from_live(value, owner))
                 .collect::<Result<_, _>>()?,
             status: state.status,
             suspension: state
@@ -1584,60 +1647,14 @@ impl AwbcFiberStateSnapshot {
         })
     }
 
-    pub(crate) fn validate_for_program(&self, owner: &RuntimeProgramOwner) -> AwbcSaveResult<()> {
-        let mut admission = crate::value::RuntimeRetainedValueAdmission::for_program(
-            owner.clone(),
-            crate::entry::RuntimeSchemaLimits::engine_default(),
-        );
-        self.admit_retained(&mut admission)
-    }
-
-    /// Admits this complete inert fiber before an enclosing owner constructs
-    /// any values. Original program, counters and sticky failures remain owned
-    /// by the enclosing admission; this issues no execution or Copy proof.
-    pub fn admit_retained(
-        &self,
-        admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> AwbcSaveResult<()> {
-        for frame in self.retained_frames() {
-            admission.validate_metadata(&frame.input_order)?;
-            frame.admit_flow_registry(self.instance, admission)?;
-        }
-        admission.admit_composite(
-            crate::entry::schema::value_encoding::ValueAdmissionOrigin::InertSnapshot,
-            |owner, resources| {
-                let owner =
-                    owner.ok_or_else(|| crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: "AWBC fiber admission requires its original AWBC program"
-                            .to_owned(),
-                    })?;
-                self.validate_retained(
-                    owner,
-                    resources,
-                    AwbcRuntimeValueSnapshot::view,
-                    crate::task::RuntimeNeedHandleSaveSnapshot::view,
-                    None,
-                )
-            },
-        )?;
-        self.admit_presentation_scopes(admission)?;
-        self.admit_task_source_templates(
-            admission,
-            crate::task::RuntimeNeedHandleSaveSnapshot::view,
-        )
-        .inspect_err(|error| admission.retain_failure(error.clone()))
-    }
-
-    pub fn into_live_for_program(self, owner: &RuntimeProgramOwner) -> AwbcSaveResult<FiberState> {
-        self.validate_for_program(owner)?;
-        self.into_admitted_live_for_program(owner)
-    }
-
     /// Consumes the admitted inert grammar without refreshing value quotas.
     pub(crate) fn into_admitted_live_for_program<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
-    ) -> AwbcSaveResult<FiberState> {
+    ) -> AwbcSaveResult<FiberState>
+    where
+        Registers: RegisterImage,
+    {
         let owner = owner.into();
         Ok(FiberState {
             instance: self.instance,
@@ -1711,8 +1728,11 @@ fn visit_context_pending_snapshot_values<E>(
     Ok(())
 }
 
-impl AwbcFiberFrameSnapshot {
-    fn from_live(frame: &FiberFrame, owner: &RuntimeProgramOwner) -> AwbcSaveResult<Self> {
+impl<Registers> FrameImage<Registers> {
+    fn from_live(frame: &FiberFrame, owner: &RuntimeProgramOwner) -> AwbcSaveResult<Self>
+    where
+        Registers: RegisterImage,
+    {
         Ok(Self {
             instance: frame.instance,
             function: frame.function,
@@ -1724,11 +1744,7 @@ impl AwbcFiberFrameSnapshot {
                 .as_ref()
                 .map(|value| AwbcFiberReturnPointSnapshot::from_live(value, owner))
                 .transpose()?,
-            registers: frame
-                .registers
-                .iter()
-                .map(|value| value.snapshot_admitted_for_program(owner))
-                .collect::<Result<_, _>>()?,
+            registers: Registers::capture(&frame.registers, owner)?,
             format: frame
                 .format
                 .as_ref()
@@ -1762,7 +1778,10 @@ impl AwbcFiberFrameSnapshot {
     fn into_live<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
-    ) -> AwbcSaveResult<FiberFrame> {
+    ) -> AwbcSaveResult<FiberFrame>
+    where
+        Registers: RegisterImage,
+    {
         let owner = owner.into();
         Ok(FiberFrame {
             instance: self.instance,
@@ -1774,11 +1793,7 @@ impl AwbcFiberFrameSnapshot {
                 .return_to
                 .map(|value| value.into_live(owner))
                 .transpose()?,
-            registers: self
-                .registers
-                .into_iter()
-                .map(|value| value.into_admitted_live_for_program(owner))
-                .collect::<AwbcSaveResult<_>>()?,
+            registers: self.registers.restore(owner)?,
             format: self
                 .format
                 .map(|value| value.into_live_admitted(owner))
@@ -2133,6 +2148,10 @@ pub enum FiberStateError {
         actual: FiberStatus,
         expected: FiberStatus,
     },
+    #[error("fiber suspension, terminal value and summary are inconsistent with status {status:?}")]
+    InvalidTerminalShape { status: FiberStatus },
+    #[error("fiber return summary differs from its retained return value")]
+    ReturnSummaryMismatch,
     #[error("fiber cursor is stale: observed {observed:?}, current {current:?}")]
     StaleCursor {
         observed: FiberCursor,
@@ -2267,16 +2286,12 @@ impl FiberState {
             admission.validate_metadata(&frame.input_order)?;
             frame.admit_flow_registry(self.instance, admission)?;
         }
-        admission.admit_composite(
+        admission.admit_awbc_fiber(
             crate::entry::schema::value_encoding::ValueAdmissionOrigin::Live,
-            |owner, resources| {
-                let owner =
-                    owner.ok_or_else(|| crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: "AWBC fiber admission requires its original AWBC program"
-                            .to_owned(),
-                    })?;
+            |owner, code, resources| {
                 self.validate_retained(
                     owner,
+                    code,
                     resources,
                     crate::value::RuntimeOpaqueValue::view,
                     crate::task::RuntimeNeedHandle::view,
@@ -2316,7 +2331,7 @@ impl FiberState {
                     && frame
                         .registers
                         .iter()
-                        .flat_map(|storage| storage.values())
+                        .flat_map(RuntimePlaceStorage::values)
                         .all(|value| value.ownership().permits_copy())
             })
     }
@@ -2368,10 +2383,10 @@ impl FiberState {
                     ..
                 } => {
                     visit_value_graph(target.payload(), &mut visitor)?;
-                    for binding in values.iter() {
+                    for binding in values {
                         visit_value_graph(&binding.value, &mut visitor)?;
                     }
-                    for effect in effects.iter() {
+                    for effect in effects {
                         visit_value_slice(&effect.captures, &mut visitor)?;
                     }
                     visit_value_slice(line_task_captures, &mut visitor)?;
@@ -2785,6 +2800,7 @@ impl FiberState {
         self.bind_active_frame_arguments(program, function.signature, bindings)
     }
 
+    #[cfg(test)]
     /// Transactionally binds positional values to the active function frame.
     ///
     /// This crate-private path is the exact ABI for sealed internal function
@@ -3051,6 +3067,7 @@ impl FiberState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_from_snapshot(
         &mut self,
         snapshot: AwbcFiberStateSnapshot,
@@ -3065,9 +3082,9 @@ impl FiberState {
         let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::live(
             crate::entry::RuntimeSchemaLimits::engine_default(),
         );
-        self.validate_structure(program, &mut resources)?;
+        self.validate_structure(program.resume_validation(), &mut resources)?;
         if let Some(pending) = &self.pending_flow_transfer {
-            pending.validate_retained(program, &mut resources)?;
+            pending.validate_retained(program.resume_validation(), &mut resources)?;
         }
         if self.root == AwbcFiberRoot::Empty {
             return Ok(());
@@ -3122,7 +3139,9 @@ impl FiberState {
                 });
             }
             suspension.validate_inputs(
-                &self.active_frame()?.value_context(program)?,
+                &self
+                    .active_frame()?
+                    .value_context(program.resume_validation())?,
                 self.cursor,
                 &mut resources,
                 RuntimeValue::view,
@@ -3134,7 +3153,7 @@ impl FiberState {
             let context = self
                 .frames
                 .first()
-                .map(|frame| frame.value_context(program))
+                .map(|frame| frame.value_context(program.resume_validation()))
                 .transpose()?;
             terminal.validate_inputs(
                 program,
@@ -3988,6 +4007,7 @@ impl FiberState {
         Ok(())
     }
 
+    #[cfg(test)]
     /// Enters a callee with an explicit typed return continuation. ProjectCall
     /// stages use this single frame-owned union so default/target values remain
     /// part of the persisted call boundary rather than a parallel side table.
@@ -4050,7 +4070,7 @@ impl FiberState {
             .frames
             .get(self.frames.len().saturating_sub(2))
             .ok_or(FiberStateError::MissingFrame)?;
-        validate_return_point(program, caller, returning_function, &return_to)?;
+        validate_return_point(program, caller, returning_function, return_to)?;
         let popped = self.frames.pop().ok_or(FiberStateError::MissingFrame)?;
         let return_to = popped.return_to.ok_or(FiberStateError::InvalidFrame)?;
         self.cursor = return_to.cursor;
@@ -4342,13 +4362,17 @@ impl FiberState {
         Ok(())
     }
 
-    pub(super) fn record_terminal_defer_failure(&mut self, trap: FiberTrap) {
+    /// Promote the first cleanup failure during a terminal exit or pending
+    /// transfer. A pre-existing trap remains the cause of that exit.
+    pub(super) fn record_terminal_defer_failure(&mut self, trap: FiberTrap) -> Option<FiberTrap> {
         assert!(self.status.is_terminal() || self.pending_flow_transfer.is_some());
-        if self.status != FiberStatus::Trapped {
-            self.status = FiberStatus::Trapped;
-            self.return_summary = None;
-            self.terminal = Some(FiberTerminalValue::Trapped(trap));
+        if self.status == FiberStatus::Trapped {
+            return None;
         }
+        self.status = FiberStatus::Trapped;
+        self.return_summary = None;
+        self.terminal = Some(FiberTerminalValue::Trapped(trap.clone()));
+        Some(trap)
     }
 
     pub fn mark_trapped(&mut self, trap: FiberTrap) {
@@ -4390,14 +4414,16 @@ impl FiberState {
             )?;
         }
         for frame in self.retained_frames() {
-            frame.value_context(program)?.validate_scopes(
-                &frame.root_cleanups,
-                &frame.root_deferred,
-                &frame.scopes,
-                &mut resources,
-                RuntimeValue::view,
-                None,
-            )?;
+            frame
+                .value_context(program.resume_validation())?
+                .validate_scopes(
+                    &frame.root_cleanups,
+                    &frame.root_deferred,
+                    &frame.scopes,
+                    &mut resources,
+                    RuntimeValue::view,
+                    None,
+                )?;
         }
         Ok(())
     }
@@ -4602,7 +4628,7 @@ fn validate_format_state<V: RuntimeStoredValue, B, R, G>(
 where
     B: std::borrow::Borrow<crate::program_types::RuntimeFunctionEffectInstantiation>,
 {
-    let context = frame.value_context(program)?;
+    let context = frame.value_context(program.resume_validation())?;
     let limits = crate::entry::RuntimeSchemaLimits::engine_default();
     let mut resources = V::resource_admission(limits);
     state.validate_inputs(&context, &mut resources, V::borrowed_view)
@@ -4683,8 +4709,8 @@ fn validate_frame(
         &frame.input_order,
         &resources.work(),
     )?;
-    let context = frame.value_context(program)?;
-    let copy_proofs = program.copy_proofs_at(cursor).map_err(|error| {
+    let context = frame.value_context(program.resume_validation())?;
+    let copy_proofs = context.code.copy_proofs_at(cursor).map_err(|error| {
         FiberStateError::Snapshot(
             crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(Box::new(error)),
         )
@@ -4842,12 +4868,12 @@ fn validate_nested_runtime_value(
         | RuntimeValue::Bool(_)
         | RuntimeValue::Int(_)
         | RuntimeValue::UInt(_)
+        | RuntimeValue::F16(_)
+        | RuntimeValue::BF16(_)
+        | RuntimeValue::F128(_)
         | RuntimeValue::F32(_)
         | RuntimeValue::F64(_)
-        | RuntimeValue::MatrixF32(_)
-        | RuntimeValue::MatrixF64(_)
-        | RuntimeValue::TensorF32(_)
-        | RuntimeValue::TensorF64(_)
+        | RuntimeValue::DenseNumeric(_)
         | RuntimeValue::String(_)
         | RuntimeValue::Color(_)
         | RuntimeValue::NeedHandle(_)
@@ -5162,7 +5188,7 @@ fn validate_return_point(
             .as_ref()
             .ok_or(FiberStateError::InvalidFrame)?;
         format.validate_inputs(
-            &caller.value_context(program)?,
+            &caller.value_context(program.resume_validation())?,
             &mut resources,
             RuntimeValue::view,
         )?;
@@ -5171,7 +5197,7 @@ fn validate_return_point(
         &FiberReturnContext {
             program,
             caller: Some(caller.function),
-            binding: caller.value_context(program)?.binding,
+            binding: caller.value_context(program.resume_validation())?.binding,
             returning_function,
             cursor: point.cursor,
             destination: point.destination,
@@ -5221,7 +5247,7 @@ where
     let context = FiberReturnContext {
         program,
         caller: Some(caller.function),
-        binding: caller.value_context(program)?.binding,
+        binding: caller.value_context(program.resume_validation())?.binding,
         returning_function,
         cursor: return_to.cursor,
         destination: return_to.destination,
@@ -5715,7 +5741,7 @@ pub(crate) fn dialogue_target_type_matches_program(
     }) = program
         .runtime_types
         .get(target_type.index())
-        .map(|runtime_type| runtime_type.shape())
+        .map(AwbcRuntimeType::shape)
     else {
         return false;
     };
@@ -6150,12 +6176,12 @@ fn runtime_value_type_label(value: &RuntimeValue) -> String {
         RuntimeValue::Bool(_) => "bool",
         RuntimeValue::Int(_) => "int",
         RuntimeValue::UInt(_) => "uint",
+        RuntimeValue::F16(_) => "f16",
+        RuntimeValue::BF16(_) => "bf16",
+        RuntimeValue::F128(_) => "f128",
         RuntimeValue::F32(_) => "f32",
         RuntimeValue::F64(_) => "f64",
-        RuntimeValue::MatrixF32(_) => "matrix<f32>",
-        RuntimeValue::MatrixF64(_) => "matrix<f64>",
-        RuntimeValue::TensorF32(_) => "tensor<f32>",
-        RuntimeValue::TensorF64(_) => "tensor<f64>",
+        RuntimeValue::DenseNumeric(value) => value.ty().source_label(),
         RuntimeValue::String(_) => "string",
         RuntimeValue::Color(_) => "color",
         RuntimeValue::NeedHandle(_) => "need",
@@ -6192,6 +6218,7 @@ mod tests {
         AwbcRuntimeType, AwbcSafePointKind, AwbcSignature, AwbcStringId, AwbcTableRange,
         AwbcTerminator,
     };
+    use crate::value::AwbcRuntimeValueSnapshotError;
 
     fn zero_parameter_entry_program() -> AwbcProgram {
         let mut program = AwbcProgram::default();
@@ -6272,7 +6299,6 @@ mod tests {
 
     #[test]
     fn snapshot_frame_headers_are_admitted_before_any_value_construction() {
-        use crate::value::AwbcRuntimeValueSnapshotError;
         let program = one_unit_parameter_entry_program();
         let owner = RuntimeProgramOwner::Awbc(std::sync::Arc::new(program.clone()));
         let mut fiber = FiberState::for_entry(&program, AwbcEntryId(0), 0, 64).unwrap();
@@ -6320,14 +6346,15 @@ mod tests {
                     retained: vec![],
                 })
                 .into();
-            let expected = AwbcRuntimeValueSnapshotError::Message {
-                message: failure.to_string(),
-            };
+            let expected = AwbcRuntimeValueSnapshotError::Fiber(Box::new(failure));
             assert_eq!(
                 candidate.clone().into_live_for_program(&owner).unwrap_err(),
                 expected
             );
-            assert!(fiber.replace_from_snapshot(candidate, &owner).is_err());
+            assert_eq!(
+                fiber.replace_from_snapshot(candidate, &owner),
+                Err(FiberStateError::Snapshot(expected))
+            );
             assert_eq!(
                 fiber
                     .checkpoint(
@@ -6351,14 +6378,15 @@ mod tests {
                 )
             )
             .unwrap_err(),
-            AwbcRuntimeValueSnapshotError::Message {
-                message: FiberStateError::UnknownFunction(99).to_string(),
-            }
+            AwbcRuntimeValueSnapshotError::Fiber(Box::new(FiberStateError::UnknownFunction(99)))
         );
         let foreign = RuntimeProgramOwner::Plan(std::sync::Arc::new(
             crate::plan::RuntimePlanBuilder::default().finish().unwrap(),
         ));
-        assert!(image.into_live_for_program(&foreign).is_err());
+        assert_eq!(
+            image.into_live_for_program(&foreign).unwrap_err(),
+            AwbcRuntimeValueSnapshotError::MissingFiberOwner
+        );
     }
 
     #[test]
@@ -6406,12 +6434,14 @@ mod tests {
                 retained_order: crate::value::RuntimeInputOrder::canonical(0),
             })
             .into();
-        assert!(
-            malformed
-                .into_live_for_program(&owner)
-                .unwrap_err()
-                .to_string()
-                .contains("input order has 1 slots, expected 2")
+        assert_eq!(
+            malformed.into_live_for_program(&owner).unwrap_err(),
+            crate::value::AwbcRuntimeValueSnapshotError::InputOrder(
+                crate::value::RuntimeInputOrderError::Arity {
+                    actual: 1,
+                    expected: 2
+                }
+            )
         );
         let mut wire = serde_json::to_value(&saved).unwrap();
         wire["frames"][0]
@@ -6430,14 +6460,21 @@ mod tests {
             ),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("metadata_bytes"));
+        assert_eq!(
+            error,
+            crate::value::AwbcRuntimeValueSnapshotError::Resource(
+                crate::entry::RuntimeSchemaError::BudgetExceeded {
+                    budget: "metadata_bytes"
+                },
+            )
+        );
         assert_eq!(fiber.frames[0].input_order.slots(), [1, 0]);
     }
 
     #[test]
     fn live_and_inert_fibers_share_retained_nodes_before_admitted_projection() {
         use crate::entry::{RuntimeSchemaError, RuntimeSchemaLimits};
-        use crate::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
+        use crate::value::RuntimeRetainedValueAdmission;
         let program = one_unit_parameter_entry_program();
         let owner = RuntimeProgramOwner::Awbc(std::sync::Arc::new(program.clone()));
         let make = || {
@@ -6562,7 +6599,7 @@ mod tests {
         let missing = image.admit_retained(&mut standalone).unwrap_err();
         assert!(matches!(
             missing,
-            crate::value::AwbcRuntimeValueSnapshotError::Message { .. }
+            crate::value::AwbcRuntimeValueSnapshotError::MissingFiberOwner
         ));
         assert_eq!(
             standalone.validate(&RuntimeValue::Unit).unwrap_err(),
@@ -6642,7 +6679,6 @@ mod tests {
 
     #[test]
     fn snapshot_terminal_shape_and_result_row_precede_callable_construction() {
-        use crate::value::AwbcRuntimeValueSnapshotError;
         let mut program = zero_parameter_entry_program();
         let result_type = AwbcTypeId(u32::try_from(program.runtime_types.len()).unwrap());
         program.runtime_types.push(AwbcRuntimeType::new(
@@ -6697,13 +6733,9 @@ mod tests {
         forged.status = FiberStatus::Running;
         assert_eq!(
             forged.into_live_for_program(&owner).unwrap_err(),
-            AwbcRuntimeValueSnapshotError::Message {
-                message: FiberStateError::InvalidStatus {
-                    actual: FiberStatus::Running,
-                    expected: FiberStatus::Running
-                }
-                .to_string(),
-            }
+            AwbcRuntimeValueSnapshotError::Fiber(Box::new(FiberStateError::InvalidTerminalShape {
+                status: FiberStatus::Running,
+            }))
         );
     }
 
@@ -6733,9 +6765,17 @@ mod tests {
             .unwrap();
         let mut forged = (*before.state).clone();
         forged.return_summary = Some("forged".into());
-        assert!(forged.validate_for_program(&owner).is_err());
-        assert!(forged.clone().into_live_for_program(&owner).is_err());
-        assert!(fiber.replace_from_snapshot(forged, &owner).is_err());
+        let mismatch =
+            AwbcRuntimeValueSnapshotError::Fiber(Box::new(FiberStateError::ReturnSummaryMismatch));
+        assert_eq!(forged.validate_for_program(&owner), Err(mismatch.clone()));
+        assert_eq!(
+            forged.clone().into_live_for_program(&owner).unwrap_err(),
+            mismatch
+        );
+        assert_eq!(
+            fiber.replace_from_snapshot(forged, &owner),
+            Err(FiberStateError::Snapshot(mismatch))
+        );
         assert_eq!(
             fiber
                 .checkpoint(
@@ -6911,17 +6951,8 @@ mod tests {
             let VmExit::Trapped(trap) = output.exit else {
                 panic!("rejected yield must trap before custody commit");
             };
-            if case < 3 {
-                assert_eq!(trap.code, AwbcTrapCode::InternalInvariant);
-                assert_eq!(
-                    trap.message,
-                    Some(
-                        super::super::vm::VmError::Fiber(FiberStateError::InvalidFrame).to_string()
-                    )
-                );
-            } else {
-                assert!(trap.message.unwrap().contains("admitted AWBC type"));
-            }
+            assert_eq!(trap.code, AwbcTrapCode::InternalInvariant);
+            assert_eq!(fiber.status, FiberStatus::Trapped);
             assert!(!output.observations.iter().any(|observation| matches!(
                 observation,
                 VmObservation::StreamYield { .. } | VmObservation::StreamClose(_)
@@ -7244,7 +7275,7 @@ mod tests {
                 encoded,
             )
             .expect_err("nested retained binding rejects unknown fields");
-        assert!(error.to_string().contains("unknown field"));
+        assert!(error.is_data());
     }
 
     #[test]
@@ -7340,8 +7371,7 @@ mod tests {
         );
         assert!(matches!(
             validate_nested_runtime_value(&AwbcProgram::default(), &nested_predicate(65), 0),
-            Err(FiberStateError::InvalidRuntimeCallable { reason })
-                if reason.contains("nesting exceeds 64")
+            Err(FiberStateError::InvalidRuntimeCallable { .. })
         ));
     }
 

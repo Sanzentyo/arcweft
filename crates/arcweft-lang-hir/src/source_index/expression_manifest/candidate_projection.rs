@@ -44,7 +44,6 @@ use arcweft_lang_syntax::expressions::{
 };
 use arcweft_lang_syntax::incremental::ParsedSource;
 
-use super::ExpressionManifestRows;
 use super::call::call_projection_matches;
 use super::leaf::{
     lifetime_projection_matches, numeric_sequence_matches, short_variant_projection_matches,
@@ -113,7 +112,6 @@ pub(super) struct CandidateExpressionAdmission {
 )]
 pub(super) fn validate_candidate_expressions(
     index: &HirSourceIndex,
-    expression_rows: &ExpressionManifestRows<'_>,
     parsed: &ParsedSource,
     slots: &SlotSnapshot,
     expressions: &ArenaSnapshot<HirExpr, ExprId>,
@@ -168,7 +166,7 @@ pub(super) fn validate_candidate_expressions(
             index_graph.recovery_status(),
         )?;
         let mut index_cursor = CandidateValidationCursor::new(
-            expression_rows,
+            index,
             parsed,
             slots,
             expressions,
@@ -203,7 +201,7 @@ pub(super) fn validate_candidate_expressions(
             dialogue_graph.recovery_status(),
         )?;
         let mut dialogue_cursor = CandidateValidationCursor::new(
-            expression_rows,
+            index,
             parsed,
             slots,
             expressions,
@@ -379,7 +377,7 @@ const fn is_candidate_role(role: SyntheticRole) -> bool {
 }
 
 struct CandidateValidationCursor<'a, 'capture> {
-    expression_rows: &'a ExpressionManifestRows<'a>,
+    source_index: &'a HirSourceIndex,
     parsed: &'a ParsedSource,
     slots: &'a SlotSnapshot,
     expressions: &'a ArenaSnapshot<HirExpr, ExprId>,
@@ -440,13 +438,9 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
         Some(())
     }
 
-    fn source_index_has_typed_owner(&self, owner: SyntheticOwner) -> bool {
-        self.expression_rows.has_typed_owner(owner)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn new(
-        expression_rows: &'a ExpressionManifestRows<'a>,
+        source_index: &'a HirSourceIndex,
         parsed: &'a ParsedSource,
         slots: &'a SlotSnapshot,
         expressions: &'a ArenaSnapshot<HirExpr, ExprId>,
@@ -464,7 +458,7 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
         capture_validation: &'a mut super::capture::CaptureValidation<'capture>,
     ) -> Self {
         Self {
-            expression_rows,
+            source_index,
             parsed,
             slots,
             expressions,
@@ -508,9 +502,7 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
         if metadata.origin() != &HirOrigin::Synthetic(key)
             || metadata.source_site() != source_site
             || payload.scope() != scope
-            || (self
-                .expression_rows
-                .has_typed_owner(SyntheticOwner::Expr(id))
+            || (self.source_index.has_typed_owner(SyntheticOwner::Expr(id))
                 && !admits_dialogue_source_manifest)
             || !self
                 .expected
@@ -1001,8 +993,16 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
                 }
             }
             (HirExprKind::Pipe(actual), ExpressionProjection::Pipe(_)) => {
+                let generated = super::desugaring::pipe_desugared_expressions(
+                    self.slots,
+                    self.expressions,
+                    self.statements,
+                    id,
+                    actual,
+                )?;
+                self.admit_desugared(generated)?;
                 matches!(children.as_slice(), [left, right]
-                    if actual.left() == left.id && actual.right() == right.id)
+                    if actual.left() == left.id && actual.written_right() == right.id)
             }
             (HirExprKind::Try(actual), ExpressionProjection::Try { .. }) => {
                 matches!(children.as_slice(), [operand] if actual.operand() == operand.id)
@@ -1104,16 +1104,7 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
             }
             (HirExprKind::Unary(actual), ExpressionProjection::Unary { operator, .. }) => {
                 matches!(children.as_slice(), [operand] if actual.operand() == operand.id)
-                    && matches!(
-                        (actual.operator(), operator),
-                        (
-                            HirUnaryOp::Not,
-                            arcweft_lang_syntax::expressions::SyntaxUnaryOperator::Not
-                        ) | (
-                            HirUnaryOp::Negate,
-                            arcweft_lang_syntax::expressions::SyntaxUnaryOperator::Negate
-                        )
-                    )
+                    && actual.operator() == HirUnaryOp::from(*operator)
             }
             (HirExprKind::Closure(actual), ExpressionProjection::Closure(_)) => {
                 recovery = self.validate_closure(id, node, actual, scope)?;
@@ -1143,23 +1134,11 @@ impl<'a, 'capture> CandidateValidationCursor<'a, 'capture> {
                 HirExprKind::ComputationBlock(actual),
                 ExpressionProjection::ComputationBlock(expected),
             ) => {
-                let (expected_kind, tail_policy) = match expected {
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Result => (
-                        HirComputationBlockKind::Result,
-                        block::CandidateTailPolicy::MissingRequired,
-                    ),
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Option => (
-                        HirComputationBlockKind::Option,
-                        block::CandidateTailPolicy::MissingRequired,
-                    ),
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Seq => (
-                        HirComputationBlockKind::Seq,
-                        block::CandidateTailPolicy::ImplicitUnit,
-                    ),
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Stream => (
-                        HirComputationBlockKind::Stream,
-                        block::CandidateTailPolicy::ImplicitUnit,
-                    ),
+                let expected_kind = HirComputationBlockKind::from(*expected);
+                let tail_policy = if expected_kind.is_carrier() {
+                    block::CandidateTailPolicy::MissingRequired
+                } else {
+                    block::CandidateTailPolicy::ImplicitUnit
                 };
                 recovery = self.validate_value_block(
                     id,

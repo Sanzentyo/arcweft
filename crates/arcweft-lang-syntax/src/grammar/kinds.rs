@@ -9,8 +9,25 @@ pub(crate) use super::roles::{
     MetricKindSyntaxValue, SyntaxRole, SyntaxRoleClass,
 };
 
+/// A punctuation node and its exact source spelling, defined together below.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FixedPunctuation {
+    node: SyntaxKind,
+    spelling: &'static str,
+}
+
+impl FixedPunctuation {
+    pub(crate) const fn node(self) -> SyntaxKind {
+        self.node
+    }
+
+    pub(crate) const fn spelling(self) -> &'static str {
+        self.spelling
+    }
+}
+
 macro_rules! define_syntax_kinds {
-    ($($kind:ident),+ $(,)?) => {
+    ($($kind:ident $(=> $punct:ident $spelling:literal)?),+ $(,)?) => {
         /// Grammar node and token kinds produced by the final event parser.
         ///
         /// Raw Rowan conversion remains crate-private.
@@ -22,7 +39,18 @@ macro_rules! define_syntax_kinds {
             $($kind),+
         }
 
+        impl FixedPunctuation {
+            $($(pub(crate) const $punct: Self = Self { node: SyntaxKind::$kind, spelling: $spelling };)?)+
+        }
+
         impl SyntaxKind {
+            /// Grammar kind name for syntax inspection. Independent of the
+            /// numeric discriminant and of Rust's diagnostic formatting.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$kind => stringify!($kind)),+ }
+            }
+
             /// Exhaustive grammar vocabulary in discriminant order.
             #[cfg(test)]
             pub(crate) const ALL: &'static [Self] = &[$(Self::$kind),+];
@@ -167,24 +195,23 @@ define_syntax_kinds! {
     DialogueCancelRuleBody,
     PredicateBlock,
     ProofBlock,
-    OpenBraceNode,
-    CloseBraceNode,
-    OpenParenNode,
-    CloseParenNode,
-    OpenBracketNode,
-    CloseBracketNode,
-    QuestionMarkNode,
-    OpenAngleNode,
-    CloseAngleNode,
-    EqualsNode,
-    ColonNode,
-    ThinArrowNode,
+    OpenBraceNode => OPEN_BRACE "{",
+    CloseBraceNode => CLOSE_BRACE "}",
+    OpenParenNode => OPEN_PAREN "(",
+    CloseParenNode => CLOSE_PAREN ")",
+    OpenBracketNode => OPEN_BRACKET "[",
+    CloseBracketNode => CLOSE_BRACKET "]",
+    QuestionMarkNode => QUESTION_MARK "?",
+    OpenAngleNode => OPEN_ANGLE "<",
+    CloseAngleNode => CLOSE_ANGLE ">",
+    EqualsNode => EQUALS "=",
+    ColonNode => COLON ":",
+    ThinArrowNode => THIN_ARROW "->",
     ForInNode,
     AssertionStatement,
     LetStatement,
     AssignmentStatement,
     LetElseStatement,
-    LetChoiceStatement,
     LetScopeStatement,
     ReturnStatement,
     OutStatement,
@@ -615,7 +642,6 @@ impl SyntaxKind {
             | Self::LetStatement
             | Self::AssignmentStatement
             | Self::LetElseStatement
-            | Self::LetChoiceStatement
             | Self::LetScopeStatement
             | Self::ReturnStatement
             | Self::OutStatement
@@ -821,7 +847,6 @@ impl SyntaxKind {
             | Self::LetStatement
             | Self::AssignmentStatement
             | Self::LetElseStatement
-            | Self::LetChoiceStatement
             | Self::LetScopeStatement
             | Self::ReturnStatement
             | Self::OutStatement
@@ -1185,7 +1210,6 @@ impl SyntaxKind {
                 | Self::LetStatement
                 | Self::AssignmentStatement
                 | Self::LetElseStatement
-                | Self::LetChoiceStatement
                 | Self::LetScopeStatement
                 | Self::ReturnStatement
                 | Self::OutStatement

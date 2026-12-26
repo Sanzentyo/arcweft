@@ -10,6 +10,18 @@ pub(crate) use environment_callables::{ExternalCallableKey, ExternalCallableStat
 
 #[path = "final_flow/action_receive.rs"]
 mod action_receive;
+#[path = "final_flow/assembly.rs"]
+mod assembly;
+use assembly::FlowSequence;
+#[path = "final_flow/assertions.rs"]
+mod assertions;
+#[path = "final_flow/const_eval.rs"]
+mod const_eval;
+pub use const_eval::{ConstLowerError, ConstQuery, ConstValues};
+#[path = "final_flow/choice.rs"]
+mod choice;
+#[path = "final_flow/contracts.rs"]
+mod contracts;
 #[path = "final_flow/control_locals.rs"]
 mod control_locals;
 #[path = "final_flow/defer.rs"]
@@ -26,6 +38,8 @@ mod line_plan;
 mod preparation;
 #[path = "final_flow/program_fanout.rs"]
 mod program_fanout;
+#[path = "final_flow/project_call.rs"]
+mod project_call;
 #[path = "final_flow/timeout.rs"]
 mod timeout;
 pub use preparation::{PreparedRuntimePlanLowering, RuntimeViewMatchTaskPlanSource};
@@ -33,8 +47,8 @@ pub use preparation::{PreparedRuntimePlanLowering, RuntimeViewMatchTaskPlanSourc
 mod rust_defaults;
 #[path = "final_flow/scopes.rs"]
 mod scopes;
-#[path = "final_flow/standard_map.rs"]
-mod standard_map;
+#[path = "final_flow/standard_transform.rs"]
+mod standard_transform;
 #[path = "final_flow/statistics.rs"]
 mod statistics;
 #[path = "final_flow/trait_method.rs"]
@@ -59,37 +73,33 @@ use arcweft_core::entry::{
 use arcweft_core::pattern::RuntimeSemanticTypeId;
 use arcweft_core::plan::{
     FlowRuntimeId, RuntimeAwaitPendingObserverSeed, RuntimeBuiltinIteratorEvidenceSeed,
-    RuntimeCallableParameterSeed, RuntimeCallableStateSeedId, RuntimeChoiceOptionSeed,
-    RuntimeDialogueContentPlanSeedId, RuntimeDropPolicySeed, RuntimeEffectFieldSeed,
-    RuntimeEffectSet, RuntimeEntryKind, RuntimeEntrySpec, RuntimeEvaluatedEffectSeed,
-    RuntimeExecutableBodySeed, RuntimeExprSeed, RuntimeExprSeedKind, RuntimeFlowMatchArmSeed,
-    RuntimeFlowMatchGuardSeed, RuntimeFlowOpSeed, RuntimeFlowSeed, RuntimeFormatAttemptSeedId,
-    RuntimeFunctionInputBindingSeed, RuntimeFunctionInputSource, RuntimeFunctionSiteBodyKind,
-    RuntimeFunctionSiteBodySeed, RuntimeFunctionSiteDeclarationSeed, RuntimeFunctionSiteSeedId,
-    RuntimeIteratorEvidenceSeed, RuntimeIteratorWitnessEvidenceSeed,
-    RuntimeIteratorWitnessExecutableSeed, RuntimeLineId, RuntimeLocalDeclarationSeed,
-    RuntimeLocalReadSeed, RuntimeLocalSeedId, RuntimePatternSeed, RuntimePatternSeedKind,
-    RuntimePlan, RuntimePlanBuilder, RuntimeProjectCallAttachedMaterializationSeed,
-    RuntimeProjectCallAttachedPresenceSeed, RuntimeProjectCallFixedMaterializationSeed,
-    RuntimeProjectCallOperandSeed, RuntimeProjectCallOrdinaryMaterializationSeed,
-    RuntimeProjectCallPlanSeed, RuntimeProjectCallRestMaterializationSeed, RuntimePureInputType,
-    RuntimePureOutputType, RuntimePureProgramBindingSeed, RuntimeReceiverMode,
-    RuntimeTraitMethodDeclarationSeed, RuntimeTraitMethodIdentity, RuntimeTraitMethodSeedId,
-    RuntimeValueOwnershipRequirement,
+    RuntimeCallableParameterSeed, RuntimeCallableStateSeedId, RuntimeDialogueContentPlanSeedId,
+    RuntimeDropPolicySeed, RuntimeEffectFieldSeed, RuntimeEffectSet, RuntimeEntryKind,
+    RuntimeEntrySpec, RuntimeEvaluatedEffectSeed, RuntimeExecutableBodySeed, RuntimeExprSeed,
+    RuntimeExprSeedKind, RuntimeFlowMatchArmSeed, RuntimeFlowMatchGuardSeed, RuntimeFlowOpSeed,
+    RuntimeFlowSeed, RuntimeFormatAttemptSeedId, RuntimeFunctionInputBindingSeed,
+    RuntimeFunctionInputSource, RuntimeFunctionSiteBodyKind, RuntimeFunctionSiteBodySeed,
+    RuntimeFunctionSiteDeclarationSeed, RuntimeFunctionSiteSeedId, RuntimeIteratorEvidenceSeed,
+    RuntimeIteratorWitnessEvidenceSeed, RuntimeIteratorWitnessExecutableSeed, RuntimeLineId,
+    RuntimeLocalDeclarationSeed, RuntimeLocalReadSeed, RuntimeLocalSeedId, RuntimePatternSeed,
+    RuntimePatternSeedKind, RuntimePlan, RuntimePlanBuilder,
+    RuntimeProjectCallAttachedMaterializationSeed, RuntimeProjectCallAttachedPresenceSeed,
+    RuntimeProjectCallFixedMaterializationSeed, RuntimeProjectCallOperandSeed,
+    RuntimeProjectCallOrdinaryMaterializationSeed, RuntimeProjectCallPlanSeed,
+    RuntimeProjectCallRestMaterializationSeed, RuntimePureInputType, RuntimePureOutputType,
+    RuntimePureProgramBindingSeed, RuntimeReceiverMode, RuntimeTraitMethodDeclarationSeed,
+    RuntimeTraitMethodIdentity, RuntimeTraitMethodSeedId, RuntimeValueOwnershipRequirement,
 };
 use arcweft_core::runtime_id::RuntimeDeferSiteId;
 use arcweft_core::value::{
     RuntimeCallArgumentMode, RuntimeFmtParameterId, RuntimeIntrinsic, RuntimeLocalReadMode,
     RuntimeSignedIntWidth, RuntimeUnsignedIntWidth, RuntimeValue,
 };
-use arcweft_lang_hir::expr::{
-    HirChoiceCompactAction, HirChoiceItem, HirExprKind, HirThreadBody, HirThreadFlowItem,
-    HirThreadMode,
-};
+use arcweft_lang_hir::expr::{HirExprKind, HirThreadBody, HirThreadFlowItem, HirThreadMode};
 use arcweft_lang_hir::identity::{ExprId, HirModuleId, HirSnapshotId, ItemId, LocalId, StmtId};
 use arcweft_lang_hir::item::{
     HirEntryDeclaration, HirEntryId, HirEntryKind, HirFlowItem, HirFunctionBody, HirImplFunction,
-    HirImplMember, HirItemKind, HirMethodParameter, HirMethodParameterGroup, HirMethodReceiverKind,
+    HirItemKind, HirMethodParameter, HirMethodParameterGroup, HirMethodReceiverKind,
     HirParameterKind,
 };
 use arcweft_lang_hir::leaf::HirIdRef;
@@ -112,7 +122,7 @@ use arcweft_text_model::{DialogueContentCatalog, DialogueContentFragmentTemplate
 
 use crate::assertion_identity::{
     AssertionConditionIndex, AssertionPresentation, RuntimeAssertionInventory,
-    RuntimeAssertionMode, RuntimeAssertionSite,
+    RuntimeAssertionMode, RuntimeAssertionSite, RuntimeAssertionSource,
 };
 use crate::errors::RuntimePlanLowerError;
 use crate::final_expr::{
@@ -689,7 +699,7 @@ impl FinalLoweringContext<'_, '_> {
             (&self.control.pipes, &self.control.tries),
         )
         .with_scope_locals(&self.control.scopes)
-        .with_map_functions(&self.control.map_functions)
+        .with_transform_functions(&self.control.transform_functions)
         .with_specialized_operand_locals(self.specialized_operand_locals)
         .with_closure_sites(self.closure_sites)
         .with_format_attempts(self.format_attempts)
@@ -708,7 +718,7 @@ impl FinalLoweringContext<'_, '_> {
         Ok(self
             .expr_lowerer(module)
             .with_locals(self.executable_locals(scope.scope())?)
-            .with_control_locals(&control.pipes, &control.tries, &control.map_functions)
+            .with_control_locals(&control.pipes, &control.tries, &control.transform_functions)
             .with_scope_locals(&control.scopes)
             .with_specialized_operand_locals(
                 self.executable_specialized_operand_locals(scope.scope())?,
@@ -854,6 +864,15 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
     facts: &'facts RuntimePlanSemanticFacts,
     entry_input: &RuntimeEntryLoweringInput,
 ) -> Result<PreparedRuntimePlanLowering<'facts>, Vec<RuntimePlanLowerError>> {
+    prepare_plan(project, facts, entry_input, None)
+}
+
+fn prepare_plan<'facts>(
+    project: HirAnalysisProjectView<'_>,
+    facts: &'facts RuntimePlanSemanticFacts,
+    entry_input: &RuntimeEntryLoweringInput,
+    const_root: Option<ExprId>,
+) -> Result<PreparedRuntimePlanLowering<'facts>, Vec<RuntimePlanLowerError>> {
     facts
         .validate_generation(project)
         .map_err(|error| vec![semantic_fact_error(&error)])?;
@@ -866,14 +885,9 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
     let environment_definitions =
         environment_callables::ExternalCallableDefinitions::prepare(facts)
             .map_err(|error| vec![error])?;
-    let mut type_seeds = facts
-        .runtime_plan_type_seeds()
-        .map_err(|error| vec![RuntimePlanLowerError::new(error.to_string())])?;
-    environment_definitions
-        .append_type_seeds(&mut type_seeds)
-        .map_err(|error| vec![error])?;
-    line_plan::append_generated_type_seeds(facts, &mut type_seeds)
-        .map_err(|error| vec![RuntimePlanLowerError::new(error.to_string())])?;
+    let mut type_seeds = facts.runtime_plan_type_seeds();
+    environment_definitions.append_type_seeds(&mut type_seeds);
+    line_plan::append_generated_type_seeds(facts, &mut type_seeds);
     // The generated plain-text template retains a Content slot even when the
     // authored call and its callback mention only String. Its exact standard
     // owner must enter the same atomic type batch as every authored dependency.
@@ -892,9 +906,7 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
     }
     for callable in &entry_input.callables {
         if let Some(attached) = callable.callable().attached_content_abi() {
-            attached
-                .append_runtime_plan_type_seeds(&mut type_seeds)
-                .map_err(|error| vec![RuntimePlanLowerError::new(error.to_string())])?;
+            attached.append_runtime_plan_type_seeds(&mut type_seeds);
         }
     }
     let local_facts = facts.local_declarations().collect::<Vec<_>>();
@@ -2054,6 +2066,10 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
     let mut entry_owners = collect_entry_inputs(entry_input, &mut errors);
     let mut flow_seeds = Vec::new();
     let mut assertion_sites = dialogue_assertion_sites;
+    if let Some(owner) = const_root {
+        const_eval::define(&context, &mut builder, owner, &mut assertion_sites)
+            .map_err(|error| vec![error])?;
+    }
     for item in project.items() {
         if matches!(
             item.item().kind(),
@@ -2087,7 +2103,7 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
                     &context,
                     RuntimeAssertionOwner::Flow(flow_fact.identity().clone()),
                 );
-                match lowerer.lower_body(flow.body()) {
+                match lowerer.lower_flow_body(item.id(), flow.body(), flow_fact.function_type()) {
                     Ok(ops) => {
                         assertion_sites.extend(lowerer.into_assertion_sites());
                         let effects = match RuntimeEffectSet::try_from_effects(
@@ -2109,7 +2125,7 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
                             errors.push(RuntimePlanLowerError::new(error.to_string()));
                         }
                     }
-                    Err(mut item_errors) => errors.append(&mut item_errors),
+                    Err(error) => errors.push(error),
                 }
             }
             HirItemKind::Entry(entry) => match entry_owners.remove(&item.id()) {
@@ -2118,10 +2134,7 @@ pub fn prepare_runtime_plan_with_stats<'facts>(
                         errors.push(error);
                     }
                 }
-                None => errors.push(RuntimePlanLowerError::new(format!(
-                    "final-HIR Entry item {:?} is absent from the checked runtime Entry input",
-                    item.id()
-                ))),
+                None => errors.push(RuntimePlanLowerError::missing_entry(item.id())),
             },
             HirItemKind::Error(_) => errors.push(RuntimePlanLowerError::new(format!(
                 "recovered final-HIR item {:?} cannot enter runtime-plan lowering",
@@ -3598,7 +3611,7 @@ fn define_function_sites(
                 .with_control_locals(
                     &definition.locals.control.pipes,
                     &definition.locals.control.tries,
-                    &definition.locals.control.map_functions,
+                    &definition.locals.control.transform_functions,
                 )
                 .with_scope_locals(&definition.locals.control.scopes)
                 .with_specialized_operand_locals(&definition.locals.specialized_operands),
@@ -3712,7 +3725,7 @@ fn define_closure_sites(
                     .with_control_locals(
                         &locals.control.pipes,
                         &locals.control.tries,
-                        &locals.control.map_functions,
+                        &locals.control.transform_functions,
                     )
                     .with_scope_locals(&locals.control.scopes)
                     .with_specialized_operand_locals(&locals.specialized_operands)
@@ -3810,7 +3823,7 @@ fn define_project_function_sites(
                     .with_control_locals(
                         &locals.control.pipes,
                         &locals.control.tries,
-                        &locals.control.map_functions,
+                        &locals.control.transform_functions,
                     )
                     .with_scope_locals(&locals.control.scopes)
                     .with_specialized_operand_locals(&locals.specialized_operands)
@@ -3857,40 +3870,18 @@ fn define_project_function_sites(
                     instance.key(),
                     instance.semantics(),
                 );
-                let ops = match match instance_body {
-                    RuntimeProjectFunctionBody::Flow { .. } => {
-                        match module
-                            .resolve_item(instance.callable().owner())
-                            .map(|item| item.kind())
-                        {
-                            Ok(HirItemKind::Flow(item)) => {
-                                flow.lower_thread_items(item.body().items())
-                            }
-                            _ => Err(RuntimePlanLowerError::new(
-                                "closed Flow body owner is absent",
-                            )),
-                        }
-                    }
-                    RuntimeProjectFunctionBody::Function {
-                        statements, tail, ..
-                    } => flow.lower_statement_ids_with_tail(
-                        statements,
-                        RuntimeFlowTail::Value {
-                            expression: *tail,
-                            continuation: Box::new(RuntimeFlowValueContinuation::Return),
-                            overrides: RuntimeExpressionOverrides::new(),
-                        },
-                    ),
-                } {
+                let ops = match flow.lower_project_body(
+                    instance.callable().owner(),
+                    instance_body,
+                    instance.function_type(),
+                ) {
                     Ok(ops) => ops,
                     Err(error) => {
                         errors.push(error);
                         continue;
                     }
                 };
-                if matches!(instance_body, RuntimeProjectFunctionBody::Flow { .. }) {
-                    assertion_sites.extend(flow.into_assertion_sites());
-                }
+                assertion_sites.extend(flow.into_assertion_sites());
                 let effects =
                     match RuntimeEffectSet::try_from_effects(instance.effects().iter().cloned()) {
                         Ok(effects) => effects,
@@ -3959,7 +3950,7 @@ fn define_project_default_function_sites(
                     .with_control_locals(
                         &locals.control.pipes,
                         &locals.control.tries,
-                        &locals.control.map_functions,
+                        &locals.control.transform_functions,
                     )
                     .with_scope_locals(&locals.control.scopes)
                     .with_specialized_operand_locals(&locals.specialized_operands)
@@ -5063,7 +5054,7 @@ fn define_dialogue_effect_sites<'facts>(
                         .with_control_locals(
                             &definition.locals.control.pipes,
                             &definition.locals.control.tries,
-                            &definition.locals.control.map_functions,
+                            &definition.locals.control.transform_functions,
                         )
                         .with_scope_locals(&definition.locals.control.scopes)
                         .with_specialized_operand_locals(&definition.locals.specialized_operands),
@@ -5824,8 +5815,7 @@ const fn runtime_input_type(shape: &RuntimeTypeShape) -> RuntimePureInputType {
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U64) => RuntimePureInputType::U64,
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U128) => RuntimePureInputType::U128,
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::USize) => RuntimePureInputType::USize,
-        RuntimeTypeShape::F32 => RuntimePureInputType::F32,
-        RuntimeTypeShape::F64 => RuntimePureInputType::F64,
+        RuntimeTypeShape::Float(format) => RuntimePureInputType::Float(*format),
         _ => RuntimePureInputType::Value,
     }
 }
@@ -5845,8 +5835,7 @@ const fn runtime_output_type(shape: &RuntimeTypeShape) -> RuntimePureOutputType 
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U64) => RuntimePureOutputType::U64,
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U128) => RuntimePureOutputType::U128,
         RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::USize) => RuntimePureOutputType::USize,
-        RuntimeTypeShape::F32 => RuntimePureOutputType::F32,
-        RuntimeTypeShape::F64 => RuntimePureOutputType::F64,
+        RuntimeTypeShape::Float(format) => RuntimePureOutputType::Float(*format),
         _ => RuntimePureOutputType::Value,
     }
 }
@@ -5878,6 +5867,7 @@ fn validate_unique_assertion_guards(
 }
 
 enum RuntimeAssertionOwner {
+    Const(arcweft_core::plan::RuntimeFunctionDefinitionIdentity),
     Program(arcweft_id::runtime_program::RuntimePureProgramId),
     ImplicitCallable(arcweft_lang_sema::final_analysis::CheckedImplicitCallableIdentity),
     Callable(CallableDeclarationId),
@@ -5892,6 +5882,7 @@ enum RuntimeAssertionOwner {
 impl RuntimeAssertionOwner {
     fn label(&self) -> String {
         match self {
+            Self::Const(_) => "const block".to_owned(),
             Self::Program(program) => format!("program@{program}"),
             Self::ImplicitCallable(identity) => format!("implicit-callable@{identity:?}"),
             Self::Callable(declaration) => declaration.qualified_name(),
@@ -5976,6 +5967,7 @@ struct FinalFlowLowerer<'a> {
     task_plans: &'a arcweft_core::plan::RuntimeTaskPlanConstructionContext,
     expression_overrides: RuntimeExpressionOverrides,
     mutation_return: Option<RuntimeMutationReturn>,
+    postconditions: contracts::Postconditions,
     function_site_body: Option<(RuntimeTryBoundaryOwner, ExprId)>,
     module: &'a HirModule,
     facts: &'a RuntimePlanSemanticFacts,
@@ -6020,11 +6012,11 @@ struct FinalFlowLowerer<'a> {
     assertion_owner: RuntimeAssertionOwner,
     assertion_ordinal: u32,
     assertion_sites: Vec<RuntimeAssertionSite>,
-    flow_tail_worklists: Vec<FlowTailWorklist>,
 }
 
 #[derive(Clone)]
 enum RuntimeFlowValueContinuation {
+    StoreChoiceCondition(RuntimeLocalSeedId),
     Wait {
         tail: RuntimeFlowTail,
     },
@@ -6131,213 +6123,6 @@ enum RuntimeFlowTail {
     },
 }
 
-/// Deferred continuation work keeps long source-order tails off the native
-/// Rust call stack, including expression operands and their value continuations.
-/// Jobs are drained depth-first while the owning lexical
-/// scope/carrier frames are still active, then their result trees are spliced
-/// into the exact continuation holes that scheduled them.
-#[derive(Default)]
-struct FlowTailWorklist {
-    next_id: usize,
-    pending: Vec<FlowTailJob>,
-    resolved: BTreeMap<usize, Vec<RuntimeFlowOpSeed>>,
-}
-
-#[derive(Clone)]
-struct FlowTailJob {
-    id: usize,
-    tail: RuntimeFlowTail,
-    scope_continuations: Vec<scopes::ScopeContinuationFrame>,
-    carrier_continuations: BTreeMap<ExprId, RuntimeFlowValueContinuation>,
-}
-
-struct FlowTailFrame {
-    id: Option<usize>,
-    ops: Vec<RuntimeFlowOpSeed>,
-    children: Vec<FlowTailJob>,
-    next_child: usize,
-}
-
-fn resolve_flow_tail_holes(
-    ops: Vec<RuntimeFlowOpSeed>,
-    child_ids: &[usize],
-    child_cursor: &mut usize,
-    resolved: &mut BTreeMap<usize, Vec<RuntimeFlowOpSeed>>,
-) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-    let mut output = Vec::with_capacity(ops.len());
-    for op in ops {
-        match op {
-            RuntimeFlowOpSeed::Noop => {
-                let id = child_ids.get(*child_cursor).copied().ok_or_else(|| {
-                    RuntimePlanLowerError::new(
-                        "flow continuation contains an unowned internal Noop hole",
-                    )
-                })?;
-                *child_cursor += 1;
-                output.extend(resolved.remove(&id).ok_or_else(|| {
-                    RuntimePlanLowerError::new(format!(
-                        "flow continuation job {id} was not resolved before its parent"
-                    ))
-                })?);
-            }
-            RuntimeFlowOpSeed::LetElse {
-                pattern,
-                expr,
-                else_ops,
-            } => output.push(RuntimeFlowOpSeed::LetElse {
-                pattern,
-                expr,
-                else_ops: resolve_flow_tail_holes(else_ops, child_ids, child_cursor, resolved)?,
-            }),
-            RuntimeFlowOpSeed::FormatOperandAttempt {
-                attempt,
-                parameter,
-                body,
-                value,
-            } => output.push(RuntimeFlowOpSeed::FormatOperandAttempt {
-                attempt,
-                parameter,
-                body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-                value,
-            }),
-            RuntimeFlowOpSeed::Await {
-                binding,
-                target,
-                observers,
-            } => {
-                let mut resolved_observers = Vec::with_capacity(observers.len());
-                for observer in observers {
-                    resolved_observers.push(RuntimeAwaitPendingObserverSeed {
-                        pattern: observer.pattern,
-                        ops: resolve_flow_tail_holes(
-                            observer.ops,
-                            child_ids,
-                            child_cursor,
-                            resolved,
-                        )?,
-                    });
-                }
-                output.push(RuntimeFlowOpSeed::Await {
-                    binding,
-                    target,
-                    observers: resolved_observers,
-                });
-            }
-            RuntimeFlowOpSeed::If {
-                condition,
-                then_ops,
-                else_ops,
-            } => output.push(RuntimeFlowOpSeed::If {
-                condition,
-                then_ops: resolve_flow_tail_holes(then_ops, child_ids, child_cursor, resolved)?,
-                else_ops: resolve_flow_tail_holes(else_ops, child_ids, child_cursor, resolved)?,
-            }),
-            RuntimeFlowOpSeed::IfLet {
-                pattern,
-                expr,
-                guard,
-                then_ops,
-                else_ops,
-            } => output.push(RuntimeFlowOpSeed::IfLet {
-                pattern,
-                expr,
-                guard,
-                then_ops: resolve_flow_tail_holes(then_ops, child_ids, child_cursor, resolved)?,
-                else_ops: resolve_flow_tail_holes(else_ops, child_ids, child_cursor, resolved)?,
-            }),
-            RuntimeFlowOpSeed::Match { scrutinee, arms } => {
-                let mut resolved_arms = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    resolved_arms.push(RuntimeFlowMatchArmSeed {
-                        pattern: arm.pattern,
-                        guard: arm.guard,
-                        ops: resolve_flow_tail_holes(arm.ops, child_ids, child_cursor, resolved)?,
-                    });
-                }
-                output.push(RuntimeFlowOpSeed::Match {
-                    scrutinee,
-                    arms: resolved_arms,
-                });
-            }
-            RuntimeFlowOpSeed::Loop { result, body } => {
-                output.push(RuntimeFlowOpSeed::Loop {
-                    result,
-                    body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-                });
-            }
-            RuntimeFlowOpSeed::StandardMap(control) => {
-                output.push(RuntimeFlowOpSeed::StandardMap(control.try_map_bodies(
-                    |body| resolve_flow_tail_holes(body, child_ids, child_cursor, resolved),
-                )?));
-            }
-            RuntimeFlowOpSeed::While { condition, body } => {
-                output.push(RuntimeFlowOpSeed::While {
-                    condition,
-                    body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-                });
-            }
-            RuntimeFlowOpSeed::WhileLet {
-                pattern,
-                expr,
-                guard,
-                body,
-            } => output.push(RuntimeFlowOpSeed::WhileLet {
-                pattern,
-                expr,
-                guard,
-                body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-            }),
-            RuntimeFlowOpSeed::For {
-                pattern,
-                source,
-                evidence,
-                body,
-            } => output.push(RuntimeFlowOpSeed::For {
-                pattern,
-                source,
-                evidence,
-                body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-            }),
-            RuntimeFlowOpSeed::ProgramTask {
-                name,
-                binding,
-                mut template,
-            } => {
-                template.body =
-                    match template.body {
-                        arcweft_core::plan::RuntimeProgramTaskBody::Flow(body) => {
-                            arcweft_core::plan::RuntimeProgramTaskBody::Flow(
-                                resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-                            )
-                        }
-                        arcweft_core::plan::RuntimeProgramTaskBody::Fanout(mut fanout) => {
-                            fanout.worker.body = resolve_flow_tail_holes(
-                                fanout.worker.body,
-                                child_ids,
-                                child_cursor,
-                                resolved,
-                            )?;
-                            arcweft_core::plan::RuntimeProgramTaskBody::Fanout(fanout)
-                        }
-                    };
-                output.push(RuntimeFlowOpSeed::ProgramTask {
-                    name,
-                    binding,
-                    template,
-                });
-            }
-            RuntimeFlowOpSeed::Scope { identity, body } => {
-                output.push(RuntimeFlowOpSeed::Scope {
-                    identity,
-                    body: resolve_flow_tail_holes(body, child_ids, child_cursor, resolved)?,
-                });
-            }
-            terminal_or_leaf => output.push(terminal_or_leaf),
-        }
-    }
-    Ok(output)
-}
-
 impl<'a> FinalFlowLowerer<'a> {
     fn new(
         module: &'a HirModule,
@@ -6349,6 +6134,7 @@ impl<'a> FinalFlowLowerer<'a> {
             module,
             expression_overrides: RuntimeExpressionOverrides::new(),
             mutation_return: None,
+            postconditions: contracts::Postconditions::default(),
             function_site_body: None,
             facts: context.facts,
             flow_functions: context.flow_functions,
@@ -6380,7 +6166,6 @@ impl<'a> FinalFlowLowerer<'a> {
             assertion_owner,
             assertion_ordinal: 0,
             assertion_sites: Vec::new(),
-            flow_tail_worklists: Vec::new(),
         }
     }
 
@@ -6443,7 +6228,7 @@ impl<'a> FinalFlowLowerer<'a> {
             (&self.control.pipes, &self.control.tries),
         )
         .with_closure_sites(self.closure_sites)
-        .with_map_functions(&self.control.map_functions)
+        .with_transform_functions(&self.control.transform_functions)
         .with_format_attempts(self.format_attempts)
         .with_project_callable_states(self.project_callable_states)
         .with_environment_callable_states(self.environment_callable_states)
@@ -6511,7 +6296,7 @@ impl<'a> FinalFlowLowerer<'a> {
             })
     }
 
-    fn call(&self, expression: ExprId) -> Option<&RuntimeResolvedCall> {
+    fn call(&self, expression: ExprId) -> Option<&'a RuntimeResolvedCall> {
         self.semantic_facts.call(expression)
     }
 
@@ -6683,10 +6468,6 @@ impl<'a> FinalFlowLowerer<'a> {
         self.semantic_facts.implicit_callable(expression)
     }
 
-    fn choice(&self, expression: ExprId) -> Option<&crate::semantic_facts::RuntimeChoiceFact> {
-        self.semantic_facts.choice(expression)
-    }
-
     fn awaited(&self, expression: ExprId) -> Option<&RuntimeAwaitFact> {
         self.semantic_facts.awaited(expression)
     }
@@ -6725,12 +6506,15 @@ impl<'a> FinalFlowLowerer<'a> {
         })
     }
 
-    fn lower_body(
+    fn lower_child_thread(
         &mut self,
         body: &HirThreadBody,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, Vec<RuntimePlanLowerError>> {
+    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+        // Child returns and residuals cannot discharge the parent's contract.
+        let enclosing = std::mem::take(&mut self.postconditions);
         let lowered = self.lower_thread_items(body.items());
-        lowered.map_err(|error| vec![error])
+        self.postconditions = enclosing;
+        lowered
     }
 
     fn lower_thread_items(
@@ -6757,9 +6541,9 @@ impl<'a> FinalFlowLowerer<'a> {
         items: Arc<[HirThreadFlowItem]>,
         next_index: usize,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let Some(item) = items.get(next_index).cloned() else {
-            return self.lower_flow_tail(tail);
+            return Ok(self.schedule_tail(tail));
         };
         let next = if next_index + 1 < items.len() {
             RuntimeFlowTail::ThreadItems {
@@ -6777,7 +6561,7 @@ impl<'a> FinalFlowLowerer<'a> {
         &mut self,
         item: &HirThreadFlowItem,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let statement = match item {
             HirThreadFlowItem::DialogueApplication(expression) => {
                 // A generic postfix bracket is retained in the Flow body by
@@ -6837,7 +6621,7 @@ impl<'a> FinalFlowLowerer<'a> {
         id: StmtId,
         kind: &HirStmtKind,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         match kind {
             HirStmtKind::Let { initializer, .. }
                 if self
@@ -6845,7 +6629,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     .semantic_value_type(HirValueTypeOwner::Expression(*initializer))
                     .is_some() =>
             {
-                self.lower_flow_value(*initializer, RuntimeFlowValueContinuation::Ignore(tail))
+                Ok(self.schedule_value(*initializer, RuntimeFlowValueContinuation::Ignore(tail)))
             }
             HirStmtKind::Scope(scope) => self.lower_scope_statement(id, scope.body(), tail),
             HirStmtKind::Wait { .. } => self.lower_wait_statement(id, tail),
@@ -6863,24 +6647,25 @@ impl<'a> FinalFlowLowerer<'a> {
                     *initializer,
                     RuntimeFlowValueContinuation::Bind { pattern, tail },
                 )?;
-                self.lower_flow_value(*initializer, continuation)
+                Ok(self.schedule_value(*initializer, continuation))
             }
             HirStmtKind::Expression { expression }
                 if self.contains_flow_value_expression(*expression)? =>
             {
-                self.lower_flow_value(*expression, RuntimeFlowValueContinuation::Ignore(tail))
+                Ok(self.schedule_value(*expression, RuntimeFlowValueContinuation::Ignore(tail)))
             }
             HirStmtKind::Choice { choice } => {
-                self.lower_flow_value(*choice, RuntimeFlowValueContinuation::Ignore(tail))
+                Ok(self.schedule_value(*choice, RuntimeFlowValueContinuation::Ignore(tail)))
             }
             HirStmtKind::Return { .. }
             | HirStmtKind::Goto { .. }
             | HirStmtKind::Break { .. }
-            | HirStmtKind::Continue { .. } => self.lower_statement(id, kind),
+            | HirStmtKind::Continue { .. } => {
+                self.lower_statement(id, kind).map(FlowSequence::from)
+            }
             _ => {
-                let mut ops = self.lower_statement(id, kind)?;
-                ops.extend(self.lower_flow_tail(tail)?);
-                Ok(ops)
+                let ops = self.lower_statement(id, kind)?;
+                Ok(FlowSequence::from(ops).then(self.schedule_tail(tail)))
             }
         }
     }
@@ -6906,7 +6691,9 @@ impl<'a> FinalFlowLowerer<'a> {
                     RuntimeFlowValueContinuation::Ignore(RuntimeFlowTail::None),
                 )
             }
-            HirStmtKind::Wait { .. } => self.lower_wait_statement(id, RuntimeFlowTail::None),
+            HirStmtKind::Wait { .. } => self
+                .lower_wait_statement(id, RuntimeFlowTail::None)?
+                .resolve(self),
             HirStmtKind::Defer { .. } => {
                 let op = self.lower_defer_registration(id)?;
                 if !matches!(
@@ -7244,9 +7031,9 @@ impl<'a> FinalFlowLowerer<'a> {
                 let continuation = self.lower_iteration_continuation(id, for_stmt, body)?;
                 self.lower_flow_value(for_stmt.source(), continuation)
             }
-            HirStmtKind::Scope(scope) => {
-                self.lower_scope_statement(id, scope.body(), RuntimeFlowTail::None)
-            }
+            HirStmtKind::Scope(scope) => self
+                .lower_scope_statement(id, scope.body(), RuntimeFlowTail::None)?
+                .resolve(self),
             HirStmtKind::UnsafeLifetime {
                 body: HirUnsafeLifetimeBody::Block { statements, .. },
                 ..
@@ -7348,7 +7135,7 @@ impl<'a> FinalFlowLowerer<'a> {
         &mut self,
         statement: StmtId,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let Some(arcweft_lang_sema::final_analysis::CheckedSuspensionStatement::Wait { target }) =
             self.semantic_facts.facts().suspension(statement)
         else {
@@ -7356,7 +7143,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 "Wait statement {statement:?} has no checked Duration operand"
             )));
         };
-        self.lower_flow_value(*target, RuntimeFlowValueContinuation::Wait { tail })
+        Ok(self.schedule_value(*target, RuntimeFlowValueContinuation::Wait { tail }))
     }
 
     fn loop_transfer_depth(&self, statement: StmtId) -> Result<u32, RuntimePlanLowerError> {
@@ -7519,7 +7306,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 || matches!(
                     call.dispatch(),
                     RuntimeResolvedCallDispatch::Static(
-                        RuntimeResolvedStaticCallTarget::StandardMap(_)
+                        RuntimeResolvedStaticCallTarget::StandardTransform(_)
                     )
                 )
                 || call.need_producer().is_some()
@@ -7661,7 +7448,15 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
     ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_flow_value_with_overrides(
+        self.schedule_value(expression, continuation).resolve(self)
+    }
+
+    fn schedule_value(
+        &self,
+        expression: ExprId,
+        continuation: RuntimeFlowValueContinuation,
+    ) -> FlowSequence {
+        self.schedule_value_with_overrides(
             expression,
             continuation,
             RuntimeExpressionOverrides::new(),
@@ -7688,27 +7483,14 @@ impl<'a> FinalFlowLowerer<'a> {
         }
     }
 
-    fn lower_flow_value_with_overrides(
-        &mut self,
+    fn schedule_value_with_overrides(
+        &self,
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_flow_tail(RuntimeFlowTail::Value {
-            expression,
-            continuation: Box::new(continuation),
-            overrides,
-        })
-    }
-
-    fn lower_flow_value_with_overrides_inline(
-        &mut self,
-        expression: ExprId,
-        continuation: RuntimeFlowValueContinuation,
-        overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> FlowSequence {
         if let Some(value) = overrides.get(&expression) {
-            return self.apply_value_continuation(value.clone(), continuation);
+            return self.schedule_continuation(value.clone(), continuation);
         }
         let continuation = if self
             .semantic_facts
@@ -7722,7 +7504,7 @@ impl<'a> FinalFlowLowerer<'a> {
         } else {
             continuation
         };
-        self.lower_flow_value_source_with_overrides(expression, continuation, overrides)
+        self.schedule_source_value(expression, continuation, overrides)
     }
 
     fn is_format_attempt_call(&self, expression: ExprId) -> bool {
@@ -7749,7 +7531,7 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let call = self.call(expression).cloned().ok_or_else(|| {
             RuntimePlanLowerError::new("selected formatter attempt has no checked call")
         })?;
@@ -7763,13 +7545,13 @@ impl<'a> FinalFlowLowerer<'a> {
         self.lower_format_attempt_call(expression, &call, formatted, continuation, overrides)
     }
 
-    fn lower_flow_value_source_with_overrides(
-        &mut self,
+    fn schedule_source_value(
+        &self,
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_flow_tail(RuntimeFlowTail::SourceValue {
+    ) -> FlowSequence {
+        self.schedule_tail(RuntimeFlowTail::SourceValue {
             expression,
             continuation: Box::new(continuation),
             overrides,
@@ -7781,13 +7563,13 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         if let Some(semantic_dialogue) = self.synthetic_dialogue_from_source(expression) {
-            return self.lower_flow_value_with_overrides(
+            return Ok(self.schedule_value_with_overrides(
                 semantic_dialogue,
                 continuation,
                 overrides,
-            );
+            ));
         }
         if let Some(selected) = self.postfix_candidate(expression) {
             if selected == expression {
@@ -7795,7 +7577,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     "postfix expression {expression:?} selected itself"
                 )));
             }
-            return self.lower_flow_value_with_overrides(selected, continuation, overrides);
+            return Ok(self.schedule_value_with_overrides(selected, continuation, overrides));
         }
         if self.implicit_body_root() != Some(expression)
             && self.implicit_callable(expression).is_some()
@@ -7804,7 +7586,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 .expr_lowerer()
                 .lower_source(expression)
                 .map_err(RuntimePlanLowerError::new)?;
-            return self.apply_value_continuation(value, continuation);
+            return Ok(self.schedule_continuation(value, continuation));
         }
         if let Some(effect) = self.evaluated_effect(expression).cloned() {
             let registry_argument = match effect.effect() {
@@ -7820,7 +7602,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 && !overrides.contains_key(&pipe.left())
             {
                 let inherited = overrides.clone();
-                return self.lower_flow_value_with_overrides(
+                return Ok(self.schedule_value_with_overrides(
                     pipe.left(),
                     RuntimeFlowValueContinuation::Pipe {
                         owner: expression,
@@ -7829,14 +7611,14 @@ impl<'a> FinalFlowLowerer<'a> {
                         outer: Box::new(continuation),
                     },
                     overrides,
-                );
+                ));
             }
             let mut children = self.evaluated_effect_children(effect.application_site())?;
             children.retain(|child| Some(*child) != registry_argument);
             let prefix_len = self.retained_flow_operand_prefix_len(&children)?;
             for child in children.into_iter().take(prefix_len) {
                 if !overrides.contains_key(&child) && self.expression_literal(child).is_none() {
-                    return self.lower_flow_value_with_overrides(
+                    return Ok(self.schedule_value_with_overrides(
                         child,
                         RuntimeFlowValueContinuation::Compose {
                             owner: expression,
@@ -7845,21 +7627,21 @@ impl<'a> FinalFlowLowerer<'a> {
                             outer: Box::new(continuation),
                         },
                         RuntimeExpressionOverrides::new(),
-                    );
+                    ));
                 }
             }
             let operation = lower_evaluated_effect(
                 &self.expr_lowerer().with_overrides(overrides),
                 effect.effect(),
             )?;
-            let mut ops = vec![RuntimeFlowOpSeed::EvaluatedEffect(operation)];
+            let mut ops = FlowSequence::from(RuntimeFlowOpSeed::EvaluatedEffect(operation));
             match effect.result().shape() {
                 RuntimeTypeShape::Unit => {
                     let unit = RuntimeExprSeed::new(
                         effect.result().identity(),
                         arcweft_core::plan::RuntimeExprSeedKind::Value(RuntimeValue::Unit),
                     );
-                    ops.extend(self.apply_value_continuation(unit, continuation)?);
+                    ops.extend(self.schedule_continuation(unit, continuation));
                 }
                 RuntimeTypeShape::Never => {}
                 other => {
@@ -7878,16 +7660,16 @@ impl<'a> FinalFlowLowerer<'a> {
         if self.is_format_attempt_call(expression) {
             return self.lower_selected_format_attempt(expression, continuation, overrides);
         }
-        let standard_map = self
+        let standard_transform = self
             .call(expression)
             .and_then(|call| match call.dispatch() {
                 RuntimeResolvedCallDispatch::Static(
-                    RuntimeResolvedStaticCallTarget::StandardMap(map),
-                ) => Some(map.clone()),
+                    RuntimeResolvedStaticCallTarget::StandardTransform(map),
+                ) => Some(map),
                 _ => None,
             });
-        if let Some(map) = standard_map {
-            return self.lower_standard_map_value(expression, map, continuation, overrides);
+        if let Some(map) = standard_transform {
+            return self.lower_standard_transform(expression, map, continuation, overrides);
         }
         if self.call(expression).is_some_and(|call| {
             call.project_function().is_some()
@@ -7902,7 +7684,7 @@ impl<'a> FinalFlowLowerer<'a> {
             let prefix_len = self.retained_flow_operand_prefix_len(&children)?;
             for child in children.into_iter().take(prefix_len) {
                 if !overrides.contains_key(&child) {
-                    return self.lower_flow_value_with_overrides(
+                    return Ok(self.schedule_value_with_overrides(
                         child,
                         RuntimeFlowValueContinuation::Compose {
                             owner: expression,
@@ -7911,7 +7693,7 @@ impl<'a> FinalFlowLowerer<'a> {
                             outer: Box::new(continuation),
                         },
                         RuntimeExpressionOverrides::new(),
-                    );
+                    ));
                 }
             }
             return self.lower_selected_callable_or_need_value(expression, continuation, overrides);
@@ -7920,24 +7702,26 @@ impl<'a> FinalFlowLowerer<'a> {
             HirExprKind::Thread(thread) => {
                 self.lower_thread_value(expression, thread, continuation)
             }
-            HirExprKind::If(branch) => {
-                self.lower_value_branch(expression, branch.condition(), continuation, overrides)
-            }
-            HirExprKind::IfLet(branch) => {
-                self.lower_value_branch(expression, branch.scrutinee(), continuation, overrides)
-            }
-            HirExprKind::Match(branch) => {
-                self.lower_value_branch(expression, branch.scrutinee(), continuation, overrides)
-            }
-            HirExprKind::Binary(binary)
-                if matches!(
-                    binary.operator(),
-                    arcweft_lang_hir::expr::HirBinaryOp::And
-                        | arcweft_lang_hir::expr::HirBinaryOp::Or
-                        | arcweft_lang_hir::expr::HirBinaryOp::Implies
-                ) =>
-            {
-                self.lower_value_branch(expression, binary.left(), continuation, overrides)
+            HirExprKind::If(branch) => Ok(self.schedule_value_branch(
+                expression,
+                branch.condition(),
+                continuation,
+                overrides,
+            )),
+            HirExprKind::IfLet(branch) => Ok(self.schedule_value_branch(
+                expression,
+                branch.scrutinee(),
+                continuation,
+                overrides,
+            )),
+            HirExprKind::Match(branch) => Ok(self.schedule_value_branch(
+                expression,
+                branch.scrutinee(),
+                continuation,
+                overrides,
+            )),
+            HirExprKind::Binary(binary) if binary.operator().short_circuit().is_some() => {
+                Ok(self.schedule_value_branch(expression, binary.left(), continuation, overrides))
             }
             HirExprKind::AttachedContentApplication(application) => {
                 if !matches!(
@@ -7952,37 +7736,37 @@ impl<'a> FinalFlowLowerer<'a> {
                 }
                 self.lower_dialogue_value(expression, continuation, overrides)
             }
-            HirExprKind::Try(operation) => self.lower_flow_value_with_overrides(
+            HirExprKind::Try(operation) => Ok(self.schedule_value_with_overrides(
                 operation.operand(),
                 RuntimeFlowValueContinuation::Try {
                     owner: expression,
                     outer: Box::new(continuation),
                 },
                 overrides,
-            ),
-            HirExprKind::Await(awaited) => self.lower_flow_value_with_overrides(
+            )),
+            HirExprKind::Await(awaited) => Ok(self.schedule_value_with_overrides(
                 awaited.operand(),
                 RuntimeFlowValueContinuation::Await {
                     owner: expression,
                     outer: Box::new(continuation),
                 },
                 overrides,
-            ),
+            )),
             HirExprKind::Choice(choice) => {
-                self.lower_choice_value(expression, choice, continuation)
+                self.lower_choice_value(expression, choice, &continuation, &overrides)
             }
             HirExprKind::Pipe(pipe) => {
-                self.lower_pipe_value(expression, pipe, continuation, overrides)
+                Ok(self.schedule_pipe_value(expression, pipe, continuation, overrides))
             }
-            HirExprKind::Block(block) => {
-                self.lower_scope_value(expression, block.statements(), block.tail(), continuation)
-            }
-            HirExprKind::NamedBlock(block) => {
-                self.lower_scope_value(expression, block.statements(), block.tail(), continuation)
-            }
-            HirExprKind::ComputationBlock(block) if block.kind().is_carrier() => {
-                self.lower_carrier_block(expression, block, continuation)
-            }
+            HirExprKind::Block(block) => self
+                .lower_scope_value(expression, block.statements(), block.tail(), continuation)
+                .map(FlowSequence::from),
+            HirExprKind::NamedBlock(block) => self
+                .lower_scope_value(expression, block.statements(), block.tail(), continuation)
+                .map(FlowSequence::from),
+            HirExprKind::ComputationBlock(block) if block.kind().is_carrier() => self
+                .lower_carrier_block(expression, block, continuation)
+                .map(FlowSequence::from),
             HirExprKind::Loop(loop_expression) => {
                 self.lower_loop_value(expression, loop_expression, continuation)
             }
@@ -7995,7 +7779,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     None
                 };
                 if let Some(child) = flow_child {
-                    return self.lower_flow_value_with_overrides(
+                    return Ok(self.schedule_value_with_overrides(
                         child,
                         RuntimeFlowValueContinuation::Compose {
                             owner: expression,
@@ -8004,7 +7788,7 @@ impl<'a> FinalFlowLowerer<'a> {
                             outer: Box::new(continuation),
                         },
                         RuntimeExpressionOverrides::new(),
-                    );
+                    ));
                 }
                 if self
                     .semantic_facts
@@ -8018,7 +7802,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     .with_overrides(overrides)
                     .lower_source(expression)
                     .map_err(RuntimePlanLowerError::new)?;
-                self.apply_value_continuation(value, continuation)
+                Ok(self.schedule_continuation(value, continuation))
             }
         }
     }
@@ -8032,7 +7816,7 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let call = self.call(expression).cloned().ok_or_else(|| {
             RuntimePlanLowerError::new(format!(
                 "selected callable expression {expression:?} has no checked call"
@@ -8056,7 +7840,7 @@ impl<'a> FinalFlowLowerer<'a> {
         call: &RuntimeResolvedCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let result_type = self.expression_source_type(expression)?.clone();
         let local = self
             .control
@@ -8069,6 +7853,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 ))
             })?;
         let result = bind_seed(&result_type, local.clone());
+        let mut ops = Vec::new();
         let operation = if let Some(application) = call.external_application() {
             let RuntimeResolvedCallDispatch::Value { callee } = call.dispatch() else {
                 return Err(RuntimePlanLowerError::new(
@@ -8115,10 +7900,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     crate::semantic_facts::RuntimeProjectFunctionCallOutcome::Partial { .. }
                 )
         }) {
-            RuntimeFlowOpSeed::ProjectCall {
-                plan: self.lower_project_call_plan(expression, call, &overrides)?,
-                result,
-            }
+            self.lower_project_call(expression, call, overrides, result, &mut ops)?
         } else {
             let (callee, args) = self
                 .expr_lowerer()
@@ -8131,12 +7913,11 @@ impl<'a> FinalFlowLowerer<'a> {
                 result,
             }
         };
-        let mut ops = vec![operation];
-        ops.extend(self.apply_value_continuation(
+        ops.push(operation);
+        Ok(FlowSequence::from(ops).then(self.schedule_continuation(
             local_seed(&result_type, local, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
-        Ok(ops)
+        )))
     }
 
     fn lower_need_producer_value(
@@ -8145,7 +7926,7 @@ impl<'a> FinalFlowLowerer<'a> {
         call: &RuntimeResolvedCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let producer = call.need_producer().ok_or_else(|| {
             RuntimePlanLowerError::new(format!(
                 "Need producer call {expression:?} has no selected runtime plan"
@@ -8211,7 +7992,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     .map_err(RuntimePlanLowerError::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut ops = vec![RuntimeFlowOpSeed::StartNeedProducer {
+        let mut ops = FlowSequence::from(RuntimeFlowOpSeed::StartNeedProducer {
             binding: bind_seed(&result_type, local.clone()),
             target: arcweft_core::plan::RuntimeNeedProducerStartTargetSeed {
                 plan,
@@ -8221,195 +8002,12 @@ impl<'a> FinalFlowLowerer<'a> {
                     .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
                 arguments,
             },
-        }];
-        ops.extend(self.apply_value_continuation(
+        });
+        ops.extend(self.schedule_continuation(
             local_seed(&result_type, local, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
+        ));
         Ok(ops)
-    }
-    fn lower_project_call_plan(
-        &self,
-        expression: ExprId,
-        call: &RuntimeResolvedCall,
-        overrides: &RuntimeExpressionOverrides,
-    ) -> Result<RuntimeProjectCallPlanSeed, RuntimePlanLowerError> {
-        let checked = call.project_function().ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "project call {expression:?} has no checked project-function plan"
-            ))
-        })?;
-        let lowerer = self.expr_lowerer().with_overrides(overrides.clone());
-        let state = if let Some(specialization) = checked.input_specialization() {
-            self.callable_specialization_targets
-                .get(&(specialization.key().clone(), specialization.source_digest()))
-                .cloned()
-        } else if let crate::semantic_facts::RuntimeProjectFunctionCallInput::Continuation {
-            source,
-            ..
-        } = checked.input()
-        {
-            self.callable_sources.get(source).cloned()
-        } else if let Some(instance) = checked.outcome().callable_instance() {
-            self.project_callable_states
-                .get(instance)
-                .and_then(|states| states.get(call.completed_group().get()))
-                .cloned()
-        } else if let crate::semantic_facts::RuntimeProjectFunctionCallOutcome::Continue {
-            target: crate::semantic_facts::RuntimeProjectCallableValueTarget::Source(source),
-            ..
-        } = checked.outcome()
-        {
-            self.callable_applications
-                .get(&(source.clone(), checked.application_type().identity()))
-                .cloned()
-        } else {
-            None
-        }
-        .ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "project callable {expression:?} has no admitted group state"
-            ))
-        })?;
-        let callee = match checked.input() {
-            crate::semantic_facts::RuntimeProjectFunctionCallInput::Direct => RuntimeExprSeed::new(
-                checked.application_type().identity(),
-                arcweft_core::plan::RuntimeExprSeedKind::MakeCallable {
-                    state: state.clone(),
-                    captures: Box::new([]),
-                },
-            ),
-            crate::semantic_facts::RuntimeProjectFunctionCallInput::Value { callee }
-            | crate::semantic_facts::RuntimeProjectFunctionCallInput::Continuation {
-                callee, ..
-            } => lowerer
-                .lower_project_function_callee(*callee, checked)
-                .map_err(RuntimePlanLowerError::new)?,
-        };
-        let mut operands = call
-            .operands()
-            .iter()
-            .map(|operand| {
-                let value = lowerer
-                    .lower_scalar_operand_source(operand.source(), operand.ty())
-                    .map_err(RuntimePlanLowerError::new)?;
-                let mode = match operand.projection() {
-                    RuntimeResolvedCallOperandProjection::Scalar => RuntimeCallArgumentMode::Value,
-                    RuntimeResolvedCallOperandProjection::SpreadContainer(_) => {
-                        RuntimeCallArgumentMode::Spread
-                    }
-                };
-                Ok(RuntimeProjectCallOperandSeed { value, mode })
-            })
-            .collect::<Result<Vec<_>, RuntimePlanLowerError>>()?;
-        let attached = call
-            .positioned_attached_content()
-            .map(|positioned| {
-                let descriptor = checked
-                    .callable()
-                    .attached_content_abi()
-                    .ok_or_else(|| {
-                        RuntimePlanLowerError::new(format!(
-                            "project call {expression:?} has an attached row without a callable descriptor"
-                        ))
-                    })?;
-                if descriptor.group() != call.completed_group() {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "project call {expression:?} attached row disagrees with its checked callable group/position"
-                    )));
-                }
-                let source_index = if let Some(source) = positioned.content().source() {
-                    let source_index = u32::try_from(operands.len()).map_err(|_| {
-                        RuntimePlanLowerError::new(format!(
-                            "project call {expression:?} operand count exceeds checked limits"
-                        ))
-                    })?;
-                    let value = lowerer
-                        .lower_attached_content_source(source)
-                        .map_err(RuntimePlanLowerError::new)?;
-                    operands.push(RuntimeProjectCallOperandSeed {
-                        value,
-                        mode: RuntimeCallArgumentMode::Value,
-                    });
-                    Some(source_index)
-                } else {
-                    None
-                };
-                let presence = match positioned.content() {
-                    RuntimeResolvedAttachedContent::Required { .. } => {
-                        RuntimeProjectCallAttachedPresenceSeed::RequiredPresent
-                    }
-                    RuntimeResolvedAttachedContent::OptionalPresent { .. } => {
-                        RuntimeProjectCallAttachedPresenceSeed::OptionalPresent
-                    }
-                    RuntimeResolvedAttachedContent::OptionalOmitted { .. } => {
-                        RuntimeProjectCallAttachedPresenceSeed::OptionalOmitted
-                    }
-                    RuntimeResolvedAttachedContent::DefaultedPresent { .. } => {
-                        RuntimeProjectCallAttachedPresenceSeed::DefaultedPresent
-                    }
-                    RuntimeResolvedAttachedContent::DefaultedOmitted { .. } => RuntimeProjectCallAttachedPresenceSeed::DefaultedOmitted,
-                };
-                Ok(RuntimeProjectCallAttachedMaterializationSeed {
-                    abi_ty: descriptor.abi_ty().identity(),
-                    binding_ty: descriptor.binding_ty().identity(),
-                    source_index,
-                    presence,
-                })
-            })
-            .transpose()?;
-        let ordinary = checked
-            .current_group_materialization()
-            .iter()
-            .map(|materialization| {
-                let parameter = materialization.parameter();
-                let abi_ty = materialization.abi_ty().identity();
-                let binding_ty = materialization.binding_ty().identity();
-                let indices = materialization.operand_indices().to_vec().into_boxed_slice();
-                Ok(match materialization.kind() {
-                    crate::semantic_facts::RuntimeProjectParameterKind::Fixed
-                    | crate::semantic_facts::RuntimeProjectParameterKind::Receiver => {
-                        RuntimeProjectCallOrdinaryMaterializationSeed::Fixed(
-                            RuntimeProjectCallFixedMaterializationSeed {
-                                parameter,
-                                abi_ty,
-                                binding_ty,
-                                source_index: indices.first().copied().ok_or_else(|| {
-                                    RuntimePlanLowerError::new(format!(
-                                        "project call {expression:?} fixed parameter {parameter} has no source operand"
-                                    ))
-                                })?,
-                            },
-                        )
-                    }
-                    crate::semantic_facts::RuntimeProjectParameterKind::RestPositional => {
-                        RuntimeProjectCallOrdinaryMaterializationSeed::Rest(
-                            RuntimeProjectCallRestMaterializationSeed {
-                                parameter,
-                                abi_ty,
-                                binding_ty,
-                                source_indices: indices,
-                            },
-                        )
-                    }
-                })
-            })
-            .collect::<Result<Vec<_>, RuntimePlanLowerError>>()?
-            .into_boxed_slice();
-        Ok(RuntimeProjectCallPlanSeed {
-            binding: arcweft_core::plan::RuntimeCallableGroupBinding::Materialized,
-            placement: arcweft_core::plan::RuntimeProjectCallSitePlacementSeed::Allocate,
-            callee,
-            state,
-            completed_group: u32::try_from(call.completed_group().get()).map_err(|_| {
-                RuntimePlanLowerError::new(format!(
-                    "project call {expression:?} group exceeds checked limits"
-                ))
-            })?,
-            operands: operands.into_boxed_slice(),
-            ordinary,
-            attached,
-        })
     }
 
     fn lower_dialogue_value(
@@ -8417,7 +8015,7 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let semantic_expression = self.require_semantic_dialogue(expression)?;
         let application = self
             .semantic_facts
@@ -8444,7 +8042,7 @@ impl<'a> FinalFlowLowerer<'a> {
         let Some(target) = overrides.get(&target_expression).cloned() else {
             // The target can contain an awaited call, branch, or other Flow
             // value. Complete its continuation before any content is started.
-            return self.lower_flow_value_with_overrides(
+            return Ok(self.schedule_value_with_overrides(
                 target_expression,
                 RuntimeFlowValueContinuation::Compose {
                     owner: semantic_expression,
@@ -8453,7 +8051,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     outer: Box::new(continuation),
                 },
                 RuntimeExpressionOverrides::new(),
-            );
+            ));
         };
         let target = match application.target() {
             RuntimeDialogueApplicationTarget::CharacterReference { dialogue_type, .. } => {
@@ -8516,7 +8114,7 @@ impl<'a> FinalFlowLowerer<'a> {
         // Slot expressions execute eagerly in canonical template order after
         // the target has completed. Dialogue value sites below read these
         // result locals and never lower the source expressions again.
-        let mut ops = Vec::new();
+        let mut ops = FlowSequence::default();
         for value in fragment.values() {
             let value_type = self.expression_type(value.expression())?.clone();
             if value_type.identity() != value.source_type().identity() {
@@ -8556,20 +8154,20 @@ impl<'a> FinalFlowLowerer<'a> {
                                 value.expression()
                             ))
                         })?;
-                    let body = self.lower_flow_value(
+                    let body = self.schedule_value(
                         value.expression(),
                         RuntimeFlowValueContinuation::Bind {
                             pattern: bind_seed(&value_type, source_local.clone()),
                             tail: RuntimeFlowTail::None,
                         },
-                    )?;
+                    );
                     (
                         body,
                         local_seed(&value_type, source_local, RuntimeLocalReadMode::Move),
                     )
                 } else {
                     (
-                        Vec::new(),
+                        FlowSequence::default(),
                         self.expr_lowerer()
                             .lower_source(value.expression())
                             .map_err(RuntimePlanLowerError::new)?,
@@ -8604,12 +8202,15 @@ impl<'a> FinalFlowLowerer<'a> {
                             value.expression()
                         ))
                     })?;
-                ops.push(RuntimeFlowOpSeed::FormatOperandAttempt {
-                    attempt: attempt.clone(),
-                    parameter: RuntimeFmtParameterId::Value,
-                    body,
-                    value: source,
-                });
+                let target_attempt = attempt.clone();
+                ops.extend(
+                    body.wrap(move |body| RuntimeFlowOpSeed::FormatOperandAttempt {
+                        attempt: target_attempt,
+                        parameter: RuntimeFmtParameterId::Value,
+                        body,
+                        value: source,
+                    }),
+                );
                 ops.push(RuntimeFlowOpSeed::Let {
                     pattern: bind_seed(value.ty(), local),
                     expr: RuntimeExprSeed::new(
@@ -8624,13 +8225,13 @@ impl<'a> FinalFlowLowerer<'a> {
                     ),
                 });
             } else {
-                ops.extend(self.lower_flow_value(
+                ops.extend(self.schedule_value(
                     value.expression(),
                     RuntimeFlowValueContinuation::Bind {
                         pattern: bind_seed(&value_type, local),
                         tail: RuntimeFlowTail::None,
                     },
-                )?);
+                ));
             }
         }
         ops.push(RuntimeFlowOpSeed::Dialogue {
@@ -8646,7 +8247,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 ))
             })?,
         });
-        ops.extend(self.lower_flow_tail(tail)?);
+        ops.extend(self.schedule_tail(tail));
         Ok(ops)
     }
 
@@ -8678,15 +8279,15 @@ impl<'a> FinalFlowLowerer<'a> {
             })
     }
 
-    fn lower_pipe_value(
-        &mut self,
+    fn schedule_pipe_value(
+        &self,
         owner: ExprId,
         pipe: &arcweft_lang_hir::expr::HirPipeExpr,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> FlowSequence {
         let inherited = overrides.clone();
-        self.lower_flow_value_with_overrides(
+        self.schedule_value_with_overrides(
             pipe.left(),
             RuntimeFlowValueContinuation::Pipe {
                 owner,
@@ -8698,95 +8299,12 @@ impl<'a> FinalFlowLowerer<'a> {
         )
     }
 
-    fn lower_choice_value(
-        &mut self,
-        owner: ExprId,
-        choice: &arcweft_lang_hir::expr::HirChoiceExpr,
-        _continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        let result = self.expression_type(owner)?;
-        if !matches!(result.shape(), RuntimeTypeShape::Never) {
-            return Err(RuntimePlanLowerError::new(format!(
-                "value-producing Choice expression {owner:?} requires typed runtime result ownership"
-            )));
-        }
-        if choice.plan().is_some() {
-            return Err(RuntimePlanLowerError::new(format!(
-                "Choice expression {owner:?} lifecycle plan requires typed runtime ownership"
-            )));
-        }
-        let fact = self.choice(owner).ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "Choice expression {owner:?} has no checked runtime fact"
-            ))
-        })?;
-        let id = fact.public_id().map(|id| id.as_str().to_owned());
-        let mut options = Vec::with_capacity(choice.body().items().len());
-        for (index, item) in choice.body().items().iter().enumerate() {
-            let HirChoiceItem::CompactArm(arm) = item else {
-                return Err(RuntimePlanLowerError::new(format!(
-                    "Choice expression {owner:?} contains a candidate family without a typed core projection"
-                )));
-            };
-            if arm.condition().is_some() {
-                return Err(RuntimePlanLowerError::new(format!(
-                    "Choice expression {owner:?} compact enabled state requires typed runtime ownership"
-                )));
-            }
-            if !matches!(arm.action(), HirChoiceCompactAction::Goto(_)) {
-                return Err(RuntimePlanLowerError::new(format!(
-                    "Choice expression {owner:?} contains a non-goto compact action"
-                )));
-            }
-            let arm_index = u32::try_from(index).map_err(|_| {
-                RuntimePlanLowerError::new(format!(
-                    "Choice expression {owner:?} contains too many compact arms"
-                ))
-            })?;
-            let target = fact
-                .goto_for_arm(arm_index)
-                .and_then(crate::semantic_facts::RuntimeProjectItem::flow_runtime_id)
-                .cloned()
-                .ok_or_else(|| {
-                    RuntimePlanLowerError::new(format!(
-                        "Choice expression {owner:?} arm {index} has no checked Flow target"
-                    ))
-                })?;
-            let label = match self.expression_literal(arm.label()) {
-                Some(RuntimeValue::String(label)) => label.clone(),
-                _ => {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "Choice expression {owner:?} arm {index} label is not a checked static string"
-                    )));
-                }
-            };
-            options.push(RuntimeChoiceOptionSeed {
-                id: Some(
-                    fact.option_ids()
-                        .get(index)
-                        .ok_or_else(|| {
-                            RuntimePlanLowerError::new(format!(
-                                "Choice expression {owner:?} arm {index} has no checked option identity"
-                            ))
-                        })?
-                        .as_str()
-                        .to_owned(),
-                ),
-                label,
-                target: Some(target),
-                out: None,
-                effects: Vec::new(),
-            });
-        }
-        Ok(vec![RuntimeFlowOpSeed::Choice { id, options }])
-    }
-
     fn lower_thread_value(
         &mut self,
         owner: ExprId,
         thread: &arcweft_lang_hir::expr::HirThreadExpr,
         continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let admission = self.semantic_facts.thread_producer(owner).ok_or_else(|| {
             RuntimePlanLowerError::new("Thread has no accepted producer definition")
         })?;
@@ -8801,7 +8319,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 "detached Thread expression {owner:?} requires typed runtime ownership metadata"
             )));
         }
-        let body = self.lower_body_as_one_error(thread.body())?;
+        let body = self.lower_child_thread(thread.body())?;
         let captures = RuntimeFlowOpSeed::free_locals(&body).into_vec();
         let ty = self.expression_source_type(owner)?.clone();
         let RuntimeTypeShape::ThreadHandle(payload) = ty.shape() else {
@@ -8871,7 +8389,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 )
             }
         };
-        let mut ops = vec![RuntimeFlowOpSeed::ProgramTask {
+        let mut ops = FlowSequence::from(RuntimeFlowOpSeed::ProgramTask {
             name: thread.name().map(|name| name.as_str().to_owned()),
             binding,
             template: arcweft_core::plan::RuntimeProgramTaskTemplate {
@@ -8885,8 +8403,8 @@ impl<'a> FinalFlowLowerer<'a> {
                     .collect(),
                 body: arcweft_core::plan::RuntimeProgramTaskBody::Flow(body),
             },
-        }];
-        ops.extend(self.lower_flow_tail(tail)?);
+        });
+        ops.extend(self.schedule_tail(tail));
         Ok(ops)
     }
 
@@ -8895,7 +8413,7 @@ impl<'a> FinalFlowLowerer<'a> {
         owner: ExprId,
         expression: &arcweft_lang_hir::expr::HirLoopExpr,
         continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let (result, tail) = match continuation {
             RuntimeFlowValueContinuation::Bind { pattern, tail } => (pattern, tail),
             RuntimeFlowValueContinuation::Ignore(tail) => {
@@ -8926,15 +8444,15 @@ impl<'a> FinalFlowLowerer<'a> {
                 )
             }
         };
-        let mut ops = vec![RuntimeFlowOpSeed::Loop {
+        let mut ops = FlowSequence::from(RuntimeFlowOpSeed::Loop {
             result: Some(result),
             body: self.lower_value_block(
                 expression.statements(),
                 expression.tail(),
                 RuntimeFlowValueContinuation::Ignore(RuntimeFlowTail::None),
             )?,
-        }];
-        ops.extend(self.lower_flow_tail(tail)?);
+        });
+        ops.extend(self.schedule_tail(tail));
         Ok(ops)
     }
 
@@ -9013,7 +8531,7 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         source: RuntimeExprSeed,
         continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let resolved = self.module.resolve_expr(expression).map_err(|error| {
             RuntimePlanLowerError::new(format!(
                 "cannot resolve Await expression {expression:?}: {error}"
@@ -9074,22 +8592,22 @@ impl<'a> FinalFlowLowerer<'a> {
             target: arcweft_core::plan::RuntimeAwaitTargetSeed { source },
             observers,
         };
-        let mut ops = vec![await_op];
-        ops.extend(self.apply_value_continuation(
+        let mut ops = FlowSequence::from(await_op);
+        ops.extend(self.schedule_continuation(
             local_seed(&payload, locals.payload, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
+        ));
         Ok(ops)
     }
 
     fn apply_semantic_value_continuation(
         &mut self,
         continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         match continuation {
-            RuntimeFlowValueContinuation::Ignore(tail) => self.lower_flow_tail(tail),
+            RuntimeFlowValueContinuation::Ignore(tail) => Ok(self.schedule_tail(tail)),
             RuntimeFlowValueContinuation::ExitScope { outer, .. } => {
-                let mut ops = vec![RuntimeFlowOpSeed::ExitScope];
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::ExitScope);
                 ops.extend(self.apply_semantic_value_continuation(*outer)?);
                 Ok(ops)
             }
@@ -9103,7 +8621,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 outer,
             } => {
                 overrides.insert_semantic_value(child);
-                self.lower_flow_value_source_with_overrides(owner, *outer, overrides)
+                Ok(self.schedule_source_value(owner, *outer, overrides))
             }
             _ => Err(RuntimePlanLowerError::new(
                 "semantic callee cannot supply a runtime value continuation",
@@ -9116,7 +8634,16 @@ impl<'a> FinalFlowLowerer<'a> {
         value: RuntimeExprSeed,
         continuation: RuntimeFlowValueContinuation,
     ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_flow_tail(RuntimeFlowTail::ContinueValue {
+        self.schedule_continuation(value, continuation)
+            .resolve(self)
+    }
+
+    fn schedule_continuation(
+        &self,
+        value: RuntimeExprSeed,
+        continuation: RuntimeFlowValueContinuation,
+    ) -> FlowSequence {
+        self.schedule_tail(RuntimeFlowTail::ContinueValue {
             value,
             continuation: Box::new(continuation),
         })
@@ -9126,55 +8653,59 @@ impl<'a> FinalFlowLowerer<'a> {
         &mut self,
         value: RuntimeExprSeed,
         continuation: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         Ok(match continuation {
             RuntimeFlowValueContinuation::For {
                 pattern,
                 evidence,
                 body,
-            } => vec![RuntimeFlowOpSeed::For {
+            } => FlowSequence::from(RuntimeFlowOpSeed::For {
                 pattern,
                 source: value,
                 evidence,
                 body,
-            }],
+            }),
             RuntimeFlowValueContinuation::Match { arms } => {
-                vec![RuntimeFlowOpSeed::Match {
+                FlowSequence::from(RuntimeFlowOpSeed::Match {
                     scrutinee: value,
                     arms,
-                }]
+                })
             }
             RuntimeFlowValueContinuation::If { then_ops, else_ops } => {
-                vec![RuntimeFlowOpSeed::If {
+                FlowSequence::from(RuntimeFlowOpSeed::If {
                     condition: value,
                     then_ops,
                     else_ops,
-                }]
+                })
             }
             RuntimeFlowValueContinuation::Specialize { owner, outer } => {
                 let value = self
                     .expr_lowerer()
                     .specialize_result(owner, value)
                     .map_err(RuntimePlanLowerError::new)?;
-                return self.apply_value_continuation(value, *outer);
+                return Ok(self.schedule_continuation(value, *outer));
             }
             RuntimeFlowValueContinuation::CheckInitializerCopy { outer } => {
-                return self
-                    .apply_value_continuation(require_unrestricted_initializer(value), *outer);
+                return Ok(
+                    self.schedule_continuation(require_unrestricted_initializer(value), *outer)
+                );
             }
             RuntimeFlowValueContinuation::Bind { pattern, tail } => {
-                let mut ops = vec![RuntimeFlowOpSeed::Let {
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::Let {
                     pattern,
                     expr: value,
-                }];
-                ops.extend(self.lower_flow_tail(tail)?);
+                });
+                ops.extend(self.schedule_tail(tail));
                 ops
             }
-            RuntimeFlowValueContinuation::Assign { statement } => vec![
+            RuntimeFlowValueContinuation::StoreChoiceCondition(local) => {
+                FlowSequence::from(choice::store_boolean(local, value))
+            }
+            RuntimeFlowValueContinuation::Assign { statement } => FlowSequence::from(
                 self.expr_lowerer()
                     .lower_flow_assignment_value(statement, value)
                     .map_err(RuntimePlanLowerError::new)?,
-            ],
+            ),
             RuntimeFlowValueContinuation::RegistryWrite { statement } => {
                 let write = self
                     .semantic_facts
@@ -9184,7 +8715,7 @@ impl<'a> FinalFlowLowerer<'a> {
                             "registry write {statement:?} has no checked runtime fact"
                         ))
                     })?;
-                let mut ops = Vec::new();
+                let mut ops = FlowSequence::default();
                 let value = if value.ty() == write.value_type().identity() {
                     value
                 } else {
@@ -9217,23 +8748,18 @@ impl<'a> FinalFlowLowerer<'a> {
                 ops
             }
             RuntimeFlowValueContinuation::Wait { tail } => {
-                let mut ops = vec![RuntimeFlowOpSeed::EvaluatedEffect(
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::EvaluatedEffect(
                     RuntimeEvaluatedEffectSeed::Wait(value),
-                )];
-                ops.extend(self.lower_flow_tail(tail)?);
+                ));
+                ops.extend(self.schedule_tail(tail));
                 ops
             }
-            RuntimeFlowValueContinuation::Return => {
-                vec![RuntimeFlowOpSeed::ReturnExpr(match &self.mutation_return {
-                    Some(publication) => publication.publish(value),
-                    None => value,
-                })]
-            }
-            RuntimeFlowValueContinuation::Goto => vec![RuntimeFlowOpSeed::Goto(
+            RuntimeFlowValueContinuation::Return => self.return_ops(value).into(),
+            RuntimeFlowValueContinuation::Goto => FlowSequence::from(RuntimeFlowOpSeed::Goto(
                 arcweft_core::plan::RuntimeFlowTransfer::dynamic_without_arguments(value),
-            )],
+            )),
             RuntimeFlowValueContinuation::CommitDialogueResult => {
-                vec![RuntimeFlowOpSeed::CommitDialogueResult { value }]
+                FlowSequence::from(RuntimeFlowOpSeed::CommitDialogueResult { value })
             }
             RuntimeFlowValueContinuation::ScopeSuccess { owner } => {
                 return self.complete_scope_success(owner, value);
@@ -9251,11 +8777,11 @@ impl<'a> FinalFlowLowerer<'a> {
                         ))
                     })?;
                 let result = local_seed(ty, local.clone(), RuntimeLocalReadMode::Move);
-                let mut ops = vec![RuntimeFlowOpSeed::ExitScopeBind {
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::ExitScopeBind {
                     pattern: bind_seed(ty, local),
                     expr: value,
-                }];
-                ops.extend(self.apply_value_continuation(result, *outer)?);
+                });
+                ops.extend(self.schedule_continuation(result, *outer));
                 ops
             }
             RuntimeFlowValueContinuation::Ignore(tail) => {
@@ -9263,13 +8789,13 @@ impl<'a> FinalFlowLowerer<'a> {
                 // Unit literal owns no resource and requires no discard step.
                 // Other expressions must still run for traps, moves and drops.
                 if matches!(value.kind(), RuntimeExprSeedKind::Value(RuntimeValue::Unit)) {
-                    return self.lower_flow_tail(tail);
+                    return Ok(self.schedule_tail(tail));
                 }
-                let mut ops = vec![RuntimeFlowOpSeed::Let {
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::Let {
                     pattern: RuntimePatternSeed::new(value.ty(), RuntimePatternSeedKind::Discard),
                     expr: value,
-                }];
-                ops.extend(self.lower_flow_tail(tail)?);
+                });
+                ops.extend(self.schedule_tail(tail));
                 ops
             }
             RuntimeFlowValueContinuation::Try { owner, outer } => {
@@ -9295,7 +8821,7 @@ impl<'a> FinalFlowLowerer<'a> {
                             "carrier block {owner:?} success is invalid: {error}"
                         ))
                     })?;
-                return self.apply_value_continuation(wrapped, *outer);
+                return Ok(self.schedule_continuation(wrapped, *outer));
             }
             RuntimeFlowValueContinuation::Compose {
                 owner,
@@ -9317,15 +8843,15 @@ impl<'a> FinalFlowLowerer<'a> {
                     })?;
                 let mut ops = if matches!(value.kind(), arcweft_core::plan::RuntimeExprSeedKind::Local(current) if current.local() == &local)
                 {
-                    Vec::new()
+                    FlowSequence::default()
                 } else {
-                    vec![RuntimeFlowOpSeed::Let {
+                    FlowSequence::from(RuntimeFlowOpSeed::Let {
                         pattern: bind_seed(ty, local.clone()),
                         expr: value,
-                    }]
+                    })
                 };
                 overrides.insert(child, local_seed(ty, local, RuntimeLocalReadMode::Move));
-                ops.extend(self.lower_flow_value_source_with_overrides(owner, *outer, overrides)?);
+                ops.extend(self.schedule_source_value(owner, *outer, overrides));
                 return Ok(ops);
             }
             RuntimeFlowValueContinuation::Branch {
@@ -9342,61 +8868,36 @@ impl<'a> FinalFlowLowerer<'a> {
                 mut overrides,
                 outer,
             } => {
-                let local = self.control.pipes.get(&owner).cloned().ok_or_else(|| {
-                    RuntimePlanLowerError::new(format!(
-                        "once-only pipe {owner:?} has no admitted local"
-                    ))
-                })?;
                 let pipe = self.pipe(owner).ok_or_else(|| {
                     RuntimePlanLowerError::new(format!(
                         "once-only pipe {owner:?} has no checked fact"
                     ))
                 })?;
-                let local_type = self.expression_type(pipe.left())?;
-                let replacement = local_seed(local_type, local.clone(), RuntimeLocalReadMode::Move);
-                let placeholder_uses = pipe
-                    .placeholders()
-                    .iter()
-                    .map(|placeholder| {
-                        let use_row = self
-                            .semantic_facts
-                            .checked_synthetic_use(*placeholder)
-                            .ok_or_else(|| {
-                                RuntimePlanLowerError::new(format!(
-                                    "checked pipe use is missing for {placeholder:?}"
-                                ))
-                            })?;
-                        if use_row.owner()
-                            != arcweft_lang_sema::final_analysis::CheckedSyntheticUseOwner::Pipe(
-                                pipe.binding_identity(),
-                            )
-                        {
-                            return Err(RuntimePlanLowerError::new(format!(
-                                "checked pipe use {placeholder:?} has another owner"
-                            )));
-                        }
-                        Ok((
-                            *placeholder,
-                            local_seed(
-                                local_type,
-                                local.clone(),
-                                crate::final_expr::runtime_local_read_mode(use_row.mode()),
-                            ),
+                let local = self
+                    .control
+                    .pipes
+                    .get(&pipe.binding_identity())
+                    .cloned()
+                    .ok_or_else(|| {
+                        RuntimePlanLowerError::new(format!(
+                            "once-only pipe {owner:?} has no admitted local"
                         ))
-                    })
-                    .collect::<Result<Vec<_>, RuntimePlanLowerError>>()?;
-                overrides.extend_values(placeholder_uses);
+                    })?;
+                let local_type = self.expression_type(pipe.left())?;
                 if right == owner {
-                    overrides.insert(pipe.left(), replacement);
+                    overrides.insert(
+                        pipe.left(),
+                        local_seed(local_type, local.clone(), RuntimeLocalReadMode::Move),
+                    );
                 }
-                let mut ops = vec![RuntimeFlowOpSeed::Let {
+                let mut ops = FlowSequence::from(RuntimeFlowOpSeed::Let {
                     pattern: bind_seed(local_type, local),
                     expr: value,
-                }];
+                });
                 ops.extend(if right == owner {
-                    self.lower_flow_value_source_with_overrides(right, *outer, overrides)?
+                    self.schedule_source_value(right, *outer, overrides)
                 } else {
-                    self.lower_flow_value_with_overrides(right, *outer, overrides)?
+                    self.schedule_value_with_overrides(right, *outer, overrides)
                 });
                 return Ok(ops);
             }
@@ -9408,7 +8909,7 @@ impl<'a> FinalFlowLowerer<'a> {
         owner: ExprId,
         value: RuntimeExprSeed,
         outer: RuntimeFlowValueContinuation,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let fact = self.tried(owner).cloned().ok_or_else(|| {
             RuntimePlanLowerError::new(format!(
                 "Try expression {owner:?} has no checked runtime fact"
@@ -9436,7 +8937,7 @@ impl<'a> FinalFlowLowerer<'a> {
         } else {
             success
         };
-        let success_ops = self.apply_value_continuation(success, outer)?;
+        let success_ops = self.schedule_continuation(success, outer);
         let (failure_pattern, failure_value) = match fact.carrier() {
             RuntimeTryCarrierFact::Result { residual, .. } => {
                 let local = locals.residual.ok_or_else(|| {
@@ -9470,37 +8971,27 @@ impl<'a> FinalFlowLowerer<'a> {
             ),
         };
         let failure_ops = self.propagate_try_residual(&fact, failure_value)?;
-        Ok(vec![RuntimeFlowOpSeed::Match {
-            scrutinee: value,
-            arms: vec![
-                RuntimeFlowMatchArmSeed {
-                    pattern: normalized_variant_binding_pattern_seed(
-                        fact.carrier_type(),
-                        0,
-                        Some(locals.success),
-                    )
-                    .map_err(|error| {
-                        RuntimePlanLowerError::new(format!(
-                            "Try expression {owner:?} success pattern is invalid: {error}"
-                        ))
-                    })?,
-                    guard: None,
-                    ops: success_ops,
-                },
-                RuntimeFlowMatchArmSeed {
-                    pattern: failure_pattern,
-                    guard: None,
-                    ops: failure_ops,
-                },
+        let success_pattern =
+            normalized_variant_binding_pattern_seed(fact.carrier_type(), 0, Some(locals.success))
+                .map_err(|error| {
+                RuntimePlanLowerError::new(format!(
+                    "Try expression {owner:?} success pattern is invalid: {error}"
+                ))
+            })?;
+        Ok(FlowSequence::matching(
+            value,
+            [
+                (success_pattern, None, success_ops),
+                (failure_pattern, None, failure_ops),
             ],
-        }])
+        ))
     }
 
     fn propagate_try_residual(
         &mut self,
         fact: &RuntimeTryFact,
         residual: Option<RuntimeExprSeed>,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         self.propagate_scope_residual(fact.boundary(), fact.boundary_type(), residual)
     }
 
@@ -9509,7 +9000,7 @@ impl<'a> FinalFlowLowerer<'a> {
         boundary: RuntimeTryBoundaryOwner,
         boundary_type: &RuntimeNormalizedType,
         residual: Option<RuntimeExprSeed>,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         if let Some(frame) = self
             .scope_continuations
             .iter()
@@ -9527,9 +9018,9 @@ impl<'a> FinalFlowLowerer<'a> {
                 RuntimePlanLowerError::new(format!("Try residual is invalid: {error}"))
             })?;
         match boundary {
-            RuntimeTryBoundaryOwner::Infallible => Ok(Vec::new()),
+            RuntimeTryBoundaryOwner::Infallible => Ok(FlowSequence::default()),
             RuntimeTryBoundaryOwner::Callable(_) | RuntimeTryBoundaryOwner::Thread(_) => {
-                Ok(vec![RuntimeFlowOpSeed::ReturnExpr(propagated)])
+                Ok(self.return_ops(propagated).into())
             }
             RuntimeTryBoundaryOwner::ExplicitFunctionSite(_)
             | RuntimeTryBoundaryOwner::ImplicitFunctionSite(_)
@@ -9537,7 +9028,7 @@ impl<'a> FinalFlowLowerer<'a> {
                     .function_site_body
                     .is_some_and(|(site, _)| site == boundary) =>
             {
-                Ok(vec![RuntimeFlowOpSeed::ReturnExpr(propagated)])
+                Ok(self.return_ops(propagated).into())
             }
             RuntimeTryBoundaryOwner::ExplicitFunctionSite(_)
             | RuntimeTryBoundaryOwner::ImplicitFunctionSite(_) => Err(RuntimePlanLowerError::new(
@@ -9553,59 +9044,25 @@ impl<'a> FinalFlowLowerer<'a> {
                             "Try residual targets inactive carrier block {boundary:?}"
                         ))
                     })?;
-                self.apply_value_continuation(propagated, continuation)
+                Ok(self.schedule_continuation(propagated, continuation))
             }
         }
     }
 
-    // A completed fragment may be embedded in another continuation. Resolve
-    // its jobs here so its construction holes never escape to the parent's tree.
     fn lower_owned_flow_tail(
         &mut self,
         tail: RuntimeFlowTail,
     ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        let prior_worklist_depth = self.flow_tail_worklists.len();
-        self.flow_tail_worklists.push(FlowTailWorklist::default());
-        let result = self
-            .lower_flow_tail_inline(tail)
-            .and_then(|ops| self.resolve_flow_tail_worklist(ops));
-        self.flow_tail_worklists.truncate(prior_worklist_depth);
-        result
-    }
-
-    fn lower_flow_tail(
-        &mut self,
-        tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        if matches!(tail, RuntimeFlowTail::None) {
-            return Ok(Vec::new());
-        }
-        let Some(worklist) = self.flow_tail_worklists.last_mut() else {
-            return self.lower_owned_flow_tail(tail);
-        };
-        let id = worklist.next_id;
-        worklist.next_id = id
-            .checked_add(1)
-            .ok_or_else(|| RuntimePlanLowerError::new("flow continuation worklist id overflow"))?;
-        worklist.pending.push(FlowTailJob {
-            id,
-            tail,
-            scope_continuations: self.scope_continuations.clone(),
-            carrier_continuations: self.carrier_continuations.clone(),
-        });
-        // Noop is a private construction hole while this lowerer owns an
-        // active worklist. resolve_flow_tail_worklist replaces every such hole
-        // before the seed can leave final-flow lowering.
-        Ok(vec![RuntimeFlowOpSeed::Noop])
+        self.lower_flow_tail_inline(tail)?.resolve(self)
     }
 
     fn lower_flow_tail_inline(
         &mut self,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         match tail {
-            RuntimeFlowTail::None => Ok(Vec::new()),
-            RuntimeFlowTail::PreparedOps(ops) => Ok(ops.into_vec()),
+            RuntimeFlowTail::None => Ok(FlowSequence::default()),
+            RuntimeFlowTail::PreparedOps(ops) => Ok(ops.into_vec().into()),
             RuntimeFlowTail::StatementsWithTail {
                 statements,
                 next,
@@ -9618,7 +9075,7 @@ impl<'a> FinalFlowLowerer<'a> {
                 expression,
                 continuation,
                 overrides,
-            } => self.lower_flow_value_with_overrides_inline(expression, *continuation, overrides),
+            } => Ok(self.schedule_value_with_overrides(expression, *continuation, overrides)),
             RuntimeFlowTail::SourceValue {
                 expression,
                 continuation,
@@ -9632,94 +9089,6 @@ impl<'a> FinalFlowLowerer<'a> {
                 value,
                 continuation,
             } => self.apply_value_continuation_inline(value, *continuation),
-        }
-    }
-
-    fn resolve_flow_tail_worklist(
-        &mut self,
-        root_ops: Vec<RuntimeFlowOpSeed>,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        let root_children = std::mem::take(
-            &mut self
-                .flow_tail_worklists
-                .last_mut()
-                .ok_or_else(|| RuntimePlanLowerError::new("flow worklist frame is absent"))?
-                .pending,
-        );
-        let mut frames = vec![FlowTailFrame {
-            id: None,
-            ops: root_ops,
-            children: root_children,
-            next_child: 0,
-        }];
-
-        loop {
-            let next_child = frames.last_mut().and_then(|frame| {
-                let job = frame.children.get(frame.next_child).cloned()?;
-                frame.next_child += 1;
-                Some(job)
-            });
-            if let Some(job) = next_child {
-                let previous_scopes =
-                    std::mem::replace(&mut self.scope_continuations, job.scope_continuations);
-                let previous_carriers =
-                    std::mem::replace(&mut self.carrier_continuations, job.carrier_continuations);
-                let lowered = self.lower_flow_tail_inline(job.tail);
-                self.scope_continuations = previous_scopes;
-                self.carrier_continuations = previous_carriers;
-                let child_ops = lowered?;
-                let child_jobs = std::mem::take(
-                    &mut self
-                        .flow_tail_worklists
-                        .last_mut()
-                        .ok_or_else(|| {
-                            RuntimePlanLowerError::new("flow worklist frame disappeared")
-                        })?
-                        .pending,
-                );
-                frames.push(FlowTailFrame {
-                    id: Some(job.id),
-                    ops: child_ops,
-                    children: child_jobs,
-                    next_child: 0,
-                });
-                continue;
-            }
-
-            let frame = frames
-                .pop()
-                .ok_or_else(|| RuntimePlanLowerError::new("flow worklist frame underflow"))?;
-            let child_ids = frame
-                .children
-                .iter()
-                .map(|child| child.id)
-                .collect::<Vec<_>>();
-            let worklist = self
-                .flow_tail_worklists
-                .last_mut()
-                .ok_or_else(|| RuntimePlanLowerError::new("flow worklist frame disappeared"))?;
-            let mut child_cursor = 0;
-            let resolved = resolve_flow_tail_holes(
-                frame.ops,
-                &child_ids,
-                &mut child_cursor,
-                &mut worklist.resolved,
-            )?;
-            if child_cursor != child_ids.len() {
-                return Err(RuntimePlanLowerError::new(
-                    "flow continuation worklist did not consume every child job",
-                ));
-            }
-            if let Some(id) = frame.id {
-                worklist.resolved.insert(id, resolved);
-            } else {
-                if !worklist.pending.is_empty() || !worklist.resolved.is_empty() {
-                    return Err(RuntimePlanLowerError::new(
-                        "flow continuation worklist retained unresolved internal jobs",
-                    ));
-                }
-                return Ok(resolved);
-            }
         }
     }
 
@@ -9743,7 +9112,7 @@ impl<'a> FinalFlowLowerer<'a> {
         expression: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let resolved = self.module.resolve_expr(expression).map_err(|error| {
             RuntimePlanLowerError::new(format!(
                 "cannot resolve host-call value expression {expression:?}: {error}"
@@ -9766,10 +9135,11 @@ impl<'a> FinalFlowLowerer<'a> {
             })?;
         let result = self.expression_type(expression)?;
         if matches!(result.shape(), RuntimeTypeShape::Never) {
-            return Ok(vec![RuntimeFlowOpSeed::HostCall {
+            return Ok(RuntimeFlowOpSeed::HostCall {
                 binding: None,
                 target,
-            }]);
+            }
+            .into());
         }
         let local = self
             .control
@@ -9781,14 +9151,14 @@ impl<'a> FinalFlowLowerer<'a> {
                     "host-call value {expression:?} has no admitted result local"
                 ))
             })?;
-        let mut ops = vec![RuntimeFlowOpSeed::HostCall {
+        let mut ops = FlowSequence::from(RuntimeFlowOpSeed::HostCall {
             binding: Some(bind_seed(result, local.clone())),
             target,
-        }];
-        ops.extend(self.apply_value_continuation(
+        });
+        ops.extend(self.schedule_continuation(
             local_seed(result, local, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
+        ));
         Ok(ops)
     }
 
@@ -9816,223 +9186,6 @@ impl<'a> FinalFlowLowerer<'a> {
             HirExprKind::Try(propagation) => self.host_call_operand(propagation.operand()),
             _ => Ok(None),
         }
-    }
-
-    #[allow(
-        clippy::too_many_lines,
-        reason = "assertion admission, ordered condition projection, guard derivation, and site publication form one identity-preserving transaction"
-    )]
-    fn lower_assertion(
-        &mut self,
-        statement: StmtId,
-        hir_mode: HirAssertionMode,
-        conditions: &[arcweft_lang_hir::identity::ExprId],
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        let ordinal = self.assertion_ordinal;
-        self.assertion_ordinal = self.assertion_ordinal.checked_add(1).ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "runtime assertion ordinal overflow in declaration {}",
-                self.assertion_owner.label()
-            ))
-        })?;
-
-        let source_mode = hir_mode.resolved().ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "recovered assertion mode for statement {statement:?} cannot enter runtime lowering"
-            ))
-        })?;
-        let admission = self.assertion(statement).ok_or_else(|| {
-            RuntimePlanLowerError::new(format!(
-                "checked assertion admission is missing for statement {statement:?}"
-            ))
-        })?;
-
-        let runtime_mode = match admission {
-            RuntimeAssertionAdmission::Discharged => {
-                if source_mode != arcweft_lang_syntax::assertion::AssertionMode::Prove {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime assertion {statement:?} is discharged despite source mode {source_mode:?}"
-                    )));
-                }
-                return Ok(Vec::new());
-            }
-            RuntimeAssertionAdmission::OmittedDebug => {
-                if source_mode != arcweft_lang_syntax::assertion::AssertionMode::Debug {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "runtime assertion {statement:?} is omitted despite source mode {source_mode:?}"
-                    )));
-                }
-                return Ok(Vec::new());
-            }
-            RuntimeAssertionAdmission::Runtime(mode) => mode,
-        };
-        let source_runtime_mode = RuntimeAssertionMode::try_from_assertion_mode(source_mode)
-            .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
-        if source_runtime_mode != runtime_mode {
-            return Err(RuntimePlanLowerError::new(format!(
-                "checked runtime assertion mode {runtime_mode:?} does not match source mode {source_mode:?} for {statement:?}"
-            )));
-        }
-        if !(1..=64).contains(&conditions.len()) {
-            return Err(RuntimePlanLowerError::new(format!(
-                "runtime assertion {statement:?} has invalid condition count {}",
-                conditions.len()
-            )));
-        }
-
-        let profile = match runtime_mode {
-            RuntimeAssertionMode::Check => RuntimeAssertionProfile::Always,
-            RuntimeAssertionMode::Debug => RuntimeAssertionProfile::DebugOnly,
-        };
-        let statement_span = self.source_span(
-            &HirSourceQuery::Stmt {
-                owner: statement,
-                role: HirStmtSourceRole::Whole,
-            },
-            "assertion statement",
-        )?;
-        let mut ops = Vec::with_capacity(conditions.len());
-        let mut sites = Vec::with_capacity(conditions.len());
-        for (index, condition) in conditions.iter().copied().enumerate() {
-            let condition_index = AssertionConditionIndex::try_new(index, conditions.len())
-                .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
-            let condition_span = self.source_span(
-                &HirSourceQuery::Expr {
-                    owner: condition,
-                    role: HirExprSourceRole::Whole,
-                },
-                "assertion condition",
-            )?;
-            let range = condition_span.range();
-            let condition_label = self
-                .module
-                .provenance()
-                .document()
-                .text()
-                .get(range.start()..range.end())
-                .ok_or_else(|| {
-                    RuntimePlanLowerError::new(format!(
-                        "assertion condition {condition:?} source span is outside its accepted document"
-                    ))
-                })?;
-            let guard = match &self.assertion_owner {
-                RuntimeAssertionOwner::Program(program) => {
-                    crate::assertion_lower::derive_runtime_program_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        *program,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::ImplicitCallable(identity) => {
-                    crate::assertion_lower::derive_runtime_implicit_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        *identity,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Callable(declaration) => {
-                    crate::assertion_lower::derive_runtime_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        declaration,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Method(method) => {
-                    crate::assertion_lower::derive_runtime_method_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        method,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Closure(closure) => {
-                    crate::assertion_lower::derive_runtime_closure_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        closure,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::DialogueEffect(program) => {
-                    crate::assertion_lower::derive_runtime_dialogue_effect_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        *program,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Flow(flow) => {
-                    crate::assertion_lower::derive_runtime_flow_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        flow,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Line(line) => {
-                    crate::assertion_lower::derive_runtime_line_assertion_guard(
-                        self.package,
-                        self.module.key().path(),
-                        line,
-                        ordinal,
-                        condition_index,
-                        profile,
-                    )
-                }
-                RuntimeAssertionOwner::Defer(statement) => {
-                    return Err(RuntimePlanLowerError::new(format!(
-                        "defer {statement:?} assertion has no stable executable guard owner"
-                    )));
-                }
-            };
-            let condition_expr = self
-                .expr_lowerer()
-                .lower(condition)
-                .map_err(RuntimePlanLowerError::new)?;
-            let mode_label = match runtime_mode {
-                RuntimeAssertionMode::Check => "check",
-                RuntimeAssertionMode::Debug => "debug",
-            };
-            let message = format!("assert.{mode_label} condition {index} failed");
-            ops.push(RuntimeFlowOpSeed::EvaluatedEffect(
-                RuntimeEvaluatedEffectSeed::Assert {
-                    guard,
-                    condition: condition_expr,
-                    message,
-                    profile,
-                },
-            ));
-            sites.push(RuntimeAssertionSite::new(
-                guard,
-                statement,
-                condition_index,
-                runtime_mode,
-                condition_span,
-                AssertionPresentation::new(
-                    statement_span.clone(),
-                    Arc::<str>::from(condition_label),
-                ),
-            ));
-        }
-        self.assertion_sites.extend(sites);
-        Ok(ops)
     }
 
     fn source_span(
@@ -10081,9 +9234,9 @@ impl<'a> FinalFlowLowerer<'a> {
         statements: Arc<[StmtId]>,
         next_index: usize,
         tail: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let Some(statement) = statements.get(next_index).copied() else {
-            return self.lower_flow_tail(tail);
+            return Ok(self.schedule_tail(tail));
         };
         let kind = self.resolve_statement(statement)?.kind().clone();
         let next = if next_index + 1 < statements.len() {
@@ -10106,7 +9259,7 @@ impl<'a> FinalFlowLowerer<'a> {
             HirContextualStmtBody::Ordinary { statements, .. } => {
                 self.lower_statement_ids(statements)
             }
-            HirContextualStmtBody::Thread(body) => self.lower_body_as_one_error(body),
+            HirContextualStmtBody::Thread(body) => self.lower_thread_items(body.items()),
         }
     }
 
@@ -10123,28 +9276,13 @@ impl<'a> FinalFlowLowerer<'a> {
         }
     }
 
-    fn lower_body_as_one_error(
-        &mut self,
-        body: &HirThreadBody,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_body(body).map_err(|errors| {
-            RuntimePlanLowerError::new(
-                errors
-                    .into_iter()
-                    .map(|error| error.to_string())
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            )
-        })
-    }
-
     fn lower_cancel_body(
         &mut self,
         application: ExprId,
         body: &HirThreadBody,
     ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
         self.begin_dialogue_result_selection(application)?;
-        let lowered = self.lower_body_as_one_error(body);
+        let lowered = self.lower_thread_items(body.items());
         self.finish_dialogue_result_selection(application)?;
         lowered
     }
@@ -10638,11 +9776,13 @@ mod tests {
         let missing = RuntimeEntryLoweringInput::empty(executable);
         let errors = lower_runtime_plan_with_stats(executable, &facts, &missing)
             .expect_err("an Entry cannot be silently omitted from the checked input");
-        assert!(errors.iter().any(|error| {
-            error
-                .to_string()
-                .contains("absent from the checked runtime Entry input")
-        }));
+        let [error] = errors.as_slice() else {
+            panic!("one missing Entry: {errors:?}")
+        };
+        assert_eq!(
+            error.diagnostic().code().unwrap().as_str(),
+            "compiler.entry.missing_runtime_input"
+        );
 
         let runtime_entry = RuntimeEntrySpec {
             id: EntryRuntimeId::from_source_entity_body("entry.cli.main")

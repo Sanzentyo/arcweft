@@ -172,38 +172,8 @@ pub(super) fn materialize(
     reader.finish()
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+type Reader<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-    fn raw(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(
-            self.raw(8)?.try_into().expect("source u64 width"),
-        ))
-    }
-    fn digest(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.raw(32)?.try_into().expect("source digest width"))
-    }
     fn string(&mut self) -> Result<&'a str, Error> {
         let count = self.u32()? as usize;
         Ok(std::str::from_utf8(self.raw(count)?)?)
@@ -212,15 +182,6 @@ impl<'a> Reader<'a> {
         let text = self.string()?;
         counts.text(text)?;
         Ok(text)
-    }
-    fn finish(&self) -> Result<(), Error> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::Trailing {
-                offset: self.offset,
-            })
-        }
     }
     fn header(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
@@ -267,7 +228,7 @@ impl<'a> Reader<'a> {
         RuntimeCallableId::validate_source(identity)?;
         Ok(Callable {
             identity,
-            contract: CallableContractHash::from_bytes(self.digest()?),
+            contract: CallableContractHash::from_bytes(self.fixed::<32>()?),
         })
     }
     fn nominal(&mut self, counts: &mut Counts) -> Result<Nominal<'a>, Error> {
@@ -275,8 +236,8 @@ impl<'a> Reader<'a> {
         RuntimeNominalTypeId::validate_source(identity)?;
         Ok(Nominal {
             identity,
-            semantic: crate::pattern::RuntimeSemanticTypeId::from_bytes(self.digest()?),
-            layout: TypeLayoutHash::from_bytes(self.digest()?),
+            semantic: crate::pattern::RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?),
+            layout: TypeLayoutHash::from_bytes(self.fixed::<32>()?),
         })
     }
     fn entry(
@@ -302,7 +263,7 @@ impl<'a> Reader<'a> {
                 });
             }
         };
-        let binding = EntryBindingIdentity::from_bytes(self.digest()?);
+        let binding = EntryBindingIdentity::from_bytes(self.fixed::<32>()?);
         let target = match self.byte()? {
             0 => Target::Flow(self.path(RuntimeIdFamily::Flow, counts)?),
             1 => {
@@ -341,9 +302,9 @@ impl<'a> Reader<'a> {
             2 => {
                 counts.storage(size_of::<RuntimeAgentEntryRoles>())?;
                 Roles::Agent {
-                    binding: EntryBindingIdentity::from_bytes(self.digest()?),
+                    binding: EntryBindingIdentity::from_bytes(self.fixed::<32>()?),
                     controller: self.callable(counts)?,
-                    policy: AgentPolicyHash::from_bytes(self.digest()?),
+                    policy: AgentPolicyHash::from_bytes(self.fixed::<32>()?),
                     budget: self.agent_budget()?,
                 }
             }
@@ -368,13 +329,13 @@ impl<'a> Reader<'a> {
         meter: &mut TaskSemanticMeter,
     ) -> Result<Stateful<'a>, Error> {
         counts.storage(size_of::<RuntimeStatefulEntryRoles>())?;
-        let binding = EntryBindingIdentity::from_bytes(self.digest()?);
+        let binding = EntryBindingIdentity::from_bytes(self.fixed::<32>()?);
         let state = self.nominal(counts)?;
         let event = self.nominal(counts)?;
         let initializer = self.callable(counts)?;
         let reducer = self.callable(counts)?;
         let flow = self.path(RuntimeIdFamily::Flow, counts)?;
-        let contract = FlowContractHash::from_bytes(self.digest()?);
+        let contract = FlowContractHash::from_bytes(self.fixed::<32>()?);
         let count = self.u32()? as usize;
         counts.commands(count)?;
         let prefix = counts.footprint;
@@ -475,7 +436,7 @@ impl<'a> Reader<'a> {
         RuntimeCommandConstructorId::validate_source(constructor)?;
         let target = self.text(counts)?;
         RuntimeCommandTargetId::validate_source(target)?;
-        let layout = TypeLayoutHash::from_bytes(self.digest()?);
+        let layout = TypeLayoutHash::from_bytes(self.fixed::<32>()?);
         let length = self.u32()? as usize;
         let bytes = self.raw(length)?;
         let schema = PreparedRuntimeSchemaSource::preflight(bytes, counts.schema_limits()?, meter)?;

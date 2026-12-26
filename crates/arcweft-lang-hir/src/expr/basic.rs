@@ -123,27 +123,6 @@ impl HirIndexExpr {
     }
 }
 
-/// Left-to-right pipeline operands.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct HirPipeExpr {
-    left: ExprId,
-    right: ExprId,
-}
-
-impl HirPipeExpr {
-    pub(crate) const fn new(left: ExprId, right: ExprId) -> Self {
-        Self { left, right }
-    }
-
-    pub const fn left(&self) -> ExprId {
-        self.left
-    }
-
-    pub const fn right(&self) -> ExprId {
-        self.right
-    }
-}
-
 /// Try operand. The only authored form is the prefix `try` expression.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HirTryExpr {
@@ -444,7 +423,69 @@ pub enum HirBinaryOp {
     Remainder,
 }
 
+/// Lazy Boolean operator. Only the selected branch evaluates its right operand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HirShortCircuit {
+    evaluate_when: bool,
+    skipped: bool,
+}
+
+impl HirShortCircuit {
+    /// Result when the right operand is not evaluated.
+    pub const fn skipped(self) -> bool {
+        self.skipped
+    }
+
+    /// Order deferred expressions or continuations as the true and false edges.
+    pub fn branches<T>(self, evaluated: T, skipped: T) -> (T, T) {
+        if self.evaluate_when {
+            (evaluated, skipped)
+        } else {
+            (skipped, evaluated)
+        }
+    }
+}
+
 impl HirBinaryOp {
+    /// Operators whose two operands and result have the same numeric type.
+    pub const fn is_arithmetic(self) -> bool {
+        matches!(
+            self,
+            Self::Add | Self::Subtract | Self::Multiply | Self::Divide | Self::Remainder
+        )
+    }
+
+    /// The control edges for a conditional operator, independent of either operand's effects.
+    pub const fn short_circuit(self) -> Option<HirShortCircuit> {
+        match self {
+            Self::And => Some(HirShortCircuit {
+                evaluate_when: true,
+                skipped: false,
+            }),
+            Self::Or => Some(HirShortCircuit {
+                evaluate_when: false,
+                skipped: true,
+            }),
+            Self::Implies => Some(HirShortCircuit {
+                evaluate_when: true,
+                skipped: true,
+            }),
+            Self::In
+            | Self::Equal
+            | Self::NotEqual
+            | Self::GreaterOrEqual
+            | Self::LessOrEqual
+            | Self::Greater
+            | Self::Less
+            | Self::Merge
+            | Self::Add
+            | Self::Subtract
+            | Self::Multiply
+            | Self::Divide
+            | Self::Remainder => None,
+        }
+    }
+
     /// Closed operator identity; operand digests alone do not select an operation.
     pub const fn semantic_transcript_tag(self) -> u8 {
         match self {
@@ -546,6 +587,19 @@ impl HirUnaryExpr {
 pub enum HirUnaryOp {
     Not,
     Negate,
+    /// The entry value observed by a postcondition.
+    Old,
+}
+
+impl From<arcweft_lang_syntax::expressions::SyntaxUnaryOperator> for HirUnaryOp {
+    fn from(operator: arcweft_lang_syntax::expressions::SyntaxUnaryOperator) -> Self {
+        use arcweft_lang_syntax::expressions::SyntaxUnaryOperator as Syntax;
+        match operator {
+            Syntax::Not => Self::Not,
+            Syntax::Negate => Self::Negate,
+            Syntax::Old => Self::Old,
+        }
+    }
 }
 
 impl HirUnaryOp {
@@ -554,6 +608,7 @@ impl HirUnaryOp {
         match self {
             Self::Not => 0,
             Self::Negate => 1,
+            Self::Old => 2,
         }
     }
 }

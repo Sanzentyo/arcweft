@@ -9,11 +9,10 @@ use super::steps::{
 use crate::app::project::{
     resolve_source_selection, runtime_pure_config_for_selection, semantic_context_for_selection,
 };
-use crate::app::shared::{is_arcw_path, print_json};
-use crate::output::{RuntimeExecutorTier, RuntimeProfileReport, RuntimeProfileRuntime};
-use arcweft_core::engine::FlowStatusLabelStyle;
+use crate::app::shared::is_arcw_path;
+use crate::output::RuntimeProfileReport;
 use arcweft_profile::{Phase, Profile, Recorder};
-use arcweft_runtime_host::{NativeAdapterRegistrar, host_system_info};
+use arcweft_runtime_host::NativeAdapterRegistrar;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -117,28 +116,18 @@ pub(in crate::app) fn runtime_profile_command(
                 .record(phase, Duration::from_nanos(nanos).as_secs_f64() * 1_000.0);
         }
     }
-    let final_status = trace.final_status.status_label(FlowStatusLabelStyle::Debug);
     let report = RuntimeProfileReport {
         source: report_path(selection.path()),
         syntax_warnings: runtime.syntax_warnings,
         line_task_groups: runtime.line_task_groups,
         compiler: runtime.compiler,
         phases,
-        runtime: RuntimeProfileRuntime {
-            host_system: host_system_info(),
-            executor: RuntimeExecutorTier::from(options.executor),
-            executor_stats: trace.executor_stats,
-            native_io: trace.native_io,
-            steps: trace.steps,
-            final_status,
-        },
+        runtime: trace.into_report(options.executor),
         profile,
     };
-    if options.json {
-        print_json(&report)
-    } else {
+    super::publish_run(&report, report.runtime.outcome, options.json, |label| {
         println!(
-            "ok: {} ({} phase(s), {} step(s), final_status={})",
+            "{label}: {} ({} phase(s), {} step(s), final_status={})",
             report.source,
             report.phases.len(),
             report.runtime.steps.len(),
@@ -147,6 +136,5 @@ pub(in crate::app) fn runtime_profile_command(
         for phase in &report.phases {
             println!("  phase {} {}ns", phase.name, phase.elapsed_ns);
         }
-        Ok(())
-    }
+    })
 }

@@ -12,7 +12,7 @@ use crate::value::{
 
 use super::{
     CanonicalSink, CanonicalWriter, RuntimeSchemaChoiceMismatch, RuntimeSchemaError,
-    value_budget::{ResourceByteKind, ValidationWork, ValidationWorkState, ValueBudget},
+    value_budget::{ResourceByteKind, ValidationWork, ValueBudget},
 };
 
 struct DescriptorAdmission<'a, 'b, S: CanonicalSink + ?Sized, V: ValueValidation> {
@@ -143,6 +143,33 @@ pub(crate) fn validate_and_hash_view<V: ValueValidation>(
     validation: &mut V,
     expected: V::Expected,
 ) -> Result<super::RuntimeValueDigest, RuntimeSchemaError> {
+    validate_and_hash_encoding(
+        value,
+        limits,
+        validation,
+        expected,
+        ValueEncoding::Canonical,
+    )
+}
+
+/// Build-cache identity for closed values admitted by the const type profile.
+/// Unlike external payloads, a literal retains signed zeros and NaN payloads.
+pub(crate) fn validate_and_hash_const<V: ValueValidation>(
+    value: RuntimeValueView<'_>,
+    limits: super::RuntimeSchemaLimits,
+    validation: &mut V,
+    expected: V::Expected,
+) -> Result<super::RuntimeValueDigest, RuntimeSchemaError> {
+    validate_and_hash_encoding(value, limits, validation, expected, ValueEncoding::Literal)
+}
+
+fn validate_and_hash_encoding<V: ValueValidation>(
+    value: RuntimeValueView<'_>,
+    limits: super::RuntimeSchemaLimits,
+    validation: &mut V,
+    expected: V::Expected,
+    encoding: ValueEncoding,
+) -> Result<super::RuntimeValueDigest, RuntimeSchemaError> {
     let mut budget = ValueBudget::new(limits);
     let mut sink = super::CanonicalBlake3Sink::default();
     let mut writer = CanonicalWriter {
@@ -150,13 +177,14 @@ pub(crate) fn validate_and_hash_view<V: ValueValidation>(
         max_encoded_bytes: limits.max_encoded_bytes,
         max_string_bytes: Some(limits.max_string_bytes),
     };
-    visit(
+    visit_with_encoding(
         value,
         0,
         &mut writer,
         Some(&mut budget),
         validation,
         expected,
+        encoding,
     )?;
     Ok(super::RuntimeValueDigest::from_bytes(sink.finish()))
 }
@@ -182,6 +210,7 @@ pub(crate) fn validate_literal_view<V: ValueValidation>(
 }
 
 /// Validates a live value without requiring a canonical persistence encoding.
+#[cfg(test)]
 pub(crate) fn validate_live<V: ValueValidation>(
     value: &RuntimeValue,
     limits: super::RuntimeSchemaLimits,
@@ -210,6 +239,7 @@ pub(crate) fn validate_snapshot_view<V: ValueValidation>(
     validate_view_without_digest(value, limits, validation, expected, ValueEncoding::Snapshot)
 }
 
+#[cfg(test)]
 fn validate_without_digest<V: ValueValidation>(
     value: &RuntimeValue,
     limits: super::RuntimeSchemaLimits,
@@ -499,8 +529,11 @@ pub(crate) struct ValueResourceAdmission<Work = ValidationWork> {
 }
 
 /// The same allowance between validation calls, with no shared local handle.
-pub(crate) type ValueResourceAdmissionState = ValueResourceAdmission<ValidationWorkState>;
+#[cfg(test)]
+pub(crate) type ValueResourceAdmissionState =
+    ValueResourceAdmission<super::value_budget::ValidationWorkState>;
 
+#[cfg(test)]
 impl<Work> ValueResourceAdmission<Work> {
     fn map_work<Next>(self, map: impl FnOnce(Work) -> Next) -> ValueResourceAdmission<Next> {
         ValueResourceAdmission {
@@ -515,6 +548,7 @@ impl<Work> ValueResourceAdmission<Work> {
     }
 }
 
+#[cfg(test)]
 impl ValueResourceAdmissionState {
     pub(crate) fn resume(self) -> ValueResourceAdmission {
         self.map_work(ValidationWork::from_state)
@@ -529,6 +563,7 @@ impl ValueResourceAdmission {
     ) -> Result<(), RuntimeSchemaError> {
         binding.validate_resource_limits(kind, 0, &self.budget, &mut self.work)
     }
+    #[cfg(test)]
     pub(crate) fn try_into_state(self) -> Result<ValueResourceAdmissionState, Self> {
         let Self {
             budget,
@@ -707,7 +742,7 @@ impl ValueResourceAdmission {
                 validator(crate::value::RuntimeBorrowedValue::from_retained_view(
                     value, origin,
                 ))
-                .map_err(|message| RuntimeSchemaError::Encoding { message })?;
+                .map_err(|message| RuntimeSchemaError::RetainedValueValidation { message })?;
             }
             if !matches!(self.presentation, PresentationCustodyAdmission::Unobserved)
                 && let RuntimeValueView::Opaque(opaque) = value
@@ -724,7 +759,7 @@ impl ValueResourceAdmission {
                     PresentationCustodyAdmission::Required => {
                         return Err(RuntimeSchemaError::PresentationHandleCustody {
                             path: String::new(),
-                            token,
+                            token: Box::new(token),
                             duplicate: false,
                         });
                     }
@@ -980,10 +1015,14 @@ impl RuntimeSchemaError {
     }
 
     pub(crate) fn within_value_path(mut self, parent: &str) -> Self {
-        if let Some(path) = self.value_path_mut() {
-            *path = format!("{parent}{}", path.strip_prefix('$').unwrap_or(path));
-        }
+        self.prepend_value_path(parent);
         self
+    }
+
+    pub(crate) fn prepend_value_path(&mut self, parent: &str) {
+        if let Some(path) = self.value_path_mut() {
+            path.replace_range(..usize::from(path.starts_with('$')), parent);
+        }
     }
 
     fn value_path_mut(&mut self) -> Option<&mut String> {
@@ -1012,6 +1051,7 @@ impl RuntimeSchemaError {
             Self::ValueNesting(_)
             | Self::BudgetExceeded { .. }
             | Self::Encoding { .. }
+            | Self::RetainedValueValidation { .. }
             | Self::TaskSemantic { .. }
             | Self::SchemaEncodingOverflow
             | Self::NominalGraph { .. }
@@ -1781,12 +1821,7 @@ fn value_prefix<'a, S: CanonicalSink + ?Sized, V: ValueValidation>(
                 None,
             ));
         }
-        RuntimeValueView::Range(range)
-            if matches!(
-                encoding,
-                ValueEncoding::Live | ValueEncoding::Snapshot | ValueEncoding::RetainedIdentity
-            ) =>
-        {
+        RuntimeValueView::Range(range) if encoding != ValueEncoding::Canonical => {
             writer.runtime_range(range)?;
         }
         RuntimeValueView::Iterator(iterator)
@@ -1828,11 +1863,6 @@ fn value_prefix<'a, S: CanonicalSink + ?Sized, V: ValueValidation>(
                 message: "program-owned runtime values are not static literals".to_owned(),
             });
         }
-        RuntimeValueView::Range(_)
-        | RuntimeValueView::Iterator(_)
-        | RuntimeValueView::Need(_)
-        | RuntimeValueView::Callable(_)
-            if matches!(encoding, ValueEncoding::Literal | ValueEncoding::Live) => {}
         RuntimeValueView::Range(_)
         | RuntimeValueView::Iterator(_)
         | RuntimeValueView::Need(_)
@@ -2031,7 +2061,7 @@ impl<S: CanonicalSink + ?Sized> CanonicalWriter<'_, S> {
                 message: "range iterator has an invalid retained cursor".to_owned(),
             })?;
         self.u8(23)?;
-        self.scalar(end)?;
+        self.scalar_for_encoding(end, ValueEncoding::Canonical)?;
         let (inclusive, done) = match range {
             crate::value::RuntimeRangeIterator::Int {
                 current,
@@ -2070,10 +2100,10 @@ impl<S: CanonicalSink + ?Sized> CanonicalWriter<'_, S> {
             } => {
                 self.u8(u8::from(*inclusive))?;
                 self.option(start.as_ref(), |writer, value| {
-                    writer.scalar(Scalar::Int(*value))
+                    writer.scalar_for_encoding(Scalar::Int(*value), ValueEncoding::Canonical)
                 })?;
                 self.option(end.as_ref(), |writer, value| {
-                    writer.scalar(Scalar::Int(*value))
+                    writer.scalar_for_encoding(Scalar::Int(*value), ValueEncoding::Canonical)
                 })?;
             }
             RuntimeRange::UInt {
@@ -2083,10 +2113,10 @@ impl<S: CanonicalSink + ?Sized> CanonicalWriter<'_, S> {
             } => {
                 self.u8(u8::from(*inclusive))?;
                 self.option(start.as_ref(), |writer, value| {
-                    writer.scalar(Scalar::UInt(*value))
+                    writer.scalar_for_encoding(Scalar::UInt(*value), ValueEncoding::Canonical)
                 })?;
                 self.option(end.as_ref(), |writer, value| {
-                    writer.scalar(Scalar::UInt(*value))
+                    writer.scalar_for_encoding(Scalar::UInt(*value), ValueEncoding::Canonical)
                 })?;
             }
         }
@@ -2098,33 +2128,104 @@ impl<S: CanonicalSink + ?Sized> CanonicalWriter<'_, S> {
         value: crate::value::RuntimeScalarView<'_>,
         encoding: ValueEncoding,
     ) -> Result<(), RuntimeSchemaError> {
-        use crate::value::RuntimeScalarView as Scalar;
-        // Canonical ingress/digests retain finite floats and normalized zero.
-        // Executable literals, live values, snapshots and retained identities
-        // preserve exact IEEE bits.
-        match (encoding, value) {
-            (
-                ValueEncoding::Literal
-                | ValueEncoding::Live
-                | ValueEncoding::Snapshot
-                | ValueEncoding::RetainedIdentity,
-                Scalar::F32(value),
-            ) => {
-                self.u8(5)?;
-                self.fixed_u32(value.to_bits())
+        use crate::value::{RuntimeInt, RuntimeScalarView as Scalar, RuntimeUInt};
+        use arcweft_primitives::float::FloatBits;
+        match value {
+            Scalar::Unit => self.u8(1),
+            Scalar::Bool(value) => {
+                self.u8(2)?;
+                self.u8(u8::from(value))
             }
-            (
-                ValueEncoding::Literal
-                | ValueEncoding::Live
-                | ValueEncoding::Snapshot
-                | ValueEncoding::RetainedIdentity,
-                Scalar::F64(value),
-            ) => {
-                self.u8(6)?;
-                self.u64(value.to_bits())
+            Scalar::Int(value) => {
+                self.u8(3)?;
+                let (width, value) = match value {
+                    RuntimeInt::I8(value) => (1, i128::from(value)),
+                    RuntimeInt::I16(value) => (2, i128::from(value)),
+                    RuntimeInt::I32(value) => (3, i128::from(value)),
+                    RuntimeInt::I64(value) => (4, i128::from(value)),
+                    RuntimeInt::I128(value) => (5, value),
+                    RuntimeInt::ISize(value) => (6, i128::from(value)),
+                };
+                self.u8(width)?;
+                self.i128(value)
             }
-            (_, value) => self.scalar(value),
+            Scalar::UInt(value) => {
+                self.u8(4)?;
+                let (width, value) = match value {
+                    RuntimeUInt::U8(value) => (1, u128::from(value)),
+                    RuntimeUInt::U16(value) => (2, u128::from(value)),
+                    RuntimeUInt::U32(value) => (3, u128::from(value)),
+                    RuntimeUInt::U64(value) => (4, u128::from(value)),
+                    RuntimeUInt::U128(value) => (5, value),
+                    RuntimeUInt::USize(value) => (6, u128::from(value)),
+                };
+                self.u8(width)?;
+                self.u128(value)
+            }
+            Scalar::F16(value) => self.float_scalar(FloatBits::F16(value.to_bits()), encoding),
+            Scalar::BF16(value) => self.float_scalar(FloatBits::BF16(value.to_bits()), encoding),
+            Scalar::F128(value) => self.float_scalar(FloatBits::F128(value.to_bits()), encoding),
+            Scalar::F32(value) => self.float_scalar(FloatBits::F32(value.to_bits()), encoding),
+            Scalar::F64(value) => self.float_scalar(FloatBits::F64(value.to_bits()), encoding),
+            Scalar::String(value) => {
+                self.u8(7)?;
+                self.string(value)
+            }
+            Scalar::Color(value) => {
+                self.u8(20)?;
+                for channel in value.rgba8() {
+                    self.u8(channel)?;
+                }
+                Ok(())
+            }
+            Scalar::Char(value) => {
+                self.u8(8)?;
+                self.fixed_u32(u32::from(value))
+            }
+            Scalar::Duration(value) => {
+                self.u8(9)?;
+                self.u64(value.as_nanos())
+            }
+            Scalar::Progress { ratio, label } => {
+                self.u8(19)?;
+                self.fixed_u32(if ratio == 0.0 { 0 } else { ratio.to_bits() })?;
+                self.option(label, Self::string)
+            }
+            Scalar::EntityRef(value) => {
+                self.u8(10)?;
+                self.entity_reference(value)
+            }
         }
+    }
+
+    fn float_scalar(
+        &mut self,
+        bits: arcweft_primitives::float::FloatBits,
+        encoding: ValueEncoding,
+    ) -> Result<(), RuntimeSchemaError> {
+        use arcweft_primitives::float::FloatFormat;
+        let format = bits.format();
+        let bits = match encoding {
+            ValueEncoding::Canonical if !bits.is_finite() => {
+                return Err(RuntimeSchemaError::NonFinite {
+                    path: "$".to_owned(),
+                    kind: format.as_str(),
+                });
+            }
+            ValueEncoding::Canonical => bits.normalized_zero(),
+            ValueEncoding::Live
+            | ValueEncoding::Literal
+            | ValueEncoding::Snapshot
+            | ValueEncoding::RetainedIdentity => bits,
+        };
+        self.u8(match format {
+            FloatFormat::F16 => 28,
+            FloatFormat::BF16 => 29,
+            FloatFormat::F128 => 30,
+            FloatFormat::F32 => 5,
+            FloatFormat::F64 => 6,
+        })?;
+        bits.with_le_bytes(|bytes| self.extend(bytes))
     }
 
     fn dense_numeric<V: ValueValidation>(

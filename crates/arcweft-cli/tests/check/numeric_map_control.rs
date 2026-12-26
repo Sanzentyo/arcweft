@@ -66,10 +66,7 @@ fn assert_closed_source_map_step_budget(
         String::from_utf8_lossy(&output.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        json["final_status"], "done Return(\"done\")",
-        "{label}/{mode}: {json}"
-    );
+    assert_eq!(json["return_value"], "done", "{label}/{mode}: {json}");
     assert_eq!(
         sum_step_pure_counter(&json, "pure_calls"),
         128,
@@ -175,7 +172,7 @@ flow map_control() -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["final_status"], "done Return(\"done\")", "{json}");
+    assert_eq!(json["return_value"], "done", "{json}");
     for (counter, expected) in [
         ("pure_calls", 128),
         ("batch_calls", 1),
@@ -392,7 +389,7 @@ fn assert_wide_map_sum_completion(path: &std::path::Path, bytes: u64, expected: 
         assert!(step["stats"]["executed_ops"].as_u64().unwrap() <= 64);
     }
     if let Some(value) = expected {
-        assert_eq!(json["final_status"], "done Return(\"done\")", "{json}");
+        assert_eq!(json["return_value"], "done", "{json}");
         assert_eq!(
             sum_step_pure_counter(&json, "result_bytes_copied"),
             0,
@@ -407,18 +404,14 @@ fn assert_wide_map_sum_completion(path: &std::path::Path, bytes: u64, expected: 
         assert_eq!(logs.len(), 1, "{json}");
         assert_eq!(logs[0]["message"], value.to_string());
     } else {
+        assert_eq!(json["outcome"], "failed");
+        assert!(json.get("return_value").is_none());
+        let step = json["steps"].as_array().unwrap().last().unwrap();
+        let diagnostics: Vec<arcweft_core::step::RuntimeDiagnostic> =
+            serde_json::from_value(step["diagnostics"].clone()).unwrap();
         assert!(
-            json["final_status"]
-                .as_str()
-                .unwrap()
-                .starts_with("failed "),
-            "{json}"
-        );
-        assert!(
-            json["final_status"]
-                .as_str()
-                .unwrap()
-                .contains("9223372036854775808"),
+            diagnostics.iter().any(|diagnostic| diagnostic.trap_code()
+                == Some(arcweft_core::step::RuntimeTrapCode::IntegerSumOutOfRange)),
             "{json}"
         );
         assert_eq!(
@@ -581,8 +574,11 @@ fn assert_source_map_one_op_prefix(path: &std::path::Path) {
         String::from_utf8_lossy(&output.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["final_status"], "running");
-    assert_eq!(json["steps"].as_array().unwrap().len(), 32);
+    assert_eq!(json["outcome"], "pending");
+    assert!(json.get("return_value").is_none());
+    let steps = json["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 32);
+    assert_eq!(steps.last().unwrap()["fiber_status"]["kind"], "running");
     assert_source_map_step_output(&json, 1, &[]);
     assert_eq!(sum_step_pure_counter(&json, "pure_calls"), 2);
     assert_eq!(sum_step_pure_counter(&json, "vm_calls"), 2);

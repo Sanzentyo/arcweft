@@ -278,19 +278,17 @@ where
                 .validate_template_handle(&checked, handle, admission)
                 .map_err(|error| invalid(&error.to_string()))?;
         }
-        for result in &self.results {
-            if let Some(value) = result {
-                admission.validate_owned_borrowed(value.borrowed_value())?;
-                admission.admit_composite(P::admission_origin(), |owner, resources| {
-                    target.child.outcome().validate_admitted_in_invocation(
-                        value.borrowed_view(),
-                        owner,
-                        binding,
-                        resources,
-                    )?;
-                    Ok(())
-                })?;
-            }
+        for value in self.results.iter().flatten() {
+            admission.validate_owned_borrowed(value.borrowed_value())?;
+            admission.admit_composite(P::admission_origin(), |owner, resources| {
+                target.child.outcome().validate_admitted_in_invocation(
+                    value.borrowed_view(),
+                    owner,
+                    binding,
+                    resources,
+                )?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -482,9 +480,10 @@ impl SuspendedValues for crate::engine::choice::NativeChoiceContinuation {
     fn admit_frame_context<V: crate::value::RuntimeStoredValue, G>(
         &self,
         env: &crate::value::RuntimeEnv<V, G>,
-        _admission: &mut RuntimeRetainedValueAdmission,
+        admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
-        self.operation.admit_invocation(env)
+        self.operation.admit_invocation(env)?;
+        self.admit_conditions(env, admission)
     }
 }
 
@@ -610,7 +609,7 @@ where
                 }
                 Ok(())
             }
-            Self::Failed(message) => admission.validate_metadata_string(message),
+            Self::Failed(diagnostic) => admission.validate_metadata(diagnostic),
             Self::Done(crate::engine::FlowExit::Return(value)) => {
                 admission.validate_metadata_string(value)
             }

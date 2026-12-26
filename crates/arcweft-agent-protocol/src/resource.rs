@@ -1,7 +1,7 @@
 use crate::{
     ids::{AgentResourceUri, AgentRunId},
     image::AgentImageMetadata,
-    trace::AgentTraceRecord,
+    trace::{AgentTraceError, AgentTraceRecord},
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,13 +23,9 @@ pub struct AgentResource {
 /// Failure to construct one internally consistent Agent trace resource.
 #[derive(Debug, thiserror::Error)]
 pub enum TraceResourceError {
-    /// Records from more than one Agent run were supplied as one trace.
-    #[error("trace record at index {index} belongs to Agent run `{actual}`; expected `{expected}`")]
-    MixedRun {
-        expected: AgentRunId,
-        actual: AgentRunId,
-        index: usize,
-    },
+    /// The records cannot share a canonical trace URI.
+    #[error(transparent)]
+    InvalidTrace(#[from] AgentTraceError),
     /// The validated trace could not be projected to its JSON resource body.
     #[error(transparent)]
     Serialization(#[from] serde_json::Error),
@@ -94,10 +90,8 @@ impl AgentResource {
 /// authority. Generic construction and wire deserialization deliberately
 /// produce unsealed resources even when their URI text looks canonical.
 pub fn trace_resource(records: &[AgentTraceRecord]) -> Result<AgentResource, TraceResourceError> {
-    validate_single_trace_run(records)?;
-    let run_id = records
-        .first()
-        .map_or_else(AgentRunId::unknown_trace, |record| record.run_id.clone());
+    let id = AgentTraceRecord::single_run(records)?;
+    let run_id = id.cloned().unwrap_or_else(AgentRunId::unknown_trace);
     let body = AgentResourceBody::Json(serde_json::to_value(records)?);
     let body_digest = trace_body_digest(&body)?;
     Ok(AgentResource {
@@ -108,25 +102,6 @@ pub fn trace_resource(records: &[AgentTraceRecord]) -> Result<AgentResource, Tra
         image: None,
         body,
     })
-}
-
-fn validate_single_trace_run(records: &[AgentTraceRecord]) -> Result<(), TraceResourceError> {
-    let Some(expected) = records.first().map(|record| &record.run_id) else {
-        return Ok(());
-    };
-    if let Some((index, record)) = records
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, record)| record.run_id != *expected)
-    {
-        return Err(TraceResourceError::MixedRun {
-            expected: expected.clone(),
-            actual: record.run_id.clone(),
-            index,
-        });
-    }
-    Ok(())
 }
 
 fn trace_resource_hash(records: &[AgentTraceRecord]) -> String {

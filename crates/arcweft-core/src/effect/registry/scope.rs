@@ -18,6 +18,29 @@ use arcweft_id::{LifetimeRegistryKey, LifetimeScopeKind};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+/// Failure to access an admitted registry or commit a prepared mutation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum RuntimeRegistryError {
+    #[error("registry row requires its original executable and activation")]
+    ForeignSource,
+    #[error("registry row differs from its original write")]
+    WriteMismatch,
+    #[error("required registry value is absent")]
+    MissingValue,
+    #[error("registry address does not select this activation")]
+    WrongScope,
+    #[error("registry mutation selected a different table")]
+    ForeignRegistry,
+    #[error("registry row changed before commit")]
+    RowChanged,
+    #[error("registry allocation failed")]
+    Allocation,
+    #[error("invalid registry key order or selector")]
+    InvalidKeyOrder,
+    #[error("registry size changed before write")]
+    SizeChanged,
+}
+
 /// The actual reached owner against which an inert registry row is admitted.
 /// Execution obtains this from a live frame or an activation transaction.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -98,9 +121,7 @@ impl RuntimeRegistryWriteSource {
                 Dialogue(expected),
             ) if activation == expected => Some((program, effect)),
             _ => {
-                return Err(invalid_registry(
-                    "registry row requires its original executable and activation",
-                ));
+                return Err(RuntimeRegistryError::ForeignSource.into());
             }
         };
         if let Some((program, effect)) = original {
@@ -112,9 +133,7 @@ impl RuntimeRegistryWriteSource {
                 if original == key && program.runtime_types.get(original_type.index())
                     .is_some_and(|ty| ty.semantic_identity() == value_type))
             {
-                return Err(invalid_registry(
-                    "registry row differs from its original write",
-                ));
+                return Err(RuntimeRegistryError::WriteMismatch.into());
             }
         }
         match self {
@@ -194,7 +213,7 @@ impl RuntimeScopeRegistry {
             .map(|entry| entry.row.as_ref());
         match (kind, row) {
             (RuntimeRegistryReadKind::Required, None) => {
-                Err(invalid_registry("required registry value is absent"))
+                Err(RuntimeRegistryError::MissingValue.into())
             }
             (RuntimeRegistryReadKind::Required, Some(row)) => {
                 admission.validate_typed_snapshot_in_invocation(&row.value, expected, binding)?;
@@ -223,9 +242,7 @@ impl RuntimeScopeRegistry {
     ) -> Result<Option<&RegistryEntry>, AwbcRuntimeValueSnapshotError> {
         admission.status()?;
         if key.scope() != &owner.scope() {
-            return Err(invalid_registry(
-                "registry address does not select this activation",
-            ));
+            return Err(RuntimeRegistryError::WrongScope.into());
         }
         let Ok(index) = self.rows.binary_search_by(|entry| entry.row.key.cmp(key)) else {
             return Ok(None);
@@ -256,7 +273,7 @@ impl RuntimeScopeRegistry {
                 Some(Arc::clone(&entry.row))
             }
             None if kind == RuntimeRegistryReadKind::Optional => None,
-            None => return Err(invalid_registry("required registry value is absent")),
+            None => return Err(RuntimeRegistryError::MissingValue.into()),
         };
         admission.validate_metadata(&(key, expected, binding))?;
         Ok(RuntimePreparedRegistryDrop {
@@ -275,9 +292,7 @@ impl RuntimeScopeRegistry {
         admission: &'budget mut RuntimeRetainedValueAdmission,
     ) -> Result<RuntimeRegistryWritePreparation<'key, 'budget>, AwbcRuntimeValueSnapshotError> {
         if key.scope() != &owner.scope() {
-            return Err(invalid_registry(
-                "registry address does not select this activation",
-            ));
+            return Err(RuntimeRegistryError::WrongScope.into());
         }
         let position = self.rows.binary_search_by(|entry| entry.row.key.cmp(key));
         admission.validate_metadata_collection(self.rows.len() + usize::from(position.is_err()))?;
@@ -309,15 +324,13 @@ impl RuntimeScopeRegistry {
             .get()
             .is_some_and(|identity| Arc::ptr_eq(identity, &observed.registry))
         {
-            return Err(invalid_registry(
-                "registry mutation selected a different table",
-            ));
+            return Err(RuntimeRegistryError::ForeignRegistry.into());
         }
         let position = self.rows.binary_search_by(|entry| entry.row.key.cmp(key));
         match (position, observed.row.as_ref()) {
             (Ok(index), Some(row)) if Arc::ptr_eq(&self.rows[index].row, row) => Ok(position),
             (Err(_), None) => Ok(position),
-            _ => Err(invalid_registry("registry row changed before commit")),
+            _ => Err(RuntimeRegistryError::RowChanged.into()),
         }
     }
 
@@ -328,7 +341,7 @@ impl RuntimeScopeRegistry {
         if position.is_err() {
             self.rows
                 .try_reserve(1)
-                .map_err(|_| invalid_registry("registry allocation failed"))?;
+                .map_err(|_| RuntimeRegistryError::Allocation)?;
         }
         Ok(())
     }
@@ -360,7 +373,7 @@ impl RuntimeScopeRegistry {
         for entry in &self.rows {
             let key = &entry.row.key;
             if key.scope() != &scope || previous.is_some_and(|prior| prior >= key) {
-                return Err(invalid_registry("invalid registry key order or selector"));
+                return Err(RuntimeRegistryError::InvalidKeyOrder.into());
             }
             entry
                 .source
@@ -444,7 +457,7 @@ impl RuntimePreparedRegistryWrite {
         rows: &RuntimeScopeRegistry,
     ) -> Result<Result<usize, usize>, AwbcRuntimeValueSnapshotError> {
         if rows.rows.len() != self.len {
-            return Err(invalid_registry("registry size changed before write"));
+            return Err(RuntimeRegistryError::SizeChanged.into());
         }
         rows.revalidate_row(&self.row.key, &self.observed)
     }
@@ -597,11 +610,5 @@ impl RuntimeRegistryLineChange<'_> {
             }
         }
         Ok(())
-    }
-}
-
-fn invalid_registry(message: &str) -> AwbcRuntimeValueSnapshotError {
-    AwbcRuntimeValueSnapshotError::Message {
-        message: message.to_owned(),
     }
 }

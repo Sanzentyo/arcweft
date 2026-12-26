@@ -3,6 +3,7 @@
 // canonical TaskSpec, Need/Task identity, restart policy, and publication state.
 use super::*;
 use crate::entry::RuntimeValueDigest;
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::{
     AwbcRuntimeValueSnapshot, RuntimeBundleAssetResourceId, RuntimeEntityReference,
 };
@@ -964,7 +965,7 @@ impl NeedProducerTaskPlan {
                 encoder.string(&capability.0);
                 encoder.string(operation);
                 encoder.count(argument_names.len());
-                for name in argument_names.iter() {
+                for name in argument_names {
                     if encoder.status().is_err() {
                         return;
                     }
@@ -1037,17 +1038,6 @@ impl TaskClass {
             Self::Background => 12,
         }
     }
-}
-
-fn need_producer_arguments_digest<'value, V: crate::value::RuntimeStoredValue + 'value>(
-    arguments: impl Iterator<Item = &'value V>,
-    max_encoded_bytes: usize,
-) -> Result<RuntimeValueDigest, crate::entry::RuntimeSchemaError> {
-    let values: Vec<_> = arguments.map(V::borrowed_view).collect();
-    crate::entry::schema::canonical_runtime_value_view_digest(
-        crate::value::RuntimeValueView::Tuple(crate::value::RuntimeTupleView::Views(&values)),
-        max_encoded_bytes,
-    )
 }
 
 /// Opaque, registry-issued identity of one accepted producer-start
@@ -1559,10 +1549,10 @@ struct NeedProducerLaunchKey {
     ordinal: TaskLaunchOrdinal,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum NeedProducerAdmissionError {
     #[error(transparent)]
-    Admission(#[from] crate::value::AwbcRuntimeValueSnapshotError),
+    Admission(AwbcRuntimeValueSnapshotError),
     #[error("the original task-plan namespace has not completed sealing")]
     UnsealedTaskPlan,
     #[error(transparent)]
@@ -1611,6 +1601,15 @@ pub enum NeedProducerAdmissionError {
     ConflictingTaskPublication,
     #[error(transparent)]
     HostReadyOwnership(#[from] RuntimeHostPayloadOwnershipError),
+}
+
+impl From<AwbcRuntimeValueSnapshotError> for NeedProducerAdmissionError {
+    fn from(error: AwbcRuntimeValueSnapshotError) -> Self {
+        match error {
+            AwbcRuntimeValueSnapshotError::NeedProducer(source) => *source,
+            error => Self::Admission(error),
+        }
+    }
 }
 
 /// An owned task publication either transfers its payload to the selected
@@ -1910,7 +1909,7 @@ impl Clone for NeedProducerRegistryImage {
     }
 }
 
-impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestore<V, P, S> {
+impl<V, P, S> NeedProducerRegistryRestore<V, P, S> {
     pub(crate) fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
@@ -1918,6 +1917,7 @@ impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestor
     where
         V: crate::value::RuntimeStoredValue,
         P: crate::value::RuntimeStoredValue + PartialEq,
+        S: super::TaskExecutionSource + PartialEq,
     {
         self.admit_retained_with_receipts(admission).map(|_| ())
     }
@@ -1952,6 +1952,7 @@ impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestor
     where
         V: crate::value::RuntimeStoredValue,
         P: crate::value::RuntimeStoredValue + PartialEq,
+        S: super::TaskExecutionSource + PartialEq,
     {
         admission.validate_metadata_collection(self.task_admissions.len())?;
         admission.validate_metadata_collection(self.launches.len())?;
@@ -2007,13 +2008,9 @@ impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestor
                 frontier.next_ordinal,
             ))?;
         }
-        if let Err(error) = NeedProducerRegistry::validate_restore_journal(self, &receipts) {
-            let error = crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: error.to_string(),
-            };
-            admission.retain_failure(error.clone());
-            return Err(error);
-        }
+        NeedProducerRegistry::validate_restore_journal(self, &receipts)
+            .map_err(AwbcRuntimeValueSnapshotError::from)
+            .inspect_err(|error| admission.retain_failure(error.clone()))?;
         Ok(receipts)
     }
 
@@ -2030,7 +2027,7 @@ impl<V, P, S: super::TaskExecutionSource + PartialEq> NeedProducerRegistryRestor
     }
 }
 
-impl<V, P, S: super::TaskExecutionSource> NeedProducerLaunchRestore<V, P, S> {
+impl<V, P, S> NeedProducerLaunchRestore<V, P, S> {
     fn admit_retained(
         &self,
         spec: &TaskSpec<P, TaskPlanSemanticDigest, S>,
@@ -2039,6 +2036,7 @@ impl<V, P, S: super::TaskExecutionSource> NeedProducerLaunchRestore<V, P, S> {
     where
         V: crate::value::RuntimeStoredValue,
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         admission.validate_metadata(&(
             self.correlation,
@@ -2133,7 +2131,7 @@ impl NeedProducerRegistryImage {
                     }
                 };
                 let program = source.map(|source| source.program().clone());
-                let original = source.map(|source| source.program_owner());
+                let original = source.map(crate::plan::RuntimeTaskSource::program_owner);
                 let context = match (original.as_ref(), program.as_ref()) {
                     (Some(original), Some(program)) => owner.rebind(original, program),
                     _ => owner,
@@ -2439,28 +2437,25 @@ impl NeedProducerRegistry {
     pub(crate) fn inert_rollback_image(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<NeedProducerRegistryImage, String> {
+    ) -> Result<NeedProducerRegistryImage, AwbcRuntimeValueSnapshotError> {
         let mut admission = crate::value::RuntimeRetainedValueAdmission::for_program(
             owner.clone(),
             crate::entry::RuntimeSchemaLimits::engine_default(),
         );
         self.snapshot_retained(owner, &mut admission)
-            .map_err(|error| error.to_string())
     }
 
     #[cfg(test)]
     pub(crate) fn from_rollback_image(
         image: NeedProducerRegistryImage,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_retained(
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_retained(
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+        )?;
         Self::from_admitted_image(image, owner, NeedProducerRestorePolicy::Rollback)
     }
 
@@ -2468,14 +2463,10 @@ impl NeedProducerRegistry {
         image: NeedProducerRegistryImage,
         owner: &RuntimeProgramOwner,
         policy: NeedProducerRestorePolicy,
-    ) -> Result<Self, String> {
-        let restore = image
-            .into_admitted_live(owner)
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        let restore = image.into_admitted_live(owner)?;
         let mut registry = Self::default();
-        registry
-            .restore_admitted_registry_with_policy(restore, policy)
-            .map_err(|error| error.to_string())?;
+        registry.restore_admitted_registry_with_policy(restore, policy)?;
         Ok(registry)
     }
     /// Begins one checked producer-site visit. Call this inside the same
@@ -2646,10 +2637,10 @@ impl NeedProducerRegistry {
             if !launch_matches_start(
                 existing,
                 generation,
-                &task_spec,
-                &producer,
+                task_spec,
+                producer,
                 instance_key,
-                &arguments,
+                arguments,
                 restart,
             ) {
                 return Err(NeedProducerAdmissionError::InvocationSpecificationConflict);
@@ -2669,38 +2660,38 @@ impl NeedProducerRegistry {
             ));
         }
 
-        if policy == TaskPolicy::JoinSameKey {
-            if let Some(key) = self.joined.get(&(generation, instance_key)).copied() {
-                let existing = self
-                    .launches
-                    .get(&key)
-                    .ok_or(NeedProducerAdmissionError::InvalidRestoredLaunch)?;
-                if !launch_matches_start(
-                    existing,
-                    generation,
-                    &task_spec,
-                    &producer,
-                    instance_key,
-                    &arguments,
-                    restart,
-                ) {
-                    return Err(NeedProducerAdmissionError::JoinSpecificationConflict);
-                }
-                let disposition = admission_disposition(existing);
-                return Ok((
-                    NeedProducerAdmission {
-                        correlation: existing.correlation,
-                        task_spec: existing.task_spec().clone(),
-                        invocation,
-                        disposition,
-                    },
-                    NeedProducerStartDecision::Join {
-                        key,
-                        invocation,
-                        mark_submitted: disposition == NeedProducerTaskDisposition::Ensure,
-                    },
-                ));
+        if policy == TaskPolicy::JoinSameKey
+            && let Some(key) = self.joined.get(&(generation, instance_key)).copied()
+        {
+            let existing = self
+                .launches
+                .get(&key)
+                .ok_or(NeedProducerAdmissionError::InvalidRestoredLaunch)?;
+            if !launch_matches_start(
+                existing,
+                generation,
+                task_spec,
+                producer,
+                instance_key,
+                arguments,
+                restart,
+            ) {
+                return Err(NeedProducerAdmissionError::JoinSpecificationConflict);
             }
+            let disposition = admission_disposition(existing);
+            return Ok((
+                NeedProducerAdmission {
+                    correlation: existing.correlation,
+                    task_spec: existing.task_spec().clone(),
+                    invocation,
+                    disposition,
+                },
+                NeedProducerStartDecision::Join {
+                    key,
+                    invocation,
+                    mark_submitted: disposition == NeedProducerTaskDisposition::Ensure,
+                },
+            ));
         }
 
         let task_admission = self.task_journal.inspect_task(task_spec.clone())?;
@@ -2807,6 +2798,10 @@ impl NeedProducerRegistry {
             .task_journal
             .submission(handle)
             .expect("accepted receipt belongs to this journal"))
+    }
+
+    pub(crate) fn task_admissions_transaction(&mut self) -> super::TaskAdmissionTransaction<'_> {
+        self.task_journal.transaction()
     }
 
     pub(crate) fn ensure_provisional_task(
@@ -2936,10 +2931,6 @@ impl NeedProducerRegistry {
                 Ok(None)
             }
         }
-    }
-
-    pub(crate) fn accepted_task_spec(&self, handle: super::TaskHandle) -> Option<&TaskSpec> {
-        self.task_journal.accepted_spec(handle)
     }
 
     pub(crate) fn program_launch_for_handle(
@@ -3122,7 +3113,7 @@ impl NeedProducerRegistry {
                     && !launch.state().is_terminal()
                     && launch.task_fault().is_none()
             })
-            .map(|launch| launch.need().clone())
+            .map(|launch| *launch.need())
             .collect()
     }
 
@@ -3350,13 +3341,12 @@ impl NeedProducerRegistry {
             if launches.insert(checked.key, launch).is_some() {
                 return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
             }
-            if let NeedProducerLaunchOriginRestore::Need { invocation, .. } = &launch.origin {
-                if invocations.insert(*invocation, checked.key).is_some()
+            if let NeedProducerLaunchOriginRestore::Need { invocation, .. } = &launch.origin
+                && (invocations.insert(*invocation, checked.key).is_some()
                     || (spec.policy == TaskPolicy::JoinSameKey
-                        && !joined.insert((invocation.generation, checked.instance_key)))
-                {
-                    return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
-                }
+                        && !joined.insert((invocation.generation, checked.instance_key))))
+            {
+                return Err(NeedProducerAdmissionError::InvalidRestoredLaunch);
             }
             if let Some((key, next)) = checked.launch_next {
                 let entry = next_launch_ordinal.entry(key).or_insert(1);
@@ -3556,11 +3546,7 @@ impl NeedProducerRegistry {
             };
             if let Some(launch) = self.launch_for_correlation(&correlation) {
                 let source = launch.source();
-                admission.with_program_context(
-                    source.program_owner(),
-                    Some(source.program().clone()),
-                    validate,
-                )
+                admission.with_task_source(source.program(), validate)
             } else {
                 validate(&mut admission)
             }
@@ -4377,6 +4363,19 @@ mod identity_tests {
         }
     }
 
+    fn unstarted_registry_snapshot(registry: &NeedProducerRegistry) -> NeedProducerRegistryRestore {
+        NeedProducerRegistryRestore {
+            task_admissions: registry.task_admissions().collect(),
+            launches: registry.launches().map(restore_launch).collect(),
+            invocations: registry
+                .invocations()
+                .map(|(token, launch)| (token, launch.correlation()))
+                .collect(),
+            invocation_frontiers: registry.invocation_frontiers(),
+            launch_frontiers: registry.launch_frontiers(),
+        }
+    }
+
     #[test]
     fn producer_instance_key_commits_every_typed_spec_field() {
         let base = NeedProducerSpec::new(
@@ -4708,14 +4707,14 @@ mod identity_tests {
             .cloned()
             .map(|value| NeedProducerRuntimeArgument { name: None, value })
             .collect();
-        let digest = need_producer_arguments_digest(
+        let digest = crate::entry::schema::canonical_runtime_tuple_digest(
             named.iter().map(|argument| &argument.value),
             max_argument_bytes,
         )
         .unwrap();
         assert_eq!(
             digest,
-            need_producer_arguments_digest(
+            crate::entry::schema::canonical_runtime_tuple_digest(
                 positional.iter().map(|argument| &argument.value),
                 max_argument_bytes
             )
@@ -4730,21 +4729,27 @@ mod identity_tests {
         let reversed: Vec<_> = positional.into_iter().rev().collect();
         assert_ne!(
             digest,
-            need_producer_arguments_digest(
+            crate::entry::schema::canonical_runtime_tuple_digest(
                 reversed.iter().map(|argument| &argument.value),
                 max_argument_bytes
             )
             .unwrap()
         );
         assert_eq!(
-            need_producer_arguments_digest(std::iter::empty::<&RuntimeValue>(), max_argument_bytes)
-                .unwrap(),
+            crate::entry::schema::canonical_runtime_tuple_digest(
+                std::iter::empty::<&RuntimeValue>(),
+                max_argument_bytes
+            )
+            .unwrap(),
             RuntimeValue::Tuple(Vec::new()).try_digest(1024).unwrap()
         );
         assert_ne!(
-            need_producer_arguments_digest(std::iter::empty::<&RuntimeValue>(), max_argument_bytes)
-                .unwrap()
-                .as_bytes(),
+            crate::entry::schema::canonical_runtime_tuple_digest(
+                std::iter::empty::<&RuntimeValue>(),
+                max_argument_bytes
+            )
+            .unwrap()
+            .as_bytes(),
             &[0; 32]
         );
     }
@@ -4757,13 +4762,13 @@ mod identity_tests {
         ];
         let tuple = RuntimeValue::Tuple(values.to_vec());
         let encoded = tuple.try_canonical_bytes(1024).unwrap();
-        let borrowed: Vec<_> = values.iter().collect();
         assert_eq!(
-            crate::entry::schema::canonical_runtime_tuple_digest(&borrowed, encoded.len()).unwrap(),
+            crate::entry::schema::canonical_runtime_tuple_digest(values.iter(), encoded.len())
+                .unwrap(),
             tuple.try_digest(encoded.len()).unwrap()
         );
         assert!(
-            crate::entry::schema::canonical_runtime_tuple_digest(&borrowed, encoded.len() - 1)
+            crate::entry::schema::canonical_runtime_tuple_digest(values.iter(), encoded.len() - 1)
                 .is_err()
         );
     }
@@ -4813,7 +4818,7 @@ mod identity_tests {
             .inspect_start_visit(fiber, start(&plan, generation))
             .expect("producer start preflight");
         let admission = registry.commit_start_visit(proof);
-        let need = admission.need().clone();
+        let need = *admission.need();
         let correlation = admission.correlation();
         assert!(registry.launch_for_need(&need).unwrap().task_submitted());
         let inner = || {
@@ -5009,16 +5014,7 @@ mod identity_tests {
             .admit_start(second, start(&plan, second.generation))
             .expect("join launch");
 
-        let snapshot = NeedProducerRegistryRestore {
-            task_admissions: registry.task_admissions().collect(),
-            launches: registry.launches().map(restore_launch).collect(),
-            invocations: registry
-                .invocations()
-                .map(|(token, launch)| (token, launch.correlation()))
-                .collect(),
-            invocation_frontiers: registry.invocation_frontiers(),
-            launch_frontiers: registry.launch_frontiers(),
-        };
+        let snapshot = unstarted_registry_snapshot(&registry);
         let mut restored = NeedProducerRegistry::default();
         restored
             .restore_registry(snapshot, &mut restore_admission(&plan))
@@ -5148,92 +5144,64 @@ mod identity_tests {
     }
 
     #[test]
-    fn need_producer_restore_rejects_missing_frontiers_atomically() {
-        for (policy, omit_invocations) in [
-            (TaskPolicy::JoinSameKey, true),
-            (TaskPolicy::AlwaysStart, false),
-        ] {
+    fn invalid_frontiers_do_not_publish_a_partial_registry_or_prevent_retry() {
+        for policy in [TaskPolicy::JoinSameKey, TaskPolicy::AlwaysStart] {
             let generation = GenerationId::new(12);
             let fiber = RuntimePersistentFiberId::from_allocated(24);
             let plan = registry_plan(7, 8, policy, HostRestartPolicy::Restartable, TaskClass::Io);
             let mut registry = NeedProducerRegistry::default();
             let invocation = registry
                 .begin_invocation(generation, fiber, registry_site(&plan))
-                .expect("producer invocation");
+                .unwrap();
             registry
-                .admit_start(invocation, start(&plan, invocation.generation))
-                .expect("producer launch");
-            let mut snapshot = NeedProducerRegistryRestore {
-                task_admissions: registry.task_admissions().collect(),
-                launches: registry.launches().map(restore_launch).collect(),
-                invocations: registry
-                    .invocations()
-                    .map(|(token, launch)| (token, launch.correlation()))
-                    .collect(),
-                invocation_frontiers: registry.invocation_frontiers(),
-                launch_frontiers: registry.launch_frontiers(),
+                .admit_start(invocation, start(&plan, generation))
+                .unwrap();
+
+            let reject_then_retry = |mutate: fn(&mut NeedProducerRegistryRestore)| {
+                let mut invalid = unstarted_registry_snapshot(&registry);
+                mutate(&mut invalid);
+                let mut restored = NeedProducerRegistry::default();
+                assert_eq!(
+                    restored.restore_registry(invalid, &mut restore_admission(&plan)),
+                    Err(NeedProducerAdmissionError::InvalidRestoredLaunch),
+                );
+                assert_eq!(restored.launches().count(), 0);
+                assert_eq!(restored.task_admissions().count(), 0);
+                assert!(restored.launch_frontiers().is_empty());
+                assert!(restored.invocation_frontiers().is_empty());
+
+                restored
+                    .restore_registry(
+                        unstarted_registry_snapshot(&registry),
+                        &mut restore_admission(&plan),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    restored.invocation_frontiers(),
+                    registry.invocation_frontiers()
+                );
+                assert_eq!(restored.launch_frontiers(), registry.launch_frontiers());
+                assert!(
+                    restored
+                        .launches()
+                        .map(RuntimeNeedProducerLaunch::correlation)
+                        .eq(registry
+                            .launches()
+                            .map(RuntimeNeedProducerLaunch::correlation))
+                );
             };
-            if omit_invocations {
-                snapshot.invocation_frontiers.clear();
-            } else {
-                snapshot.launch_frontiers.clear();
+            reject_then_retry(|image| image.invocation_frontiers.clear());
+            reject_then_retry(|image| image.invocation_frontiers[0].next_sequence += 1);
+            reject_then_retry(|image| {
+                image
+                    .invocation_frontiers
+                    .push(image.invocation_frontiers[0]);
+            });
+            if policy == TaskPolicy::AlwaysStart {
+                reject_then_retry(|image| image.launch_frontiers.clear());
+                reject_then_retry(|image| image.launch_frontiers[0].next_ordinal += 1);
+                reject_then_retry(|image| image.launch_frontiers.push(image.launch_frontiers[0]));
             }
-
-            let mut restored = NeedProducerRegistry::default();
-            assert_eq!(
-                restored.restore_registry(snapshot, &mut restore_admission(&plan)),
-                Err(NeedProducerAdmissionError::Admission(
-                    crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: NeedProducerAdmissionError::InvalidRestoredLaunch.to_string(),
-                    },
-                )),
-            );
-            assert_eq!(restored.launches().count(), 0);
-        }
-    }
-
-    #[test]
-    fn need_producer_restore_rejects_future_frontiers_atomically() {
-        for (policy, tamper_invocation) in [
-            (TaskPolicy::JoinSameKey, true),
-            (TaskPolicy::AlwaysStart, false),
-        ] {
-            let generation = GenerationId::new(13);
-            let fiber = RuntimePersistentFiberId::from_allocated(25);
-            let plan = registry_plan(9, 10, policy, HostRestartPolicy::Restartable, TaskClass::Io);
-            let mut registry = NeedProducerRegistry::default();
-            let invocation = registry
-                .begin_invocation(generation, fiber, registry_site(&plan))
-                .expect("producer invocation");
-            registry
-                .admit_start(invocation, start(&plan, invocation.generation))
-                .expect("producer launch");
-            let mut snapshot = NeedProducerRegistryRestore {
-                task_admissions: registry.task_admissions().collect(),
-                launches: registry.launches().map(restore_launch).collect(),
-                invocations: registry
-                    .invocations()
-                    .map(|(token, launch)| (token, launch.correlation()))
-                    .collect(),
-                invocation_frontiers: registry.invocation_frontiers(),
-                launch_frontiers: registry.launch_frontiers(),
-            };
-            if tamper_invocation {
-                snapshot.invocation_frontiers[0].next_sequence += 1;
-            } else {
-                snapshot.launch_frontiers[0].next_ordinal += 1;
-            }
-
-            let mut restored = NeedProducerRegistry::default();
-            assert_eq!(
-                restored.restore_registry(snapshot, &mut restore_admission(&plan)),
-                Err(NeedProducerAdmissionError::Admission(
-                    crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: NeedProducerAdmissionError::InvalidRestoredLaunch.to_string(),
-                    },
-                )),
-            );
-            assert_eq!(restored.launches().count(), 0);
         }
     }
 }

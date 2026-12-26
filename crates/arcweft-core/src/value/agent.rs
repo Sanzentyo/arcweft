@@ -1725,21 +1725,6 @@ impl RuntimeAgentValue {
         }
         strings
     }
-
-    pub(crate) fn predicate_collection_lengths(&self) -> Vec<usize> {
-        let mut lengths = Vec::new();
-        if let Self::Predicate(predicate) = self {
-            collect_predicate_collection_lengths(predicate, &mut lengths);
-        }
-        lengths
-    }
-
-    pub(crate) fn additional_structural_node_count(&self) -> usize {
-        match self {
-            Self::Predicate(predicate) => predicate_node_count(predicate).saturating_sub(1),
-            _ => 0,
-        }
-    }
 }
 
 fn predicate_ownership(predicate: &RuntimeAgentPredicate) -> RuntimeValueOwnership {
@@ -1827,44 +1812,6 @@ fn collect_predicate_strings<'a>(predicate: &'a RuntimeAgentPredicate, strings: 
             collect_predicate_strings(predicate, strings);
         }
         RuntimeAgentPredicate::DiagnosticsHasError => {}
-    }
-}
-
-fn collect_predicate_collection_lengths(
-    predicate: &RuntimeAgentPredicate,
-    lengths: &mut Vec<usize>,
-) {
-    match predicate {
-        RuntimeAgentPredicate::All { predicates } | RuntimeAgentPredicate::Any { predicates } => {
-            lengths.push(predicates.len());
-            for predicate in predicates {
-                collect_predicate_collection_lengths(predicate, lengths);
-            }
-        }
-        RuntimeAgentPredicate::Not { predicate } => {
-            collect_predicate_collection_lengths(predicate, lengths);
-        }
-        RuntimeAgentPredicate::Compare { .. }
-        | RuntimeAgentPredicate::Exists { .. }
-        | RuntimeAgentPredicate::ActionEnabled { .. }
-        | RuntimeAgentPredicate::DiagnosticsHasError => {}
-    }
-}
-
-fn predicate_node_count(predicate: &RuntimeAgentPredicate) -> usize {
-    match predicate {
-        RuntimeAgentPredicate::All { predicates } | RuntimeAgentPredicate::Any { predicates } => {
-            predicates.iter().fold(1_usize, |nodes, predicate| {
-                nodes.saturating_add(predicate_node_count(predicate))
-            })
-        }
-        RuntimeAgentPredicate::Not { predicate } => {
-            1_usize.saturating_add(predicate_node_count(predicate))
-        }
-        RuntimeAgentPredicate::Compare { .. }
-        | RuntimeAgentPredicate::Exists { .. }
-        | RuntimeAgentPredicate::ActionEnabled { .. }
-        | RuntimeAgentPredicate::DiagnosticsHasError => 1,
     }
 }
 
@@ -2096,12 +2043,12 @@ const fn value_kind(value: &RuntimeValue) -> &'static str {
         RuntimeValue::Bool(_) => "bool",
         RuntimeValue::Int(_) => "signed integer",
         RuntimeValue::UInt(_) => "unsigned integer",
+        RuntimeValue::F16(_) => "f16",
+        RuntimeValue::BF16(_) => "bf16",
+        RuntimeValue::F128(_) => "f128",
         RuntimeValue::F32(_) => "f32",
         RuntimeValue::F64(_) => "f64",
-        RuntimeValue::MatrixF32(_) => "matrix f32",
-        RuntimeValue::MatrixF64(_) => "matrix f64",
-        RuntimeValue::TensorF32(_) => "tensor f32",
-        RuntimeValue::TensorF64(_) => "tensor f64",
+        RuntimeValue::DenseNumeric(value) => value.ty().source_label(),
         RuntimeValue::String(_) => "string",
         RuntimeValue::Color(_) => "color",
         RuntimeValue::NeedHandle(_) => "need",

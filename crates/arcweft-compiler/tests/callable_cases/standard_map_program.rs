@@ -110,7 +110,7 @@ flow main() -> String {{ return "unused" }}
                 .unwrap();
             let mut maps = 0;
             selected.plan().visit_flow_ops(&mut |op| {
-                if matches!(op, arcweft_core::plan::FlowOp::StandardMap(_)) {
+                if matches!(op, arcweft_core::plan::FlowOp::StandardTransform(_)) {
                     maps += 1;
                 }
             });
@@ -165,7 +165,7 @@ flow main() -> String {{ return "unused" }}
             let product = arcweft_core::awbc::product_step::evaluate_pure_program_with_backend(
                 &Arc::new(decoded),
                 selected.program(),
-                &[input.clone()],
+                std::slice::from_ref(&input),
                 &mut product_backend,
             )
             .unwrap();
@@ -234,7 +234,7 @@ fn retained_map_prefix_evaluates_mapping_once_and_keeps_source_order() {
 
 #[test]
 fn compiled_map_consumption_owns_source_aliases_and_preserves_one_op_execution() {
-    use arcweft_core::plan::{FlowOp, RuntimeStandardMapCompletion};
+    use arcweft_core::plan::{FlowOp, RuntimeTransformCompletion};
     let source = r"
 #[pure]
 fn increment(item: i64) -> i64 { item + 1i64 }
@@ -251,7 +251,7 @@ flow main() -> i64 {
         .ops()
         .iter()
         .filter_map(|op| {
-            if let FlowOp::StandardMap(control) = op {
+            if let FlowOp::StandardTransform(control) = op {
                 Some(control)
             } else {
                 None
@@ -263,7 +263,7 @@ flow main() -> i64 {
     };
     assert!(matches!(
         control.completion(),
-        RuntimeStandardMapCompletion::Sum { .. }
+        RuntimeTransformCompletion::Sum { .. }
     ));
     assert!(control.consuming_body().is_some());
     assert_eq!(compiled.runtime_plan_stats.sequence_map_sum_fusions, 1);
@@ -287,16 +287,20 @@ fn direct_map_evaluates_receiver_before_mapping() {
 }
 
 #[test]
-fn opaque_map_mapping_requires_an_executed_ownership_guard() {
+fn opaque_transform_callback_requires_an_executed_ownership_guard() {
     for body in [
-        "return values.map(factory())",
-        "let mapper: Vec<i64> -> Vec<i64> effects {} = map(factory()); return mapper(values)",
+        "return values.map(map_factory())",
+        "let mapper: Vec<i64> -> Vec<i64> effects {} = map(map_factory()); return mapper(values)",
+        "return values.filter(filter_factory())",
+        "let select_values: Vec<i64> -> Vec<i64> effects {} = filter(filter_factory()); return select_values(values)",
     ] {
         let source = format!(
             r#"
 #[pure]
 fn increment(item: i64) -> i64 {{ item + 1i64 }}
-fn factory() -> (i64 -> i64 effects {{}}) {{ log.info("mapping"); increment }}
+fn map_factory() -> (i64 -> i64 effects {{}}) {{ log.info("mapping"); increment }}
+fn positive(item:i64) -> bool {{ item > 0i64 }}
+fn filter_factory() -> (i64 -> bool effects {{}}) {{ log.info("filtering"); positive }}
 pub fn root(values: Vec<i64>) -> Vec<i64> {{ {body} }}
 entry cli @entry.main {{ goto @flow.main }}
 flow main() -> i64 {{ return root([1i64, 2i64, 3i64]).sum() }}
@@ -308,26 +312,31 @@ flow main() -> i64 {{ return root([1i64, 2i64, 3i64]).sum() }}
                 .lower()
                 .unwrap()
                 .program;
-        let mut removed = 0;
+        use arcweft_core::awbc::{schema::AwbcInstruction, verify::AwbcVerifyError};
+
+        let verify = |program: &arcweft_core::awbc::schema::AwbcProgram| {
+            program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        };
+        verify(&lowered).unwrap();
+        let mut guards = Vec::new();
         for instruction in &mut lowered.instructions {
-            if matches!(
-                instruction,
-                arcweft_core::awbc::schema::AwbcInstruction::RequireUnrestricted { .. }
-            ) {
-                *instruction = arcweft_core::awbc::schema::AwbcInstruction::Nop;
-                removed += 1;
+            if let AwbcInstruction::RequireUnrestricted { value } = instruction {
+                guards.push(*value);
+                *instruction = AwbcInstruction::Nop;
             }
         }
-        assert!(removed > 0);
-        let error = lowered
-            .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
-            .expect_err("an opaque callback has no Copy proof without its runtime guard");
-        assert!(
-            error
-                .to_string()
-                .contains("producer-proven unrestricted CopyValue source"),
-            "{error:?}"
-        );
+        assert!(!guards.is_empty());
+        let error = verify(&lowered).unwrap_err();
+        let AwbcVerifyError::CopyWithoutProof {
+            instruction,
+            register,
+        } = error
+        else {
+            panic!("unexpected verifier rejection: {error:?}");
+        };
+        assert!(matches!(lowered.instructions[instruction],
+            AwbcInstruction::CopyValue { src, .. } if src == register));
+        assert!(guards.contains(&register));
     }
 }
 

@@ -7,10 +7,12 @@
 #[cfg(test)]
 use arcweft_core::task::task_events_are_normalized;
 use arcweft_core::task::{
-    BoundTaskSpec, CancelScopeId, GenerationId, LogicalEpoch, RuntimeTaskPublication,
-    SchedulerBudget, TaskClass, TaskCompletionError, TaskEnsureError, TaskEvent, TaskEventKind,
-    TaskId, TaskKey, TaskPolicy, TaskPublicationRevision, TaskSequence, compare_task_events,
+    BoundTaskSpec, CancelScopeId, RuntimeTaskPublication, SchedulerBudget, TaskClass,
+    TaskCompletionError, TaskEnsureError, TaskEvent, TaskEventKind, TaskId, TaskPolicy,
+    compare_task_events,
 };
+#[cfg(test)]
+use arcweft_core::task::{GenerationId, LogicalEpoch, TaskSequence};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Scheduler policy chosen by a host adapter.
@@ -272,7 +274,7 @@ impl RuntimeScheduler {
         for publication in events.iter() {
             let event = publication.event();
             self.publication_cursors
-                .insert(event.correlation.task_id.clone(), event.cursor);
+                .insert(event.correlation.task_id, event.cursor);
             self.complete_one(event);
         }
         self.stats.completion_events_out += events.len();
@@ -369,8 +371,7 @@ impl RuntimeScheduler {
             }
             TaskEventKind::Progress(_) => unreachable!("progress is nonterminal"),
         }
-        self.terminal_task_ids
-            .insert(event.correlation.task_id.clone());
+        self.terminal_task_ids.insert(event.correlation.task_id);
     }
 
     fn preflight_completions<P: RuntimeTaskPublication>(
@@ -389,18 +390,18 @@ impl RuntimeScheduler {
             {
                 return Err(if event.kind.is_terminal() {
                     TaskCompletionError::DuplicateTerminalEvent {
-                        task_id: event.correlation.task_id.clone(),
+                        task_id: event.correlation.task_id,
                     }
                 } else {
                     TaskCompletionError::EventAfterTerminal {
-                        task_id: event.correlation.task_id.clone(),
+                        task_id: event.correlation.task_id,
                     }
                 });
             }
 
             if !self.in_flight.contains_key(&event.correlation.task_id) {
                 return Err(TaskCompletionError::UnknownTask {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 });
             }
 
@@ -433,7 +434,7 @@ impl RuntimeScheduler {
             }
 
             if event.kind.is_terminal() {
-                terminal_in_batch.insert(event.correlation.task_id.clone());
+                terminal_in_batch.insert(event.correlation.task_id);
             }
         }
 

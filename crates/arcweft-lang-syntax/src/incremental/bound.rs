@@ -48,7 +48,6 @@ impl ParsedSourceData {
             .iter()
             .map(|diagnostic| SyntaxDiagnostic::bind(syntax.document(), diagnostic))
             .collect::<Result<Vec<_>, _>>()?;
-        let diagnostics = retain_first_diagnostic_identities(diagnostics);
         let document = Arc::clone(syntax.document());
         let data = Self {
             syntax,
@@ -92,27 +91,7 @@ impl ParsedSourceData {
     }
 }
 
-/// Removes diagnostics with the same structured identity while retaining the
-/// first parser event and its presentation message.
-fn retain_first_diagnostic_identities(diagnostics: Vec<SyntaxDiagnostic>) -> Vec<SyntaxDiagnostic> {
-    diagnostics
-        .into_iter()
-        .fold(Vec::new(), |mut unique, item| {
-            if !unique
-                .iter()
-                .any(|existing| item.has_same_deduplication_identity(existing))
-            {
-                unique.push(item);
-            }
-            unique
-        })
-}
-
 impl SyntaxDiagnostic {
-    fn has_same_deduplication_identity(&self, other: &Self) -> bool {
-        self.code == other.code && self.primary == other.primary && self.related == other.related
-    }
-
     pub(crate) fn bind(
         document: &SourceDocument,
         diagnostic: &PendingSyntaxDiagnostic,
@@ -161,6 +140,21 @@ impl SyntaxDiagnostic {
         self.related.as_ref()
     }
 
+    /// The optional label attached to the related source location.
+    pub fn related_message(&self) -> Option<&str> {
+        self.related_message.as_deref()
+    }
+
+    /// Grammar alternatives retained before any human-readable formatting.
+    pub fn expected(&self) -> &[String] {
+        &self.expected
+    }
+
+    /// Suggestions and edits bound to the same source revision as the diagnostic.
+    pub fn suggestions(&self) -> &[DiagnosticSuggestion] {
+        &self.suggestions
+    }
+
     /// Human-readable diagnostic detail; never an identity key.
     pub fn message(&self) -> &str {
         &self.message
@@ -184,61 +178,5 @@ impl SyntaxDiagnostic {
             .iter()
             .cloned()
             .fold(diagnostic, Diagnostic::with_suggestion)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SyntaxDiagnostic, retain_first_diagnostic_identities};
-    use arcweft_source::{SourceDocument, SourceDocumentId, SourceName, SourceRange};
-    use std::sync::Arc;
-
-    #[test]
-    fn diagnostic_dedup_uses_structured_identity_and_preserves_first_event_order() {
-        let name = SourceName::path("diagnostics.arcw");
-        let document = SourceDocument::try_new(
-            SourceDocumentId::try_new(name.display_name()).expect("valid source document ID"),
-            name,
-            Arc::<str>::from("abc"),
-        )
-        .expect("test source document");
-        let diagnostic =
-            |code, range, related: Option<SourceRange>, message: &str| SyntaxDiagnostic {
-                code,
-                primary: document.span(range).expect("valid diagnostic span"),
-                related: related.map(|range| document.span(range).expect("valid related span")),
-                message: message.to_owned(),
-                related_message: None,
-                expected: Box::new([]),
-                suggestions: Box::new([]),
-            };
-        let second = diagnostic("E_SECOND", SourceRange::new(2, 3), None, "second");
-        let first = diagnostic("E_FIRST", SourceRange::new(0, 1), None, "first");
-        let same_position_different_message =
-            diagnostic("E_FIRST", SourceRange::new(0, 1), None, "different");
-        let distinct_related = diagnostic(
-            "E_FIRST",
-            SourceRange::new(0, 1),
-            Some(SourceRange::new(1, 2)),
-            "first with related evidence",
-        );
-
-        let retained = retain_first_diagnostic_identities(vec![
-            second.clone(),
-            first.clone(),
-            second,
-            same_position_different_message,
-            distinct_related.clone(),
-            first,
-        ]);
-
-        assert_eq!(
-            retained,
-            vec![
-                diagnostic("E_SECOND", SourceRange::new(2, 3), None, "second"),
-                diagnostic("E_FIRST", SourceRange::new(0, 1), None, "first"),
-                distinct_related,
-            ]
-        );
     }
 }

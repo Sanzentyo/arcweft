@@ -2760,7 +2760,7 @@ mod function_semantic_role_wire_tests {
             assert_eq!(&bytes[1..33], function.definition.as_bytes());
             for identity_len in 0..32 {
                 let mut truncated =
-                    Reader::new(&bytes[..1 + identity_len], &AwbcDecodeBudget::default());
+                    Reader::new(&bytes[..=identity_len], &AwbcDecodeBudget::default());
                 assert!(AwbcFunction::read_wire(&mut truncated).is_err());
             }
             let mut reader = Reader::new(&bytes, &AwbcDecodeBudget::default());

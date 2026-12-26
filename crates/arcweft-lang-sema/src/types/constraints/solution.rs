@@ -37,10 +37,10 @@ mod instantiation;
 #[cfg(test)]
 mod predicate_tests;
 mod template;
+#[cfg(test)]
+pub(super) use template::map_effects_with_control;
 pub(crate) use template::{LocalizedTypeTemplate, TypeTemplateLocalizer};
-pub(super) use template::{
-    map_effects_with_control, map_predicate_with_control, map_term_with_control,
-};
+pub(super) use template::{map_predicate_with_control, map_term_with_control};
 #[cfg(test)]
 mod tests;
 pub(crate) use instantiation::ClosedTypeInstantiation;
@@ -1134,24 +1134,20 @@ fn map_completed_self_error(
     match error {
         TypeConstraintError::Abort(error) => TypeConstraintError::Abort(error),
         TypeConstraintError::Invariant(error) => TypeConstraintError::Invariant(error),
-        TypeConstraintError::Rejected(TypeConstraintRejection::UnresolvedType)
-        | TypeConstraintError::Rejected(TypeConstraintRejection::Mismatch)
-        | TypeConstraintError::Rejected(TypeConstraintRejection::AmbiguousSolution { .. })
-        | TypeConstraintError::Rejected(TypeConstraintRejection::CyclicInstantiation { .. })
-        | TypeConstraintError::Rejected(TypeConstraintRejection::IncompleteInstantiation {
-            ..
-        })
-        | TypeConstraintError::Rejected(TypeConstraintRejection::EscapingInstantiation {
-            ..
-        })
-        | TypeConstraintError::Rejected(TypeConstraintRejection::EffectSubset { .. })
-        | TypeConstraintError::Rejected(TypeConstraintRejection::EffectUnsatisfiable)
-        | TypeConstraintError::Rejected(TypeConstraintRejection::EffectNonPrincipal) => {
-            completed_solution_invariant(
-                super::InheritedSolutionInvariantKind::Forbidden,
-                Some(binding_parameter),
-            )
-        }
+        TypeConstraintError::Rejected(
+            TypeConstraintRejection::UnresolvedType
+            | TypeConstraintRejection::Mismatch
+            | TypeConstraintRejection::AmbiguousSolution { .. }
+            | TypeConstraintRejection::CyclicInstantiation { .. }
+            | TypeConstraintRejection::IncompleteInstantiation { .. }
+            | TypeConstraintRejection::EscapingInstantiation { .. }
+            | TypeConstraintRejection::EffectSubset { .. }
+            | TypeConstraintRejection::EffectUnsatisfiable
+            | TypeConstraintRejection::EffectNonPrincipal,
+        ) => completed_solution_invariant(
+            super::InheritedSolutionInvariantKind::Forbidden,
+            Some(binding_parameter),
+        ),
     }
 }
 

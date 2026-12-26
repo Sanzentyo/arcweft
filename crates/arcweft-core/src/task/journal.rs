@@ -37,7 +37,7 @@ impl TaskSubmission {
     }
 }
 
-impl<P, S: super::TaskExecutionSource> TaskSubmission<P, super::TaskPlanSemanticDigest, S> {
+impl<P, S> TaskSubmission<P, super::TaskPlanSemanticDigest, S> {
     pub(crate) fn map_source_admitted<T, E>(
         self,
         source: impl FnOnce(S) -> Result<T, E>,
@@ -54,6 +54,7 @@ impl<P, S: super::TaskExecutionSource> TaskSubmission<P, super::TaskPlanSemantic
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         admission.validate_metadata(&self.handle)?;
         self.spec
@@ -124,14 +125,49 @@ impl TaskAdmissionUndo {
     }
 }
 
-struct TaskAdmissionTransaction<'a> {
+/// Keep the common single admission inline. A batch must unwind in reverse
+/// issue order, including repeated starts in the same producer namespace.
+#[must_use = "uncommitted admissions are rolled back"]
+pub(crate) struct TaskAdmissionTransaction<'a> {
     journal: &'a mut TaskAdmissionJournal,
-    undo: Option<TaskAdmissionUndo>,
+    first: Option<TaskAdmissionUndo>,
+    following: Vec<TaskAdmissionUndo>,
+}
+
+impl TaskAdmissionTransaction<'_> {
+    fn admit(&mut self, prepared: PreparedTaskAdmission) -> TaskHandle {
+        let (handle, undo) = self.journal.commit_provisional(prepared);
+        if let Some(undo) = undo {
+            if self.first.is_none() {
+                self.first = Some(undo);
+            } else {
+                self.following.push(undo);
+            }
+        }
+        handle
+    }
+
+    pub(crate) fn ensure_task(
+        &mut self,
+        spec: TaskSpec,
+    ) -> Result<TaskSubmission, TaskEnsureError> {
+        let prepared = self.journal.inspect_task(spec)?;
+        let handle = self.admit(prepared);
+        Ok(self
+            .journal
+            .submission(handle)
+            .expect("admitted by this transaction"))
+    }
+
+    pub(crate) fn commit(mut self) {
+        self.first = None;
+        self.following.clear();
+    }
 }
 
 impl Drop for TaskAdmissionTransaction<'_> {
     fn drop(&mut self) {
-        if let Some(undo) = self.undo.take() {
+        for undo in self.following.drain(..).rev().chain(self.first.take()) {
             undo.apply(self.journal);
         }
     }
@@ -165,18 +201,6 @@ impl TaskAdmissionJournal {
         &self,
     ) -> impl Iterator<Item = (&TaskSpec, TaskHandle)> + '_ {
         self.accepted.values().map(|row| (&row.spec, row.handle))
-    }
-
-    pub(super) fn validate_submissions<
-        P: crate::value::RuntimeStoredValue,
-        S: super::TaskExecutionSource,
-    >(
-        submissions: &[TaskSubmission<P, super::TaskPlanSemanticDigest, S>],
-    ) -> Result<BTreeMap<(GenerationId, NeedProducerInstanceKey), u64>, TaskEnsureError> {
-        for submission in submissions {
-            submission.spec().validate_task_descriptor()?;
-        }
-        Self::validate_submission_journal(submissions)
     }
 
     pub(super) fn validate_submission_journal<P, S: super::TaskExecutionSource>(
@@ -223,6 +247,14 @@ impl TaskAdmissionJournal {
             })
             .collect()
     }
+    pub(super) fn transaction(&mut self) -> TaskAdmissionTransaction<'_> {
+        TaskAdmissionTransaction {
+            journal: self,
+            first: None,
+            following: Vec::new(),
+        }
+    }
+
     /// Makes the receipt available only inside an accepted journal transaction.
     /// A failed owner publication, including unwinding, restores its frontier.
     pub(super) fn with_admission<T, E>(
@@ -230,13 +262,9 @@ impl TaskAdmissionJournal {
         prepared: PreparedTaskAdmission,
         publish: impl FnOnce(TaskHandle) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (handle, undo) = self.commit_provisional(prepared);
-        let mut transaction = TaskAdmissionTransaction {
-            journal: self,
-            undo,
-        };
-        let result = publish(handle)?;
-        transaction.undo = None;
+        let mut transaction = self.transaction();
+        let result = publish(transaction.admit(prepared))?;
+        transaction.commit();
         Ok(result)
     }
 
@@ -485,16 +513,50 @@ mod tests {
         let before = journal.clone();
         let prepared = journal.inspect_task(spec.clone()).unwrap();
         assert_eq!(prepared.correlation().launch_ordinal.get(), 1);
-        assert_eq!(
-            journal.with_admission(prepared, |_| Err::<(), _>("binding rejected")),
-            Err("binding rejected")
-        );
+        let rejected = journal.with_admission(prepared, |handle| {
+            Err::<(), _>(handle.correlation.launch_ordinal)
+        });
+        assert_eq!(rejected.unwrap_err().get(), 1);
         assert_eq!(journal, before);
         let first = journal.ensure_task(spec.clone()).unwrap();
         let second = journal.ensure_task(spec).unwrap();
         assert_eq!(first.correlation.launch_ordinal.get(), 1);
         assert_eq!(second.correlation.launch_ordinal.get(), 2);
         assert_ne!(first.correlation.task_id, second.correlation.task_id);
+    }
+
+    #[test]
+    fn rejected_batch_restores_repeated_launch_frontier_and_existing_join() {
+        let mut journal = TaskAdmissionJournal::default();
+        let join = specification(TaskPolicy::JoinSameKey);
+        let owner = journal.ensure_task(join.clone()).unwrap();
+        let start = specification(TaskPolicy::AlwaysStart);
+        journal.ensure_task(start.clone()).unwrap();
+        let before = journal.clone();
+        {
+            let mut batch = journal.transaction();
+            assert_eq!(batch.ensure_task(join.clone()).unwrap().handle(), owner);
+            for _ in 0..3 {
+                batch.ensure_task(start.clone()).unwrap();
+            }
+            let mut conflict = join;
+            conflict.priority = TaskPriority(7);
+            assert!(matches!(
+                batch.ensure_task(conflict),
+                Err(TaskEnsureError::JoinSpecificationConflict { owner_id, .. })
+                    if owner_id == owner.correlation.task_id
+            ));
+        }
+        assert_eq!(journal, before);
+        assert_eq!(
+            journal
+                .ensure_task(start)
+                .unwrap()
+                .correlation
+                .launch_ordinal
+                .get(),
+            2
+        );
     }
 
     #[test]

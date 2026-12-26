@@ -565,7 +565,23 @@ fn forged_program_child_save_rejects_without_losing_the_original_handle_or_resul
             let started = started.expect("the actual accepted Program handle was published");
             let before = runtime.snapshot_product_for_save().unwrap();
             assert_eq!(before.child_fibers.len(), 1);
-            for case in 0..3 {
+            use arcweft_core::presentation::RuntimePresentationError;
+            use arcweft_core::value::AwbcRuntimeValueSnapshotError;
+            let child = &before.child_fibers[0].fiber;
+            let arcweft_core::awbc::fiber::AwbcFiberRoot::Task(task) = child.root else {
+                panic!("queued job must start at its task");
+            };
+            for (case, expected) in [
+                AwbcRuntimeValueSnapshotError::Presentation(RuntimePresentationError::Owner),
+                AwbcRuntimeValueSnapshotError::MissingProgramOwner {
+                    task,
+                    child: child.instance,
+                },
+                AwbcRuntimeValueSnapshotError::Presentation(RuntimePresentationError::InvalidState),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let mut saved = AwbcProductExecutorSaveSnapshot::from_live(
                     &before,
                     runtime.admitted_product_awbc_program().unwrap(),
@@ -599,13 +615,10 @@ fn forged_program_child_save_rejects_without_losing_the_original_handle_or_resul
                         reason
                     }
                 };
-                assert!(
-                    matches!(
-                        reason,
-                        ArcweftRuntimeExecutorSnapshotError::ProductAwbc { .. }
-                    ),
-                    "case={case}: {reason}"
-                );
+                let ArcweftRuntimeExecutorSnapshotError::RetainedValue(source) = reason else {
+                    panic!("unexpected child admission failure for case {case}: {reason:?}")
+                };
+                assert_eq!(*source, expected, "case={case}, backend={backend:?}");
                 let after = runtime.snapshot_product_for_save().unwrap();
                 assert_eq!(after, before, "case={case}, backend={backend:?}");
             }
@@ -710,13 +723,15 @@ fn native_thread_quota_rejection_publishes_no_child_or_task() {
         assert_eq!(result.stats.child_fibers, 0);
         assert!(result.output.requests.tasks.is_empty());
         if !result.output.diagnostics.is_empty() {
-            assert!(
-                result.output.diagnostics.iter().any(|diagnostic| {
-                    diagnostic.category == arcweft_core::step::RuntimeDiagnosticCategory::Budget
-                        && diagnostic.message.contains("Program task start")
-                }),
-                "step={step}: {:?}",
-                result.output.diagnostics
+            let [failure] = result.output.diagnostics.as_slice() else {
+                panic!(
+                    "unexpected diagnostics on step {step}: {:?}",
+                    result.output.diagnostics
+                )
+            };
+            assert_eq!(
+                failure.category,
+                arcweft_core::step::RuntimeDiagnosticCategory::Budget
             );
             return;
         }
@@ -882,16 +897,14 @@ fn include_rejects_a_parameterized_flow_before_executable_publication() {
     .expect_err("Include cannot fabricate the required input");
     assert_eq!(
         error.project().stage(),
-        ProjectCompileStage::RuntimePlanLower.as_str()
+        ProjectCompileStage::RuntimePlanLower
     );
-    assert!(
-        error.project().diagnostics().iter().any(|diagnostic| {
-            diagnostic.stage() == ProjectCompileStage::RuntimePlanLower
-                && diagnostic
-                    .diagnostic()
-                    .message()
-                    .contains("zero-input invocation ABI")
-        }),
-        "{error:?}"
+    let [failure] = error.project().diagnostics() else {
+        panic!("one include failure: {error:?}")
+    };
+    assert_eq!(failure.stage(), ProjectCompileStage::RuntimePlanLower);
+    assert_eq!(
+        failure.diagnostic().code().unwrap().as_str(),
+        "compiler.flow.include_requires_inputs"
     );
 }

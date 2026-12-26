@@ -1,5 +1,8 @@
 //! Candidate-transaction state and mutation rollback.
 
+mod expression_facts;
+
+use expression_facts::{ExpressionFacts, ExpressionUpdates};
 use std::sync::Arc;
 
 use arcweft_lang_hir::project::HirSemanticPathOwnerId;
@@ -377,7 +380,7 @@ pub(super) struct SemanticFactState {
     issuer: Arc<CandidateFactIssuer>,
     locals: BTreeMap<LocalId, TypeKind<crate::types::PreparedEffects>>,
     patterns: BTreeMap<PatternId, TypeKind<crate::types::PreparedEffects>>,
-    expressions: BTreeMap<ExprId, PreparedExpressionFact>,
+    expressions: ExpressionFacts,
     source_type_decisions: Vec<PreparedSourceTypeDecision>,
     checked_content: PreparedCheckedContentCatalog,
     expression_stack: BTreeSet<ExprId>,
@@ -638,7 +641,7 @@ struct CandidateSemanticProjectionData {
 struct CandidateProjectionFacts {
     locals: BTreeMap<LocalId, Option<TypeKind<crate::types::PreparedEffects>>>,
     patterns: BTreeMap<PatternId, Option<TypeKind<crate::types::PreparedEffects>>>,
-    expressions: BTreeMap<ExprId, Option<PreparedExpressionFact>>,
+    expressions: ExpressionUpdates,
     source_type_decisions: Vec<PreparedSourceTypeDecision>,
     checked_content: BTreeMap<
         arcweft_lang_hir::dialogue_application::HirDialogueContentId,
@@ -943,7 +946,7 @@ impl SemanticFactState {
             issuer: Arc::new(CandidateFactIssuer),
             locals: BTreeMap::new(),
             patterns: BTreeMap::new(),
-            expressions: BTreeMap::new(),
+            expressions: ExpressionFacts::default(),
             source_type_decisions: Vec::new(),
             checked_content: PreparedCheckedContentCatalog::default(),
             expression_stack: BTreeSet::new(),
@@ -1202,7 +1205,7 @@ impl SemanticFactState {
             matches!(mutation, SemanticFactMutation::Expression { owner: candidate, .. } if *candidate == owner)
         });
         Ok(touched
-            .then(|| self.expressions.get(&owner).cloned())
+            .then(|| self.expressions().get(&owner).cloned())
             .flatten())
     }
 
@@ -1447,7 +1450,7 @@ impl SemanticFactState {
     }
 
     pub(super) const fn expressions(&self) -> &BTreeMap<ExprId, PreparedExpressionFact> {
-        &self.expressions
+        self.expressions.rows()
     }
 
     pub(super) fn source_type_decisions(
@@ -1480,13 +1483,13 @@ impl SemanticFactState {
             return Err(CandidateFactTransactionViolation::UnrecoverableLedger);
         }
         if !matches!(
-            self.expressions.get(&owner),
+            self.expressions().get(&owner),
             Some(PreparedExpressionFact::DialogueApplication(_))
         ) {
             return Err(CandidateFactTransactionViolation::ProjectionUnavailable);
         }
         let site =
-            self.expressions
+            self.expressions()
                 .get(&owner)
                 .and_then(|fact| fact.checked_call_site(owner))
                 .filter(|site| {
@@ -1499,7 +1502,7 @@ impl SemanticFactState {
                 .ok_or(CandidateFactTransactionViolation::ProjectionUnavailable)?;
         let PreparedExpressionFact::DialogueApplication(application) = self
             .expressions
-            .remove(&owner)
+            .replace(owner, None)
             .expect("the checked variant test proves the row exists")
         else {
             unreachable!("the checked variant test proves the row family")
@@ -1532,7 +1535,7 @@ impl SemanticFactState {
             return Err(CandidateFactTransactionViolation::UnrecoverableLedger);
         }
         let site =
-            self.expressions
+            self.expressions()
                 .get(&owner)
                 .and_then(|fact| fact.checked_call_site(owner))
                 .filter(|site| {
@@ -1545,7 +1548,7 @@ impl SemanticFactState {
                 .ok_or(CandidateFactTransactionViolation::ProjectionUnavailable)?;
         let PreparedExpressionFact::ContentApplication(application) = self
             .expressions
-            .remove(&owner)
+            .replace(owner, None)
             .ok_or(CandidateFactTransactionViolation::ProjectionUnavailable)?
         else {
             return Err(CandidateFactTransactionViolation::ProjectionUnavailable);
@@ -1581,7 +1584,7 @@ impl SemanticFactState {
         if self.prepared_calls.is_some()
             || !self.candidate_checkpoints.is_empty()
             || !self.candidate_journal.is_empty()
-            || self.expressions.contains_key(&proof.owner)
+            || self.expressions().contains_key(&proof.owner)
             || proof.site
                 != (CheckedCallSite::AttachedContentApplication {
                     expression: proof.owner,
@@ -1607,7 +1610,7 @@ impl SemanticFactState {
         if self.prepared_calls.is_some()
             || !self.candidate_checkpoints.is_empty()
             || !self.candidate_journal.is_empty()
-            || self.expressions.contains_key(&proof.owner)
+            || self.expressions().contains_key(&proof.owner)
             || proof.site
                 != (CheckedCallSite::AttachedContentApplication {
                     expression: proof.owner,
@@ -2217,7 +2220,7 @@ impl SemanticFactState {
                 expressions: owners
                     .expressions
                     .into_iter()
-                    .map(|owner| (owner, self.expressions.remove(&owner)))
+                    .map(|owner| (owner, self.expressions.replace(owner, None)))
                     .collect(),
                 checked_content: owners
                     .checked_content
@@ -2435,7 +2438,15 @@ impl SemanticFactState {
                 }
             }
         }
-        self.preflight_projection_call_graph(projections)?;
+        self.expressions.check_projection(
+            self.prepared_calls()?,
+            projections.iter().map(|projection| {
+                (
+                    &projection.data.graph_delta,
+                    &projection.data.facts.expressions,
+                )
+            }),
+        )?;
         Ok(())
     }
 
@@ -2750,7 +2761,7 @@ impl SemanticFactState {
         // already correlated call expression after taking the prepared graph.
         // It cannot create a new call-backed expression or change its site
         // family after that affine boundary.
-        self.expressions
+        self.expressions()
             .get(&owner)
             .and_then(|existing| existing.checked_call_site(owner))
             .filter(|existing| *existing == site)
@@ -2760,20 +2771,15 @@ impl SemanticFactState {
 
     fn validate_call_expression_graph(&self) -> Result<(), CandidateFactTransactionViolation> {
         let graph = self.prepared_calls()?;
-        let expression_mismatch = self.expressions.iter().find(|(owner, expression)| {
+        let expression_mismatch = self.expressions().iter().find(|(owner, expression)| {
             expression
                 .checked_call_site(**owner)
                 .is_some_and(|site| graph.site_state(site).is_none())
         });
         let graph_mismatch = graph.sites().find(|site| {
             let site = *site;
-            let owner = match site {
-                CheckedCallSite::HirCall(owner)
-                | CheckedCallSite::AttachedContentApplication {
-                    expression: owner, ..
-                } => owner,
-            };
-            self.expressions
+            let owner = site.expression();
+            self.expressions()
                 .get(&owner)
                 .and_then(|expression| expression.checked_call_site(owner))
                 != Some(site)
@@ -2784,63 +2790,6 @@ impl SemanticFactState {
         Ok(())
     }
 
-    fn preflight_projection_call_graph(
-        &self,
-        projections: &[CandidateSemanticProjection],
-    ) -> Result<(), CandidateFactTransactionViolation> {
-        let graph = self.prepared_calls()?;
-        let mut delta_sites = Vec::new();
-        let mut expression_updates = BTreeMap::new();
-        for projection in projections {
-            let expressions = &projection.data.facts.expressions;
-            for &(site, _) in &*projection
-                .data
-                .graph_delta
-                .site_states()
-                .map_err(|violation| {
-                    CandidateFactTransactionViolation::PreparedCallGraph(violation.into())
-                })?
-            {
-                let owner = site.expression();
-                if expressions
-                    .get(&owner)
-                    .and_then(Option::as_ref)
-                    .and_then(|fact| fact.checked_call_site(owner))
-                    != Some(site)
-                {
-                    return Err(Self::call_graph_mismatch());
-                }
-                delta_sites.push(site);
-            }
-            expression_updates.extend(expressions.iter().map(|(&owner, expression)| {
-                let site = expression
-                    .as_ref()
-                    .and_then(|fact| fact.checked_call_site(owner));
-                (owner, site)
-            }));
-        }
-        let graph_sites = graph.sites().collect::<BTreeSet<_>>();
-        let expression_sites = self
-            .expressions
-            .iter()
-            .filter_map(|(owner, expression)| {
-                expression
-                    .checked_call_site(*owner)
-                    .map(|site| (*owner, site))
-            })
-            .collect::<BTreeMap<_, _>>();
-        if projected_call_site_inventories_match(
-            graph_sites,
-            delta_sites,
-            expression_sites,
-            expression_updates,
-        ) {
-            Ok(())
-        } else {
-            Err(Self::call_graph_mismatch())
-        }
-    }
-
     pub(super) fn publish_new_expression(
         &mut self,
         owner: ExprId,
@@ -2849,7 +2798,7 @@ impl SemanticFactState {
         let value = value.into();
         self.ensure_healthy()
             .map_err(ExpressionFactWriteViolation::Candidate)?;
-        if self.expressions.contains_key(&owner) {
+        if self.expressions().contains_key(&owner) {
             return Err(ExpressionFactWriteViolation::AlreadyPublished);
         }
         self.validate_call_expression_write(owner, &value)
@@ -2873,7 +2822,7 @@ impl SemanticFactState {
     ) -> Result<(), CandidateFactTransactionViolation> {
         self.ensure_healthy()?;
         if self
-            .expressions
+            .expressions()
             .get(&owner)
             .is_some_and(|expression| expression.checked_call_site(owner).is_some())
         {
@@ -2924,7 +2873,7 @@ impl SemanticFactState {
         let value = value.into();
         self.ensure_healthy()
             .map_err(ExpressionFactWriteViolation::Candidate)?;
-        if !self.expressions.contains_key(&owner) {
+        if !self.expressions().contains_key(&owner) {
             return Err(ExpressionFactWriteViolation::MissingPublishedFact);
         }
         self.validate_call_expression_write(owner, &value)
@@ -2955,7 +2904,7 @@ impl SemanticFactState {
             .map_err(ExpressionFactWriteViolation::Candidate)?;
         if replacements
             .keys()
-            .any(|owner| !self.expressions.contains_key(owner))
+            .any(|owner| !self.expressions().contains_key(owner))
         {
             return Err(ExpressionFactWriteViolation::MissingPublishedFact);
         }
@@ -2967,7 +2916,7 @@ impl SemanticFactState {
     }
 
     fn write_expression(&mut self, owner: ExprId, value: PreparedExpressionFact) {
-        let previous = self.expressions.insert(owner, value);
+        let previous = self.expressions.replace(owner, Some(value));
         if !self.candidate_checkpoints.is_empty() {
             self.candidate_journal
                 .push(SemanticFactMutation::Expression { owner, previous });
@@ -2975,7 +2924,7 @@ impl SemanticFactState {
     }
 
     fn remove_expression(&mut self, owner: ExprId) {
-        let previous = self.expressions.remove(&owner);
+        let previous = self.expressions.replace(owner, None);
         if previous.is_some() && !self.candidate_checkpoints.is_empty() {
             self.candidate_journal
                 .push(SemanticFactMutation::Expression { owner, previous });
@@ -3003,7 +2952,7 @@ impl SemanticFactState {
             control.check()?;
             let site = replacements
                 .get(&owner)
-                .or_else(|| self.expressions.get(&owner))
+                .or_else(|| self.expressions().get(&owner))
                 .and_then(|expression| expression.checked_call_site(owner));
             if site != Some(facts.outcome().site()) {
                 return Err(Self::call_graph_mismatch().into());
@@ -3203,7 +3152,7 @@ impl SemanticFactState {
                     );
                 }
                 SemanticFactMutation::Expression { owner, previous } => {
-                    restore_map_entry(&mut self.expressions, owner, previous);
+                    self.expressions.replace(owner, previous);
                 }
                 SemanticFactMutation::CheckedContent { content, previous } => {
                     if self
@@ -3401,7 +3350,7 @@ impl SemanticFactState {
     }
 }
 
-impl<'project, 'catalog, 'control> super::Analyzer<'project, 'catalog, 'control> {
+impl super::Analyzer<'_, '_, '_> {
     /// Sole owner of candidate checkpoint lifecycle.  Raw state operations stay
     /// private to this module so a callback cannot close a checkpoint without
     /// the trusted abort/recovery path.
@@ -3512,31 +3461,6 @@ impl<'project, 'catalog, 'control> super::Analyzer<'project, 'catalog, 'control>
             }
         }
     }
-}
-
-fn projected_call_site_inventories_match(
-    mut graph_sites: BTreeSet<CheckedCallSite>,
-    delta_sites: impl IntoIterator<Item = CheckedCallSite>,
-    mut expression_sites: BTreeMap<ExprId, CheckedCallSite>,
-    expression_updates: BTreeMap<ExprId, Option<CheckedCallSite>>,
-) -> bool {
-    for site in delta_sites {
-        if !graph_sites.insert(site) {
-            return false;
-        }
-    }
-    for (owner, site) in expression_updates {
-        match site {
-            Some(site) if site.expression() == owner => {
-                expression_sites.insert(owner, site);
-            }
-            Some(_) => return false,
-            None => {
-                expression_sites.remove(&owner);
-            }
-        }
-    }
-    expression_sites.values().copied().collect::<BTreeSet<_>>() == graph_sites
 }
 
 fn restore_map_entry<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: Option<V>) {
@@ -3655,7 +3579,7 @@ mod tests {
         let mut state = SemanticFactState::new();
         state.prepared_calls = None;
         let original = PreparedExpressionFact::from(original);
-        state.expressions.insert(owner, original.clone());
+        state.write_expression(owner, original.clone());
         let cancellation = AtomicBool::new(true);
         let control = FinalSemanticAnalysisControl::new(&cancellation);
         let replacements = BTreeMap::from([(owner, updated.into())]);
@@ -3930,46 +3854,146 @@ mod tests {
         Vec::new().into_boxed_slice()
     }
 
-    #[test]
-    fn projection_call_correlation_rejects_missing_expression_site_before_apply() {
-        let site = graph_sites()[0];
-        assert!(!projected_call_site_inventories_match(
-            BTreeSet::new(),
-            [site],
-            BTreeMap::new(),
-            BTreeMap::new(),
-        ));
+    fn call_expression() -> PreparedExpressionFact {
+        use crate::final_analysis::{
+            CheckedExpressionResolution, CheckedTypeSelection, prepared::PreparedResolvedExpression,
+        };
+
+        PreparedResolvedExpression::value(
+            TypeKind::I64,
+            CheckedTypeSelection::Inferred,
+            crate::effects::EffectSet::new(),
+            CheckedExpressionResolution::Call,
+        )
+        .into()
+    }
+
+    fn call_delta(
+        graph: &mut PreparedCallGraph<()>,
+        sites: &[CheckedCallSite],
+    ) -> PreparedCallGraphDelta<()> {
+        let checkpoint = graph.begin_delta(&mut work()).unwrap();
+        for &site in sites {
+            graph
+                .seal_unselected(site, no_graph_dependencies(), ())
+                .unwrap();
+        }
+        graph.extract_delta(checkpoint, &mut work()).unwrap()
     }
 
     #[test]
-    fn projection_call_correlation_rejects_extra_expression_site_before_apply() {
-        let site = graph_sites()[0];
-        assert!(!projected_call_site_inventories_match(
-            BTreeSet::new(),
-            [],
-            BTreeMap::new(),
-            BTreeMap::from([(site.expression(), Some(site))]),
-        ));
+    fn projection_call_correlation_requires_exact_expression_and_site_coverage() {
+        let sites = graph_sites();
+        let mut graph = PreparedCallGraph::<()>::new();
+        let expressions = ExpressionFacts::default();
+        let delta = call_delta(&mut graph, &sites[..2]);
+        let first = sites[0].expression();
+        let second = sites[1].expression();
+        let extra = sites[2].expression();
+        let mut updates = ExpressionUpdates::from([(first, Some(call_expression()))]);
+        assert_eq!(
+            expressions.check_projection(&graph, [(&delta, &updates)]),
+            Err(SemanticFactState::call_graph_mismatch())
+        );
+        updates.insert(second, Some(call_expression()));
+        expressions
+            .check_projection(&graph, [(&delta, &updates)])
+            .unwrap();
+        updates.insert(extra, Some(call_expression()));
+        assert_eq!(
+            expressions.check_projection(&graph, [(&delta, &updates)]),
+            Err(SemanticFactState::call_graph_mismatch())
+        );
     }
 
     #[test]
     fn projection_call_correlation_rejects_wrong_site_family_before_apply() {
-        let site = graph_sites()[0];
-        let CheckedCallSite::HirCall(owner) = site else {
-            panic!("fixture site must be a HIR call");
-        };
-        assert!(!projected_call_site_inventories_match(
-            BTreeSet::new(),
-            [site],
-            BTreeMap::new(),
-            BTreeMap::from([(
-                owner,
-                Some(CheckedCallSite::AttachedContentApplication {
-                    expression: owner,
-                    family: crate::callable::CheckedAttachedContentApplicationFamily::DialogueLine,
-                }),
-            )]),
-        ));
+        let owner = graph_sites()[0].expression();
+        let mut graph = PreparedCallGraph::<()>::new();
+        let delta = call_delta(
+            &mut graph,
+            &[CheckedCallSite::AttachedContentApplication {
+                expression: owner,
+                family: crate::callable::CheckedAttachedContentApplicationFamily::DialogueLine,
+            }],
+        );
+        let updates = ExpressionUpdates::from([(owner, Some(call_expression()))]);
+        assert_eq!(
+            ExpressionFacts::default().check_projection(&graph, [(&delta, &updates)]),
+            Err(SemanticFactState::call_graph_mismatch())
+        );
+    }
+
+    #[test]
+    fn projection_checks_the_live_graph_across_replacement_extraction_and_rollback() {
+        let sites = graph_sites();
+        let owner = sites[0].expression();
+        let mut graph = PreparedCallGraph::<()>::new();
+        let empty = call_delta(&mut graph, &[]);
+        let duplicate = call_delta(&mut graph, &sites[..1]);
+        let checkpoint = graph.begin_delta(&mut work()).unwrap();
+        graph
+            .seal_unselected(sites[0], no_graph_dependencies(), ())
+            .unwrap();
+        let mut state = SemanticFactState::new();
+        let call = ExpressionUpdates::from([(owner, Some(call_expression()))]);
+        let no_changes = ExpressionUpdates::new();
+        let remove = ExpressionUpdates::from([(owner, None)]);
+        assert!(
+            state
+                .expressions
+                .check_projection(&graph, [(&empty, &no_changes)])
+                .is_err()
+        );
+        state
+            .expressions
+            .check_projection(&graph, [(&empty, &call)])
+            .unwrap();
+        state.write_expression(owner, call_expression());
+        state
+            .expressions
+            .check_projection(&graph, [(&empty, &no_changes)])
+            .unwrap();
+        state
+            .expressions
+            .check_projection(&graph, [(&empty, &call)])
+            .unwrap();
+        assert!(
+            state
+                .expressions
+                .check_projection(&graph, [(&duplicate, &call)])
+                .is_err()
+        );
+        assert!(
+            state
+                .expressions
+                .check_projection(&graph, [(&empty, &remove)])
+                .is_err()
+        );
+
+        let change = state.begin_candidate_transaction(&mut work()).unwrap();
+        state.remove_expression(owner);
+        assert!(
+            state
+                .expressions
+                .check_projection(&graph, [(&empty, &no_changes)])
+                .is_err()
+        );
+        state.rollback_candidate_transaction(change).unwrap();
+        state
+            .expressions
+            .check_projection(&graph, [(&empty, &no_changes)])
+            .unwrap();
+
+        let change = state.begin_candidate_transaction(&mut work()).unwrap();
+        state.write_expression(owner, call_expression());
+        let projection = state.extract_and_rollback(change, &mut work()).unwrap();
+        assert_eq!(projection.data.facts.expressions, call);
+        state
+            .expressions
+            .check_projection(&graph, [(&empty, &no_changes)])
+            .unwrap();
+        graph.rollback_delta(checkpoint).unwrap();
     }
 
     #[test]

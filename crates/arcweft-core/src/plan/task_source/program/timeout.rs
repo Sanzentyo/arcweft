@@ -38,8 +38,8 @@ impl RuntimeTaskSourceRef<'_> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RuntimeAwbcTimeoutSourceError {
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum RuntimeAwbcTimeoutSourceError {
     #[error("AWBC timeout does not select its original function, operation and operand roles")]
     Instruction,
     #[error(

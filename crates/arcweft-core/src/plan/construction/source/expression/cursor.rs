@@ -15,15 +15,11 @@ use crate::value::{
 pub(super) struct Row<'a> {
     pub tag: u8,
     pub ty: RuntimePlanTypeId,
-    pub guards: &'a [u8],
+    pub guards: &'a [[u8; 4]],
     pub payload: &'a [u8],
     pub children: usize,
 }
-pub(super) struct Cursor<'a> {
-    pub bytes: &'a [u8],
-    pub offset: usize,
-    pub limits: RuntimeExpressionSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimeExpressionSourceLimits>;
 
 #[cfg(test)]
 mod tests {
@@ -64,7 +60,7 @@ mod tests {
                 bytes.extend(position.to_le_bytes());
                 bytes.extend(1_u32.to_le_bytes());
             }
-            let mut cursor = Cursor::new(&bytes, limits);
+            let mut cursor = Cursor::with_limits(&bytes, limits);
             let mut counts = Counts::new(limits, 1).unwrap();
             let result = cursor.call_target(&mut counts);
             if overlap {
@@ -96,7 +92,7 @@ mod tests {
                 bytes.extend((key.len() as u32).to_le_bytes());
                 bytes.extend(key.as_bytes());
             }
-            let mut cursor = Cursor::new(&bytes, limits);
+            let mut cursor = Cursor::with_limits(&bytes, limits);
             let mut counts = Counts::new(limits, 1).unwrap();
             let result = cursor.call_target(&mut counts);
             if duplicate {
@@ -115,41 +111,13 @@ mod tests {
     }
 }
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8], limits: RuntimeExpressionSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    pub fn invalid(&self, kind: &'static str) -> Error {
+    pub(super) fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
     }
-    pub fn slice(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let value = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(value)
-    }
-    pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    pub fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    pub fn u16(&mut self) -> Result<u16, Error> {
-        Ok(u16::from_le_bytes(
-            self.slice(2)?.try_into().expect("source u16 width"),
-        ))
-    }
-    pub fn external_operand(&mut self) -> Result<RuntimeExternalCallOperand, Box<Error>> {
+    pub(super) fn external_operand(&mut self) -> Result<RuntimeExternalCallOperand, Box<Error>> {
         let tag = self.byte()?;
         let projection = crate::value::RuntimeExternalCallOperandProjection::from_semantic_tag(tag)
             .ok_or_else(|| Box::new(self.invalid("external operand projection")))?;
@@ -168,18 +136,14 @@ impl<'a> Cursor<'a> {
             expansion_width: self.u32()?,
         })
     }
-    pub fn boolean(&mut self) -> Result<bool, Error> {
+    pub(super) fn boolean(&mut self) -> Result<bool, Error> {
         match self.byte()? {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(self.invalid("flag")),
         }
     }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.u32()? as usize;
-        self.slice(n)
-    }
-    pub fn string(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn string(&mut self) -> Result<&'a str, Error> {
         let value = self.frame()?;
         std::str::from_utf8(value).map_err(|_| self.invalid("UTF-8"))
     }
@@ -187,18 +151,18 @@ impl<'a> Cursor<'a> {
         let n = self.string()?.len();
         counts.storage(n.checked_mul(2).ok_or(Error::Arithmetic)?)
     }
-    pub fn id(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
+    pub(super) fn id(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
         let id = self.u32()?;
         reference(kind, id, maximum)?;
         Ok(id)
     }
-    pub fn ty(&mut self) -> Result<RuntimePlanTypeId, Error> {
+    pub(super) fn ty(&mut self) -> Result<RuntimePlanTypeId, Error> {
         let raw = self.id("type", self.limits.type_count)?;
         Ok(RuntimePlanTypeId::from_accepted_ordinal(
             std::num::NonZeroU32::new(raw).expect("checked type"),
         ))
     }
-    pub fn count(&mut self) -> Result<usize, Error> {
+    pub(super) fn count(&mut self) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         limit("elements", n, self.limits.elements as usize)?;
         Ok(n)
@@ -208,21 +172,17 @@ impl<'a> Cursor<'a> {
         counts.array(n, array.width())?;
         Ok(n)
     }
-    pub fn fields(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.count()?;
-        let bytes = self.slice(n.checked_mul(4).ok_or(Error::Arithmetic)?)?;
-        for bytes in bytes.chunks_exact(4) {
-            reference(
-                "field",
-                u32::from_le_bytes(bytes.try_into().expect("field width")),
-                u32::MAX as usize,
-            )?;
+    pub(super) fn fields(&mut self) -> Result<&'a [[u8; 4]], Error> {
+        let count = self.count()?;
+        let fields = self.words(count)?;
+        for &field in fields {
+            reference("field", u32::from_le_bytes(field), u32::MAX as usize)?;
         }
-        Ok(bytes)
+        Ok(fields)
     }
     fn field_array(&mut self, counts: &mut Counts) -> Result<(), Error> {
         let fields = self.fields()?;
-        counts.array(fields.len() / 4, Array::Fields.width())
+        counts.array(fields.len(), Array::Fields.width())
     }
     fn value_target(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         match self.byte()? {
@@ -287,8 +247,8 @@ impl<'a> Cursor<'a> {
         )?;
         counts.nested(pattern.storage_bytes(), pattern.elements())
     }
-    pub fn header(&mut self) -> Result<usize, Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+    pub(super) fn header(&mut self) -> Result<usize, Error> {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -302,19 +262,11 @@ impl<'a> Cursor<'a> {
         }
         Ok(n)
     }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
-    }
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive source row grammar, with borrowed metadata and owning nested preflights"
     )]
-    pub fn row(
+    pub(super) fn row(
         &mut self,
         counts: &mut Counts,
         resources: &ValueResourceAdmission,
@@ -323,11 +275,10 @@ impl<'a> Cursor<'a> {
         let tag = self.byte()?;
         let ty = self.ty()?;
         let guards_count = self.array(counts, Array::Guards)?;
-        let start = self.offset;
-        for _ in 0..guards_count {
-            self.id("local", self.limits.local_count)?;
+        let guards = self.words(guards_count)?;
+        for &guard in guards {
+            reference("local", u32::from_le_bytes(guard), self.limits.local_count)?;
         }
-        let guards = &self.bytes[start..self.offset];
         let start = self.offset;
         let children = match tag {
             0 | 6 => {
@@ -374,7 +325,7 @@ impl<'a> Cursor<'a> {
                 for _ in 0..count {
                     self.text(counts)?;
                 }
-                let mut segments = Self::new(&self.bytes[start..self.offset], self.limits);
+                let mut segments = Self::with_limits(&self.bytes[start..self.offset], self.limits);
                 for _ in 0..count {
                     arcweft_id::DeclarationName::validate_source(segments.string()?)?;
                 }
@@ -419,7 +370,7 @@ impl<'a> Cursor<'a> {
                 self.boolean()?;
                 let n = self.array(counts, Array::Format)?;
                 for _ in 0..n {
-                    self.slice(32)?;
+                    self.raw(32)?;
                     if self.byte()? > 8 {
                         return Err(self.invalid("fmt parameter"));
                     }
@@ -588,7 +539,7 @@ impl<'a> Cursor<'a> {
             children,
         })
     }
-    pub fn initialization(&mut self) -> Result<u8, Error> {
+    pub(super) fn initialization(&mut self) -> Result<u8, Error> {
         let tag = self.byte()?;
         if tag > 2 {
             return Err(self.invalid("place initialization"));
@@ -598,7 +549,7 @@ impl<'a> Cursor<'a> {
     fn call_target(&mut self, counts: &mut Counts) -> Result<(), Error> {
         match self.byte()? {
             0 => {
-                if crate::value::RuntimeIntrinsic::from_source_tag(self.byte()?).is_none() {
+                if crate::value::RuntimeIntrinsic::from_source_tag(self.fixed()?).is_none() {
                     return Err(self.invalid("intrinsic"));
                 }
             }
@@ -608,24 +559,16 @@ impl<'a> Cursor<'a> {
                 counts.storage(view.len().checked_mul(2).ok_or(Error::Arithmetic)?)?;
                 let definition =
                     crate::presentation::RuntimePresentationViewIdentity::from_checked_declaration(
-                        self.slice(32)?
-                            .try_into()
-                            .expect("definition identity width"),
+                        self.fixed::<32>()?,
                     )
                     .map_err(|_| self.invalid("View definition"))?;
                 let parameters = self.u32()?;
-                let resource = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    self.slice(32)?.try_into().expect("semantic identity width"),
-                );
-                let body = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    self.slice(32)?.try_into().expect("semantic identity width"),
-                );
+                let resource =
+                    crate::pattern::RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
+                let body = crate::pattern::RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
                 let count = self.count()?;
                 counts.array(count, size_of::<u32>())?;
-                let bytes = self.slice(count.checked_mul(4).ok_or(Error::Arithmetic)?)?;
-                let supplied = bytes
-                    .chunks_exact(4)
-                    .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("parameter width")));
+                let supplied = self.words(count)?.iter().copied().map(u32::from_le_bytes);
                 crate::presentation::RuntimePresentationViewCall::preflight(
                     view,
                     definition,
@@ -648,12 +591,10 @@ impl<'a> Cursor<'a> {
                 if !matches!(callable.result(), PresentationCallableResult::Handle(_)) {
                     return Err(self.invalid("presentation factory result"));
                 }
-                let resource_type = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    self.slice(32)?.try_into().expect("semantic identity width"),
-                );
-                let body_type = crate::pattern::RuntimeSemanticTypeId::from_bytes(
-                    self.slice(32)?.try_into().expect("semantic identity width"),
-                );
+                let resource_type =
+                    crate::pattern::RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
+                let body_type =
+                    crate::pattern::RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
                 let n = self.count()?;
                 counts.array(n, std::mem::size_of::<PresentationArgumentKey>())?;
                 let start = self.offset;
@@ -680,7 +621,7 @@ impl<'a> Cursor<'a> {
                 let bytes = self.bytes;
                 let limits = self.limits;
                 let inputs = (0..n).scan(start, move |offset, _| {
-                    let mut cursor = Cursor::new(bytes, limits);
+                    let mut cursor = Cursor::with_limits(bytes, limits);
                     cursor.offset = *offset;
                     let role = PresentationArgumentRole::from_semantic_tag(
                         cursor.byte().expect("preflighted role"),
@@ -755,7 +696,7 @@ impl<'a> Cursor<'a> {
                         }
                     }
                     1 => {
-                        self.slice(32)?;
+                        self.raw(32)?;
                         self.text(counts)?;
                     }
                     _ => return Err(self.invalid("external export")),
@@ -781,7 +722,7 @@ impl<'a> Cursor<'a> {
                         return Err(self.invalid("external invocation-input layout"));
                     }
                 }
-                let mut rows = Cursor::new(self.bytes, self.limits);
+                let mut rows = Cursor::with_limits(self.bytes, self.limits);
                 rows.offset = start;
                 RuntimeExternalCallOperand::preflight_layout((0..n).map(|_| {
                     rows.external_operand()

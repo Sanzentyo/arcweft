@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::lint::SyntaxLintDirective;
 use arcweft_source::SourceRange;
 
 use crate::expressions::{
@@ -30,6 +31,7 @@ pub(crate) enum PendingOuterAttributeForm {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PendingOuterAttributeProjection {
     form: PendingOuterAttributeForm,
+    lint: Option<SyntaxLintDirective>,
     issue: Option<PendingOuterAttributeIssue>,
     components: Box<[PendingExpressionComponent]>,
 }
@@ -39,6 +41,7 @@ impl PendingOuterAttributeProjection {
         Self {
             form: PendingOuterAttributeForm::Marker,
             issue,
+            lint: None,
             components: Box::new([]),
         }
     }
@@ -55,8 +58,17 @@ impl PendingOuterAttributeProjection {
                 terminator,
             },
             issue,
+            lint: None,
             components: components.into_boxed_slice(),
         }
+    }
+
+    pub(crate) fn set_lint_directive(&mut self, directive: SyntaxLintDirective) {
+        self.lint = Some(directive);
+    }
+
+    pub(crate) const fn lint_directive(&self) -> Option<&SyntaxLintDirective> {
+        self.lint.as_ref()
     }
 
     pub(crate) const fn form(&self) -> &PendingOuterAttributeForm {
@@ -73,6 +85,7 @@ impl PendingOuterAttributeProjection {
 
     pub(crate) fn has_recovery(&self) -> bool {
         self.issue.is_some()
+            || matches!(self.lint, Some(SyntaxLintDirective::Invalid))
             || match &self.form {
                 PendingOuterAttributeForm::Marker => false,
                 PendingOuterAttributeForm::Parenthesized {
@@ -129,6 +142,7 @@ impl PendingOuterAttributeProjection {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             form: self.form.clone(),
+            lint: self.lint.clone(),
             issue: self.issue,
             components: components.into_boxed_slice(),
         })

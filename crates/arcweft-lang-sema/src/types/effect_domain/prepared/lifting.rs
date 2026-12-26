@@ -1,7 +1,7 @@
 //! Lift one retained value beneath additional binders without closing its rows.
 
 use super::*;
-use crate::effect_row::prepared::{PreparedEffectGraph, PreparedEffectTermEdit};
+use crate::effect_row::prepared::PreparedEffectTermEdit;
 use crate::types::structural_projection::ScopedTypeProjection;
 use crate::types::{ArrayLength, GenericTypeReference, TypeInstantiationError};
 
@@ -135,11 +135,12 @@ impl TypeKind<PreparedEffects> {
     /// shared type fold preserves inner binders; the original graph remaps live
     /// row/predicate references in one affine edit. This does not admit a Γ,
     /// prepare a body, solve the relation, or issue a canonical identity.
+    #[cfg(test)]
     pub(crate) fn lift_under_with_control<C: TypeProjectionControl>(
         &self,
         original: &GenericScope,
         target: &GenericScope,
-        graph: &mut PreparedEffectGraph,
+        graph: &mut crate::effect_row::prepared::PreparedEffectGraph,
         control: &mut C,
     ) -> Result<Self, TypeProjectionError<PreparedTypeEffectProjectionFailure<C::Error>>> {
         control.check().map_err(|error| {

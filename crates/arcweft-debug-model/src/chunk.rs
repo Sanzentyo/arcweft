@@ -39,6 +39,18 @@ pub struct SourceAnchor {
     pub end_byte: u64,
 }
 
+impl SourceAnchor {
+    /// Adjacent byte intervals do not overlap. Identical empty anchors at the
+    /// same position still describe the same retrieval site.
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self == other
+            || (self.path == other.path
+                && self.start_byte < other.end_byte
+                && other.start_byte < self.end_byte)
+    }
+}
+
 /// Rebuildable semantic retrieval unit.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DebugChunk {
@@ -57,6 +69,14 @@ pub struct DebugChunk {
     pub created_unix_ms: i64,
 }
 
+impl DebugChunk {
+    /// Match an identity without interpreting display text as a declaration.
+    #[must_use]
+    pub fn matches_entity(&self, identifier: &str) -> bool {
+        self.source_key == identifier || self.entity_ids.iter().any(|id| id.as_str() == identifier)
+    }
+}
+
 impl ChunkId {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
@@ -68,6 +88,25 @@ impl ChunkId {
 }
 
 impl PrivacyClass {
+    /// Resolve event, trace and resource envelopes with the same access rule.
+    /// Unclassified records are project-local. Malformed labels cannot grant access.
+    #[must_use]
+    pub fn for_payload(payload: &serde_json::Value) -> Self {
+        Self::declared_privacy(payload).unwrap_or(Self::Project)
+    }
+
+    fn declared_privacy(value: &serde_json::Value) -> Option<Self> {
+        if let Some(records) = value.as_array() {
+            return records.iter().map(Self::for_payload).reduce(Self::join);
+        }
+        ["privacy_class", "privacy"]
+            .into_iter()
+            .filter_map(|key| value.get(key))
+            .map(|label| label.as_str().and_then(Self::parse).unwrap_or(Self::Secret))
+            .chain(value.get("payload").and_then(Self::declared_privacy))
+            .reduce(Self::join)
+    }
+
     pub const fn rank(self) -> u8 {
         match self {
             Self::Public => 0,
@@ -117,6 +156,11 @@ impl PrivacyClass {
 }
 
 impl ChunkSourceKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .ok()
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Source => "source",

@@ -14,6 +14,8 @@ use thiserror::Error;
 
 use crate::{
     identity::{HirSnapshotId, ItemId},
+    item::{HirImplFunction, HirImplItem, HirImplMember},
+    module::HirModule,
     source_index::HirCallableSourceOwner,
 };
 
@@ -239,6 +241,15 @@ pub struct CallableSymbol {
 pub struct ExternalDeclarationSeedId(u32);
 
 /// Table-local handle assigned to one linked external declaration.
+///
+/// Only the linking table can assign this handle. An integer in source
+/// text cannot name an entry in the table.
+///
+/// ```compile_fail
+/// use arcweft_lang_hir::symbol::ExternalDeclarationId;
+///
+/// let _ = "7".parse::<ExternalDeclarationId>();
+/// ```
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ExternalDeclarationId(u32);
 
@@ -553,6 +564,13 @@ impl ImplDeclarationId {
     pub const fn source_ordinal(&self) -> u32 {
         self.source_ordinal
     }
+
+    fn resolve_in<'m>(&self, module: &'m HirModule) -> Option<(ItemId, &'m HirImplItem)> {
+        if self.package() != module.key().package() || self.module() != module.key().path() {
+            return None;
+        }
+        module.source_impl(self.source_ordinal())
+    }
 }
 
 impl TraitMethodRequirementId {
@@ -569,6 +587,16 @@ impl TraitMethodRequirementId {
 
     pub const fn method(&self) -> &ModuleSegment {
         &self.method
+    }
+}
+
+impl From<&HirImplItem> for ImplMethodKind {
+    fn from(item: &HirImplItem) -> Self {
+        if item.trait_ref().is_some() {
+            Self::Trait
+        } else {
+            Self::Inherent
+        }
     }
 }
 
@@ -611,6 +639,45 @@ impl ImplMethodDeclarationId {
 
     pub const fn method(&self) -> &ModuleSegment {
         &self.method
+    }
+
+    fn implementation_in<'m>(&self, module: &'m HirModule) -> Option<(ItemId, &'m HirImplItem)> {
+        let (owner, item) = self.implementation().resolve_in(module)?;
+        (self.kind() == ImplMethodKind::from(item)).then_some((owner, item))
+    }
+
+    fn matching_function<'m>(&self, member: &'m HirImplMember) -> Option<&'m HirImplFunction> {
+        let HirImplMember::Function(function) = member else {
+            return None;
+        };
+        (function.name().resolved()?.as_str() == self.method().as_str()).then_some(function)
+    }
+
+    pub(crate) fn resolve_in<'m>(
+        &self,
+        module: &'m HirModule,
+    ) -> Option<(ItemId, &'m HirImplFunction)> {
+        let (owner, item) = self.implementation_in(module)?;
+        let function = item
+            .members()
+            .iter()
+            .find_map(|member| self.matching_function(member))?;
+        Some((owner, function))
+    }
+
+    /// Resolves this declaration only at its exact source owner and member.
+    /// The caller decides whether the selected function must have a body.
+    pub fn resolve_at<'m>(
+        &self,
+        module: &'m HirModule,
+        owner: ItemId,
+        member: u16,
+    ) -> Option<&'m HirImplFunction> {
+        let (actual, item) = self.implementation_in(module)?;
+        if actual != owner {
+            return None;
+        }
+        self.matching_function(item.members().get(usize::from(member))?)
     }
 }
 

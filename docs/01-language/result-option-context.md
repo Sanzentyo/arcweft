@@ -6,7 +6,7 @@ propagation operator, and standard context helpers inspired by
 
 ## Result and Option
 
-```arcw
+```arcw design
 pub enum Result<T, E> {
     Ok(T),
     Err(E),
@@ -20,14 +20,14 @@ pub enum Option<T> {
 
 ## Try on Result
 
-```arcw
+```arcw fragment result
 let config = try load_config()
 let cached = try load_cached_config()
 ```
 
 Conceptually:
 
-```arcw
+```arcw design
 let config = match load_config() {
     .Ok(v) => v
     .Err(e) => return .Err(e)
@@ -42,7 +42,7 @@ prefix precedence `90`.
 When the surrounding result type uses an anonymous error sum, `try` widens only
 through exact branch injection:
 
-```arcw
+```arcw design
 fn load_config(path: VirtualPath) -> Result<Config, FsError | ParseError> {
     let text = try read_text(path)
     try parse_config(text)
@@ -63,7 +63,7 @@ Try and may therefore change that error type.
 
 In an `Option`-returning function:
 
-```arcw
+```arcw fragment route-state
 fn selected_route(state: GameState) -> Option<Ref<Flow>> {
     let route = try state.route_override
     Some(route)
@@ -74,7 +74,7 @@ An `Option<T>` Try expression is valid only in an enclosing `Option<_>`
 propagation boundary. It does not implicitly convert `None` into an error for
 `ArcResult` or another `Result` type.
 
-```arcw
+```arcw design
 fn selected_route(state: GameState) -> ArcResult<Ref<Flow>> {
     let route = try state.route_override
         .context("route override is missing")
@@ -86,7 +86,7 @@ The conversion is explicit because `context(...)` changes the checked operand
 from `Option<T>` to `ArcResult<T>` before Try is applied. `ok_or(...)` and
 `ok_or_else(...)` provide the corresponding conversion into a typed `Result`.
 
-```arcw
+```arcw design
 let route = try state.route_override.ok_or(MissingRouteError.new())
 ```
 
@@ -98,7 +98,7 @@ not accepted in an `Option<_>` boundary. Use an ordinary conversion such as
 
 Arcweft provides `context` and `with_context` for both `Result` and `Option`.
 
-```arcw
+```arcw design
 let config = load_config()
     .context("failed to load project config")
 
@@ -111,7 +111,7 @@ let voice = voice_catalog.find(line.voice_key)
 
 Standard traits:
 
-```arcw
+```arcw design
 trait ResultContext<T> {
     fn context(self, message: impl Into<Content>) -> ArcResult<T>
     fn with_context(self, f: fn() -> Content) -> ArcResult<T>
@@ -132,7 +132,7 @@ trait OptionContext<T> {
 
 Built-ins:
 
-```arcw
+```arcw design
 Option<T>.ok_or(err) -> Result<T, E>
 Option<T>.ok_or_else(f) -> Result<T, E>
 Option<T>.context(msg) -> ArcResult<T>
@@ -154,7 +154,7 @@ Result<T, E>.with_context(f) -> ArcResult<T>
 
 Transpose:
 
-```arcw
+```arcw design
 Option<Result<T, E>>.transpose() -> Result<Option<T>, E>
 Result<Option<T>, E>.transpose_option() -> Option<Result<T, E>>
 ```
@@ -166,7 +166,7 @@ The second name is intentionally `transpose_option` rather than another overload
 `await Need<T>` returns exactly `T`. A fallible producer returns
 `Need<Result<T, E>>`, so the ordinary prefix Try unwraps the Result payload:
 
-```arcw
+```arcw design
 let bg = try (await asset.image(@asset:.bg.room) with:
     pending p:
         scene.show(@scene.loading)
@@ -176,7 +176,7 @@ let bg = try (await asset.image(@asset:.bg.room) with:
 
 Equivalent explicit form:
 
-```arcw
+```arcw design
 let bg_result = await asset.image(@asset:.bg.room) with:
     pending p:
         scene.show(@scene.loading)
@@ -194,7 +194,7 @@ Await expression, and `try await ... with:` is parsed as ordinary
 `result {}` and `option {}` create the nearest local Try boundary and wrap a
 normal tail in Ok/Some without flattening an already-carried tail.
 
-```arcw
+```arcw design
 let parsed = result {
     let text = try await read_text(path)
     try parse(text)
@@ -220,7 +220,7 @@ carrier return boundary. Use `result { try await _ }` or
 `^` creates no callable boundary. Use `try await ^` to consume the current
 pipe-left Need and the nearest existing carrier boundary:
 
-```arcw
+```arcw design
 let value = source() |> try await ^ |> transform()
 ```
 
@@ -228,7 +228,7 @@ let value = source() |> try await ^ |> transform()
 
 Arcweft standard library includes convenience helpers:
 
-```arcw
+```arcw design
 bail("invalid route")
 ensure(condition, "message")
 fail(ErrorKind::InvariantBroken)
@@ -249,7 +249,7 @@ fail(kind):
 
 Examples:
 
-```arcw
+```arcw design
 fn validate_score(score: i32) -> ArcResult<Unit> {
     ensure(score >= 0, "score must be non-negative")
     Ok(())
@@ -262,12 +262,12 @@ fn validate_score(score: i32) -> ArcResult<Unit> {
 
 Preferred:
 
-```arcw
+```arcw design
 let route = try route_override.context("route missing")
 ```
 
 Instead of:
 
-```arcw
+```arcw design
 let route = route_override.unwrap()
 ```

@@ -421,6 +421,44 @@ fn opaque_producer_is_source_backed_and_changes_manifest_identity() {
 }
 
 #[test]
+fn standard_nominal_type_span_contains_its_exact_owner_and_path() {
+    use arcweft_adapter_context::manifest::{AdapterNominalOwner, AdapterNominalTypeRef};
+    let nominal = AdapterNominalTypeRef::try_new(
+        AdapterNominalOwner::Standard,
+        AdapterNominalPath::try_new([AdapterNominalPathSegment::try_new("VirtualPath").unwrap()])
+            .unwrap(),
+        [],
+    )
+    .unwrap();
+    let manifest = AdapterManifest::new("fixture", "Fixture").with_symbol(AdapterSymbol::new(
+        adapter_symbol_path(["adapter", "path"]),
+        AdapterTypeKind::Nominal { nominal },
+    ));
+    let facts = AdapterSemanticRegistration::new(&manifest)
+        .source_backed_facts(19)
+        .unwrap();
+    let ty = facts.environment().value_bindings()[0].ty();
+    let arcweft_lang_sema::registration::EnvironmentTypeProjectionKind::AcceptedNominal {
+        id,
+        arguments,
+    } = ty.kind()
+    else {
+        panic!("expected a nominal type");
+    };
+    assert_eq!(
+        id.owner(),
+        &arcweft_lang_sema::env::nominal::AcceptedNominalOwnerId::Standard
+    );
+    assert!(arguments.is_empty());
+    let span = ty.source();
+    span.validate_for(facts.document()).unwrap();
+    assert_eq!(
+        &facts.document().text()[span.range().as_range()],
+        "standard::11:VirtualPath"
+    );
+}
+
+#[test]
 fn source_backed_adapter_facts_retain_exact_recursive_type_ranges() {
     use arcweft_lang_sema::registration::EnvironmentTypeProjectionKind;
     use arcweft_source::{SourceDocument, SourceSpan};

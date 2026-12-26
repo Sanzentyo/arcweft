@@ -1,14 +1,12 @@
 use super::{
-    DenseSeq, DenseSeqKind, DenseSeqStorage, RuntimeEntityReference, RuntimeEvalError,
-    RuntimeExactInteger, RuntimeExactIntegerSlice, RuntimeExactIntegerSliceMut, RuntimeFieldValue,
-    RuntimeISizeValue, RuntimeInt, RuntimeRecordFieldId, RuntimeRecordValue, RuntimeSeq,
-    RuntimeSeqError, RuntimeUInt, RuntimeUSizeValue, RuntimeValue, materialize_i64_sequence,
-    runtime_sequence_dense_i8, runtime_sequence_dense_i16, runtime_sequence_dense_i32,
-    runtime_sequence_dense_i128, runtime_sequence_dense_u8, runtime_sequence_dense_u16,
-    runtime_sequence_dense_u32, runtime_sequence_dense_u64, runtime_sequence_dense_u128,
-    runtime_value_label, sum_i64_sequence_ref,
+    BF16, DenseSeq, DenseSeqKind, DenseSeqStorage, F16, F128, RuntimeEntityReference,
+    RuntimeEvalError, RuntimeExactInteger, RuntimeExactIntegerSlice, RuntimeExactIntegerSliceMut,
+    RuntimeFieldValue, RuntimeISizeValue, RuntimeInt, RuntimeRecordFieldId, RuntimeRecordValue,
+    RuntimeSeq, RuntimeSeqError, RuntimeUInt, RuntimeUSizeValue, RuntimeValue,
+    materialize_i64_sequence, runtime_value_label, sum_i64_sequence_ref,
 };
 use crate::plan::{RuntimePureInputType, RuntimePureOutputType};
+use crate::pure::{RuntimePureScalar, RuntimePureScalarInteger};
 use crate::time::LogicalDuration;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -411,17 +409,17 @@ mod record_admission_boundary_tests {
 
     #[test]
     fn columnarization_preserves_rows_with_different_valid_layouts() {
-        let rows = ["first", "second"]
-            .map(|name| {
-                RuntimeRecordValue::try_new(vec![(name.to_owned(), RuntimeValue::Unit)]).unwrap()
-            })
-            .to_vec();
-        let expected = rows
-            .iter()
-            .cloned()
+        let rows = ["first", "second"].map(|name| {
+            RuntimeRecordValue::try_new(vec![(name.to_owned(), RuntimeValue::Unit)]).unwrap()
+        });
+        let values = rows
+            .into_iter()
             .map(RuntimeValue::Record)
             .collect::<Vec<_>>();
-        assert_eq!(super::super::record_rows_to_columnar(rows), Err(expected));
+        assert_eq!(
+            RuntimeSeq::from_literals(values.clone()),
+            RuntimeSeq::Values(values)
+        );
     }
 
     #[test]
@@ -454,230 +452,6 @@ mod record_admission_boundary_tests {
             accepted
         );
     }
-}
-
-macro_rules! impl_runtime_exact_signed_integer {
-    ($ty:ty, $input_type:ident, $output_type:ident, $slice:ident, $dense:ident, $variant:ident) => {
-        impl RuntimeExactInteger for $ty {
-            const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::$input_type;
-            const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::$output_type;
-
-            fn into_runtime_value(self) -> RuntimeValue {
-                RuntimeValue::Int(RuntimeInt::$variant(self))
-            }
-
-            fn try_from_runtime_value(
-                helper: &str,
-                value: RuntimeValue,
-            ) -> Result<Self, RuntimeEvalError> {
-                match value {
-                    RuntimeValue::Int(RuntimeInt::$variant(value)) => Ok(value),
-                    RuntimeValue::Int(value) => Err(RuntimeEvalError::UnsupportedPure {
-                        name: helper.to_owned(),
-                        reason: format!(
-                            "pure {} result expected {}, got {}",
-                            stringify!($ty),
-                            stringify!($ty),
-                            value.label()
-                        ),
-                    }),
-                    value => Err(RuntimeEvalError::ExpectedInt(runtime_value_label(&value))),
-                }
-            }
-
-            fn try_sum_as_i64(self, _helper: &str) -> Result<i64, RuntimeEvalError> {
-                Ok(i64::from(self))
-            }
-
-            fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-                RuntimeExactIntegerSlice::$variant(values)
-            }
-
-            fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-                RuntimeExactIntegerSliceMut::$variant(values)
-            }
-
-            fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-                seq.$slice()
-            }
-
-            fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-                $dense(values)
-            }
-        }
-    };
-}
-
-macro_rules! impl_runtime_exact_unsigned_integer {
-    ($ty:ty, $input_type:ident, $output_type:ident, $slice:ident, $dense:ident, $variant:ident) => {
-        impl RuntimeExactInteger for $ty {
-            const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::$input_type;
-            const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::$output_type;
-
-            fn into_runtime_value(self) -> RuntimeValue {
-                RuntimeValue::UInt(RuntimeUInt::$variant(self))
-            }
-
-            fn try_from_runtime_value(
-                helper: &str,
-                value: RuntimeValue,
-            ) -> Result<Self, RuntimeEvalError> {
-                match value {
-                    RuntimeValue::UInt(RuntimeUInt::$variant(value)) => Ok(value),
-                    RuntimeValue::UInt(value) => Err(RuntimeEvalError::UnsupportedPure {
-                        name: helper.to_owned(),
-                        reason: format!(
-                            "pure {} result expected {}, got {}",
-                            stringify!($ty),
-                            stringify!($ty),
-                            value.label()
-                        ),
-                    }),
-                    value => Err(RuntimeEvalError::ExpectedInt(runtime_value_label(&value))),
-                }
-            }
-
-            fn try_sum_as_i64(self, helper: &str) -> Result<i64, RuntimeEvalError> {
-                i64::try_from(self).map_err(|_| RuntimeEvalError::UnsupportedPure {
-                    name: helper.to_owned(),
-                    reason: format!(
-                        "pure {} result `{self}` cannot be represented as an i64 sum",
-                        stringify!($ty)
-                    ),
-                })
-            }
-
-            fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-                RuntimeExactIntegerSlice::$variant(values)
-            }
-
-            fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-                RuntimeExactIntegerSliceMut::$variant(values)
-            }
-
-            fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-                seq.$slice()
-            }
-
-            fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-                $dense(values)
-            }
-        }
-    };
-}
-
-macro_rules! impl_runtime_exact_wide_signed_integer {
-    ($ty:ty, $input_type:ident, $output_type:ident, $slice:ident, $dense:ident, $variant:ident) => {
-        impl RuntimeExactInteger for $ty {
-            const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::$input_type;
-            const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::$output_type;
-
-            fn into_runtime_value(self) -> RuntimeValue {
-                RuntimeValue::Int(RuntimeInt::$variant(self))
-            }
-
-            fn try_from_runtime_value(
-                helper: &str,
-                value: RuntimeValue,
-            ) -> Result<Self, RuntimeEvalError> {
-                match value {
-                    RuntimeValue::Int(RuntimeInt::$variant(value)) => Ok(value),
-                    value => Err(RuntimeEvalError::UnsupportedPure {
-                        name: helper.to_owned(),
-                        reason: format!(
-                            "pure {} result expected {}, got {}",
-                            stringify!($ty),
-                            stringify!($ty),
-                            runtime_value_label(&value)
-                        ),
-                    }),
-                }
-            }
-
-            fn try_sum_as_i64(self, helper: &str) -> Result<i64, RuntimeEvalError> {
-                i64::try_from(self).map_err(|_| RuntimeEvalError::UnsupportedPure {
-                    name: helper.to_owned(),
-                    reason: format!(
-                        "pure {} result `{self}` cannot be represented as an i64 sum",
-                        stringify!($ty)
-                    ),
-                })
-            }
-
-            fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-                RuntimeExactIntegerSlice::$variant(values)
-            }
-
-            fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-                RuntimeExactIntegerSliceMut::$variant(values)
-            }
-
-            fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-                seq.$slice()
-            }
-
-            fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-                $dense(values)
-            }
-        }
-    };
-}
-
-macro_rules! impl_runtime_exact_wide_unsigned_integer {
-    ($ty:ty, $input_type:ident, $output_type:ident, $slice:ident, $dense:ident, $variant:ident) => {
-        impl RuntimeExactInteger for $ty {
-            const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::$input_type;
-            const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::$output_type;
-
-            fn into_runtime_value(self) -> RuntimeValue {
-                RuntimeValue::UInt(RuntimeUInt::$variant(self))
-            }
-
-            fn try_from_runtime_value(
-                helper: &str,
-                value: RuntimeValue,
-            ) -> Result<Self, RuntimeEvalError> {
-                match value {
-                    RuntimeValue::UInt(RuntimeUInt::$variant(value)) => Ok(value),
-                    value => Err(RuntimeEvalError::UnsupportedPure {
-                        name: helper.to_owned(),
-                        reason: format!(
-                            "pure {} result expected {}, got {}",
-                            stringify!($ty),
-                            stringify!($ty),
-                            runtime_value_label(&value)
-                        ),
-                    }),
-                }
-            }
-
-            fn try_sum_as_i64(self, helper: &str) -> Result<i64, RuntimeEvalError> {
-                i64::try_from(self).map_err(|_| RuntimeEvalError::UnsupportedPure {
-                    name: helper.to_owned(),
-                    reason: format!(
-                        "pure {} result `{self}` cannot be represented as an i64 sum",
-                        stringify!($ty)
-                    ),
-                })
-            }
-
-            fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-                RuntimeExactIntegerSlice::$variant(values)
-            }
-
-            fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-                RuntimeExactIntegerSliceMut::$variant(values)
-            }
-
-            fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-                seq.$slice()
-            }
-
-            fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-                $dense(values)
-            }
-        }
-    };
 }
 
 impl PartialEq for RuntimeSeq {
@@ -769,6 +543,9 @@ impl DenseSeq {
             Self::U64(values) => &RuntimeValue::u64(values.as_slice()[index]) == value,
             Self::U128(values) => &RuntimeValue::u128(values.as_slice()[index]) == value,
             Self::USize(values) => &RuntimeValue::usize(values.as_slice()[index].get()) == value,
+            Self::F16(values) => &RuntimeValue::F16(values.as_slice()[index]) == value,
+            Self::BF16(values) => &RuntimeValue::BF16(values.as_slice()[index]) == value,
+            Self::F128(values) => &RuntimeValue::F128(values.as_slice()[index]) == value,
             Self::F32(values) => &RuntimeValue::F32(values.as_slice()[index]) == value,
             Self::F64(values) => &RuntimeValue::F64(values.as_slice()[index]) == value,
             Self::Bool(values) => &RuntimeValue::Bool(values.as_slice()[index]) == value,
@@ -841,6 +618,18 @@ impl RuntimeSeq {
 
     pub fn dense_usize(values: Vec<u64>) -> Self {
         Self::Dense(DenseSeq::usize(values))
+    }
+
+    pub fn dense_f16(values: Vec<F16>) -> Self {
+        Self::Dense(DenseSeq::f16(values))
+    }
+
+    pub fn dense_bf16(values: Vec<BF16>) -> Self {
+        Self::Dense(DenseSeq::bf16(values))
+    }
+
+    pub fn dense_f128(values: Vec<F128>) -> Self {
+        Self::Dense(DenseSeq::f128(values))
     }
 
     pub fn dense_f32(values: Vec<f32>) -> Self {
@@ -1073,6 +862,27 @@ impl RuntimeSeq {
         }
     }
 
+    pub fn as_f16_slice(&self) -> Option<&[F16]> {
+        match self {
+            Self::Dense(values) => values.as_f16_slice(),
+            Self::Values(_) | Self::TupleColumns(_) | Self::RecordColumns(_) => None,
+        }
+    }
+
+    pub fn as_bf16_slice(&self) -> Option<&[BF16]> {
+        match self {
+            Self::Dense(values) => values.as_bf16_slice(),
+            Self::Values(_) | Self::TupleColumns(_) | Self::RecordColumns(_) => None,
+        }
+    }
+
+    pub fn as_f128_slice(&self) -> Option<&[F128]> {
+        match self {
+            Self::Dense(values) => values.as_f128_slice(),
+            Self::Values(_) | Self::TupleColumns(_) | Self::RecordColumns(_) => None,
+        }
+    }
+
     pub fn as_f32_slice(&self) -> Option<&[f32]> {
         match self {
             Self::Dense(values) => values.as_f32_slice(),
@@ -1187,132 +997,101 @@ impl RuntimeSeq {
     }
 }
 
-impl_runtime_exact_signed_integer!(i8, I8, I8, as_i8_slice, runtime_sequence_dense_i8, I8);
-impl_runtime_exact_signed_integer!(i16, I16, I16, as_i16_slice, runtime_sequence_dense_i16, I16);
-impl_runtime_exact_signed_integer!(i32, I32, I32, as_i32_slice, runtime_sequence_dense_i32, I32);
-impl_runtime_exact_wide_signed_integer!(
-    i128,
-    I128,
-    I128,
-    as_i128_slice,
-    runtime_sequence_dense_i128,
-    I128
-);
-impl_runtime_exact_unsigned_integer!(u8, U8, U8, as_u8_slice, runtime_sequence_dense_u8, U8);
-impl_runtime_exact_unsigned_integer!(u16, U16, U16, as_u16_slice, runtime_sequence_dense_u16, U16);
-impl_runtime_exact_unsigned_integer!(u32, U32, U32, as_u32_slice, runtime_sequence_dense_u32, U32);
-impl_runtime_exact_unsigned_integer!(u64, U64, U64, as_u64_slice, runtime_sequence_dense_u64, U64);
-impl_runtime_exact_wide_unsigned_integer!(
-    u128,
-    U128,
-    U128,
-    as_u128_slice,
-    runtime_sequence_dense_u128,
-    U128
-);
+// One row binds storage, value kind, scalar ABI and dense representation.
+// Target-sized integers keep their distinct storage even on a 64-bit host.
+macro_rules! exact_integer {
+    ($ty:ty, $family:ident, $integer:ident, $variant:ident, $slice:ident) => {
+        exact_integer!(
+            $ty,
+            $family,
+            $integer,
+            $variant,
+            $slice,
+            std::convert::identity,
+            std::convert::identity
+        );
+    };
+    ($ty:ty, $family:ident, $integer:ident, $variant:ident, $slice:ident, $get:path, $new:path) => {
+        impl RuntimeExactInteger for $ty {
+            const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::$variant;
+            const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::$variant;
 
-impl RuntimeExactInteger for RuntimeISizeValue {
-    const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::ISize;
-    const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::ISize;
-
-    fn into_runtime_value(self) -> RuntimeValue {
-        RuntimeValue::isize(self.0)
-    }
-
-    fn try_from_runtime_value(helper: &str, value: RuntimeValue) -> Result<Self, RuntimeEvalError> {
-        match value {
-            RuntimeValue::Int(RuntimeInt::ISize(value)) => Ok(Self(value)),
-            value => Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.to_owned(),
-                reason: format!(
-                    "pure isize result expected isize, got {}",
-                    runtime_value_label(&value)
-                ),
-            }),
-        }
-    }
-
-    fn try_sum_as_i64(self, _helper: &str) -> Result<i64, RuntimeEvalError> {
-        Ok(self.0)
-    }
-
-    fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-        RuntimeExactIntegerSlice::ISize(values)
-    }
-
-    fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-        RuntimeExactIntegerSliceMut::ISize(values)
-    }
-
-    fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-        match seq {
-            RuntimeSeq::Dense(DenseSeq::ISize(values)) => Some(values.as_slice()),
-            RuntimeSeq::Values(_) | RuntimeSeq::TupleColumns(_) | RuntimeSeq::RecordColumns(_) => {
-                None
+            fn into_runtime_value(self) -> RuntimeValue {
+                RuntimeValue::$family($integer::$variant($get(self)))
             }
-            RuntimeSeq::Dense(_) => None,
-        }
-    }
 
-    fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::ISize(DenseSeqStorage::new(
-            values,
-        ))))
-    }
+            fn try_from_runtime_value(
+                helper: &str,
+                value: RuntimeValue,
+            ) -> Result<Self, RuntimeEvalError> {
+                match value {
+                    RuntimeValue::$family($integer::$variant(value)) => Ok($new(value)),
+                    RuntimeValue::$family(value) => Err(RuntimeEvalError::UnsupportedPure {
+                        name: helper.to_owned(),
+                        reason: format!("expected {}, got {value:?}", stringify!($variant)),
+                    }),
+                    other => Err(RuntimeEvalError::ExpectedInt(runtime_value_label(&other))),
+                }
+            }
+
+            fn try_sum_as_i64(self) -> Result<i64, RuntimeEvalError> {
+                $integer::$variant($get(self)).try_sum_as_i64()
+            }
+
+            fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
+                RuntimeExactIntegerSlice::$variant(values)
+            }
+
+            fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
+                RuntimeExactIntegerSliceMut::$variant(values)
+            }
+
+            fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
+                seq.$slice()
+            }
+
+            fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
+                RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::$variant(DenseSeqStorage::new(
+                    values,
+                ))))
+            }
+        }
+
+        impl RuntimePureScalarInteger for $ty {
+            fn into_pure_scalar(self) -> RuntimePureScalar {
+                RuntimePureScalar::$variant($get(self))
+            }
+        }
+    };
 }
 
-impl RuntimeExactInteger for RuntimeUSizeValue {
-    const INPUT_TYPE: RuntimePureInputType = RuntimePureInputType::USize;
-    const OUTPUT_TYPE: RuntimePureOutputType = RuntimePureOutputType::USize;
-
-    fn into_runtime_value(self) -> RuntimeValue {
-        RuntimeValue::usize(self.0)
-    }
-
-    fn try_from_runtime_value(helper: &str, value: RuntimeValue) -> Result<Self, RuntimeEvalError> {
-        match value {
-            RuntimeValue::UInt(RuntimeUInt::USize(value)) => Ok(Self(value)),
-            value => Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.to_owned(),
-                reason: format!(
-                    "pure usize result expected usize, got {}",
-                    runtime_value_label(&value)
-                ),
-            }),
-        }
-    }
-
-    fn try_sum_as_i64(self, helper: &str) -> Result<i64, RuntimeEvalError> {
-        i64::try_from(self.0).map_err(|_| RuntimeEvalError::UnsupportedPure {
-            name: helper.to_owned(),
-            reason: format!("pure usize result `{self}` cannot be represented as an i64 sum"),
-        })
-    }
-
-    fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_> {
-        RuntimeExactIntegerSlice::USize(values)
-    }
-
-    fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_> {
-        RuntimeExactIntegerSliceMut::USize(values)
-    }
-
-    fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]> {
-        match seq {
-            RuntimeSeq::Dense(DenseSeq::USize(values)) => Some(values.as_slice()),
-            RuntimeSeq::Values(_) | RuntimeSeq::TupleColumns(_) | RuntimeSeq::RecordColumns(_) => {
-                None
-            }
-            RuntimeSeq::Dense(_) => None,
-        }
-    }
-
-    fn dense_sequence(values: Vec<Self>) -> RuntimeValue {
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::USize(DenseSeqStorage::new(
-            values,
-        ))))
-    }
-}
+exact_integer!(i8, Int, RuntimeInt, I8, as_i8_slice);
+exact_integer!(i16, Int, RuntimeInt, I16, as_i16_slice);
+exact_integer!(i32, Int, RuntimeInt, I32, as_i32_slice);
+exact_integer!(i128, Int, RuntimeInt, I128, as_i128_slice);
+exact_integer!(u8, UInt, RuntimeUInt, U8, as_u8_slice);
+exact_integer!(u16, UInt, RuntimeUInt, U16, as_u16_slice);
+exact_integer!(u32, UInt, RuntimeUInt, U32, as_u32_slice);
+exact_integer!(u64, UInt, RuntimeUInt, U64, as_u64_slice);
+exact_integer!(u128, UInt, RuntimeUInt, U128, as_u128_slice);
+exact_integer!(
+    RuntimeISizeValue,
+    Int,
+    RuntimeInt,
+    ISize,
+    as_isize_storage,
+    RuntimeISizeValue::get,
+    RuntimeISizeValue::new
+);
+exact_integer!(
+    RuntimeUSizeValue,
+    UInt,
+    RuntimeUInt,
+    USize,
+    as_usize_storage,
+    RuntimeUSizeValue::get,
+    RuntimeUSizeValue::new
+);
 
 impl DenseSeq {
     pub const fn units(len: usize) -> Self {
@@ -1356,6 +1135,9 @@ impl DenseSeq {
             Self::U64(values) => RuntimeValue::u64(values.pop_front()?),
             Self::U128(values) => RuntimeValue::u128(values.pop_front()?),
             Self::USize(values) => RuntimeValue::usize(values.pop_front()?.get()),
+            Self::F16(values) => RuntimeValue::F16(values.pop_front()?),
+            Self::BF16(values) => RuntimeValue::BF16(values.pop_front()?),
+            Self::F128(values) => RuntimeValue::F128(values.pop_front()?),
             Self::F32(values) => RuntimeValue::F32(values.pop_front()?),
             Self::F64(values) => RuntimeValue::F64(values.pop_front()?),
             Self::Bool(values) => RuntimeValue::Bool(values.pop_front()?),
@@ -1400,6 +1182,18 @@ impl DenseSeq {
         Self::USize(DenseSeqStorage::new(
             values.into_iter().map(RuntimeUSizeValue::new).collect(),
         ))
+    }
+
+    pub fn f16(values: Vec<F16>) -> Self {
+        Self::F16(DenseSeqStorage::new(values))
+    }
+
+    pub fn bf16(values: Vec<BF16>) -> Self {
+        Self::BF16(DenseSeqStorage::new(values))
+    }
+
+    pub fn f128(values: Vec<F128>) -> Self {
+        Self::F128(DenseSeqStorage::new(values))
     }
 
     pub fn f32(values: Vec<f32>) -> Self {
@@ -1449,6 +1243,9 @@ impl DenseSeq {
             Self::U64(values) => values.len(),
             Self::USize(values) => values.len(),
             Self::U128(values) => values.len(),
+            Self::F16(values) => values.len(),
+            Self::BF16(values) => values.len(),
+            Self::F128(values) => values.len(),
             Self::F32(values) => values.len(),
             Self::F64(values) => values.len(),
             Self::Bool(values) => values.len(),
@@ -1461,32 +1258,6 @@ impl DenseSeq {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    pub const fn kind(&self) -> DenseSeqKind {
-        match self {
-            Self::Units(_) => DenseSeqKind::Units,
-            Self::I8(_) => DenseSeqKind::I8,
-            Self::I16(_) => DenseSeqKind::I16,
-            Self::I32(_) => DenseSeqKind::I32,
-            Self::I64(_) => DenseSeqKind::I64,
-            Self::I128(_) => DenseSeqKind::I128,
-            Self::ISize(_) => DenseSeqKind::ISize,
-            Self::U8(_) => DenseSeqKind::U8,
-            Self::U16(_) => DenseSeqKind::U16,
-            Self::U32(_) => DenseSeqKind::U32,
-            Self::U64(_) => DenseSeqKind::U64,
-            Self::U128(_) => DenseSeqKind::U128,
-            Self::USize(_) => DenseSeqKind::USize,
-            Self::F32(_) => DenseSeqKind::F32,
-            Self::F64(_) => DenseSeqKind::F64,
-            Self::Bool(_) => DenseSeqKind::Bool,
-            Self::Bytes(_) => DenseSeqKind::Bytes,
-            Self::Chars(_) => DenseSeqKind::Chars,
-            Self::Durations(_) => DenseSeqKind::Durations,
-            Self::Strings(_) => DenseSeqKind::Strings,
-            Self::EntityRefs(_) => DenseSeqKind::EntityRefs,
-        }
     }
 
     pub const fn unit_len(&self) -> Option<usize> {
@@ -1504,6 +1275,9 @@ impl DenseSeq {
             | Self::U64(_)
             | Self::U128(_)
             | Self::USize(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bool(_)
@@ -1540,6 +1314,9 @@ impl DenseSeq {
             | Self::U64(_)
             | Self::U128(_)
             | Self::USize(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bytes(_)
@@ -1574,6 +1351,9 @@ impl DenseSeq {
             | Self::U64(_)
             | Self::U128(_)
             | Self::USize(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bool(_)
@@ -1600,6 +1380,9 @@ impl DenseSeq {
             | Self::U64(_)
             | Self::U128(_)
             | Self::USize(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bytes(_)
@@ -1695,6 +1478,27 @@ impl DenseSeq {
     pub fn as_usize_storage(&self) -> Option<&[RuntimeUSizeValue]> {
         match self {
             Self::USize(values) => Some(values.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_f16_slice(&self) -> Option<&[F16]> {
+        match self {
+            Self::F16(values) => Some(values.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_bf16_slice(&self) -> Option<&[BF16]> {
+        match self {
+            Self::BF16(values) => Some(values.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_f128_slice(&self) -> Option<&[F128]> {
+        match self {
+            Self::F128(values) => Some(values.as_slice()),
             _ => None,
         }
     }
@@ -1816,6 +1620,21 @@ impl DenseSeq {
                 .map(RuntimeUSizeValue::get)
                 .map(RuntimeValue::usize)
                 .collect(),
+            Self::F16(values) => values
+                .into_vec()
+                .into_iter()
+                .map(RuntimeValue::F16)
+                .collect(),
+            Self::BF16(values) => values
+                .into_vec()
+                .into_iter()
+                .map(RuntimeValue::BF16)
+                .collect(),
+            Self::F128(values) => values
+                .into_vec()
+                .into_iter()
+                .map(RuntimeValue::F128)
+                .collect(),
             Self::F32(values) => values
                 .into_vec()
                 .into_iter()
@@ -1877,6 +1696,9 @@ impl DenseSeq {
             Self::U64(values) => RuntimeValue::u64(values.as_slice()[index]),
             Self::U128(values) => RuntimeValue::u128(values.as_slice()[index]),
             Self::USize(values) => RuntimeValue::usize(values.as_slice()[index].get()),
+            Self::F16(values) => RuntimeValue::F16(values.as_slice()[index]),
+            Self::BF16(values) => RuntimeValue::BF16(values.as_slice()[index]),
+            Self::F128(values) => RuntimeValue::F128(values.as_slice()[index]),
             Self::F32(values) => RuntimeValue::F32(values.as_slice()[index]),
             Self::F64(values) => RuntimeValue::F64(values.as_slice()[index]),
             Self::Bool(values) => RuntimeValue::Bool(values.as_slice()[index]),
@@ -1903,6 +1725,9 @@ impl DenseSeq {
             Self::U64(values) => Self::U64(values.tail_from(index)),
             Self::U128(values) => Self::U128(values.tail_from(index)),
             Self::USize(values) => Self::USize(values.tail_from(index)),
+            Self::F16(values) => Self::F16(values.tail_from(index)),
+            Self::BF16(values) => Self::BF16(values.tail_from(index)),
+            Self::F128(values) => Self::F128(values.tail_from(index)),
             Self::F32(values) => Self::F32(values.tail_from(index)),
             Self::F64(values) => Self::F64(values.tail_from(index)),
             Self::Bool(values) => Self::Bool(values.tail_from(index)),
@@ -1929,6 +1754,9 @@ impl DenseSeq {
             | Self::U64(_)
             | Self::U128(_)
             | Self::USize(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bool(_)
@@ -2026,6 +1854,9 @@ impl DenseSeq {
                     .map(|value| acc.wrapping_add(value))
             }),
             Self::Units(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
             | Self::Bool(_)
@@ -2185,22 +2016,22 @@ mod mutation_tests {
             panic!("record column front materializes one record row");
         };
         assert_eq!(
-            first.get(0).map(|field| field.value()),
+            first.get(0).map(RuntimeFieldValue::value),
             Some(&RuntimeValue::String("record-first".to_owned()))
         );
         assert_eq!(
-            first.get(1).map(|field| field.value()),
+            first.get(1).map(RuntimeFieldValue::value),
             Some(&RuntimeValue::Bool(true))
         );
         let Some(RuntimeValue::Record(second)) = records.pop_front() else {
             panic!("second record column front materializes one record row");
         };
         assert_eq!(
-            second.get(0).map(|field| field.value()),
+            second.get(0).map(RuntimeFieldValue::value),
             Some(&RuntimeValue::String("record-second".to_owned()))
         );
         assert_eq!(
-            second.get(1).map(|field| field.value()),
+            second.get(1).map(RuntimeFieldValue::value),
             Some(&RuntimeValue::Bool(false))
         );
         assert_eq!(records.pop_front(), None);

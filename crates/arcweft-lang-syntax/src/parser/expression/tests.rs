@@ -965,7 +965,7 @@ fn binary_e22_projection_uses_the_closed_operator_vocabulary() {
             right: SyntaxExpressionSlot::Authored,
         }
     ));
-    assert!(binary_binding_power("??").is_none());
+    assert!(SyntaxInfixOperator::from_token("??").is_none());
 }
 
 #[test]
@@ -1232,5 +1232,78 @@ fn pratt_start_insertion_preserves_each_child_leaf_projection() {
             ))
             .count(),
         2
+    );
+}
+
+#[test]
+fn infix_binding_distinguishes_implication_pipe_and_arithmetic() {
+    for (source, kind, left, right) in [
+        ("a => b => c", SyntaxKind::BinaryExpression, "a", "b => c"),
+        ("a - b - c", SyntaxKind::BinaryExpression, "a - b", "c"),
+        ("a + b * c", SyntaxKind::BinaryExpression, "a", "b * c"),
+        ("a |> f || b", SyntaxKind::PipeExpression, "a", "f || b"),
+        (
+            "try await f(x) && b",
+            SyntaxKind::BinaryExpression,
+            "try await f(x)",
+            "b",
+        ),
+        ("a || b && c", SyntaxKind::BinaryExpression, "a", "b && c"),
+        ("a |> f => b", SyntaxKind::BinaryExpression, "a |> f", "b"),
+    ] {
+        let events = expression_events(source);
+        let node = projection(&events, kind);
+        let operand = |role| {
+            let part = node
+                .components()
+                .iter()
+                .find(|component| component.role() == role)
+                .unwrap();
+            &source[part.range().as_range()]
+        };
+        assert_eq!(
+            operand(ExpressionComponentRole::LeftOperand),
+            left,
+            "{source}"
+        );
+        assert_eq!(
+            operand(ExpressionComponentRole::RightOperand),
+            right,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_percent_unit_before_an_adjacent_operand_suggests_remainder() {
+    let source = "10%3";
+    let events = expression_events(source);
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            SyntaxEvent::Diagnostic(diagnostic)
+                if diagnostic.code() == "syntax.expression.percent_suffix" =>
+            {
+                Some(diagnostic)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(&source[error.range().as_range()], "%");
+    let edit = &error.suggestions()[0].edits()[0];
+    let mut repaired = source.to_owned();
+    repaired.replace_range(edit.range().as_range(), edit.replacement());
+    assert_eq!(repaired, "10 % 3");
+    assert!(matches!(
+        projection(&expression_events(&repaired), SyntaxKind::BinaryExpression).projection(),
+        ExpressionProjection::Binary {
+            operator: SyntaxBinaryOperator::Remainder,
+            ..
+        }
+    ));
+    assert!(
+        expression_events("10%")
+            .iter()
+            .all(|event| !matches!(event, SyntaxEvent::Diagnostic(_)))
     );
 }

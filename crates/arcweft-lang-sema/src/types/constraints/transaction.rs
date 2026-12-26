@@ -24,10 +24,9 @@ use super::{
     PreparedConstraintSourceProjection, PreparedSourceConstraint, ProjectedExpectedHint,
     SolvedCandidate, SourceAlternativeHint, SourceError, SourcePhase, SourceProbeResult,
     SourceProbeSelection, TypeConstraintAbort, TypeConstraintCandidateFailure, TypeConstraintError,
-    TypeConstraintFailure, TypeConstraintFailureInvariant, TypeConstraintInvariant,
-    TypeConstraintProjectionClosure, TypeConstraintProjectionInvariant, TypeConstraintRejection,
-    TypeConstraintSolution, TypeConstraintSourceProtocolInvariant, relate_selected_call, seal_path,
-    validate_type,
+    TypeConstraintFailure, TypeConstraintInvariant, TypeConstraintProjectionClosure,
+    TypeConstraintProjectionInvariant, TypeConstraintRejection, TypeConstraintSolution,
+    TypeConstraintSourceProtocolInvariant, relate_selected_call, seal_path, validate_type,
 };
 use super::{ConstraintSourceId, RejectedConstraintSourceProjection};
 
@@ -2271,64 +2270,50 @@ impl<D: ConstraintDomain> TypeConstraintTransaction<D> {
                                 }
                             };
 
-                            let (pattern, stored_selection, source_projection, value_expected) =
-                                match selected {
-                                    None => {
-                                        let Some(source_projection) =
-                                            CheckedConstraintSourceProjection::derive(
-                                                input.prepared.source_projection(),
-                                                &actual,
-                                            )
-                                        else {
-                                            return Ok(None);
-                                        };
-                                        (
-                                            None,
-                                            StoredSourceSelection::Unchecked,
-                                            source_projection,
-                                            None,
-                                        )
+                            let (pattern, stored_selection, value_expected) = match selected {
+                                None => {
+                                    if CheckedConstraintSourceProjection::derive(
+                                        input.prepared.source_projection(),
+                                        &actual,
+                                    )
+                                    .is_none()
+                                    {
+                                        return Ok(None);
                                     }
-                                    Some((
-                                        alternative,
-                                        evidence,
-                                        value_expected,
-                                        source_projection,
-                                    )) => {
-                                        let pattern = source_projection.compose_operand(
-                                            &actual_operand.view(),
-                                            &value_expected.view(),
-                                        )?;
-                                        (
-                                            Some(pattern),
-                                            StoredSourceSelection::Checked {
-                                                alternative,
-                                                evidence,
-                                            },
-                                            source_projection,
-                                            Some(value_expected.clone()),
-                                        )
-                                    }
-                                };
+                                    (None, StoredSourceSelection::Unchecked, None)
+                                }
+                                Some((
+                                    alternative,
+                                    evidence,
+                                    value_expected,
+                                    source_projection,
+                                )) => {
+                                    let pattern = source_projection.compose_operand(
+                                        &actual_operand.view(),
+                                        &value_expected.view(),
+                                    )?;
+                                    (
+                                        Some(pattern),
+                                        StoredSourceSelection::Checked {
+                                            alternative,
+                                            evidence,
+                                        },
+                                        Some(value_expected.clone()),
+                                    )
+                                }
+                            };
 
                             Ok(Some((
                                 actual_operand,
                                 actual,
                                 pattern,
                                 stored_selection,
-                                source_projection,
                                 value_expected,
                             )))
                         },
                     )?;
-                    let Some((
-                        actual_operand,
-                        actual,
-                        pattern,
-                        stored_selection,
-                        source_projection,
-                        value_expected,
-                    )) = accepted
+                    let Some((actual_operand, actual, pattern, stored_selection, value_expected)) =
+                        accepted
                     else {
                         continue;
                     };
@@ -2870,11 +2855,7 @@ pub(crate) use operand::{ConstraintResultUseSource, PreparedConstraintFunctionSc
 mod suspension;
 pub(crate) use suspension::SuspendedConstraintFrontier;
 mod component;
-pub(crate) use component::{
-    OpenConstraintComponent, PreparedValueFailure, PreparedValueInput, PreparedValueOutcome,
-    PreparedValueOutput, PreparedValueRef, PreparedValueUnavailable, PreparedValueUse,
-    PreparedValueUseAlternative, PreparedValueUseTicket,
-};
+pub(crate) use component::{OpenConstraintComponent, PreparedValueFailure, PreparedValueRef};
 
 fn validate_source_selection<'a, D: ConstraintDomain>(
     input: &'a ProbeInput<D>,

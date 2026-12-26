@@ -5,10 +5,10 @@ pub(super) fn agent_mcp_observe_if_requested(
     state: &mut AgentMcpState,
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<(), String> {
-    if !agent_mcp_arguments_request_observe(arguments) {
+    let Some(options) = observation_options(arguments)? else {
         return Ok(());
-    }
-    let observed = agent_mcp_run_observation(arguments, adapter_registrars)?;
+    };
+    let observed = agent_mcp_run_observation(&options, adapter_registrars)?;
     agent_mcp_store_observation(state, observed);
     Ok(())
 }
@@ -79,8 +79,9 @@ pub(super) fn agent_mcp_predicate_matches(
     report: &AgentObservationReport,
 ) -> bool {
     match predicate {
-        Predicate::Compare { probe, op, value } => agent_mcp_probe_value(probe, report)
-            .is_some_and(|actual| agent_mcp_compare_values(&actual, *op, value)),
+        Predicate::Compare { probe, op, value } => {
+            agent_mcp_probe_value(probe, report).is_some_and(|actual| op.matches(&actual, value))
+        }
         Predicate::Exists { probe } => agent_mcp_probe_value(probe, report).is_some(),
         Predicate::ActionEnabled { target } => report
             .actions
@@ -153,65 +154,6 @@ pub(super) fn agent_mcp_assignment_value(
     matches.next().is_none().then(|| assignment.value.clone())
 }
 
-pub(super) fn agent_mcp_compare_values(
-    actual: &AgentValue,
-    op: CompareOp,
-    expected: &AgentValue,
-) -> bool {
-    match op {
-        CompareOp::Eq => actual == expected,
-        CompareOp::NotEq => actual != expected,
-        CompareOp::Greater => {
-            agent_mcp_compare_numeric_values(actual, expected).is_some_and(i32::is_positive)
-        }
-        CompareOp::GreaterOrEqual => {
-            agent_mcp_compare_numeric_values(actual, expected).is_some_and(|order| order >= 0)
-        }
-        CompareOp::Less => {
-            agent_mcp_compare_numeric_values(actual, expected).is_some_and(i32::is_negative)
-        }
-        CompareOp::LessOrEqual => {
-            agent_mcp_compare_numeric_values(actual, expected).is_some_and(|order| order <= 0)
-        }
-    }
-}
-
-pub(super) fn agent_mcp_compare_numeric_values(
-    left: &AgentValue,
-    right: &AgentValue,
-) -> Option<i32> {
-    Some(match (left, right) {
-        (AgentValue::I64(left), AgentValue::I64(right)) => agent_mcp_compare_order(left.cmp(right)),
-        (AgentValue::U64(left), AgentValue::U64(right)) => agent_mcp_compare_order(left.cmp(right)),
-        (AgentValue::I64(left), AgentValue::U64(right)) => {
-            if *left < 0 {
-                -1
-            } else {
-                agent_mcp_compare_order(u64::try_from(*left).ok()?.cmp(right))
-            }
-        }
-        (AgentValue::U64(left), AgentValue::I64(right)) => {
-            if *right < 0 {
-                1
-            } else {
-                agent_mcp_compare_order(left.cmp(&u64::try_from(*right).ok()?))
-            }
-        }
-        (AgentValue::F64(left), AgentValue::F64(right)) => {
-            agent_mcp_compare_order(left.partial_cmp(right)?)
-        }
-        _ => return None,
-    })
-}
-
-pub(super) fn agent_mcp_compare_order(order: std::cmp::Ordering) -> i32 {
-    match order {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
-    }
-}
-
 pub(super) fn agent_json_path<'a>(
     value: &'a serde_json::Value,
     path: &str,
@@ -244,23 +186,18 @@ pub(super) fn agent_mcp_call_trace_read(
         .map_err(|error| format!("failed to serialize MCP trace resource: {error}"))
 }
 
-pub(super) fn agent_mcp_arguments_request_observe(arguments: &serde_json::Value) -> bool {
-    arguments.get("source").is_some() || arguments.get("profile").is_some()
-}
-
 pub(super) fn agent_mcp_run_observation(
-    arguments: &serde_json::Value,
+    options: &AgentObserveOptions,
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<AgentMcpObservation, String> {
-    let options = agent_mcp_observe_options(arguments)?;
-    validate_agent_observe_options(&options).map_err(|_| "invalid observe options".to_owned())?;
-    let mut runtime = native_player_runtime_state_for_options(&options, adapter_registrars)
+    validate_agent_observe_options(options).map_err(|_| "invalid observe options".to_owned())?;
+    let mut runtime = native_player_runtime_state_for_options(options, adapter_registrars)
         .map_err(|_| "failed to initialize player-backed MCP observe runtime".to_owned())?;
     let mut observed =
-        observe_native_player_runtime(&mut runtime, &(&options).into(), BundleStepInput::default())
+        observe_native_player_runtime(&mut runtime, &(options).into(), BundleStepInput::default())
             .map_err(|_| "failed to run player-backed MCP observe runtime".to_owned())?;
     let image_output =
-        agent_observe_image_output(&mut observed.report, &options, &observed.image_frames)
+        agent_observe_image_output(&mut observed.report, options, &observed.image_frames)
             .map_err(|_| "failed to build MCP observe image output".to_owned())?;
     Ok(AgentMcpObservation {
         report: observed.report,
@@ -268,7 +205,7 @@ pub(super) fn agent_mcp_run_observation(
         image_frames: observed.image_frames,
         runtime,
         frame_request: super::player_observation::NativeFrameObservationRequest::for_progress(
-            &options,
+            options,
         ),
     })
 }
@@ -291,106 +228,144 @@ pub(super) fn agent_mcp_observe_runtime(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ResourceReadError {
+    #[error("{0}")]
+    InvalidRequest(String),
+    #[error("no observation or trace is available for this resource")]
+    NotObserved,
+    #[error("failed to read Agent resource `{0}`")]
+    Unavailable(String),
+    #[error("resource {uri} is {} and exceeds max_privacy {}", .privacy.as_str(), .max_privacy.as_str())]
+    Blocked {
+        uri: AgentResourceUri,
+        privacy: PrivacyClass,
+        max_privacy: PrivacyClass,
+    },
+    #[error("resource publication failed: {0}")]
+    Publication(String),
+    #[error("resource audit failed: {0}")]
+    Audit(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+impl ResourceReadError {
+    pub(super) fn blocked_details(&self) -> Option<serde_json::Value> {
+        let Self::Blocked {
+            uri,
+            privacy,
+            max_privacy,
+        } = self
+        else {
+            return None;
+        };
+        Some(serde_json::json!({
+            "status": "blocked",
+            "error": self.to_string(),
+            "resource": uri,
+            "privacy": privacy,
+            "max_privacy": max_privacy,
+        }))
+    }
+}
+
+impl AgentMcpState {
+    /// Both MCP read surfaces resolve, authorize and publish the same resource.
+    /// Only the tool surface can request a persistent audit.
+    pub(super) fn read_resource<T>(
+        &mut self,
+        params: &serde_json::Value,
+        surface: &str,
+        audit_path: Option<&str>,
+        encode: impl FnOnce(
+            &arcweft_agent_policy::PublishedAgentResource,
+        ) -> Result<T, serde_json::Error>,
+    ) -> Result<T, ResourceReadError> {
+        let max_privacy = agent_mcp_max_privacy_argument(params, surface)
+            .map_err(ResourceReadError::InvalidRequest)?;
+        let uri = agent_mcp_non_empty_string_argument(params, "uri").ok_or_else(|| {
+            ResourceReadError::InvalidRequest(format!("{surface} requires a URI"))
+        })?;
+        let authorize = |resource: &AgentResource, privacy: PrivacyClass| {
+            let allowed = privacy.is_allowed_by(max_privacy);
+            if let Some(path) = audit_path {
+                agent_mcp_audit_resource_read(path, uri, resource, privacy, max_privacy, allowed)
+                    .map_err(ResourceReadError::Audit)?;
+            }
+            if allowed {
+                Ok(())
+            } else {
+                Err(ResourceReadError::Blocked {
+                    uri: resource.uri.clone(),
+                    privacy,
+                    max_privacy,
+                })
+            }
+        };
+        if let Some(entry) = self.published_resources.get(uri) {
+            authorize(entry.published.resource(), entry.privacy)?;
+            return Ok(encode(&entry.published)?);
+        }
+        let resource = self.resolve_resource(uri)?;
+        authorize(&resource, agent_mcp_resource_privacy(&resource))?;
+        let published = agent_publish_resource_for_state(self, resource)
+            .map_err(ResourceReadError::Publication)?;
+        Ok(encode(&published)?)
+    }
+
+    fn resolve_resource(&self, uri: &str) -> Result<AgentResource, ResourceReadError> {
+        if let Some(resource) = agent_mcp_session_context_resource_for_uri(self, uri)?
+            .or_else(|| agent_mcp_cached_trace_resource(self, uri))
+            .or_else(|| agent_mcp_cached_capture_resource(self, uri))
+        {
+            return Ok(resource);
+        }
+        let report = self.report.as_ref().ok_or(ResourceReadError::NotObserved)?;
+        let unavailable = |_| ResourceReadError::Unavailable(uri.to_owned());
+        if let Some(image) =
+            agent_observe_cached_image_resource(report, self.image_output.as_ref(), uri)
+                .map_err(unavailable)?
+        {
+            return Ok(image);
+        }
+        agent_observe_resource_by_uri_with_page_and_time_and_frame_store(
+            report,
+            uri,
+            None,
+            agent_report_capture_time_seconds(report),
+            &self.image_frames,
+        )
+        .map_err(unavailable)
+    }
+}
+
 pub(super) fn agent_mcp_call_resource_read(
     arguments: &serde_json::Value,
     state: &mut AgentMcpState,
 ) -> Result<McpCallToolResult, String> {
-    let max_privacy = agent_mcp_max_privacy_argument(arguments, "arcweft.resource.read")?;
-    let uri = arguments
-        .get("uri")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "arcweft.resource.read requires arguments.uri".to_owned())?;
-    let audit_path = agent_mcp_optional_debug_store_path(arguments);
-    if let Some(published) = agent_mcp_cached_published_resource(state, uri) {
-        if let Some(error) = agent_mcp_resource_read_privacy_error(
-            published.resource(),
-            max_privacy,
-            "arcweft.resource.read",
-        ) {
-            agent_mcp_audit_resource_read(
-                audit_path,
-                uri,
-                published.resource(),
-                max_privacy,
-                "blocked",
-            )?;
-            return agent_mcp_json_tool_error(&error, "resource privacy");
-        }
-        agent_mcp_audit_resource_read(
-            audit_path,
-            uri,
-            published.resource(),
-            max_privacy,
-            "allowed",
-        )?;
-        return tool_result_for_resource(&published)
-            .map_err(|error| format!("failed to serialize cached MCP resource: {error}"));
+    match state.read_resource(
+        arguments,
+        "arcweft.resource.read",
+        agent_mcp_optional_debug_store_path(arguments),
+        tool_result_for_resource,
+    ) {
+        Ok(result) => Ok(result),
+        Err(error) => match error.blocked_details() {
+            Some(details) => agent_mcp_json_tool_error(&details, "resource privacy"),
+            None => Err(error.to_string()),
+        },
     }
-    if let Some(resource) = agent_mcp_session_context_resource_for_uri(state, uri)
-        .map_err(|error| format!("failed to build Agent session context: {error}"))?
-    {
-        if let Some(error) =
-            agent_mcp_resource_read_privacy_error(&resource, max_privacy, "arcweft.resource.read")
-        {
-            agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "blocked")?;
-            return agent_mcp_json_tool_error(&error, "resource privacy");
-        }
-        agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "allowed")?;
-        let published = agent_publish_resource_for_state(state, resource)?;
-        return tool_result_for_resource(&published)
-            .map_err(|error| format!("failed to serialize MCP session context: {error}"));
-    }
-    if let Some(resource) = agent_mcp_cached_trace_resource(state, uri) {
-        if let Some(error) =
-            agent_mcp_resource_read_privacy_error(&resource, max_privacy, "arcweft.resource.read")
-        {
-            agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "blocked")?;
-            return agent_mcp_json_tool_error(&error, "resource privacy");
-        }
-        agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "allowed")?;
-        let published = agent_publish_resource_for_state(state, resource)?;
-        return tool_result_for_resource(&published)
-            .map_err(|error| format!("failed to serialize MCP trace resource: {error}"));
-    }
-    let Some(report) = state.report.clone() else {
-        return Err("arcweft.resource.read requires a prior arcweft.observe call or arcweft.trace.read call".to_owned());
-    };
-    let image_output = state.image_output.clone();
-    let cached_capture = agent_mcp_cached_capture_resource(state, uri);
-    let cached_image = if cached_capture.is_none() {
-        agent_observe_cached_image_resource(&report, image_output.as_ref(), uri)
-            .map_err(|_| format!("failed to build Agent image resource `{uri}`"))?
-    } else {
-        None
-    };
-    let resource = if let Some(resource) = cached_capture.or(cached_image) {
-        resource
-    } else {
-        agent_mcp_uncached_resource_by_uri(&report, uri, state)
-            .map_err(|_| format!("failed to read Agent resource `{uri}`"))?
-    };
-    if let Some(error) =
-        agent_mcp_resource_read_privacy_error(&resource, max_privacy, "arcweft.resource.read")
-    {
-        agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "blocked")?;
-        return agent_mcp_json_tool_error(&error, "resource privacy");
-    }
-    agent_mcp_audit_resource_read(audit_path, uri, &resource, max_privacy, "allowed")?;
-    let published = agent_publish_resource_for_state(state, resource)?;
-    tool_result_for_resource(&published)
-        .map_err(|error| format!("failed to serialize MCP tool resource: {error}"))
 }
 
-pub(super) fn agent_mcp_audit_resource_read(
-    path: Option<&str>,
+fn agent_mcp_audit_resource_read(
+    path: &str,
     requested_uri: &str,
     resource: &AgentResource,
+    privacy: PrivacyClass,
     max_privacy: PrivacyClass,
-    outcome: &str,
+    allowed: bool,
 ) -> Result<(), String> {
-    let Some(path) = path else {
-        return Ok(());
-    };
     let mut store = DebugStore::open(path).map_err(|error| {
         format!("arcweft.resource.read failed to open audit store `{path}`: {error}")
     })?;
@@ -413,7 +388,7 @@ pub(super) fn agent_mcp_audit_resource_read(
         .map_err(|error| {
             format!("arcweft.resource.read failed to upsert audit session in `{path}`: {error}")
         })?;
-    let privacy = agent_mcp_resource_privacy(resource);
+    let outcome = if allowed { "allowed" } else { "blocked" };
     let sequence = store.next_event_sequence(&session_id).map_err(|error| {
         format!("arcweft.resource.read failed to allocate audit sequence in `{path}`: {error}")
     })?;
@@ -444,36 +419,6 @@ pub(super) fn agent_mcp_audit_resource_read(
     Ok(())
 }
 
-pub(super) fn agent_mcp_resource_read_privacy_error(
-    resource: &AgentResource,
-    max_privacy: PrivacyClass,
-    surface: &str,
-) -> Option<serde_json::Value> {
-    let privacy = agent_mcp_resource_privacy(resource);
-    (!privacy.is_allowed_by(max_privacy)).then(|| {
-        serde_json::json!({
-            "status": "blocked",
-            "error": format!(
-                "{} resource {} is {} and exceeds max_privacy {}",
-                surface,
-                resource.uri,
-                privacy.as_str(),
-                max_privacy.as_str(),
-            ),
-            "resource": resource.uri,
-            "privacy": privacy.as_str(),
-            "max_privacy": max_privacy.as_str(),
-        })
-    })
-}
-
-pub(super) fn agent_mcp_resource_read_privacy_message(value: &serde_json::Value) -> String {
-    value
-        .get("error")
-        .and_then(serde_json::Value::as_str)
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
 pub(super) fn agent_mcp_resource_privacy(resource: &AgentResource) -> PrivacyClass {
     if resource.kind == AgentResourceKind::Image
         || resource.image.is_some()
@@ -482,23 +427,10 @@ pub(super) fn agent_mcp_resource_privacy(resource: &AgentResource) -> PrivacyCla
         return PrivacyClass::Sensitive;
     }
     match &resource.body {
-        AgentResourceBody::Json(value) => agent_mcp_resource_json_privacy(value),
+        AgentResourceBody::Json(value) => PrivacyClass::for_payload(value),
         AgentResourceBody::Text(_) => PrivacyClass::Project,
         AgentResourceBody::BytesBase64(_) => PrivacyClass::Sensitive,
     }
-}
-
-pub(super) fn agent_mcp_resource_json_privacy(value: &serde_json::Value) -> PrivacyClass {
-    value.as_array().map_or_else(
-        || agent_mcp_json_privacy(value),
-        |items| {
-            items
-                .iter()
-                .map(agent_mcp_json_privacy)
-                .max()
-                .unwrap_or(PrivacyClass::Project)
-        },
-    )
 }
 
 pub(super) fn agent_mcp_current_resources(
@@ -527,7 +459,7 @@ pub(super) fn agent_mcp_current_resources(
     Ok(resources)
 }
 
-pub(super) fn agent_mcp_session_context_resource_for_uri(
+fn agent_mcp_session_context_resource_for_uri(
     state: &AgentMcpState,
     uri: &str,
 ) -> Result<Option<AgentResource>, serde_json::Error> {
@@ -596,7 +528,7 @@ pub(super) fn agent_mcp_session_context_resource(
             serde_json::json!({
                 "query_id": pack.query.query_id,
                 "text": pack.query.text,
-                "item_count": pack.items.len(),
+                "item_count": pack.visible_items(PrivacyClass::Project).count(),
                 "truncated": pack.truncated,
             })
         })
@@ -628,16 +560,13 @@ pub(super) fn agent_mcp_session_context_resource(
             .expect("generated session context URI is nonempty"),
         kind: AgentResourceKind::SessionContext,
         mime_type: "application/json".to_owned(),
-        hash: agent_mcp_content_hash(bytes),
+        hash: agent_content_hash(bytes),
         image: None,
         body: AgentResourceBody::Json(body),
     }))
 }
 
-pub(super) fn agent_mcp_cached_trace_resource(
-    state: &AgentMcpState,
-    uri: &str,
-) -> Option<AgentResource> {
+fn agent_mcp_cached_trace_resource(state: &AgentMcpState, uri: &str) -> Option<AgentResource> {
     state
         .trace_resources
         .iter()
@@ -646,10 +575,7 @@ pub(super) fn agent_mcp_cached_trace_resource(
         .cloned()
 }
 
-pub(super) fn agent_mcp_cached_capture_resource(
-    state: &AgentMcpState,
-    uri: &str,
-) -> Option<AgentResource> {
+fn agent_mcp_cached_capture_resource(state: &AgentMcpState, uri: &str) -> Option<AgentResource> {
     state
         .capture_resources
         .iter()
@@ -671,20 +597,6 @@ pub(super) fn agent_mcp_latest_capture_resource(state: &AgentMcpState) -> Option
     state.capture_resources.last()
 }
 
-pub(super) fn agent_mcp_uncached_resource_by_uri(
-    report: &AgentObservationReport,
-    uri: &str,
-    state: &mut AgentMcpState,
-) -> Result<AgentResource, ExitCode> {
-    agent_observe_resource_by_uri_with_page_and_time_and_frame_store(
-        report,
-        uri,
-        None,
-        agent_report_capture_time_seconds(report),
-        &state.image_frames,
-    )
-}
-
 pub(super) fn agent_uri_without_query(uri: &str) -> Option<&str> {
     uri.split_once('?').map(|(base, _)| base)
 }
@@ -694,141 +606,118 @@ pub(super) fn agent_mcp_call_capture(
     state: &mut AgentMcpState,
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<McpCallToolResult, String> {
-    if arguments.get("source").is_some() || arguments.get("profile").is_some() {
-        let observed = agent_mcp_run_observation(
-            &agent_mcp_capture_observe_arguments(arguments),
-            adapter_registrars,
-        )?;
+    let pending = observation_options(arguments)?
+        .as_ref()
+        .map(|options| agent_mcp_run_observation(options, adapter_registrars))
+        .transpose()?;
+    let (report, frames) = if let Some(observed) = &pending {
+        (&observed.report, &observed.image_frames)
+    } else {
+        let report = state.report.as_ref().ok_or_else(|| {
+            "arcweft.capture requires a current observation, source or profile".to_owned()
+        })?;
+        (report, &state.image_frames)
+    };
+    let request = agent_mcp_capture_request(arguments, report)?;
+    let resource = agent_capture_resource(report, &request, frames)
+        .map_err(|_| format!("failed to capture Agent image {}", request.uri))?;
+    let published = agent_publish_resource_with_mode(state.content_policy_mode, resource.clone())?;
+    let result = tool_result_for_resource(&published)
+        .map_err(|error| format!("failed to serialize MCP capture resource: {error}"))?;
+
+    // Commit the new frame and its references together, after policy and encoding succeed.
+    if let Some(observed) = pending {
         agent_mcp_store_observation(state, observed);
     }
-    let Some(report) = state.report.clone() else {
-        return Err(
-            "arcweft.capture requires a prior arcweft.observe call, arguments.source, or arguments.profile".to_owned(),
-        );
-    };
-    let request = agent_mcp_capture_request(arguments, &report)?;
-    let resource = agent_mcp_capture_resource(&report, &request, state)
-        .map_err(|_| format!("failed to capture Agent image `{}`", request.uri))?;
+    state.published_resources.store(
+        &resource.uri,
+        agent_mcp_resource_privacy(&resource),
+        published,
+    );
     state
         .capture_resources
         .retain(|cached| cached.uri != resource.uri);
-    state.capture_resources.push(resource.clone());
-    let published = agent_publish_resource_for_state(state, resource)?;
-    tool_result_for_resource(&published)
-        .map_err(|error| format!("failed to serialize MCP capture resource: {error}"))
+    state.capture_resources.push(resource);
+    Ok(result)
 }
 
-pub(super) fn agent_mcp_capture_resource(
-    report: &AgentObservationReport,
-    request: &AgentCaptureReadRequest,
-    state: &mut AgentMcpState,
-) -> Result<AgentResource, ExitCode> {
-    agent_capture_resource(report, request, &state.image_frames)
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+enum CaptureScopeArgumentError {
+    #[error("only one of view, layer, and object may be selected")]
+    ConflictingTargets,
+    #[error("capture argument {0} requires a non-empty string")]
+    InvalidId(&'static str),
 }
 
-pub(super) fn agent_mcp_capture_observe_arguments(
+fn agent_mcp_capture_scope(
     arguments: &serde_json::Value,
-) -> serde_json::Value {
-    let mut observe_arguments = arguments.clone();
-    if let Some(object) = observe_arguments.as_object_mut() {
-        object.remove("format");
-        object.remove("capture");
-        object.remove("image");
-        object.remove("uri");
-        object.remove("page");
+) -> Result<AgentImageScope, CaptureScopeArgumentError> {
+    let id = |name, value: &serde_json::Value| {
+        value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or(CaptureScopeArgumentError::InvalidId(name))
+    };
+    match (
+        arguments.get("view"),
+        arguments.get("layer"),
+        arguments.get("object"),
+    ) {
+        (None, None, None) => Ok(AgentImageScope::Viewport),
+        (Some(value), None, None) => Ok(AgentImageScope::View {
+            id: id("view", value)?,
+        }),
+        (None, Some(value), None) => Ok(AgentImageScope::Layer {
+            id: id("layer", value)?,
+        }),
+        (None, None, Some(value)) => Ok(AgentImageScope::Object {
+            id: id("object", value)?,
+        }),
+        _ => Err(CaptureScopeArgumentError::ConflictingTargets),
     }
-    observe_arguments
 }
 
 pub(super) fn agent_mcp_capture_request(
     arguments: &serde_json::Value,
     report: &AgentObservationReport,
 ) -> Result<AgentCaptureReadRequest, String> {
-    if let Some(uri) = arguments.get("uri").and_then(serde_json::Value::as_str) {
+    if arguments.get("renderer").is_some() {
+        return Err("arcweft.capture does not accept arguments.renderer".to_owned());
+    }
+    let text = |name| observation_text(arguments, name).map_err(|error| error.to_string());
+    if let Some(uri) = text("uri")? {
         for key in ["format", "capture", "view", "layer", "object"] {
             if arguments.get(key).is_some() {
-                return Err(
-                    "arcweft.capture accepts arguments.uri or format/capture/view/layer/object selectors, not both"
-                        .to_owned(),
-                );
+                return Err(format!("capture URI conflicts with {key}"));
             }
         }
         let mut request = agent_capture_request_from_uri(report, uri)
-            .ok_or_else(|| format!("unsupported Agent image capture URI `{uri}`"))?;
-        if arguments.get("renderer").is_some() {
-            return Err("arcweft.capture no longer accepts arguments.renderer".to_owned());
-        }
+            .ok_or_else(|| format!("unsupported Agent image capture URI {uri}"))?;
         if arguments.get("page").is_some() {
-            request.page = agent_mcp_capture_page(arguments)?;
+            let page = agent_mcp_capture_page(arguments)?;
+            if request.page != page {
+                return Err("capture page differs from the selected URI".to_owned());
+            }
         }
         request.capture_time_seconds =
-            agent_mcp_capture_time_argument(arguments, "arcweft.capture")?
-                .unwrap_or(request.capture_time_seconds);
+            agent_mcp_capture_time_seconds(arguments, report, "arcweft.capture")?;
         return Ok(request);
     }
     let page = agent_mcp_capture_page(arguments)?;
     let capture_time_seconds =
         agent_mcp_capture_time_seconds(arguments, report, "arcweft.capture")?;
-    let image_kind = arguments
-        .get("format")
-        .and_then(serde_json::Value::as_str)
+    let image_kind = text("format")?
         .map(agent_mcp_capture_image_kind)
         .transpose()?
         .unwrap_or(AgentObserveImageKind::Png);
-    let capture_kind = arguments
-        .get("capture")
-        .and_then(serde_json::Value::as_str)
+    let capture_kind = text("capture")?
         .map(agent_mcp_capture_kind)
         .transpose()?
         .unwrap_or(AgentObserveCaptureKind::Color);
-    if arguments.get("renderer").is_some() {
-        return Err("arcweft.capture no longer accepts arguments.renderer".to_owned());
-    }
-    let layer = arguments
-        .get("layer")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned);
-    let view = arguments
-        .get("view")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned);
-    let object = arguments
-        .get("object")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned);
-    if [layer.is_some(), view.is_some(), object.is_some()]
-        .into_iter()
-        .filter(|selected| *selected)
-        .count()
-        > 1
-    {
-        return Err(
-            "arcweft.capture accepts one of arguments.view, arguments.layer, or arguments.object"
-                .to_owned(),
-        );
-    }
-    let extension = match image_kind {
-        AgentObserveImageKind::Png => "png",
-        AgentObserveImageKind::RawRgba => "rgba",
-        AgentObserveImageKind::Overlay => {
-            return Err("arcweft.capture supports format png or raw-rgba".to_owned());
-        }
-    };
-    let (scope, name) = if let Some(view) = view {
-        let name = agent_scoped_capture_name("view", &view, capture_kind.resource_name());
-        (AgentCaptureScope::View(view), name)
-    } else if let Some(object) = object {
-        let name = agent_scoped_capture_name("object", &object, capture_kind.resource_name());
-        (AgentCaptureScope::Object(object), name)
-    } else if let Some(layer) = layer {
-        let name = agent_scoped_capture_name("layer", &layer, capture_kind.resource_name());
-        (AgentCaptureScope::Layer(layer), name)
-    } else {
-        (
-            AgentCaptureScope::Viewport,
-            capture_kind.resource_name().to_owned(),
-        )
-    };
+    let scope = agent_mcp_capture_scope(arguments).map_err(|error| error.to_string())?;
+    let extension = image_kind.extension();
+    let name = super::image_mapping::agent_capture_name(&scope, capture_kind.resource_name());
     let uri =
         agent_frame_capture_uri_for_page(&report.session_id, report.tick, &name, extension, page);
     Ok(AgentCaptureReadRequest {
@@ -851,14 +740,14 @@ pub(super) fn agent_mcp_capture_time_seconds(
     report: &AgentObservationReport,
     tool: &str,
 ) -> Result<f32, String> {
-    Ok(
-        agent_mcp_capture_time_argument(arguments, tool)?.unwrap_or_else(|| {
-            agent_mcp_usize_argument(arguments, "capture_step").map_or_else(
-                || agent_report_capture_time_seconds(report),
-                agent_capture_time_seconds_from_step,
-            )
-        }),
-    )
+    let step = positive_count(arguments, "capture_step")?;
+    let explicit = agent_mcp_capture_time_argument(arguments, tool)?;
+    Ok(explicit.unwrap_or_else(|| {
+        step.map_or_else(
+            || agent_report_capture_time_seconds(report),
+            agent_capture_time_seconds_from_step,
+        )
+    }))
 }
 
 pub(super) fn agent_mcp_page_argument(
@@ -875,7 +764,7 @@ pub(super) fn agent_mcp_page_argument(
         .map_err(|_| format!("{tool} argument page is too large for this platform"))
 }
 
-pub(super) fn agent_mcp_capture_time_argument(
+fn agent_mcp_capture_time_argument(
     arguments: &serde_json::Value,
     tool: &str,
 ) -> Result<Option<f32>, String> {
@@ -900,89 +789,121 @@ pub(super) fn agent_mcp_capture_image_kind(value: &str) -> Result<AgentObserveIm
     }
 }
 
-pub(super) fn agent_mcp_observe_options(
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+enum ObservationArgumentError {
+    #[error("argument {0} requires a non-empty string")]
+    InvalidText(&'static str),
+    #[error("observation requires an exact entry.* ID with source")]
+    DirectEntry,
+    #[error("a profile owns both the source and its entry")]
+    ConflictingLaunch,
+    #[error("argument {0} requires a launch target")]
+    MissingLaunch(&'static str),
+    #[error("observation does not accept {0}")]
+    Unsupported(&'static str),
+}
+
+fn observation_text<'a>(
+    arguments: &'a serde_json::Value,
+    key: &'static str,
+) -> Result<Option<&'a str>, ObservationArgumentError> {
+    arguments
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .ok_or(ObservationArgumentError::InvalidText(key))
+        })
+        .transpose()
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ObservationLaunch<'a> {
+    Current,
+    Direct {
+        source: &'a str,
+        entry: &'a str,
+    },
+    Profile {
+        id: &'a str,
+        manifest: Option<&'a str>,
+    },
+}
+
+impl<'a> TryFrom<&'a serde_json::Value> for ObservationLaunch<'a> {
+    type Error = ObservationArgumentError;
+
+    fn try_from(arguments: &'a serde_json::Value) -> Result<Self, Self::Error> {
+        for key in ["flow", "renderer"] {
+            if arguments.get(key).is_some() {
+                return Err(Self::Error::Unsupported(key));
+            }
+        }
+        let source = observation_text(arguments, "source")?;
+        let entry = observation_text(arguments, "entry")?;
+        let profile = observation_text(arguments, "profile")?;
+        let manifest = observation_text(arguments, "manifest")?;
+        match (source, profile, entry, manifest) {
+            (None, None, None, None) => Ok(Self::Current),
+            (None, Some(id), None, manifest) => Ok(Self::Profile { id, manifest }),
+            (_, Some(_), _, _) => Err(Self::Error::ConflictingLaunch),
+            (_, None, _, Some(_)) => Err(Self::Error::MissingLaunch("manifest")),
+            (Some(source), None, Some(entry), None)
+                if entry
+                    .strip_prefix("entry.")
+                    .is_some_and(|body| !body.is_empty()) =>
+            {
+                Ok(Self::Direct { source, entry })
+            }
+            _ => Err(Self::Error::DirectEntry),
+        }
+    }
+}
+
+fn positive_count(arguments: &serde_json::Value, name: &str) -> Result<Option<usize>, String> {
+    let value = agent_mcp_usize_argument(arguments, name)?;
+    if value == Some(0) {
+        return Err(format!("{name} must be positive"));
+    }
+    Ok(value)
+}
+
+fn observation_options(
     arguments: &serde_json::Value,
-) -> Result<AgentObserveOptions, String> {
-    if arguments.get("flow").is_some() {
-        return Err(
-            "arcweft.observe does not accept arguments.flow; select an exact entry.* ID".to_owned(),
-        );
-    }
-    let source = arguments.get("source").and_then(serde_json::Value::as_str);
-    let profile = arguments
-        .get("profile")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned);
-    if source.is_some() && profile.is_some() {
-        return Err(
-            "arcweft.observe arguments.source and arguments.profile are mutually exclusive"
-                .to_owned(),
-        );
-    }
-    if source.is_none() && profile.is_none() {
-        return Err("arcweft.observe requires arguments.source or arguments.profile".to_owned());
-    }
-    if source.is_some() && arguments.get("entry").is_none() {
-        return Err("arcweft.observe with arguments.source requires arguments.entry".to_owned());
-    }
-    if arguments.get("renderer").is_some() {
-        return Err("arcweft.observe no longer accepts arguments.renderer".to_owned());
-    }
-    Ok(AgentObserveOptions {
-        path: source.map(PathBuf::from),
+) -> Result<Option<AgentObserveOptions>, String> {
+    let (path, entry, profile, manifest) = match ObservationLaunch::try_from(arguments)
+        .map_err(|error| error.to_string())?
+    {
+        ObservationLaunch::Current => return Ok(None),
+        ObservationLaunch::Direct { source, entry } => (
+            Some(PathBuf::from(source)),
+            Some(entry.to_owned()),
+            None,
+            None,
+        ),
+        ObservationLaunch::Profile { id, manifest } => (None, None, Some(id.to_owned()), manifest),
+    };
+    Ok(Some(AgentObserveOptions {
+        path,
+        entry,
         profile: ProfileOptions {
             profile,
-            manifest: arguments
-                .get("manifest")
-                .and_then(serde_json::Value::as_str)
-                .map_or_else(|| PathBuf::from("arcw.toml"), PathBuf::from),
+            manifest: manifest.unwrap_or("arcw.toml").into(),
         },
-        entry: arguments
-            .get("entry")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        executor: CliRuntimeExecutorTier::BytecodeVm,
-        pure_backend: None,
-        pure_workers: None,
-        pure_batch_min_len: None,
-        pure_object_artifacts: false,
-        math_backend: None,
-        math_wgpu_min_elements: None,
-        steps: agent_mcp_usize_argument(arguments, "steps").unwrap_or(8),
-        capture_step: agent_mcp_usize_argument(arguments, "capture_step"),
+        steps: positive_count(arguments, "steps")?.unwrap_or(8),
+        capture_step: positive_count(arguments, "capture_step")?,
         mode: CliRuntimeStepMode::Drain,
-        max_ops: agent_mcp_usize_argument(arguments, "max_ops").unwrap_or(64),
+        max_ops: positive_count(arguments, "max_ops")?.unwrap_or(64),
         view_values: Vec::new(),
         viewport_width: agent_mcp_u32_argument(arguments, "viewport_width", "arcweft.observe")?
             .unwrap_or(AGENT_OBSERVE_DEFAULT_VIEWPORT_WIDTH),
         viewport_height: agent_mcp_u32_argument(arguments, "viewport_height", "arcweft.observe")?
             .unwrap_or(AGENT_OBSERVE_DEFAULT_VIEWPORT_HEIGHT),
-        image: arguments
-            .get("image")
-            .and_then(serde_json::Value::as_str)
-            .map(agent_mcp_image_kind)
-            .transpose()?,
-        capture: arguments
-            .get("capture")
-            .and_then(serde_json::Value::as_str)
-            .map(agent_mcp_capture_kind)
-            .transpose()?,
-        layer: arguments
-            .get("layer")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        view: arguments
-            .get("view")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        object: arguments
-            .get("object")
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned),
-        page: arguments
-            .get("page")
-            .map(|_| agent_mcp_page_argument(arguments, "arcweft.observe"))
-            .transpose()?,
+        image: None,
+        capture: None,
+        scope: agent_mcp_capture_scope(arguments).map_err(|error| error.to_string())?,
+        page: None,
         capture_time_seconds: agent_mcp_capture_time_argument(arguments, "arcweft.observe")?,
         resource: None,
         read_uri: None,
@@ -991,14 +912,37 @@ pub(super) fn agent_mcp_observe_options(
         content_policy_mode: AgentContentPolicyMode::Strict,
         out: None,
         json: false,
-    })
+    }))
 }
 
-pub(super) fn agent_mcp_usize_argument(arguments: &serde_json::Value, name: &str) -> Option<usize> {
+pub(super) fn agent_mcp_observe_options(
+    arguments: &serde_json::Value,
+) -> Result<AgentObserveOptions, String> {
+    let mut options = observation_options(arguments)?
+        .ok_or_else(|| "arcweft.observe requires a source or profile".to_owned())?;
+    let text = |name| observation_text(arguments, name).map_err(|error| error.to_string());
+    options.image = text("image")?.map(agent_mcp_image_kind).transpose()?;
+    options.capture = text("capture")?.map(agent_mcp_capture_kind).transpose()?;
+    options.page = arguments
+        .get("page")
+        .map(|_| agent_mcp_page_argument(arguments, "arcweft.observe"))
+        .transpose()?;
+    Ok(options)
+}
+
+pub(super) fn agent_mcp_usize_argument(
+    arguments: &serde_json::Value,
+    name: &str,
+) -> Result<Option<usize>, String> {
     arguments
         .get(name)
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| format!("{name} must be a non-negative platform integer"))
+        })
+        .transpose()
 }
 
 pub(super) fn agent_mcp_u64_argument(
@@ -1011,7 +955,7 @@ pub(super) fn agent_mcp_u64_argument(
     };
     value
         .as_u64()
-        .ok_or_else(|| format!("{tool} argument {name} must be a positive integer"))
+        .ok_or_else(|| format!("{tool} argument {name} must be a non-negative integer"))
         .map(Some)
 }
 
@@ -1025,7 +969,7 @@ pub(super) fn agent_mcp_u32_argument(
     };
     let value = value
         .as_u64()
-        .ok_or_else(|| format!("{tool} argument {name} must be a positive integer"))?;
+        .ok_or_else(|| format!("{tool} argument {name} must be a non-negative integer"))?;
     u32::try_from(value)
         .map(Some)
         .map_err(|_| format!("{tool} argument {name} is too large"))
@@ -1049,28 +993,71 @@ pub(super) fn agent_mcp_capture_kind(value: &str) -> Result<AgentObserveCaptureK
     }
 }
 
-pub(super) fn agent_mcp_success_response(
-    id: Option<&serde_json::Value>,
-    result: &serde_json::Value,
-) -> serde_json::Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
-    })
-}
+#[cfg(test)]
+mod capture_scope_tests {
+    use super::{CaptureScopeArgumentError, agent_mcp_capture_scope};
+    use serde_json::json;
 
-pub(super) fn agent_mcp_error_response(
-    id: Option<&serde_json::Value>,
-    code: i64,
-    message: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message
+    #[test]
+    fn observation_target_preserves_launch_ownership_and_rejects_bad_types() {
+        use super::{ObservationArgumentError as Error, ObservationLaunch as Launch};
+        assert_eq!(Launch::try_from(&json!({})), Ok(Launch::Current));
+        assert_eq!(
+            Launch::try_from(&json!({"source":"story.arcw", "entry":"entry.main"})),
+            Ok(Launch::Direct {
+                source: "story.arcw",
+                entry: "entry.main"
+            })
+        );
+        assert_eq!(
+            Launch::try_from(&json!({"profile":"dev", "manifest":"story.toml"})),
+            Ok(Launch::Profile {
+                id: "dev",
+                manifest: Some("story.toml")
+            })
+        );
+        for (args, error) in [
+            (
+                json!({"profile":"dev", "entry":"entry.main"}),
+                Error::ConflictingLaunch,
+            ),
+            (
+                json!({"source":"story.arcw", "profile":"dev"}),
+                Error::ConflictingLaunch,
+            ),
+            (json!({"source":"story.arcw"}), Error::DirectEntry),
+            (
+                json!({"manifest":"story.toml"}),
+                Error::MissingLaunch("manifest"),
+            ),
+            (
+                json!({"source":"story.arcw", "entry":false}),
+                Error::InvalidText("entry"),
+            ),
+            (json!({"source":1}), Error::InvalidText("source")),
+            (json!({"profile":""}), Error::InvalidText("profile")),
+        ] {
+            assert_eq!(Launch::try_from(&args), Err(error));
         }
-    })
+    }
+
+    #[test]
+    fn capture_and_observe_reject_ambiguous_or_malformed_scope() {
+        for keys in [["view", "layer"], ["layer", "object"], ["object", "view"]] {
+            let arguments = json!({(keys[0]): "one", (keys[1]): "two"});
+            assert_eq!(
+                agent_mcp_capture_scope(&arguments),
+                Err(CaptureScopeArgumentError::ConflictingTargets)
+            );
+        }
+        for key in ["view", "layer", "object"] {
+            for invalid in [json!(null), json!(false), json!("")] {
+                let arguments = json!({(key): invalid});
+                assert_eq!(
+                    agent_mcp_capture_scope(&arguments),
+                    Err(CaptureScopeArgumentError::InvalidId(key))
+                );
+            }
+        }
+    }
 }

@@ -115,7 +115,7 @@ impl AttachedStyleName {
             Err(StyleSyntaxNameIssue::Missing) if self.dotted_component_count == 0 => {
                 crate::id_ref::SyntaxIdRefSyntax::new(
                     Err(crate::id_ref::SyntaxIdRefIssue::MissingSuffix),
-                    crate::id_ref::SyntaxIdRefShape::new(false, false, 0, 0),
+                    crate::id_ref::SyntaxIdRefShape::implicit(0),
                 )
             }
             Err(issue) => issue.invalid_token_id(self.dotted_component_count),

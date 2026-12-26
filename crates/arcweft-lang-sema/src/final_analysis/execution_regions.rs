@@ -109,14 +109,16 @@ impl PreparedExecutableSuspensionCatalog {
         {
             return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
         }
-        let callable_owners = expressions.iter().filter_map(|(owner, expression)| {
-            matches!(
-                expression.resolution(),
-                super::CheckedExpressionResolution::ImplicitCallable(_)
-                    | super::CheckedExpressionResolution::Closure(_)
-            )
-            .then(|| Arc::new(CheckedExecutionBodyOwner::CallableValue(*owner)))
-        });
+        let callable_owners = expressions
+            .iter()
+            .filter(|&(_, expression)| {
+                matches!(
+                    expression.resolution(),
+                    super::CheckedExpressionResolution::ImplicitCallable(_)
+                        | super::CheckedExpressionResolution::Closure(_)
+                )
+            })
+            .map(|(owner, _)| Arc::new(CheckedExecutionBodyOwner::CallableValue(*owner)));
         let callable_owners = callable_owners.collect::<BTreeSet<_>>();
         let actual_callable_owners = self
             .bodies
@@ -257,7 +259,8 @@ impl PreparedExecutableSuspensionCatalog {
         }
         let mut pending = incoming
             .iter()
-            .filter_map(|(owner, &count)| (count == 0).then(|| owner.clone()))
+            .filter(|&(_, &count)| count == 0)
+            .map(|(owner, _)| owner.clone())
             .collect::<Vec<_>>();
         let mut completed = 0;
         while let Some(owner) = pending.pop() {

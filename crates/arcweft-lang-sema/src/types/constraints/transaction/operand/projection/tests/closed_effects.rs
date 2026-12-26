@@ -456,7 +456,7 @@ fn closing_an_observed_value_does_not_replace_its_association_with_an_alias_resu
             ConstraintAcceptance::PatternAcceptsActual,
         )
         .unwrap();
-    let mut ticket = transaction
+    let ticket = transaction
         .next_probe(&mut context, &mut effect_graph)
         .unwrap()
         .unwrap();

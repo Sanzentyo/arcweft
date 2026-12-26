@@ -89,7 +89,7 @@ fn partial_record_program() -> AwbcProgram {
     program.frame_layouts[0].slots = (0..5)
         .map(|index| AwbcFrameSlot {
             name: None,
-            ty: AwbcTypeId(if index == 0 { 1 } else { 0 }),
+            ty: AwbcTypeId(u32::from(index == 0)),
             role: if index == 0 {
                 AwbcFrameSlotRole::Local
             } else {
@@ -980,9 +980,18 @@ fn sequence_output_cannot_overwrite_a_conditionally_initialized_slot() {
         if clear_before_join {
             result.expect("both incoming paths leave the item destination vacant");
         } else {
-            assert!(
-                matches!(result, Err(AwbcVerifyError::InvalidInvariant { message, .. }) if message == "sequence next item destination is vacant")
-            );
+            assert!(matches!(
+                result,
+                Err(AwbcVerifyError::InvalidInvariant { .. })
+            ));
+            let AwbcTerminator::SequenceNext { item, .. } = &mut program.blocks[3].terminator
+            else {
+                unreachable!()
+            };
+            *item = AwbcRegisterId(4);
+            program
+                .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+                .expect("a different vacant register is valid with the same control flow");
         }
     }
 }

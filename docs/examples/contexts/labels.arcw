@@ -1,0 +1,7 @@
+fn load_config() -> Result<String, String> { .Ok("loaded") }
+struct ConfigState { selection: Result<String, String> }
+
+flow example(state: ConfigState) -> Result<String, String> {
+    // @example
+    return .Ok(config)
+}

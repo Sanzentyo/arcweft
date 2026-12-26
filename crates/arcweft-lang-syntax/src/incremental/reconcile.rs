@@ -23,31 +23,51 @@ pub(super) fn reconcile_grammar(
     old_identities: &GrammarIdentityMap,
     allocate: &mut impl FnMut() -> Result<AttachedSyntaxNodeId, ParseFailure>,
 ) -> Result<GrammarIdentityMap, ParseFailure> {
-    let root_id = old_identities
-        .id_for_path(old_root.path())
-        .ok_or(SyntaxInvariantFailure::IdentityMapMismatch)?;
     let mut identities = HashMap::new();
-    reconcile_grammar_node(
-        old_root,
-        new_root,
-        root_id,
-        old_identities,
-        &mut identities,
-        allocate,
-    )?;
+    let mut pending = vec![(Previous::Retain(old_root), new_root)];
+    while let Some((previous, new)) = pending.pop() {
+        let (old, id) = match previous {
+            Previous::Retain(old) => {
+                if grammar_full_shape_equals(old, new) {
+                    // Exact shape equality proves equal child order and arity.
+                    // Paths may still change when trivia or earlier siblings move.
+                    for (prior, next) in old.preorder().zip(new.preorder()) {
+                        let id = old_identities
+                            .id_for_path(prior.path())
+                            .ok_or(SyntaxInvariantFailure::IdentityMapMismatch)?;
+                        identities.insert(next.path().clone(), id);
+                    }
+                    continue;
+                }
+                let id = old_identities
+                    .id_for_path(old.path())
+                    .ok_or(SyntaxInvariantFailure::IdentityMapMismatch)?;
+                (old, id)
+            }
+            Previous::Replace(old) => (old, allocate()?),
+            Previous::Absent => {
+                allocate_grammar_subtree(new, &mut identities, allocate)?;
+                continue;
+            }
+        };
+        identities.insert(new.path().clone(), id);
+        schedule_children(old, new, old_identities, &mut pending)?;
+    }
     Ok(GrammarIdentityMap::new(identities))
 }
 
-fn reconcile_grammar_node(
-    old: &GrammarShapeNode,
-    new: &GrammarShapeNode,
-    retained_id: AttachedSyntaxNodeId,
-    old_identities: &GrammarIdentityMap,
-    identities: &mut HashMap<GrammarEventPath, AttachedSyntaxNodeId>,
-    allocate: &mut impl FnMut() -> Result<AttachedSyntaxNodeId, ParseFailure>,
-) -> Result<(), ParseFailure> {
-    identities.insert(new.path().clone(), retained_id);
+enum Previous<'a> {
+    Retain(&'a GrammarShapeNode),
+    Replace(&'a GrammarShapeNode),
+    Absent,
+}
 
+fn schedule_children<'a>(
+    old: &'a GrammarShapeNode,
+    new: &'a GrammarShapeNode,
+    old_identities: &GrammarIdentityMap,
+    pending: &mut Vec<(Previous<'a>, &'a GrammarShapeNode)>,
+) -> Result<(), ParseFailure> {
     let old_children = old.children();
     let new_children = new.children();
     let mut old_matched = vec![false; old_children.len()];
@@ -80,33 +100,16 @@ fn reconcile_grammar_node(
     }
 
     let bridges = replacement_bridges(old_children, new_children, &old_matched, &new_to_old);
-    for (new_index, new_child) in new_children.iter().enumerate() {
-        if let Some(old_index) = new_to_old[new_index] {
-            let old_child = &old_children[old_index];
-            let child_id = old_identities
-                .id_for_path(old_child.path())
-                .ok_or(SyntaxInvariantFailure::IdentityMapMismatch)?;
-            reconcile_grammar_node(
-                old_child,
-                new_child,
-                child_id,
-                old_identities,
-                identities,
-                allocate,
-            )?;
+    // Delay fresh IDs until a child is popped to preserve preorder allocation.
+    for (new_index, new_child) in new_children.iter().enumerate().rev() {
+        let previous = if let Some(old_index) = new_to_old[new_index] {
+            Previous::Retain(&old_children[old_index])
         } else if let Some(&old_index) = bridges.get(&new_index) {
-            let fresh = allocate()?;
-            reconcile_grammar_node(
-                &old_children[old_index],
-                new_child,
-                fresh,
-                old_identities,
-                identities,
-                allocate,
-            )?;
+            Previous::Replace(&old_children[old_index])
         } else {
-            allocate_grammar_subtree(new_child, identities, allocate)?;
-        }
+            Previous::Absent
+        };
+        pending.push((previous, new_child));
     }
     Ok(())
 }
@@ -309,7 +312,7 @@ fn child_role_partitions_are_unambiguous(old: &GrammarShapeNode, new: &GrammarSh
     }
 
     // A replacement bridge may add or remove siblings inside one existing
-    // semantic partition. The recursive matcher still selects the one best
+    // semantic partition. The child matcher still selects the one best
     // original by full shape, stable LCS, distance, and old ID; every extra
     // copy is allocated fresh. A role appearing on only one side instead
     // changes the parent's semantic partition and must not bridge (notably a
@@ -330,13 +333,12 @@ fn allocate_grammar_subtree(
     identities: &mut HashMap<GrammarEventPath, AttachedSyntaxNodeId>,
     allocate: &mut impl FnMut() -> Result<AttachedSyntaxNodeId, ParseFailure>,
 ) -> Result<(), ParseFailure> {
-    identities.insert(node.path().clone(), allocate()?);
-    for child in node.children() {
-        allocate_grammar_subtree(child, identities, allocate)?;
+    for descendant in node.preorder() {
+        identities.insert(descendant.path().clone(), allocate()?);
     }
     Ok(())
 }
 
 fn grammar_full_shape_equals(left: &GrammarShapeNode, right: &GrammarShapeNode) -> bool {
-    left.digest() == right.digest() && left.exactly_equals(right)
+    std::ptr::eq(left, right) || (left.digest() == right.digest() && left.exactly_equals(right))
 }

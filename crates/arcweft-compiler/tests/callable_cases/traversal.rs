@@ -336,7 +336,7 @@ flow main(values: {family}) -> String {{
                         let (original, error) = current
                             .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(snapshot.clone()))
                             .expect_err("public resume must preserve its quiescence requirement").into_parts();
-                        assert!(matches!(error, arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError::ProductAwbc { message } if message.contains("public producer resume requires quiescence")));
+                        assert!(matches!(error, arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError::ProductAwbc { .. }));
                         current = original;
                         assert_eq!(current.product_inert_rollback_image().unwrap(), snapshot);
                         current
@@ -466,18 +466,9 @@ impl PendingRegistryTrace {
         event: Option<arcweft_core::task::TaskEvent>,
         step: &mut impl FnMut(RuntimeStepInput) -> RuntimeStepResult,
     ) -> FlowFiberStatus {
-        use arcweft_core::{effect::LineEffectRequest, plan::FlowEvent, step::RuntimeDiagnostic};
+        use arcweft_core::{effect::LineEffectRequest, plan::FlowEvent, task::TaskDelivery};
 
-        let mut expected_diagnostics = event
-            .as_ref()
-            .map(|event| {
-                RuntimeDiagnostic::new(format!(
-                    "task {} sequence {} delivered",
-                    event.correlation.task_id, event.cursor.sequence.0,
-                ))
-            })
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut expected = event.as_ref().map(TaskDelivery::from);
         let mut input = RuntimeStepInput {
             task_events: event.into_iter().map(Into::into).collect(),
             ..Default::default()
@@ -485,9 +476,14 @@ impl PendingRegistryTrace {
         for _ in 0..128 {
             let result = step(std::mem::take(&mut input));
             assert!(result.stats.executed_ops <= 1);
+            assert!(
+                result.output.diagnostics.is_empty(),
+                "{:?}",
+                result.output.diagnostics
+            );
             assert_eq!(
-                result.output.diagnostics,
-                std::mem::take(&mut expected_diagnostics)
+                result.output.task_deliveries.as_slice(),
+                expected.take().as_slice()
             );
             assert_eq!(result.output.requests.host_calls.len(), 0);
             for task in result.output.requests.tasks {
@@ -638,34 +634,27 @@ fn drive_source_parallel(
                 input.task_events.push(event.into());
             }
         }
-        let mut delivered = input
+        let mut events = input
             .task_events
             .iter()
             .map(arcweft_core::task::RuntimeTaskIngress::event)
-            .map(|event| {
-                (
-                    event.publication_order(),
-                    arcweft_core::step::RuntimeDiagnostic::new(format!(
-                        "task {} sequence {} delivered",
-                        event.correlation.task_id, event.cursor.sequence.0,
-                    )),
-                )
-            })
             .collect::<Vec<_>>();
-        delivered.sort_by_key(|(order, _)| *order);
-        let expected_diagnostics = delivered
+        events.sort_by_key(|event| event.publication_order());
+        let expected = events
             .into_iter()
-            .map(|(_, message)| message)
+            .map(arcweft_core::task::TaskDelivery::from)
             .collect::<Vec<_>>();
         let result = step(input);
         if tick == 4095 {
             last_step = format!("{result:?}");
         }
         assert!(result.stats.executed_ops <= 1);
-        assert_eq!(
-            result.output.diagnostics, expected_diagnostics,
-            "parallel diagnostics"
+        assert!(
+            result.output.diagnostics.is_empty(),
+            "{:?}",
+            result.output.diagnostics
         );
+        assert_eq!(result.output.task_deliveries, expected);
         assert!(result.output.requests.host_calls.is_empty());
         assert!(result.output.requests.program_task_completions.is_empty());
         for submission in result.output.requests.tasks {

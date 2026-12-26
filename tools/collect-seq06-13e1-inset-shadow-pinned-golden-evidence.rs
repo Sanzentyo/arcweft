@@ -8,6 +8,7 @@ rust-version = "1.96"
 publish = false
 
 [dependencies]
+png = "0.18.1"
 serde_json = "1.0.150"
 sha2 = "0.10.9"
 ---
@@ -40,6 +41,8 @@ const NATIVE_BACKEND_ENV: &str = "ARW_SEQ06_13E1_INSET_SHADOW_NATIVE_BACKEND";
 const WEBGPU_ENV: &str = "ARW_SEQ06_13E1_INSET_SHADOW_WEBGPU";
 const NATIVE_BACKEND: &str = "wgpu_offscreen_compositor";
 const METRICS: &str = "psnr,ssim,mse,mae,maxae";
+const WIDTH: u32 = 320;
+const HEIGHT: u32 = 180;
 const MAX_MSE: f64 = 0.002;
 const MAX_MAE: f64 = 0.003;
 
@@ -71,8 +74,9 @@ fn run() -> Result<(), String> {
 
     let mut classifications = Vec::new();
     for &target in args.mode.targets() {
-        write_environment(&root, &out_dir, target)?;
-        classifications.push(classify_environment(&root, target));
+        let classification = classify_environment(&root, target);
+        write_environment(&root, &out_dir, &classification)?;
+        classifications.push(classification);
     }
     write_review_decision(&out_dir, &classifications, args.run)?;
 
@@ -255,7 +259,7 @@ impl Classification {
 }
 
 fn classify_environment(root: &Path, target: Target) -> Classification {
-    if env_present(REQUIRED_ENV) && !env_present(PINNED_ENV) {
+    if env_enabled(REQUIRED_ENV) && !env_enabled(PINNED_ENV) {
         return Classification {
             target,
             status: "environment_not_pinned",
@@ -266,7 +270,7 @@ fn classify_environment(root: &Path, target: Target) -> Classification {
     if !command_available("imq") {
         return Classification {
             target,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -285,7 +289,7 @@ fn classify_native_environment() -> Classification {
     if !cfg!(windows) {
         return Classification {
             target: Target::Native,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -299,7 +303,7 @@ fn classify_native_environment() -> Classification {
     if env::var(NATIVE_BACKEND_ENV).ok().as_deref() != Some(NATIVE_BACKEND) {
         return Classification {
             target: Target::Native,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -311,7 +315,7 @@ fn classify_native_environment() -> Classification {
     if !pinned_font_available() {
         return Classification {
             target: Target::Native,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -333,10 +337,10 @@ fn classify_native_environment() -> Classification {
 }
 
 fn classify_web_environment(root: &Path) -> Classification {
-    if !env_present(WEBGPU_ENV) {
+    if !env_enabled(WEBGPU_ENV) {
         return Classification {
             target: Target::Web,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -349,7 +353,7 @@ fn classify_web_environment(root: &Path) -> Classification {
         if !command_available(command) {
             return Classification {
                 target: Target::Web,
-                status: if env_present(REQUIRED_ENV) {
+                status: if env_enabled(REQUIRED_ENV) {
                     "environment_blocker"
                 } else {
                     "expected_skip"
@@ -362,7 +366,7 @@ fn classify_web_environment(root: &Path) -> Classification {
     if npm_playwright_version(root).is_none() {
         return Classification {
             target: Target::Web,
-            status: if env_present(REQUIRED_ENV) {
+            status: if env_enabled(REQUIRED_ENV) {
                 "environment_blocker"
             } else {
                 "expected_skip"
@@ -383,13 +387,17 @@ fn classify_web_environment(root: &Path) -> Classification {
     }
 }
 
-fn write_environment(root: &Path, out_dir: &Path, target: Target) -> Result<(), String> {
+fn write_environment(
+    root: &Path,
+    out_dir: &Path,
+    classification: &Classification,
+) -> Result<(), String> {
+    let target = classification.target;
     let dir = target.dir(out_dir);
     fs::create_dir_all(&dir).map_err(|error| format!("create {}: {error}", dir.display()))?;
-    let classification = classify_environment(root, target);
     let environment = match target {
-        Target::Native => native_environment(root, &classification),
-        Target::Web => web_environment(root, &classification),
+        Target::Native => native_environment(root, classification),
+        Target::Web => web_environment(root, classification),
     };
     fs::write(
         dir.join("seq06_13e1_inset_box_shadow.environment.json"),
@@ -407,8 +415,8 @@ fn native_environment(root: &Path, classification: &Classification) -> Value {
         "classification_code": classification.code,
         "message": classification.message.as_str(),
         "environment": {
-            "required": env_present(REQUIRED_ENV),
-            "pinned": env_present(PINNED_ENV),
+            "required": env_enabled(REQUIRED_ENV),
+            "pinned": env_enabled(PINNED_ENV),
             "os": {"family": env::consts::OS, "arch": env::consts::ARCH, "version_family": os_version()},
             "arcweft": {"commit": git_head(root), "dirty": git_dirty(root)},
             "imq": {"available": command_available("imq"), "version": command_stdout(tool_command("imq").arg("--version")), "metrics": METRICS},
@@ -429,8 +437,8 @@ fn web_environment(root: &Path, classification: &Classification) -> Value {
         "classification_code": classification.code,
         "message": classification.message.as_str(),
         "environment": {
-            "required": env_present(REQUIRED_ENV),
-            "pinned": env_present(PINNED_ENV),
+            "required": env_enabled(REQUIRED_ENV),
+            "pinned": env_enabled(PINNED_ENV),
             "os": {"family": env::consts::OS, "arch": env::consts::ARCH, "version_family": os_version()},
             "arcweft": {"commit": git_head(root), "dirty": git_dirty(root)},
             "runtime": {
@@ -536,48 +544,20 @@ fn compare_same_run(out_dir: &Path) -> Result<(), String> {
     let web = Target::Web.dir(out_dir);
     let native_observe = read_json(&native.join(OBSERVE))?;
     let web_observe = read_json(&web.join(OBSERVE))?;
-    let artifact = native_observe["bundle_artifact"]
-        .as_str()
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(|| "native capture omitted its AWFB artifact identity".to_owned())?;
-    if web_observe["bundle_artifact"].as_str() != Some(artifact)
-        || native_observe["stats"] != web_observe["stats"]
-        || native_observe["stats"]["inset_shadows"].as_u64() != Some(2)
-        || native_observe["stats"]["outer_shadows"].as_u64() != Some(1)
-    {
+    let native_id = capture_artifact(Target::Native, &native_observe)?;
+    let web_id = capture_artifact(Target::Web, &web_observe)?;
+    if native_id != web_id || native_observe["stats"] != web_observe["stats"] {
         return Err(
             "native and Web captures differ in fixture identity or prepared scene".to_owned(),
         );
     }
-    let native_png = native.join(PNG);
-    let web_png = web.join(PNG);
-    for path in [&native_png, &web_png] {
-        let dimensions = png_dimensions(path)?;
-        if dimensions.width != 320 || dimensions.height != 180 {
-            return Err(format!("{} is not a 320x180 capture", path.display()));
-        }
-    }
-    let output = tool_command("imq")
-        .arg("image")
-        .arg(&native_png)
-        .arg(&web_png)
-        .args(["--metrics", METRICS, "--format", "json"])
-        .output()
-        .map_err(|error| format!("compare same-run native/Web PNGs: {error}"))?;
-    let metrics_path = out_dir.join("native-web.imq.json");
-    fs::write(&metrics_path, &output.stdout)
-        .map_err(|error| format!("write {}: {error}", metrics_path.display()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "imq could not compare same-run native/Web PNGs: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let metrics: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("parse same-run native/Web metrics: {error}"))?;
-    let mse = metric_score(&metrics, "mse")?;
-    let mae = metric_score(&metrics, "mae")?;
-    if mse > MAX_MSE || mae > MAX_MAE {
+    let measured = compare_pngs(
+        &native.join(PNG),
+        &web.join(PNG),
+        &out_dir.join("native-web.imq.json"),
+    )?;
+    let MetricSummary { mse, mae } = measured;
+    if !measured.passes() {
         return Err(format!(
             "same-run native/Web PNG difference exceeds limits: mse={mse}, mae={mae}"
         ));
@@ -629,23 +609,24 @@ fn run_native_commands(root: &Path, out_dir: &Path, log_dir: &Path) -> Result<()
     let output = cargo_command()
         .current_dir(root)
         .args([
-            "test",
+            "nextest",
+            "run",
+            "--locked",
             "-p",
             "arcweft-render-wgpu",
             "--test",
             "view_box_shadow_gpu_smoke",
-            "per_corner_outer_and_elliptical_inset_shadow_cards_execute_gpu_compositor_path",
             "--all-features",
-            "--",
-            "--ignored",
-            "--exact",
-            "--nocapture",
+            "--run-ignored",
+            "only",
+            "--no-tests",
+            "fail",
         ])
         .output()
         .map_err(|error| format!("run native compositor smoke: {error}"))?;
     write_command_log(
         &log_dir.join("native-compositor-smoke.log"),
-        "cargo test -p arcweft-render-wgpu --test view_box_shadow_gpu_smoke per_corner_outer_and_elliptical_inset_shadow_cards_execute_gpu_compositor_path --all-features -- --ignored --exact --nocapture",
+        "cargo nextest run --locked -p arcweft-render-wgpu --test view_box_shadow_gpu_smoke --all-features --run-ignored only --no-tests fail",
         &output,
     )?;
     if !output.status.success() {
@@ -723,7 +704,11 @@ fn run_web_commands(root: &Path, out_dir: &Path, log_dir: &Path) -> Result<(), S
     if !capture_output.status.success() {
         return Err(format!(
             "web exact PNG capture failed; classification={}; exact PNG packet is not valid",
-            web_capture_failure_code(&capture_output)
+            match capture_output.status.code() {
+                Some(2) => "missing_browser_runtime",
+                Some(3) => "missing_webgpu",
+                _ => "web_capture_failed",
+            }
         ));
     }
 
@@ -745,29 +730,6 @@ fn run_web_commands(root: &Path, out_dir: &Path, log_dir: &Path) -> Result<(), S
         );
     }
     Ok(())
-}
-
-fn web_capture_failure_code(output: &Output) -> &'static str {
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if text.contains("incomplete seq06.13e.1 candidate") {
-        "incomplete_candidate"
-    } else if text.contains("WebGPU validation error") || text.contains("Error while parsing WGSL")
-    {
-        "webgpu_validation_error"
-    } else if text.contains("navigator.gpu is unavailable") || text.contains("WebGPU") {
-        "missing_webgpu"
-    } else if text.contains("Executable doesn't exist")
-        || text.contains("browserType.launch")
-        || text.contains("Playwright")
-    {
-        "missing_browser_runtime"
-    } else {
-        "web_capture_failed"
-    }
 }
 
 fn validate_existing_artifact_packet(
@@ -792,196 +754,91 @@ fn validate_existing_artifact_packet(
         environment: &environment,
     };
 
-    let mut required = vec![&candidate, &observe, &environment];
-    let web_capture_log = dir.join("command-logs/web-exact-png-capture.log");
-    let native_capture_log = dir.join("command-logs/native-exact-png-capture.log");
-    match target {
-        Target::Native => required.push(&native_capture_log),
-        Target::Web => required.push(&web_capture_log),
-    }
-    let missing = required
-        .iter()
-        .filter(|path| !path.exists())
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        let missing_code = if !candidate.exists() {
-            "missing_candidate_png"
-        } else {
-            "missing_packet_artifact"
-        };
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "hard_visual_regression",
-            &format!(
-                "{missing_code}: required packet artifacts are missing: {}",
-                missing.join(", ")
-            ),
-            &paths,
-            None,
-            None,
-            None,
-        )?;
-        return Err(format!(
-            "{} pinned packet is incomplete; {missing_code}; missing: {}",
-            target.as_str(),
-            missing.join(", ")
-        ));
-    }
+    let mut packet = PacketCheck {
+        target,
+        paths,
+        candidate_dimensions: None,
+        reference_dimensions: None,
+    };
+    let decision = packet
+        .inspect(root, out_dir)
+        .unwrap_or_else(PacketDecision::Invalid);
+    write_packet_review_decision(root, out_dir, &packet, decision)
+}
 
-    validate_route_evidence(&observe)?;
-    let candidate_dimensions = png_dimensions(&candidate)?;
-    if candidate_dimensions.width != 320 || candidate_dimensions.height != 180 {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "hard_visual_regression",
-            "candidate PNG dimensions are not 320x180",
-            &paths,
-            Some(candidate_dimensions),
-            None,
-            None,
-        )?;
-        return Err(format!(
-            "{} exact PNG candidate dimensions are {}x{}; expected 320x180",
-            target.as_str(),
-            candidate_dimensions.width,
-            candidate_dimensions.height
-        ));
-    }
+struct PacketCheck<'a> {
+    target: Target,
+    paths: PacketPaths<'a>,
+    candidate_dimensions: Option<PngDimensions>,
+    reference_dimensions: Option<PngDimensions>,
+}
 
-    if matches!(target, Target::Native) {
-        write_native_capture_fingerprint(root, &paths)?;
-    }
-    if env_present(REQUIRED_ENV)
-        && let Err(message) = validate_required_fingerprint(target, &paths)
-    {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "environment_blocker",
-            &message,
-            &paths,
-            Some(candidate_dimensions),
-            None,
-            None,
-        )?;
-        return Err(message);
-    }
+enum PacketDecision {
+    Invalid(String),
+    EnvironmentBlocked(String),
+    MissingBaseline,
+    Compared(MetricSummary),
+}
 
-    if !reference.exists() {
-        write_baseline_missing_metrics(root, target, &paths, candidate_dimensions)?;
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "ready_for_first_promotion_review",
-            "candidate, observation, environment, command logs, and baseline-missing metrics are present; checked-in reference PNG is still absent",
-            &paths,
-            Some(candidate_dimensions),
-            None,
-            None,
-        )?;
-        println!(
-            "{} exact PNG packet is ready for first-promotion review; reference baseline is absent",
-            target.as_str()
-        );
-        return Ok(());
-    }
+impl PacketCheck<'_> {
+    fn inspect(&mut self, root: &Path, out_dir: &Path) -> Result<PacketDecision, String> {
+        let target = self.target;
+        let paths = &self.paths;
+        let log = target
+            .dir(out_dir)
+            .join("command-logs")
+            .join(format!("{}-exact-png-capture.log", target.as_str()));
+        for path in [paths.candidate, paths.observe, paths.environment, &log] {
+            if !path.is_file() {
+                return Err(format!("missing capture artifact {}", path.display()));
+            }
+        }
+        // The capture command and the collector must agree on the exact input.
+        let receipt = read_json(&out_dir.join("fixture.json"))?;
+        for (key, path) in [
+            ("source_sha256", root.join(FIXTURE_SOURCE)),
+            ("bundle_sha256", out_dir.join("fixture.awfb")),
+        ] {
+            let actual =
+                sha256_file(&path).map_err(|error| format!("hash {}: {error}", path.display()))?;
+            if receipt[key].as_str() != Some(actual.as_str()) {
+                return Err(format!("fixture receipt does not match {}", path.display()));
+            }
+        }
 
-    let reference_dimensions = png_dimensions(&reference)?;
-    if candidate_dimensions != reference_dimensions {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "hard_visual_regression",
-            "candidate and reference PNG dimensions differ",
-            &paths,
-            Some(candidate_dimensions),
-            Some(reference_dimensions),
-            None,
-        )?;
-        return Err(format!(
-            "{} exact PNG dimensions differ: candidate={}x{}, reference={}x{}",
-            target.as_str(),
-            candidate_dimensions.width,
-            candidate_dimensions.height,
-            reference_dimensions.width,
-            reference_dimensions.height
-        ));
-    }
-
-    let imq_output = Command::new("imq")
-        .arg("image")
-        .arg(&reference)
-        .arg(&candidate)
-        .arg("--metrics")
-        .arg(METRICS)
-        .arg("--format")
-        .arg("json")
-        .output()
-        .map_err(|error| format!("run imq for {} packet: {error}", target.as_str()))?;
-    fs::write(&metrics, &imq_output.stdout)
-        .map_err(|error| format!("write {}: {error}", metrics.display()))?;
-    if !imq_output.status.success() {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "hard_visual_regression",
-            "imq comparison failed",
-            &paths,
-            Some(candidate_dimensions),
-            Some(reference_dimensions),
-            None,
-        )?;
-        return Err(format!(
-            "{} imq comparison failed; metrics={}, stderr={}",
-            target.as_str(),
-            metrics.display(),
-            String::from_utf8_lossy(&imq_output.stderr)
-        ));
-    }
-
-    let imq_json: Value = serde_json::from_slice(&imq_output.stdout)
-        .map_err(|error| format!("parse {} imq JSON: {error}", metrics.display()))?;
-    let mse = metric_score(&imq_json, "mse")?;
-    let mae = metric_score(&imq_json, "mae")?;
-    let metric_summary = MetricSummary { mse, mae };
-    if mse <= MAX_MSE && mae <= MAX_MAE {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "passed_existing_baseline_gate",
-            "candidate matches the existing checked-in baseline within seq06.13e.1 thresholds",
-            &paths,
-            Some(candidate_dimensions),
-            Some(reference_dimensions),
-            Some(metric_summary),
-        )?;
-        Ok(())
-    } else {
-        write_packet_review_decision(
-            root,
-            out_dir,
-            target,
-            "baseline_drift",
-            "candidate exceeds seq06.13e.1 MSE/MAE thresholds against the existing checked-in baseline",
-            &paths,
-            Some(candidate_dimensions),
-            Some(reference_dimensions),
-            Some(metric_summary),
-        )?;
-        Err(format!(
-            "{} exact PNG baseline drift: mse={mse}, mae={mae}, max_mse={MAX_MSE}, max_mae={MAX_MAE}",
-            target.as_str()
-        ))
+        let candidate = validate_capture(target, paths)?;
+        self.candidate_dimensions = Some(candidate);
+        if candidate.width != WIDTH || candidate.height != HEIGHT {
+            return Err(format!(
+                "expected {WIDTH}x{HEIGHT}, got {}x{}",
+                candidate.width, candidate.height
+            ));
+        }
+        if matches!(target, Target::Native) {
+            write_native_capture_fingerprint(root, paths)?;
+        }
+        if env_enabled(REQUIRED_ENV)
+            && let Err(reason) = validate_required_fingerprint(target, paths)
+        {
+            return Ok(PacketDecision::EnvironmentBlocked(reason));
+        }
+        if !paths
+            .reference
+            .try_exists()
+            .map_err(|error| error.to_string())?
+        {
+            write_baseline_missing_metrics(root, target, paths, candidate)?;
+            return Ok(PacketDecision::MissingBaseline);
+        }
+        let reference = png_dimensions(paths.reference)?;
+        self.reference_dimensions = Some(reference);
+        if candidate != reference {
+            return Err(format!(
+                "baseline size {}x{} differs from the capture",
+                reference.width, reference.height
+            ));
+        }
+        compare_pngs(paths.reference, paths.candidate, paths.metrics).map(PacketDecision::Compared)
     }
 }
 
@@ -1084,37 +941,96 @@ fn validate_required_fingerprint(target: Target, paths: &PacketPaths<'_>) -> Res
     Ok(())
 }
 
-fn validate_route_evidence(observe: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(observe)
-        .map_err(|error| format!("read {}: {error}", observe.display()))?;
-    for required in [
-        "ViewCompositingEffects::box_shadows",
-        "ViewBoxShadowPassPlan",
-        "ViewCompositor::render_group",
-        "PASS_BOX_SHADOW",
-        "inset",
-    ] {
-        if !text.contains(required) {
-            return Err(format!(
-                "{} is missing required route evidence `{required}`",
-                observe.display()
-            ));
-        }
+fn capture_artifact(target: Target, record: &Value) -> Result<&str, String> {
+    let name = target.as_str();
+    if record["target"] != name
+        || record["schema"] != format!("arcweft.seq06.13e1.inset_box_shadow.{name}_observe.v1")
+        || record["fixture"] != "seq06_13e1_inset_box_shadow"
+    {
+        return Err(format!("unexpected {name} capture record"));
     }
-    for forbidden in [
-        "browser DOM CSS box-shadow screenshots",
-        "SVG filters",
-        "canvas 2D fallback",
-        "CPU raster fallback",
-    ] {
-        if text.contains(forbidden) {
-            return Err(format!(
-                "{} contains forbidden fallback evidence `{forbidden}`",
-                observe.display()
-            ));
-        }
+    let viewport = &record["viewport"];
+    if viewport["width"] != WIDTH
+        || viewport["height"] != HEIGHT
+        || viewport["device_pixel_ratio"].as_f64() != Some(1.0)
+    {
+        return Err(format!("unexpected {name} capture viewport"));
     }
-    Ok(())
+    let stats = &record["stats"];
+    if stats["runtime_surfaces"] != 2
+        || stats["player_view_scenes"] != 1
+        || stats["primitives"] != 2
+        || stats["paint_nodes"] != 2
+        || stats["inset_shadows"] != 2
+        || stats["outer_shadows"] != 1
+    {
+        return Err(format!("{name} did not prepare both shadow cards"));
+    }
+    let backend = record["adapter"]["backend"].as_str();
+    let device_readback = match target {
+        Target::Native => matches!(backend, Some("Dx12" | "Vulkan" | "Metal")),
+        Target::Web => backend == Some("BrowserWebGpu"),
+    };
+    if !device_readback
+        || record["readback"]["operation"] != "copy_texture_to_buffer"
+        || record["readback"]["format"] != "rgba8unorm"
+    {
+        return Err(format!("unexpected {name} capture backend or readback"));
+    }
+    record["bundle_artifact"]
+        .as_str()
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("{name} capture omitted its AWFB artifact identity"))
+}
+
+fn validate_capture(target: Target, paths: &PacketPaths<'_>) -> Result<PngDimensions, String> {
+    let observe = read_json(paths.observe)?;
+    capture_artifact(target, &observe)?;
+    let file = File::open(paths.candidate).map_err(|error| error.to_string())?;
+    let mut reader = png::Decoder::new(io::BufReader::new(file))
+        .read_info()
+        .map_err(|error| error.to_string())?;
+    let header = reader.info();
+    let dimensions = PngDimensions {
+        width: header.width,
+        height: header.height,
+    };
+    if header.color_type != png::ColorType::Rgba
+        || header.bit_depth != png::BitDepth::Eight
+        || header.animation_control.is_some()
+    {
+        return Err(String::from("candidate must be a single RGBA8 frame"));
+    }
+    if dimensions.width != WIDTH || dimensions.height != HEIGHT {
+        return Ok(dimensions);
+    }
+    let mut bytes = vec![0; (WIDTH * HEIGHT * 4) as usize];
+    let frame = reader
+        .next_frame(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    reader.finish().map_err(|error| error.to_string())?;
+    let pixels = bytes[..frame.buffer_size()].as_chunks::<4>().0;
+    let mut covered = 0;
+    let mut max_alpha = 0;
+    let mut max_channel = 0;
+    for &[red, green, blue, alpha] in pixels {
+        covered += u32::from(alpha > 0);
+        max_alpha = max_alpha.max(alpha);
+        max_channel = max_channel.max(red).max(green).max(blue);
+    }
+    let content = &observe["content"];
+    if covered == 0
+        || max_channel == 0
+        || content["non_transparent_pixels"] != covered
+        || content["max_alpha"] != max_alpha
+        || content["max_channel"] != max_channel
+    {
+        return Err(format!(
+            "{} capture and decoded pixels disagree",
+            target.as_str()
+        ));
+    }
+    Ok(dimensions)
 }
 
 #[derive(Clone, Copy)]
@@ -1165,14 +1081,42 @@ fn write_baseline_missing_metrics(
 fn write_packet_review_decision(
     root: &Path,
     out_dir: &Path,
-    target: Target,
-    status: &str,
-    reason: &str,
-    paths: &PacketPaths<'_>,
-    candidate_dimensions: Option<PngDimensions>,
-    reference_dimensions: Option<PngDimensions>,
-    metrics: Option<MetricSummary>,
+    packet: &PacketCheck<'_>,
+    outcome: PacketDecision,
 ) -> Result<(), String> {
+    let PacketCheck {
+        target,
+        paths,
+        candidate_dimensions,
+        reference_dimensions,
+    } = *packet;
+    let (status, reason, metrics, accepted) = match outcome {
+        PacketDecision::Invalid(reason) => ("hard_visual_regression", reason, None, false),
+        PacketDecision::EnvironmentBlocked(reason) => ("environment_blocker", reason, None, false),
+        PacketDecision::MissingBaseline => (
+            "ready_for_first_promotion_review",
+            String::from(
+                "No reference image exists. Review the measured candidate before promotion.",
+            ),
+            None,
+            true,
+        ),
+        PacketDecision::Compared(summary) if summary.passes() => (
+            "passed_existing_baseline_gate",
+            String::from("The measured candidate satisfies both error limits."),
+            Some(summary),
+            true,
+        ),
+        PacketDecision::Compared(summary) => (
+            "baseline_drift",
+            format!(
+                "MSE {} or MAE {} exceeds the fixture limits ({MAX_MSE}, {MAX_MAE})",
+                summary.mse, summary.mae
+            ),
+            Some(summary),
+            false,
+        ),
+    };
     let review_dir = out_dir.join("review");
     fs::create_dir_all(&review_dir)
         .map_err(|error| format!("create {}: {error}", review_dir.display()))?;
@@ -1183,7 +1127,7 @@ fn write_packet_review_decision(
         "reason": reason,
         "promoted": false,
         "thresholds": {"max_mse": MAX_MSE, "max_mae": MAX_MAE},
-        "metrics": metrics.map(|summary| json!({"mse": summary.mse, "mae": summary.mae, "passed": summary.mse <= MAX_MSE && summary.mae <= MAX_MAE})),
+        "metrics": metrics.map(|summary| json!({"mse": summary.mse, "mae": summary.mae, "passed": summary.passes()})),
         "dimensions": {
             "candidate": candidate_dimensions.map(|dimensions| json!({"width": dimensions.width, "height": dimensions.height})),
             "reference": reference_dimensions.map(|dimensions| json!({"width": dimensions.width, "height": dimensions.height})),
@@ -1208,7 +1152,13 @@ fn write_packet_review_decision(
         )),
         serde_json::to_string_pretty(&decision).map_err(|error| error.to_string())? + "\n",
     )
-    .map_err(|error| format!("write packet review decision: {error}"))
+    .map_err(|error| format!("write packet review decision: {error}"))?;
+    if accepted {
+        println!("{}: {status}", target.as_str());
+        Ok(())
+    } else {
+        Err(format!("{}: {status}: {reason}", target.as_str()))
+    }
 }
 
 fn fixture_doc_path(root: &Path, target: Target) -> PathBuf {
@@ -1227,29 +1177,85 @@ fn artifact_review_json(root: &Path, path: &Path) -> Value {
 }
 
 fn png_dimensions(path: &Path) -> Result<PngDimensions, String> {
-    let bytes = fs::read(path).map_err(|error| format!("read PNG {}: {error}", path.display()))?;
-    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
-        return Err(format!(
-            "{} is not a PNG with an IHDR chunk",
-            path.display()
-        ));
-    }
+    let file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+    let reader = png::Decoder::new(io::BufReader::new(file))
+        .read_info()
+        .map_err(|error| format!("decode {}: {error}", path.display()))?;
+    let info = reader.info();
     Ok(PngDimensions {
-        width: u32::from_be_bytes(bytes[16..20].try_into().expect("PNG width bytes")),
-        height: u32::from_be_bytes(bytes[20..24].try_into().expect("PNG height bytes")),
+        width: info.width,
+        height: info.height,
     })
 }
 
-fn metric_score(report: &Value, metric_name: &str) -> Result<f64, String> {
-    report["metrics"]
-        .as_array()
-        .and_then(|metrics| {
-            metrics
-                .iter()
-                .find(|metric| metric["name"].as_str() == Some(metric_name))
-        })
-        .and_then(|metric| metric["score"].as_f64())
-        .ok_or_else(|| format!("{metric_name} score should be present in imq JSON: {report}"))
+impl MetricSummary {
+    fn from_report(report: &Value) -> Result<Self, String> {
+        if report["dimensions"]["width"] != WIDTH || report["dimensions"]["height"] != HEIGHT {
+            return Err(String::from("imq compared a different image size"));
+        }
+        let metrics = report["metrics"]
+            .as_array()
+            .ok_or("missing imq measurements")?;
+        let score = |name: &str| {
+            let mut matching = metrics.iter().filter(|metric| metric["name"] == name);
+            let value = matching.next().and_then(|metric| metric.get("score"));
+            match (value, matching.next()) {
+                (Some(value), None) => Ok(value),
+                _ => Err(format!("missing or ambiguous imq measurement: {name}")),
+            }
+        };
+        let nonnegative = |name: &str| {
+            score(name)?
+                .as_f64()
+                .filter(|value| *value >= 0.0)
+                .ok_or_else(|| format!("invalid imq measurement: {name}"))
+        };
+        let mse = nonnegative("mse")?;
+        let mae = nonnegative("mae")?;
+        let maxae = nonnegative("maxae")?;
+        if mse == 0.0 && (mae != 0.0 || maxae != 0.0) {
+            return Err(String::from(
+                "inconsistent imq measurements for an exact match",
+            ));
+        }
+        let psnr = score("psnr")?;
+        if !(psnr.is_number() || (mse == 0.0 && psnr.is_null())) || !score("ssim")?.is_number() {
+            return Err(String::from("invalid imq PSNR or SSIM measurement"));
+        }
+        Ok(Self { mse, mae })
+    }
+
+    fn passes(self) -> bool {
+        self.mse <= MAX_MSE && self.mae <= MAX_MAE
+    }
+}
+
+fn compare_pngs(
+    reference: &Path,
+    candidate: &Path,
+    report: &Path,
+) -> Result<MetricSummary, String> {
+    let output = tool_command("imq")
+        .arg("compare")
+        .arg(reference)
+        .arg(candidate)
+        .args(["--metrics", METRICS, "--format", "json"])
+        .output()
+        .map_err(|error| format!("run imq: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "imq failed for {} and {}: {}",
+            reference.display(),
+            candidate.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let metrics = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("parse imq JSON: {error}"))?;
+    let measured = MetricSummary::from_report(&metrics)?;
+    fs::write(report, &output.stdout)
+        .map_err(|error| format!("write {}: {error}", report.display()))?;
+    Ok(measured)
 }
 
 fn sha256_file(path: &Path) -> io::Result<String> {
@@ -1377,8 +1383,8 @@ fn git_dirty(root: &Path) -> Option<bool> {
     .map(|status| !status.is_empty())
 }
 
-fn env_present(name: &str) -> bool {
-    env::var_os(name).is_some()
+fn env_enabled(name: &str) -> bool {
+    env::var(name).as_deref() == Ok("1")
 }
 
 #[cfg(windows)]
@@ -1410,4 +1416,59 @@ fn unix_seconds() -> u64 {
 fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scores(mse: f64, mae: f64) -> Value {
+        json!({
+            "dimensions": {"width": WIDTH, "height": HEIGHT},
+            "metrics": [
+                {"name": "mae", "score": mae},
+                {"name": "maxae", "score": if mse == 0.0 { 0.0 } else { 1.0 }},
+                {"name": "ssim", "score": if mse == 0.0 { 1.0 } else { 0.98 }},
+                {"name": "mse", "score": mse},
+                {"name": "psnr", "score": (mse > 0.0).then(|| -10.0 * mse.log10())},
+            ]
+        })
+    }
+
+    #[test]
+    fn both_error_limits_are_inclusive_and_independent() {
+        let passes = |mse, mae| {
+            MetricSummary::from_report(&scores(mse, mae))
+                .unwrap()
+                .passes()
+        };
+        assert!(passes(MAX_MSE, MAX_MAE));
+        assert!(!passes(MAX_MSE.next_up(), MAX_MAE));
+        assert!(!passes(MAX_MSE, MAX_MAE.next_up()));
+    }
+
+    #[test]
+    fn an_exact_match_has_null_psnr_and_zero_error() {
+        let mut report = scores(0.0, 0.0);
+        assert!(MetricSummary::from_report(&report).unwrap().passes());
+        report["metrics"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["name"] == "mse")
+            .unwrap()["score"] = json!(0.001);
+        assert!(MetricSummary::from_report(&report).is_err());
+    }
+
+    #[test]
+    fn ambiguous_or_invalid_measurements_cannot_pass_by_order() {
+        let mut report = scores(0.0, 0.0);
+        report["metrics"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"mae","score":0.1}));
+        assert!(MetricSummary::from_report(&report).is_err());
+        let report = scores(0.0, -1.0);
+        assert!(MetricSummary::from_report(&report).is_err());
+    }
 }

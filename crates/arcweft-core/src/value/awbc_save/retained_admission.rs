@@ -4,14 +4,18 @@ use super::{
     AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeOpaqueValue,
     RuntimeProgramOwner, RuntimeSemanticTypeId, RuntimeValue,
 };
+use crate::awbc::product_step::AwbcProductProgram;
+use crate::awbc::verify::{ResumeValidation, VerifiedResumption};
 use crate::entry::RuntimeSchemaLimits;
 use crate::entry::schema::value_budget::ValidationWork;
-use crate::entry::schema::value_encoding::{
-    ValueAdmissionOrigin, ValueResourceAdmission, ValueResourceAdmissionState,
-};
+#[cfg(test)]
+use crate::entry::schema::value_encoding::ValueResourceAdmissionState;
+use crate::entry::schema::value_encoding::{ValueAdmissionOrigin, ValueResourceAdmission};
+use crate::plan::task_source::RuntimeTaskSourceProgram;
 use crate::program_types::RuntimeFunctionEffectInstantiation;
 use crate::value::RuntimeValueView;
 use crate::value::ownership::RuntimeValueOwnershipRequirement;
+use std::sync::Arc;
 
 mod fanout;
 mod metadata;
@@ -33,43 +37,79 @@ enum RetainedTypeObligation<'binding> {
     },
 }
 
+/// An owner change moves the whole immutable lease at once. A value, its
+/// original Source and any verified resume conditions must agree on that
+/// owner before borrowing the shared resource bank.
+struct RetainedProgram {
+    owner: RuntimeProgramOwner,
+    task_source: Option<RuntimeTaskSourceProgram>,
+    resumption: Option<Arc<VerifiedResumption>>,
+}
+
+impl From<RuntimeProgramOwner> for RetainedProgram {
+    fn from(owner: RuntimeProgramOwner) -> Self {
+        Self {
+            owner,
+            task_source: None,
+            resumption: None,
+        }
+    }
+}
+
+impl From<&RuntimeTaskSourceProgram> for RetainedProgram {
+    fn from(source: &RuntimeTaskSourceProgram) -> Self {
+        Self {
+            owner: source.program_owner(),
+            task_source: Some(source.clone()),
+            resumption: None,
+        }
+    }
+}
+
+impl From<&AwbcProductProgram> for RetainedProgram {
+    fn from(program: &AwbcProductProgram) -> Self {
+        Self {
+            owner: RuntimeProgramOwner::Awbc(program.program_arc()),
+            task_source: program.original_task_source().cloned(),
+            resumption: Some(Arc::clone(program.resumption())),
+        }
+    }
+}
+
 /// Admits every retained root before an enclosing frame/session copies or
 /// publishes them. Live values and inert caches share the same node, byte and
 /// relation-work allowance. The first failure remains final for this context.
 pub struct RuntimeRetainedValueAdmission {
-    owner: Option<RuntimeProgramOwner>,
-    task_source: Option<crate::plan::task_source::RuntimeTaskSourceProgram>,
+    program: Option<RetainedProgram>,
     resources: ValueResourceAdmission,
     failure: Option<AwbcRuntimeValueSnapshotError>,
 }
 
 struct RetainedProgramOwnerScope<'a> {
     admission: &'a mut RuntimeRetainedValueAdmission,
-    previous: Option<RuntimeProgramOwner>,
-    previous_source: Option<crate::plan::task_source::RuntimeTaskSourceProgram>,
+    previous: Option<RetainedProgram>,
 }
 
 impl Drop for RetainedProgramOwnerScope<'_> {
     fn drop(&mut self) {
-        self.admission.owner = self.previous.take();
-        self.admission.task_source = self.previous_source.take();
+        self.admission.program = self.previous.take();
     }
 }
 
 /// Exclusive transport of the original bank between incremental publications.
 /// It has no Clone or decoder and cannot issue a second allowance.
+#[cfg(test)]
 pub(crate) struct RuntimeRetainedValueAdmissionState {
-    owner: Option<RuntimeProgramOwner>,
-    task_source: Option<crate::plan::task_source::RuntimeTaskSourceProgram>,
+    program: Option<RetainedProgram>,
     resources: ValueResourceAdmissionState,
     failure: Option<AwbcRuntimeValueSnapshotError>,
 }
 
+#[cfg(test)]
 impl RuntimeRetainedValueAdmissionState {
     pub(crate) fn resume(self) -> RuntimeRetainedValueAdmission {
         RuntimeRetainedValueAdmission {
-            owner: self.owner,
-            task_source: self.task_source,
+            program: self.program,
             resources: self.resources.resume(),
             failure: self.failure,
         }
@@ -120,7 +160,7 @@ impl RuntimeRetainedValueAdmission {
         snapshot: &crate::presentation::RuntimePresentationScopeSnapshot,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         self.status()?;
-        if let Some(program) = &self.owner
+        if let Some(program) = self.program.as_ref().map(|program| &program.owner)
             && self
                 .resources
                 .presentation_mut()
@@ -168,22 +208,35 @@ impl RuntimeRetainedValueAdmission {
         owner: RuntimeProgramOwner,
         admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
     ) -> Result<T, AwbcRuntimeValueSnapshotError> {
-        self.with_program_context(owner, None, admit)
+        self.with_program_context(owner.into(), admit)
     }
 
-    pub(crate) fn with_program_context<T>(
+    pub(crate) fn with_task_source<T>(
         &mut self,
-        owner: RuntimeProgramOwner,
-        task_source: Option<crate::plan::task_source::RuntimeTaskSourceProgram>,
+        source: &RuntimeTaskSourceProgram,
+        admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, AwbcRuntimeValueSnapshotError> {
+        self.with_program_context(source.into(), admit)
+    }
+
+    pub(crate) fn with_awbc_product<T>(
+        &mut self,
+        program: &AwbcProductProgram,
+        admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, AwbcRuntimeValueSnapshotError> {
+        self.with_program_context(program.into(), admit)
+    }
+
+    fn with_program_context<T>(
+        &mut self,
+        program: RetainedProgram,
         admit: impl FnOnce(&mut Self) -> Result<T, AwbcRuntimeValueSnapshotError>,
     ) -> Result<T, AwbcRuntimeValueSnapshotError> {
         self.status()?;
-        let previous = self.owner.replace(owner);
-        let previous_source = std::mem::replace(&mut self.task_source, task_source);
+        let previous = self.program.replace(program);
         let scope = RetainedProgramOwnerScope {
             admission: self,
             previous,
-            previous_source,
         };
         let result = admit(&mut *scope.admission);
         if let Err(error) = &result {
@@ -206,23 +259,21 @@ impl RuntimeRetainedValueAdmission {
     }
     /// Moves every counter, the original executable and the first failure.
     /// A temporary validator retaining the work handle prevents this transfer.
+    #[cfg(test)]
     pub(crate) fn try_into_state(self) -> Result<RuntimeRetainedValueAdmissionState, Self> {
         let Self {
-            owner,
-            task_source,
+            program,
             resources,
             failure,
         } = self;
         match resources.try_into_state() {
             Ok(resources) => Ok(RuntimeRetainedValueAdmissionState {
-                owner,
-                task_source,
+                program,
                 resources,
                 failure,
             }),
             Err(resources) => Err(Self {
-                owner,
-                task_source,
+                program,
                 resources,
                 failure,
             }),
@@ -232,7 +283,7 @@ impl RuntimeRetainedValueAdmission {
     /// Selects the exact immutable executable for all program-owned descendants.
     #[must_use]
     pub fn for_program(owner: RuntimeProgramOwner, limits: RuntimeSchemaLimits) -> Self {
-        Self::new(Some(owner), limits)
+        Self::new(Some(owner.into()), limits)
     }
 
     pub(crate) fn set_retained_validator(
@@ -244,19 +295,23 @@ impl RuntimeRetainedValueAdmission {
 
     /// Keeps the admitted Source and its exact executable with the same bank.
     /// Digest-equivalent programs cannot provide this retained Source lease.
+    #[cfg(test)]
     pub(crate) fn for_task_source(
-        source: &crate::plan::task_source::RuntimeTaskSourceProgram,
+        source: &RuntimeTaskSourceProgram,
         limits: RuntimeSchemaLimits,
     ) -> Self {
-        let mut admission = Self::for_program(source.program_owner(), limits);
-        admission.task_source = Some(source.clone());
-        admission
+        Self::new(Some(source.into()), limits)
     }
 
-    pub(crate) fn task_source(
-        &self,
-    ) -> Option<&crate::plan::task_source::RuntimeTaskSourceProgram> {
-        self.task_source.as_ref()
+    pub(crate) fn for_awbc_product(
+        program: &AwbcProductProgram,
+        limits: RuntimeSchemaLimits,
+    ) -> Self {
+        Self::new(Some(program.into()), limits)
+    }
+
+    pub(crate) fn task_source(&self) -> Option<&RuntimeTaskSourceProgram> {
+        self.program.as_ref()?.task_source.as_ref()
     }
 
     /// Admits context-free data; program-owned descendants cannot acquire a
@@ -266,12 +321,11 @@ impl RuntimeRetainedValueAdmission {
         Self::new(None, limits)
     }
 
-    fn new(owner: Option<RuntimeProgramOwner>, limits: RuntimeSchemaLimits) -> Self {
+    fn new(program: Option<RetainedProgram>, limits: RuntimeSchemaLimits) -> Self {
         let mut resources = ValueResourceAdmission::snapshot(limits, ValueAdmissionOrigin::Live);
         resources.require_presentation_custody();
         Self {
-            owner,
-            task_source: None,
+            program,
             resources,
             failure: None,
         }
@@ -289,19 +343,6 @@ impl RuntimeRetainedValueAdmission {
         value: crate::value::RuntimeBorrowedValue<'_>,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         self.validate_view(value.value, value.origin, None)
-    }
-
-    /// Admits a newly authored scalar before constructing its owning carrier.
-    /// Scalars have no retained descendants whose storage origin could change.
-    pub(crate) fn validate_scalar(
-        &mut self,
-        value: crate::value::RuntimeScalarView<'_>,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
-        self.validate_view(
-            crate::value::RuntimeValueView::Scalar(value),
-            ValueAdmissionOrigin::Live,
-            None,
-        )
     }
 
     /// Checks a borrowed domain field under the caller's original stored type.
@@ -343,8 +384,7 @@ impl RuntimeRetainedValueAdmission {
         self.resources.set_origin(value.origin);
         let result = (|| {
             let owner = self
-                .owner
-                .as_ref()
+                .program_owner()
                 .ok_or(AwbcRuntimeValueSnapshotError::ProgramOwnerRequired { expected })?;
             owner.types().value_type(expected)?.validate_admitted_view(
                 value.value,
@@ -492,7 +532,7 @@ impl RuntimeRetainedValueAdmission {
         values
             .iter()
             .map(|(value, _)| {
-                AwbcRuntimeValueSnapshot::from_admitted_storage(value, self.owner.as_ref())
+                AwbcRuntimeValueSnapshot::from_admitted_storage(value, self.program_owner())
             })
             .collect()
     }
@@ -697,7 +737,7 @@ impl RuntimeRetainedValueAdmission {
     /// own original lease while preserving this context's allowance.
     #[must_use]
     pub fn program_owner(&self) -> Option<&RuntimeProgramOwner> {
-        self.owner.as_ref()
+        self.program.as_ref().map(|program| &program.owner)
     }
 
     pub(crate) fn retain_failure(&mut self, error: AwbcRuntimeValueSnapshotError) {
@@ -718,9 +758,46 @@ impl RuntimeRetainedValueAdmission {
             &mut ValueResourceAdmission,
         ) -> Result<T, AwbcRuntimeValueSnapshotError>,
     ) -> Result<T, AwbcRuntimeValueSnapshotError> {
+        self.admit_in_context(origin, |context, resources| {
+            admit(context.map(|program| &program.owner), resources)
+        })
+    }
+
+    pub(crate) fn admit_awbc_fiber<T>(
+        &mut self,
+        origin: ValueAdmissionOrigin,
+        admit: impl FnOnce(
+            &RuntimeProgramOwner,
+            ResumeValidation<'_>,
+            &mut ValueResourceAdmission,
+        ) -> Result<T, AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, AwbcRuntimeValueSnapshotError> {
+        self.admit_in_context(origin, |context, resources| {
+            let Some(
+                program @ RetainedProgram {
+                    owner: RuntimeProgramOwner::Awbc(executable),
+                    ..
+                },
+            ) = context
+            else {
+                return Err(AwbcRuntimeValueSnapshotError::MissingFiberOwner);
+            };
+            let code = ResumeValidation::for_owner(executable, program.resumption.as_deref());
+            admit(&program.owner, code, resources)
+        })
+    }
+
+    fn admit_in_context<T>(
+        &mut self,
+        origin: ValueAdmissionOrigin,
+        admit: impl FnOnce(
+            Option<&RetainedProgram>,
+            &mut ValueResourceAdmission,
+        ) -> Result<T, AwbcRuntimeValueSnapshotError>,
+    ) -> Result<T, AwbcRuntimeValueSnapshotError> {
         self.status()?;
         self.resources.set_origin(origin);
-        let result = admit(self.owner.as_ref(), &mut self.resources);
+        let result = admit(self.program.as_ref(), &mut self.resources);
         if let Err(failure) = &result {
             self.retain_failure(failure.clone());
         }
@@ -772,8 +849,7 @@ impl RuntimeRetainedValueAdmission {
                 | RetainedTypeObligation::Invocation { expected, .. } => *expected,
             };
             let owner = self
-                .owner
-                .as_ref()
+                .program_owner()
                 .ok_or(AwbcRuntimeValueSnapshotError::ProgramOwnerRequired { expected })?;
             let ty = owner.types().value_type(expected)?;
             match obligation {
@@ -803,7 +879,7 @@ impl RuntimeRetainedValueAdmission {
         }
         AwbcRuntimeValueSnapshot::validate_admitted_storage_view(
             value,
-            self.owner.as_ref(),
+            self.program_owner(),
             &self.resources,
         )
     }

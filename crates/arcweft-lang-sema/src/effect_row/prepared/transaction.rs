@@ -6,7 +6,9 @@ use super::{
     PreparedEffectReadScope, RowTerm, ScopedObligation, scope::ActiveEffectScope,
 };
 
+#[cfg(test)]
 mod replay;
+#[cfg(test)]
 pub(crate) use replay::{PreparedEffectReplayMismatch, PreparedEffectReplayRoot};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -593,6 +595,7 @@ impl PreparedEffectGraph {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn restore_delta<C: DecisionControl>(
         &mut self,
         delta: PreparedEffectDelta,

@@ -8,6 +8,8 @@ mod action;
 mod admission;
 mod audio;
 mod checkpoint;
+mod child;
+mod choice;
 pub use admission::AwbcProductProgram;
 use checkpoint::{ProductCheckpointTarget, ProductExecutionCheckpoint};
 mod control;
@@ -15,6 +17,7 @@ mod defer;
 mod dialogue;
 mod execution;
 mod host_call;
+mod instruction;
 mod lifecycle;
 mod line;
 mod mapping;
@@ -33,7 +36,7 @@ use step_budget::ProductStepBudgets;
 mod suspension;
 
 use self::dialogue::ProductDialogueStore;
-use self::execution::{ProductVmHost, input_choice_selection, run_function, stream_id_for};
+use self::execution::{ProductVmHost, run_function, stream_id_for};
 use self::mapping::{MappedEffect, content_request, source_diagnostic};
 use self::runtime_id::line_id_from_awbc_public_id;
 pub use self::snapshot::{
@@ -62,8 +65,7 @@ use crate::awbc::schema::{
 };
 use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext};
 use crate::awbc::vm::{
-    VmError, VmExecutionContext, VmExit, VmObservation, VmStepOptions,
-    step_with_execution_resources, step_with_host_context,
+    VmError, VmExecutionContext, VmExit, VmObservation, VmStepOptions, step_with_host_context,
 };
 use crate::engine::{
     AwaitState, ChoiceState, FlowExit, FlowFiber, FlowFiberId, FlowFiberOwner, FlowFiberStatus,
@@ -76,14 +78,14 @@ use crate::line_task::{
     close_live_line_task_group, complete_live_line_task_work, progress_live_line_task_group,
 };
 use crate::observation::RuntimeObservationState;
-use crate::plan::{ChoiceRuntimeOption, FlowEvent};
+use crate::plan::FlowEvent;
 use crate::pure::{RuntimeCallBackend, VmRuntimePureCallBackend};
 use crate::root::RootRuntime;
 use crate::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use crate::step::{
     RuntimeDiagnostic, RuntimeDiagnosticCategory, RuntimeDialogueInputActionEvent,
     RuntimeHostCallId, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput,
-    RuntimeStepResult, RuntimeStepStats, RuntimeStepStopReason,
+    RuntimeStepProgress, RuntimeStepResult, RuntimeStepStopReason,
 };
 use crate::stream::{RuntimeStreamEvent, StreamRuntimeState};
 use crate::task::{
@@ -94,7 +96,7 @@ use crate::task::{
 use crate::time::LogicalDuration;
 use crate::value::{
     RuntimeCallableValue, RuntimeEnv, RuntimeFlowParameterBinding, RuntimePayload, RuntimeValue,
-    runtime_sequence_values, runtime_value_label,
+    runtime_value_label,
 };
 use arcweft_interaction_model::audio::{AudioCommandEnvelope, AudioDispatchId};
 use arcweft_need::Need;
@@ -229,9 +231,54 @@ pub(crate) fn evaluate_admitted_pure_program_with_format_context(
     Ok(result)
 }
 
+impl From<crate::value::AwbcRuntimeValueSnapshotError> for AwbcProductStepBuildError {
+    fn from(error: crate::value::AwbcRuntimeValueSnapshotError) -> Self {
+        Self::RestoreValue(Box::new(error))
+    }
+}
+
+impl From<crate::line_task::LineRuntimeError> for AwbcProductStepBuildError {
+    fn from(error: crate::line_task::LineRuntimeError) -> Self {
+        crate::line_task::RuntimeDialogueRegistrySnapshotError::Line(error).into()
+    }
+}
+
+impl From<crate::line_task::RuntimeDialogueRegistrySnapshotError> for AwbcProductStepBuildError {
+    fn from(error: crate::line_task::RuntimeDialogueRegistrySnapshotError) -> Self {
+        crate::value::AwbcRuntimeValueSnapshotError::from(error).into()
+    }
+}
+
+impl From<crate::awbc::verify::AwbcVerifyError> for AwbcProductStepBuildError {
+    fn from(source: crate::awbc::verify::AwbcVerifyError) -> Self {
+        Self::Verification(Box::new(source))
+    }
+}
+
+impl From<crate::plan::task_source::RuntimeTaskSourceProgramError> for AwbcProductStepBuildError {
+    fn from(error: crate::plan::task_source::RuntimeTaskSourceProgramError) -> Self {
+        use crate::plan::task_source::RuntimeTaskSourceProgramError;
+        match error {
+            RuntimeTaskSourceProgramError::Awbc(error) => error.into(),
+            RuntimeTaskSourceProgramError::Timeout(error) => Self::TimeoutSource(Box::new(error)),
+            error => Self::InvalidProgram {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
 /// Product AWBC executor construction failures.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum AwbcProductStepBuildError {
+    #[error("restoring the product requires quiescence for Needs {needs:?}")]
+    NeedsQuiescence { needs: Vec<crate::task::NeedId> },
+    #[error("failed to restore a product AWBC value: {0}")]
+    RestoreValue(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
+    #[error("host call {call:?} does not match its issued task receipt")]
+    HostCallReceipt {
+        call: crate::awbc::schema::AwbcHostCallId,
+    },
     #[error("program {program} input {position} cannot transfer detached custody: {source}")]
     ProgramInputCustody {
         program: arcweft_id::runtime_program::RuntimePureProgramId,
@@ -239,6 +286,12 @@ pub enum AwbcProductStepBuildError {
         #[source]
         source: Box<crate::value::ownership::RuntimeDetachedValueError>,
     },
+    #[error("product AWBC program failed verification: {0}")]
+    Verification(#[source] Box<crate::awbc::verify::AwbcVerifyError>),
+    #[error(transparent)]
+    TimeoutSource(Box<crate::plan::RuntimeAwbcTimeoutSourceError>),
+    #[error("retained timeout issuances require their original executable generation")]
+    TimeoutGeneration,
     #[error("product AWBC program failed verification: {message}")]
     InvalidProgram { message: String },
     #[error("failed to initialize product AWBC fiber state: {message}")]
@@ -346,56 +399,62 @@ impl ProductStepError {
         )
     }
 
-    const fn category(&self) -> RuntimeDiagnosticCategory {
+    fn into_diagnostic(self) -> RuntimeDiagnostic {
+        use crate::value::AwbcRuntimeValueSnapshotError as Snapshot;
         match self {
-            Self::Input(_) => RuntimeDiagnosticCategory::Input,
-            Self::Type(_) => RuntimeDiagnosticCategory::Type,
-            Self::Host(_) => RuntimeDiagnosticCategory::Host,
-            Self::Internal(_)
-            | Self::CheckpointSnapshot(_)
-            | Self::CheckpointRestore(_)
-            | Self::CheckpointValue(_)
-            | Self::DialogueRegistry(_)
-            | Self::Root(_)
-            | Self::ActivationTrap(_)
-            | Self::Line(_)
-            | Self::LineTaskCompletion(_)
-            | Self::DialogueContentIdentityOverflow
-            | Self::DialogueOccurrenceOverflow
-            | Self::ChildGenerationOverflow
-            | Self::DialogueLineCursorOverflow
-            | Self::StaleLineTaskChildContent { .. }
-            | Self::RuntimeIdentity(_)
-            | Self::Fiber(_)
-            | Self::ProgramTask(_)
-            | Self::Vm(_) => RuntimeDiagnosticCategory::Internal,
+            Self::Vm(
+                VmError::Presentation(error)
+                | VmError::Fiber(FiberStateError::Snapshot(Snapshot::Presentation(error))),
+            )
+            | Self::Fiber(FiberStateError::Snapshot(Snapshot::Presentation(error)))
+            | Self::CheckpointValue(Snapshot::Presentation(error)) => error.into(),
+            Self::Vm(VmError::PresentationAdmission(source))
+            | Self::CheckpointSnapshot(AwbcProductSaveError::Value(source))
+            | Self::CheckpointRestore(AwbcProductStepBuildError::RestoreValue(source)) => {
+                (*source).into()
+            }
+            Self::Input(message) => {
+                RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Input, message)
+            }
+            _ => RuntimeDiagnostic::trapped(self.trap_code(), self.to_string()),
         }
     }
 
-    const fn trap_code(&self) -> AwbcTrapCode {
-        match self {
-            Self::Type(_) => AwbcTrapCode::TypeMismatch,
-            Self::Host(_) => AwbcTrapCode::HostAbiMismatch,
-            Self::Input(_)
-            | Self::CheckpointSnapshot(_)
-            | Self::CheckpointRestore(_)
-            | Self::CheckpointValue(_)
-            | Self::DialogueRegistry(_)
-            | Self::Root(_)
-            | Self::Internal(_)
-            | Self::Line(_)
-            | Self::LineTaskCompletion(_)
-            | Self::DialogueContentIdentityOverflow
-            | Self::DialogueOccurrenceOverflow
-            | Self::ChildGenerationOverflow
-            | Self::DialogueLineCursorOverflow
-            | Self::StaleLineTaskChildContent { .. }
-            | Self::RuntimeIdentity(_)
-            | Self::Fiber(_)
-            | Self::ProgramTask(_)
-            | Self::Vm(_) => AwbcTrapCode::InternalInvariant,
-            Self::ActivationTrap(trap) => trap.code,
+    fn trap_code(&self) -> AwbcTrapCode {
+        use crate::awbc::fiber::FiberStateError;
+        use program_task::ProgramTaskError;
+        let code = match self {
+            Self::Type(_) => Some(AwbcTrapCode::TypeMismatch),
+            Self::Host(_) => Some(AwbcTrapCode::HostAbiMismatch),
+            Self::ActivationTrap(trap) => Some(trap.code),
+            Self::Vm(VmError::RetainedInstructionResource(error)) => error.retained_limit_code(),
+            Self::Vm(error) => error.runtime_trap_code(),
+            Self::CheckpointValue(error)
+            | Self::Fiber(FiberStateError::Snapshot(error))
+            | Self::DialogueRegistry(
+                crate::line_task::RuntimeDialogueRegistrySnapshotError::Value(error),
+            )
+            | Self::ProgramTask(ProgramTaskError::Admission(error)) => error.trap_code(),
+            Self::CheckpointSnapshot(AwbcProductSaveError::Value(error))
+            | Self::CheckpointRestore(AwbcProductStepBuildError::RestoreValue(error)) => {
+                error.trap_code()
+            }
+            Self::Fiber(FiberStateError::ArgumentCount { .. }) => Some(AwbcTrapCode::ArgumentCount),
+            Self::ProgramTask(ProgramTaskError::Producer(error)) => error.trap_code(),
+            _ => None,
+        };
+        code.unwrap_or(AwbcTrapCode::InternalInvariant)
+    }
+
+    fn trap(&self) -> FiberTrap {
+        if let Self::ActivationTrap(trap) = self {
+            return trap.clone();
         }
+        self.retained_limit_trap().unwrap_or_else(|| FiberTrap {
+            code: self.trap_code(),
+            message: Some(self.to_string()),
+            source_map: None,
+        })
     }
 }
 
@@ -827,6 +886,18 @@ impl ProductChildFiberOwner {
         }
     }
 
+    /// A lexical cleanup or a dialogue child transfers its terminal failure to
+    /// its owner. Only the owner may publish it after processing the scope.
+    fn parent_reports_trap(&self) -> bool {
+        match self {
+            Self::LineTask { .. }
+            | Self::Deferred { .. }
+            | Self::ScopedDeferred { .. }
+            | Self::FlowDeferred { .. } => true,
+            Self::Independent | Self::Program { .. } => false,
+        }
+    }
+
     fn joins_dialogue(&self, activation: &DialogueActivationId) -> bool {
         match self {
             Self::LineTask { tag, policy, .. } => {
@@ -1190,9 +1261,8 @@ impl LineTaskPlanView for AwbcLineTaskPlanView<'_> {
 #[derive(Clone, Debug, PartialEq)]
 struct ActiveChoice {
     choice: AwbcChoiceId,
-    public_id: Option<String>,
-    options: Vec<ChoiceRuntimeOption>,
-    option_indices: Vec<usize>,
+    activation: crate::plan::ChoiceActivation,
+    state: ChoiceState,
 }
 
 type PendingHostCall = AwbcProductPendingHostCallSnapshot;
@@ -1786,6 +1856,7 @@ pub struct AwbcProductStepExecutor {
     next_host_call_sequence: u64,
     flow_defer_frontier: crate::scope::RuntimeDeferRegistrationFrontier,
     next_audio_sequence: u64,
+    next_choice_instance: crate::runtime_id::RuntimeIdCursor,
     compact_pure_stats: crate::step::RuntimePureCallStats,
     root: Option<RootRuntime>,
 }
@@ -1925,11 +1996,7 @@ impl AwbcProductStepExecutor {
         &mut self,
         start: crate::step::RuntimeHostCallStart,
     ) -> Result<crate::step::RuntimeHostCallRequest, crate::task::NeedProducerAdmissionError> {
-        crate::step::RuntimeHostCallRequest::admit_start(
-            start,
-            self.runtime_generation,
-            &mut self.need_producers,
-        )
+        start.admit(self.runtime_generation, &mut self.need_producers)
     }
 
     /// Needs whose active producer contract requires the host task to finish
@@ -1944,7 +2011,7 @@ impl AwbcProductStepExecutor {
                     && !launch.state().is_terminal()
                     && launch.task_fault().is_none()
             })
-            .map(|launch| launch.need().clone())
+            .map(|launch| *launch.need())
             .collect()
     }
 
@@ -1968,11 +2035,7 @@ impl AwbcProductStepExecutor {
             return Err(AwbcProductSaveError::NeedsQuiescence { needs });
         }
         let snapshot = self.snapshot()?;
-        self.validate_snapshot(&snapshot).map_err(|error| {
-            AwbcProductSaveError::InvalidSnapshot {
-                message: error.to_string(),
-            }
-        })?;
+        self.validate_snapshot(&snapshot)?;
         Ok(snapshot)
     }
 
@@ -2032,16 +2095,9 @@ impl AwbcProductStepExecutor {
             .prepare_timeout_reload(&program)?
             .keeps_original_program()
         {
-            return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                message: "retained timeout issuances require their original executable generation"
-                    .into(),
-            });
+            return Err(AwbcProductStepBuildError::TimeoutGeneration);
         }
-        let snapshot =
-            self.snapshot()
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+        let snapshot = self.snapshot()?;
         let previous_program = std::mem::replace(&mut self.program, program);
         if let Err(error) = self.validate_snapshot(&snapshot) {
             self.program = previous_program;
@@ -2057,14 +2113,14 @@ impl AwbcProductStepExecutor {
             .into_admitted_live_for_program(&owner)
         {
             Ok(observations) => observations,
-            Err(message) => {
+            Err(error) => {
                 self.program = previous_program;
                 let owner = crate::task::RuntimeProgramOwner::Awbc(self.program_arc());
                 self.facade_fiber.frame.observations = snapshot
                     .observations
                     .into_admitted_live_for_program(&owner)
                     .expect("the original admitted observation image remains restorable");
-                return Err(AwbcProductStepBuildError::RestoreSnapshot { message });
+                return Err(error.into());
             }
         };
         self.facade_fiber.frame.observations = observations;
@@ -2493,6 +2549,7 @@ impl AwbcProductStepExecutor {
             flow_defer_frontier: crate::scope::RuntimeDeferRegistrationFrontier::initial(),
             next_host_call_sequence: 0,
             next_audio_sequence: 0,
+            next_choice_instance: crate::runtime_id::RuntimeIdCursor::initial(),
             compact_pure_stats: crate::step::RuntimePureCallStats::default(),
             root: None,
         }
@@ -2564,14 +2621,13 @@ impl AwbcProductStepExecutor {
         transaction: &mut dialogue::ProductDialogueTransaction,
         sites: &[crate::runtime_id::RuntimeDialogueEffectSiteId],
     ) -> Result<(), ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let mut seen = BTreeSet::new();
         let mut next_fiber_instance = batch.next_fiber_instance;
         let mut prepared = Vec::with_capacity(sites.len());
         for site in sites {
             let key = crate::runtime_id::RuntimeDialogueEffectCallbackActivationId::new(
-                activation.clone(),
-                *site,
+                activation, *site,
             );
             if !seen.insert(*site) || batch.dialogue_effect_callback_activations.contains(&key) {
                 return Err(ProductStepError::Input(format!(
@@ -2649,12 +2705,13 @@ impl AwbcProductStepExecutor {
         pure_backend: &mut impl RuntimeCallBackend,
     ) -> RuntimeStepResult {
         self.remaining_new_task_requests = options.max_new_task_requests;
-        let pure_before = pure_backend.stats();
-        let local_pure_before = self.compact_pure_stats;
+        let mut progress = RuntimeStepProgress::begin(
+            self.pending_ops_len(),
+            input.root_events.len(),
+            pure_backend.stats(),
+        )
+        .with_compact_calls(self.compact_pure_stats);
         let mut output = RuntimeStepOutput::default();
-        let executed_ops = 0_usize;
-        let pending_ops_before = self.pending_ops_len();
-        let root_events_in = input.root_events.len();
         let deferred_root_events = std::mem::take(&mut input.deferred_root_events);
         output
             .requests
@@ -2665,27 +2722,7 @@ impl AwbcProductStepExecutor {
             Ok(diagnostics) => diagnostics,
             Err(error) => {
                 self.fail_with_error(error, &mut output);
-                self.sync_facade();
-                let stop_reason = self.stop_reason(options, executed_ops, &output);
-                let diagnostics = output.diagnostics.len();
-                return self.finish_result(
-                    output,
-                    stop_reason,
-                    RuntimeStepStats {
-                        pending_ops_before,
-                        pending_ops_after: self.pending_ops_len(),
-                        child_fibers: self.child_fibers.len(),
-                        pure: pure_backend
-                            .stats()
-                            .saturating_delta(pure_before)
-                            .saturating_add(
-                                self.compact_pure_stats.saturating_delta(local_pure_before),
-                            ),
-                        root_events_in,
-                        diagnostics,
-                        ..RuntimeStepStats::default()
-                    },
-                );
+                return self.finish_result(output, options, progress, pure_backend.stats());
             }
         };
         for diagnostic in ingress_diagnostics {
@@ -2693,36 +2730,19 @@ impl AwbcProductStepExecutor {
         }
         let mut budgets = ProductStepBudgets::for_step(&self.dialogues);
 
-        if !self.run_root_phase(
+        if let Err(refusal) = output.admit_root_events(
+            self.root.as_mut(),
             std::mem::take(&mut input.root_events),
-            &mut output,
-            pure_backend,
+            crate::program_types::RuntimeProgramTypes::Awbc(&self.program),
         ) {
-            self.sync_facade();
-            let root_transitions = output.root_transitions.len();
-            let root_commands = output.root_commands.len();
-            let diagnostics = output.diagnostics.len();
-            let stop_reason = self.stop_reason(options, executed_ops, &output);
-            return self.finish_result(
-                output,
-                stop_reason,
-                RuntimeStepStats {
-                    pending_ops_before,
-                    pending_ops_after: self.pending_ops_len(),
-                    child_fibers: self.child_fibers.len(),
-                    pure: pure_backend
-                        .stats()
-                        .saturating_delta(pure_before)
-                        .saturating_add(
-                            self.compact_pure_stats.saturating_delta(local_pure_before),
-                        ),
-                    root_events_in,
-                    root_transitions,
-                    root_commands,
-                    diagnostics,
-                    ..RuntimeStepStats::default()
-                },
-            );
+            if let crate::step::RootStepRefusal::Failed(message) = refusal {
+                self.fiber.mark_trapped(FiberTrap {
+                    code: AwbcTrapCode::InternalInvariant,
+                    message: Some(message),
+                    source_map: None,
+                });
+            }
+            return self.finish_result(output, options, progress, pure_backend.stats());
         }
         let mut need_states = normalize_runtime_need_states(std::mem::take(&mut input.need_states));
         let mut need_index = 0;
@@ -2781,9 +2801,9 @@ impl AwbcProductStepExecutor {
                 Vec::new()
             }
         };
-        let need_states_in = need_states.len();
-        let task_events_in = task_events.len();
-        Self::append_task_event_diagnostics(&mut output, &task_events);
+        progress.need_states_in = need_states.len();
+        progress.task_events_in = task_events.len();
+        output.record_task_deliveries(&task_events);
         self.latch_task_events(task_events, &mut output);
         let local_work = self.need_producers.has_waiting_timeouts()
             && (!input.host_call_results.is_empty() || self.has_internal_work());
@@ -2822,7 +2842,7 @@ impl AwbcProductStepExecutor {
             self.fiber.status == FiberStatus::Running
         };
 
-        let mut executed_ops = self.run_main_work(
+        progress.executed_ops = self.run_main_work(
             &mut input,
             &mut need_states,
             &mut output,
@@ -2834,9 +2854,11 @@ impl AwbcProductStepExecutor {
             if let Err(error) = self.need_producers.finish_timeout_step(timeout_step) {
                 self.fail_with_error(ProductStepError::Internal(error.to_string()), &mut output);
             }
-            let remaining = options.budget.max_ops.saturating_sub(executed_ops);
-            if remaining > 0 && !self.should_return_to_host(options.mode, &output, executed_ops) {
-                executed_ops += self.run_main_work(
+            let remaining = options.budget.max_ops.saturating_sub(progress.executed_ops);
+            if remaining > 0
+                && !self.should_return_to_host(options.mode, &output, progress.executed_ops)
+            {
+                progress.executed_ops += self.run_main_work(
                     &mut input,
                     &mut need_states,
                     &mut output,
@@ -2854,38 +2876,7 @@ impl AwbcProductStepExecutor {
         for effect in &output.effects.line {
             self.facade_fiber.frame.observations.record_effect(effect);
         }
-        self.sync_facade();
-        let stop_reason = self.stop_reason(options, executed_ops, &output);
-        let stats = RuntimeStepStats {
-            executed_ops,
-            pending_ops_before,
-            pending_ops_after: self.pending_ops_len(),
-            child_fibers: self.child_fibers.len(),
-            pure: pure_backend
-                .stats()
-                .saturating_delta(pure_before)
-                .saturating_add(self.compact_pure_stats.saturating_delta(local_pure_before)),
-            task_events_in,
-            need_states_in,
-            root_events_in,
-            root_transitions: output.root_transitions.len(),
-            root_commands: output.root_commands.len(),
-            root_events_deferred: output.requests.root_events_next_step.len(),
-            stream_events_emitted: output.effects.stream_events.len(),
-            line_effects: output.effects.line.len(),
-            audio_commands: output.requests.audio.len(),
-            diagnostics: output.diagnostics.len(),
-        };
-        self.finish_result(output, stop_reason, stats)
-    }
-
-    fn append_task_event_diagnostics(output: &mut RuntimeStepOutput, events: &[TaskEvent]) {
-        output.diagnostics.extend(events.iter().map(|event| {
-            RuntimeDiagnostic::new(format!(
-                "task {} sequence {} delivered",
-                event.correlation.task_id, event.cursor.sequence.0
-            ))
-        }));
+        self.finish_result(output, options, progress, pure_backend.stats())
     }
 
     fn run_main_work(
@@ -2974,11 +2965,21 @@ impl AwbcProductStepExecutor {
     }
 
     fn finish_result(
-        &self,
+        &mut self,
         output: RuntimeStepOutput,
-        stop_reason: RuntimeStepStopReason,
-        stats: RuntimeStepStats,
+        options: RuntimeStepOptions,
+        progress: RuntimeStepProgress,
+        pure: crate::step::RuntimePureCallStats,
     ) -> RuntimeStepResult {
+        self.sync_facade();
+        let stop_reason = self.stop_reason(options, progress.executed_ops, &output);
+        let stats = progress.finish(
+            &output,
+            self.pending_ops_len(),
+            self.child_fibers.len(),
+            pure,
+            self.compact_pure_stats,
+        );
         RuntimeStepResult {
             output,
             fiber_status: self.effective_status(),
@@ -3045,235 +3046,6 @@ impl AwbcProductStepExecutor {
                         .any(|child| child.fiber.status == FiberStatus::Running)
             }
         }
-    }
-
-    fn step_main_vm(
-        &mut self,
-        need_states: &mut Vec<RuntimeNeedState>,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-        replenish_budget: bool,
-    ) -> usize {
-        let before_owners = match self.published_flow_handle_owners(None) {
-            Ok(owners) => owners,
-            Err(error) => {
-                self.fail_with_error(error, output);
-                return 1;
-            }
-        };
-        let checkpoint = match self.execution_checkpoint(ProductCheckpointTarget::Main) {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                self.fail_with_error(error.into(), output);
-                return 1;
-            }
-        };
-        // Replenishment belongs to the first attempted VM transaction in this
-        // slice, so custody refusal also restores the pre-slice budget. Later
-        // instructions consume the same quantum without another replenishment.
-        if replenish_budget {
-            self.fiber.replenish_budget();
-        }
-        let mut candidate_stats = self.compact_pure_stats;
-        let context = self.vm_execution_context();
-        let mut host = ProductVmHost {
-            backend: pure_backend,
-            fallback_stats: &mut candidate_stats,
-            context: &context,
-        };
-        let vm_result = step_with_execution_resources(
-            &self.program,
-            &mut self.fiber,
-            VmStepOptions {
-                max_instructions: 1,
-            },
-            crate::awbc::vm::VmExecutionResources {
-                context: Some(&context),
-                presentation: Some(&mut self.presentation),
-                actions: Some(&mut self.actions),
-                registry: None,
-                reached_flow_presentation: None,
-                line_presentation: None,
-                presentation_custody: checkpoint.presentation_custody(),
-                instruction: Some(checkpoint.instruction()),
-            },
-            &mut host,
-        );
-        match vm_result {
-            Ok(mut vm_output) => {
-                if let Err(error) = self.preflight_control_traps(&vm_output.observations) {
-                    return self.fail_main_vm_step(checkpoint, error, output, vm_output.executed);
-                }
-                if let VmExit::Returned(value) = &mut vm_output.exit {
-                    if value.is_none()
-                        && matches!(
-                            self.fiber.root,
-                            crate::awbc::fiber::AwbcFiberRoot::Program(_)
-                                | crate::awbc::fiber::AwbcFiberRoot::RootInitializer(_)
-                        )
-                    {
-                        return self.fail_main_vm_step(
-                            checkpoint,
-                            ProductStepError::Internal(
-                                "admitted program returned without its typed result".to_owned(),
-                            ),
-                            output,
-                            vm_output.executed,
-                        );
-                    }
-                    if let Some(value) = value.take() {
-                        self.fiber.return_summary = Some(crate::value::runtime_value_label(&value));
-                        self.fiber.terminal = Some(FiberTerminalValue::Returned(Some(value)));
-                    }
-                }
-                let (mut drop_policy, mut observations) =
-                    match partition_drop_observation(vm_output.observations) {
-                        Ok(parts) => parts,
-                        Err(error) => {
-                            return self.fail_main_vm_step(
-                                checkpoint,
-                                error.into(),
-                                output,
-                                vm_output.executed,
-                            );
-                        }
-                    };
-                let mut defer_batch = line::empty_activation_batch(self);
-                let prepared_defer = match self.prepare_flow_defer_step(
-                    &self.fiber,
-                    ProductCheckpointTarget::Main,
-                    &mut observations,
-                    &defer_batch,
-                ) {
-                    Ok(prepared) => prepared,
-                    Err(error) => {
-                        return self.fail_main_vm_step(
-                            checkpoint,
-                            error,
-                            output,
-                            vm_output.executed,
-                        );
-                    }
-                };
-                let mut after_owners = match self.published_flow_handle_owners(None) {
-                    Ok(owners) => owners,
-                    Err(error) => {
-                        return self.fail_main_vm_step(
-                            checkpoint,
-                            error,
-                            output,
-                            vm_output.executed,
-                        );
-                    }
-                };
-                if let Some(prepared) = &prepared_defer
-                    && let Err(error) = prepared.project_custody(
-                        self.facade_fiber.execution,
-                        &self.fiber,
-                        &mut after_owners,
-                        &mut drop_policy,
-                    )
-                {
-                    return self.fail_main_vm_step(checkpoint, error, output, vm_output.executed);
-                }
-                let drop_receipt = match self.dialogues.reconcile_parent_fiber(
-                    self.facade_fiber.execution,
-                    &before_owners,
-                    &after_owners,
-                    &drop_policy,
-                ) {
-                    Ok(receipt) => receipt,
-                    Err(error) => {
-                        return self.fail_main_vm_step(
-                            checkpoint,
-                            error.into(),
-                            output,
-                            vm_output.executed,
-                        );
-                    }
-                };
-                if let Some(prepared) = prepared_defer {
-                    if let Some(spawn) = Self::commit_flow_defer_step(
-                        &mut self.fiber,
-                        prepared,
-                        &mut self.flow_defer_frontier,
-                    ) {
-                        spawn.commit(self, &mut defer_batch);
-                    }
-                }
-                self.commit_line_task_commands(defer_batch, output);
-                self.compact_pure_stats = candidate_stats;
-                output
-                    .requests
-                    .line_commands
-                    .extend(drop_receipt.into_commands());
-                self.consume_observations(observations, output);
-                match vm_output.exit {
-                    VmExit::Suspended(_) => {
-                        self.sync_facade();
-                        self.initialize_suspension(need_states, output, pure_backend);
-                    }
-                    VmExit::Returned(value) => {
-                        if matches!(
-                            self.fiber.root,
-                            crate::awbc::fiber::AwbcFiberRoot::RootInitializer(_)
-                        ) {
-                            if let Err(error) = self.complete_root_initializer(output) {
-                                self.fail_with_error(error, output);
-                            }
-                            return usize::try_from(vm_output.executed).unwrap_or(usize::MAX);
-                        }
-                        let retained = match &self.fiber.terminal {
-                            Some(FiberTerminalValue::Returned(value)) => value.as_ref(),
-                            _ => None,
-                        };
-                        Self::record_return(retained.or(value.as_ref()), output);
-                    }
-                    VmExit::TaskReturned => self.fail_with_error(
-                        ProductStepError::Internal("Program return escaped its task owner".into()),
-                        output,
-                    ),
-                    VmExit::DialogueResultSelected(_) => self.fail_with_error(
-                        ProductStepError::Internal(
-                            "dialogue result selection escaped its line-task child".to_owned(),
-                        ),
-                        output,
-                    ),
-                    VmExit::Running
-                    | VmExit::Cancelled
-                    | VmExit::Trapped(_)
-                    | VmExit::BudgetYield(_) => {}
-                }
-                usize::try_from(vm_output.executed).unwrap_or(usize::MAX)
-            }
-            Err(error) => {
-                self.fail_main_vm_step(checkpoint, ProductStepError::Vm(error), output, 1)
-            }
-        }
-    }
-
-    fn fail_main_vm_step(
-        &mut self,
-        checkpoint: ProductExecutionCheckpoint,
-        error: ProductStepError,
-        output: &mut RuntimeStepOutput,
-        executed: u64,
-    ) -> usize {
-        if let Err(restore_error) = checkpoint.restore(
-            &mut self.fiber,
-            &mut self.presentation,
-            &mut self.actions,
-            &self.program,
-        ) {
-            self.fail_with_error(ProductStepError::Fiber(restore_error), output);
-        } else if error.is_execution_refusal() {
-            // Custody refusal leaves the original continuation retryable. A
-            // second terminal transition would repeat the refused unwind.
-            self.record_error(error, output);
-        } else {
-            self.fail_with_error(error, output);
-        }
-        usize::try_from(executed).unwrap_or(usize::MAX)
     }
 
     fn step_stream_plans(
@@ -3388,1707 +3160,6 @@ impl AwbcProductStepExecutor {
         }
     }
 
-    fn commit_deferred_trap(
-        &mut self,
-        child: &mut ProductChildFiber,
-        journal: &mut DeferredChildResumeJournal,
-    ) -> Result<Option<VmExit>, crate::awbc::vm::VmError> {
-        let Some(trap) = journal.staged_trap.take() else {
-            return Ok(None);
-        };
-        let step = self
-            .program
-            .trap_fiber(&mut child.fiber, &mut self.presentation, trap)?;
-        journal.record_default_drop_policy();
-        // The completion owner reports the terminal metadata. The journal
-        // retains only its cleanup work, as for the original non-VM failures.
-        journal.record_deferred_observations(
-            step.observations
-                .into_iter()
-                .filter(|observation| !matches!(observation, VmObservation::Trap(_))),
-        );
-        Ok(Some(step.exit))
-    }
-
-    fn rollback_selected_child_step(
-        &mut self,
-        mut child: ProductChildFiber,
-        mut checkpoint: ProductExecutionCheckpoint,
-        pending_host_call_before: Option<PendingHostCall>,
-        mut journal: DeferredChildResumeJournal,
-        _need_states: &mut Vec<RuntimeNeedState>,
-        output: &mut RuntimeStepOutput,
-    ) -> bool {
-        if let Err(error) = journal.restore_ready_values(&mut child.fiber) {
-            // Keep the live candidate (and any result owner still held in its
-            // AwaitMany frame) in the executor if an internal cursor mismatch
-            // prevents reconstructing its inbound event. The metadata-only
-            // journal entry is intentionally not re-enqueued.
-            journal.rollback(self);
-            child.pending_host_call = pending_host_call_before;
-            self.child_fibers.push_front(child);
-            self.fail_with_error(error, output);
-            return false;
-        }
-        journal.rollback(self);
-        child.pending_host_call = pending_host_call_before;
-        let line_presentation = checkpoint.take_line_presentation();
-        let flow_presentation = checkpoint.flow_presentation.take();
-        let restore = checkpoint
-            .restore(
-                &mut child.fiber,
-                &mut self.presentation,
-                &mut self.actions,
-                &self.program,
-            )
-            .and_then(|()| {
-                if let Some((activation, binding)) = line_presentation {
-                    self.dialogues
-                        .restore_presentation_root(&activation, binding)?;
-                }
-                if let Some(flow) = flow_presentation {
-                    flow.restore(self)?;
-                }
-                Ok(())
-            });
-        self.child_fibers.push_front(child);
-        if let Err(error) = restore {
-            self.fail_with_error(error.into(), output);
-            false
-        } else {
-            true
-        }
-    }
-
-    fn step_next_child(
-        &mut self,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-        input: &mut RuntimeStepInput,
-        need_states: &mut Vec<RuntimeNeedState>,
-    ) -> bool {
-        // Poll each retained owner at most once before yielding. A blocked
-        // front rotates through the existing transaction without hiding later
-        // runnable work or charging a nonexistent operation. Children appended
-        // by a progressing step are scheduled by the next caller-owned turn.
-        let candidates = self.child_fibers.len();
-        let already_trapped = self.fiber.status == FiberStatus::Trapped;
-        let diagnostics_before = output.diagnostics.len();
-        for _ in 0..candidates {
-            if self.step_front_child(output, pure_backend, input, need_states) {
-                return true;
-            }
-            if output.diagnostics.len() > diagnostics_before
-                || (!already_trapped && self.fiber.status == FiberStatus::Trapped)
-            {
-                return false;
-            }
-        }
-        false
-    }
-
-    fn step_front_child(
-        &mut self,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-        input: &mut RuntimeStepInput,
-        need_states: &mut Vec<RuntimeNeedState>,
-    ) -> bool {
-        if let Some(child) = self.child_fibers.front_mut()
-            && matches!(
-                child.fiber.root,
-                crate::awbc::fiber::AwbcFiberRoot::RootReducer(_)
-            )
-            && matches!(
-                child
-                    .fiber
-                    .suspension
-                    .as_ref()
-                    .map(|suspension| &suspension.reason),
-                Some(FiberSuspensionReason::BudgetYield)
-            )
-        {
-            if let Err(error) = child.fiber.resume_budget_yield(&self.program) {
-                self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
-                return true;
-            }
-        }
-        let Some(front) = self.child_fibers.front() else {
-            return false;
-        };
-        if front.pending_line_operation.is_some() {
-            let child = self
-                .child_fibers
-                .pop_front()
-                .expect("observed pending child");
-            return self.step_pending_child_line_operation(child, output);
-        }
-        if front.fiber.has_pending_deferred_cleanup() {
-            let child = self
-                .child_fibers
-                .pop_front()
-                .expect("observed child remains queued");
-            self.child_fibers.push_back(child);
-            return false;
-        }
-        let cancel_program_child = front.program_cancellation_requested();
-        if cancel_program_child && self.has_program_children(front.fiber.instance) {
-            let child = self
-                .child_fibers
-                .pop_front()
-                .expect("observed child remains queued");
-            self.child_fibers.push_back(child);
-            return false;
-        }
-        if cancel_program_child && let Some(activation) = front.fiber.dialogue_receiver() {
-            let progressed = self.cancel_program_dialogue(activation, output);
-            if !progressed {
-                let child = self
-                    .child_fibers
-                    .pop_front()
-                    .expect("Program receiver remains queued");
-                self.child_fibers.push_back(child);
-            }
-            return progressed;
-        }
-        let cancel_child = cancel_program_child
-            || (front.fiber.status == FiberStatus::Running
-                && matches!(
-                    &front.owner,
-                    ProductChildFiberOwner::LineTask {
-                        policy: LineTaskExitPolicy {
-                            cancel: ChildCancelPolicy::CancelAndJoin,
-                            ..
-                        },
-                        phase: ProductLineTaskFiberPhase::Closing,
-                        ..
-                    }
-                ));
-        if matches!(
-            front.fiber.status,
-            FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
-        ) {
-            if self.has_program_children(front.fiber.instance) {
-                let child = self
-                    .child_fibers
-                    .pop_front()
-                    .expect("observed child remains queued");
-                self.child_fibers.push_back(child);
-                return false;
-            }
-            if matches!(front.owner, ProductChildFiberOwner::Program { .. })
-                && !front.fiber.has_exit_work()
-            {
-                let child = self
-                    .child_fibers
-                    .pop_front()
-                    .expect("observed Program child remains queued");
-                self.retire_program_child(child, output);
-                return true;
-            }
-        }
-        let deferred_owner = matches!(
-            &front.owner,
-            ProductChildFiberOwner::Deferred { .. }
-                | ProductChildFiberOwner::ScopedDeferred { .. }
-                | ProductChildFiberOwner::Program { .. }
-                | ProductChildFiberOwner::FlowDeferred { .. }
-        );
-        let line_terminal =
-            front.owner.line_activation().is_some() && front.fiber.status.is_terminal();
-        if front.fiber.status != FiberStatus::Running
-            && !line_terminal
-            && !(deferred_owner
-                && matches!(
-                    front.fiber.status,
-                    FiberStatus::Suspended
-                        | FiberStatus::Returned
-                        | FiberStatus::Cancelled
-                        | FiberStatus::Trapped
-                ))
-        {
-            if let Some(child) = self.child_fibers.pop_front() {
-                self.child_fibers.push_back(child);
-            }
-            return false;
-        }
-        let mut checkpoint = match self.execution_checkpoint(ProductCheckpointTarget::Child(0)) {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                if let crate::awbc::fiber::AwbcFiberRoot::RootReducer(entry) = front.fiber.root {
-                    self.child_fibers.pop_front();
-                    if let Err(root_error) = self.finish_root_reducer(
-                        entry,
-                        Err(crate::root::RootCallableEvaluationError::new(
-                            error.to_string(),
-                        )),
-                        output,
-                    ) {
-                        self.fail_with_error(ProductStepError::Internal(root_error), output);
-                    }
-                }
-                self.fail_with_error(error.into(), output);
-                return true;
-            }
-        };
-        let registry_activation = front.owner.line_activation();
-        let registry_origin = ProductRegistryOrigin::for_child(&front.owner);
-        let mut registry_admission = if registry_origin.is_some()
-            && (front.fiber.status == FiberStatus::Suspended
-                || crate::awbc::vm::registry_instruction(&self.program, &front.fiber).is_some())
-        {
-            match self.retained_execution_admission(ProductCheckpointTarget::Child(0)) {
-                Ok(admission) => Some(admission),
-                Err(error) => {
-                    self.fail_with_error(error, output);
-                    return true;
-                }
-            }
-        } else {
-            None
-        };
-        let mut pending_registry_mutation = None;
-        let pending_host_call_before = front.pending_host_call;
-        let mut resume_journal = DeferredChildResumeJournal::capture(self);
-        let mut staged_resume_output = RuntimeStepOutput::default();
-        let before_flow_owners = if registry_activation.is_none()
-            || !matches!(
-                front.fiber.suspension.as_ref(),
-                Some(crate::awbc::fiber::FiberSuspension {
-                    reason: crate::awbc::fiber::FiberSuspensionReason::Dialogue { .. },
-                    ..
-                })
-            ) {
-            match self.published_flow_handle_owners(None) {
-                Ok(owners) => Some(owners),
-                Err(error) => {
-                    self.fail_with_error(error, output);
-                    return true;
-                }
-            }
-        } else {
-            None
-        };
-        let Some(mut child) = self.child_fibers.pop_front() else {
-            return false;
-        };
-        let owner = child.owner.clone();
-        let before_handles: Option<BTreeSet<crate::runtime_id::RuntimeLineHandleToken>> =
-            match &owner {
-                ProductChildFiberOwner::LineTask { .. }
-                | ProductChildFiberOwner::Deferred { .. }
-                | ProductChildFiberOwner::ScopedDeferred { .. } => {
-                    match line::product_fiber_handle_tokens(
-                        self.facade_fiber.execution,
-                        &child.fiber,
-                    ) {
-                        Ok(handles) => Some(
-                            handles
-                                .into_iter()
-                                .filter(|token| Some(*token.activation()) == registry_activation)
-                                .collect(),
-                        ),
-                        Err(error) => {
-                            if !self.rollback_selected_child_step(
-                                child,
-                                checkpoint,
-                                pending_host_call_before,
-                                resume_journal,
-                                need_states,
-                                output,
-                            ) {
-                                return true;
-                            }
-                            return match &owner {
-                                ProductChildFiberOwner::LineTask { tag, .. } => {
-                                    self.begin_product_line_task_child_failure(&tag, error, output)
-                                }
-                                ProductChildFiberOwner::Deferred { .. } => {
-                                    self.fail_with_error(error.into(), output);
-                                    true
-                                }
-                                ProductChildFiberOwner::ScopedDeferred { .. } => {
-                                    self.fail_with_error(error.into(), output);
-                                    true
-                                }
-                                ProductChildFiberOwner::Independent
-                                | ProductChildFiberOwner::Program { .. }
-                                | ProductChildFiberOwner::FlowDeferred { .. } => unreachable!(),
-                            };
-                        }
-                    }
-                }
-                ProductChildFiberOwner::Independent
-                | ProductChildFiberOwner::Program { .. }
-                | ProductChildFiberOwner::FlowDeferred { .. } => None,
-            };
-        let mut skip_vm_instruction = false;
-        if !cancel_child && child.fiber.status == FiberStatus::Suspended {
-            let request_count = output.requests.host_calls.len()
-                + output.requests.tasks.len()
-                + output.requests.ensure_content.len();
-            let resumed = self.resume_deferred_child_suspension(
-                &mut child,
-                need_states,
-                &mut input.host_call_results,
-                &mut staged_resume_output,
-                &mut resume_journal,
-                pure_backend,
-            );
-            if let Err(error) = &resumed {
-                resume_journal.stage_trap(error.trap_code(), error.to_string());
-            }
-            match resumed {
-                _ if resume_journal.has_staged_trap() => {}
-                Ok(true)
-                    if matches!(
-                        child.fiber.status,
-                        FiberStatus::Running | FiberStatus::Suspended
-                    ) && (resume_journal.has_owner_value_transfer()
-                        || resume_journal.has_staged_need_ready()
-                        || resume_journal.has_staged_host_call()) =>
-                {
-                    // Finish this resume as a zero-instruction child step so
-                    // line/registry preflight can commit before the next VM
-                    // instruction or a staged Need Ready payload transfer.
-                    skip_vm_instruction = true;
-                }
-                Ok(true)
-                    if matches!(
-                        child.fiber.status,
-                        FiberStatus::Cancelled | FiberStatus::Trapped | FiberStatus::Returned
-                    ) => {}
-                Ok(_) => {
-                    self.child_fibers.push_back(child);
-                    resume_journal.commit(self, staged_resume_output, output);
-                    return output.requests.host_calls.len()
-                        + output.requests.tasks.len()
-                        + output.requests.ensure_content.len()
-                        > request_count;
-                }
-                Err(_) => unreachable!("deferred resume errors stage a terminal request"),
-            }
-        }
-        if let Err(error) = self.commit_deferred_trap(&mut child, &mut resume_journal) {
-            if self.rollback_selected_child_step(
-                child,
-                checkpoint,
-                pending_host_call_before,
-                resume_journal,
-                need_states,
-                output,
-            ) {
-                self.record_error(ProductStepError::Vm(error), output);
-            }
-            return false;
-        }
-        child.fiber.replenish_budget();
-        let mut candidate_stats = self.compact_pure_stats;
-        let context = self.vm_execution_context();
-        let mut host = ProductVmHost {
-            backend: pure_backend,
-            fallback_stats: &mut candidate_stats,
-            context: &context,
-        };
-        let terminal_unwind = if child.fiber.has_exit_work() {
-            match child.fiber.status {
-                FiberStatus::Returned => Some(ScopeExit::Completed),
-                FiberStatus::Cancelled => Some(ScopeExit::Cancelled),
-                FiberStatus::Trapped => Some(ScopeExit::Failed),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let terminal_exit = (terminal_unwind.is_none()
-            && matches!(
-                child.fiber.status,
-                FiberStatus::Returned | FiberStatus::Cancelled | FiberStatus::Trapped
-            ))
-        .then(|| crate::awbc::vm::terminal_exit(&mut child.fiber));
-        let vm_result = if cancel_child {
-            let cancelled = self
-                .program
-                .cancel_fiber(&mut child.fiber, &mut self.presentation);
-            if cancelled.is_ok() {
-                child.pending_host_call = None;
-                resume_journal.record_drop_policy(crate::effect::RuntimeDropPolicy::Cancel);
-            }
-            cancelled
-        } else if skip_vm_instruction {
-            Ok(crate::awbc::vm::VmStepOutput {
-                executed: 0,
-                exit: VmExit::Running,
-                observations: Vec::new(),
-            })
-        } else {
-            terminal_exit.map_or_else(
-                || {
-                    let mut validate_source;
-                    let (registry_access, reached_flow_presentation, line_presentation) =
-                        if crate::awbc::vm::uses_presentation_scope(&self.program, &child.fiber) {
-                            let parent = ProductRegistryOrigin::presentation_flow(
-                                registry_origin,
-                                &self.program,
-                                &child.fiber,
-                                &self.dialogues,
-                                &mut self.fiber,
-                                &mut self.child_fibers,
-                            )?;
-                            if let Some(parent) = &parent
-                                && crate::awbc::vm::promotes_to_parent_flow(&self.program, &child.fiber)
-                            {
-                                checkpoint.flow_presentation = Some(
-                                    checkpoint::ProductFlowPresentationCheckpoint::capture(parent)?,
-                                );
-                            }
-                            let line = if let Some(activation) = registry_activation
-                                && let Some(frame) = self.dialogues.active_frame_for(&activation)
-                            {
-                                if crate::awbc::vm::presentation_promotion_scope(&self.program, &child.fiber)
-                                    == Some(arcweft_interaction_model::presentation::PresentationPromotionScope::Line)
-                                {
-                                    checkpoint.capture_line_presentation(frame);
-                                }
-                                Some(self.dialogues.active_presentation_root(&activation)?)
-                            } else {
-                                None
-                            };
-                            (None, parent, line)
-                        } else if let (Some(origin), Some(admission), Some(scope)) = (
-                            registry_origin,
-                            registry_admission.as_mut(),
-                            crate::awbc::vm::registry_instruction(&self.program, &child.fiber),
-                        ) {
-                            let dialogues = &self.dialogues;
-                            validate_source =
-                        |handle: &crate::value::ownership::RuntimeAffineLineHandle| {
-                            let activation =
-                                registry_activation.ok_or(LineRuntimeError::WrongActivation)?;
-                            if handle.token().activation() != &activation
-                                || before_handles
-                                    .as_ref()
-                                    .is_none_or(|handles| !handles.contains(handle.token()))
-                            {
-                                return Err(LineRuntimeError::WrongOwner);
-                            }
-                            let tag = match &owner {
-                                ProductChildFiberOwner::LineTask { tag, .. } => tag.clone(),
-                                ProductChildFiberOwner::Deferred { registration, .. }
-                                | ProductChildFiberOwner::ScopedDeferred { registration, .. } => {
-                                    LineTaskWorkTag::activation(
-                                        activation,
-                                        LineTaskWork::Defer(*registration),
-                                    )
-                                }
-                                _ => return Err(LineRuntimeError::WrongOwner),
-                            };
-                            let line = dialogues
-                                .active_line_for(&activation)
-                                .ok_or(LineRuntimeError::WrongActivation)?;
-                            dialogues.validate_registry_handle(
-                                &activation,
-                                line.ledger(),
-                                handle,
-                                &crate::line_task::RuntimeHandleOwnerSlot::ChildScope(tag),
-                            )
-                        };
-                            let missing =
-                            crate::effect::RuntimeEffectMaterializeError::RegistryContextRequired;
-                            let line = registry_activation
-                                .map(|activation| {
-                                    dialogues.active_line_for(&activation).ok_or(missing)
-                                })
-                                .transpose()?;
-                            let (owner, rows) = origin.reached_registry(
-                                &self.program,
-                                &scope,
-                                line,
-                                dialogues,
-                                &self.fiber,
-                                self.child_fibers.iter(),
-                            )?;
-                            (Some(crate::awbc::vm::VmRegistryAccess {
-                                owner,
-                                rows,
-                                admission,
-                                validate_source: &mut validate_source,
-                                pending: &mut pending_registry_mutation,
-                            }), None, None)
-                        } else {
-                            (None, None, None)
-                        };
-                    let step = step_with_execution_resources(
-                        &self.program,
-                        &mut child.fiber,
-                        VmStepOptions {
-                            max_instructions: 1,
-                        },
-                        crate::awbc::vm::VmExecutionResources {
-                            context: Some(&context),
-                            presentation: Some(&mut self.presentation),
-                            actions: Some(&mut self.actions),
-                            registry: registry_access,
-                            reached_flow_presentation,
-                            line_presentation,
-                            presentation_custody: checkpoint.presentation_custody(),
-                            instruction: Some(checkpoint.instruction()),
-                        },
-                        &mut host,
-                    )?;
-                    if pending_registry_mutation.is_some()
-                        && !step.completed_single_effect_instruction()
-                    {
-                        return Err(crate::awbc::fiber::FiberStateError::InvalidFrame.into());
-                    }
-                    Ok(step)
-                },
-                |exit| {
-                    Ok(crate::awbc::vm::VmStepOutput {
-                        executed: 0,
-                        exit,
-                        observations: Vec::new(),
-                    })
-                },
-            )
-        };
-        let mut vm_output = match vm_result {
-            Ok(vm_output) => vm_output,
-            Err(error) => {
-                let error = ProductStepError::Vm(error);
-                if cancel_child
-                    || pending_registry_mutation.is_some()
-                    || error.is_execution_refusal()
-                {
-                    if self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.record_error(error, output);
-                    }
-                    return false;
-                }
-                let message = error.to_string();
-                match &owner {
-                    ProductChildFiberOwner::LineTask { tag, .. } => {
-                        if !self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            return true;
-                        }
-                        return self.begin_product_line_task_child_failure(
-                            &tag,
-                            ProductStepError::Internal(message),
-                            output,
-                        );
-                    }
-                    ProductChildFiberOwner::Program { .. }
-                    | ProductChildFiberOwner::Deferred { .. }
-                    | ProductChildFiberOwner::ScopedDeferred { .. }
-                    | ProductChildFiberOwner::FlowDeferred { .. } => {
-                        let compact = error.retained_limit_trap();
-                        child
-                            .fiber
-                            .mark_trapped(compact.clone().unwrap_or(FiberTrap {
-                                code: AwbcTrapCode::InternalInvariant,
-                                message: Some(message),
-                                source_map: None,
-                            }));
-                        crate::awbc::vm::VmStepOutput {
-                            executed: 0,
-                            exit: VmExit::Trapped(compact.unwrap_or_else(|| FiberTrap {
-                                code: AwbcTrapCode::InternalInvariant,
-                                message: Some("deferred child VM step failed".to_owned()),
-                                source_map: None,
-                            })),
-                            observations: Vec::new(),
-                        }
-                    }
-                    ProductChildFiberOwner::Independent => {
-                        if matches!(
-                            child.fiber.root,
-                            crate::awbc::fiber::AwbcFiberRoot::RootReducer(_)
-                        ) {
-                            child.fiber.mark_trapped(FiberTrap {
-                                code: AwbcTrapCode::InternalInvariant,
-                                message: Some(message.clone()),
-                                source_map: None,
-                            });
-                            crate::awbc::vm::VmStepOutput {
-                                executed: 0,
-                                exit: VmExit::Trapped(FiberTrap {
-                                    code: AwbcTrapCode::InternalInvariant,
-                                    message: Some(message),
-                                    source_map: None,
-                                }),
-                                observations: Vec::new(),
-                            }
-                        } else {
-                            if !self.rollback_selected_child_step(
-                                child,
-                                checkpoint,
-                                pending_host_call_before,
-                                resume_journal,
-                                need_states,
-                                output,
-                            ) {
-                                return true;
-                            }
-                            self.fail_with_error(ProductStepError::Internal(message), output);
-                            return true;
-                        }
-                    }
-                }
-            }
-        };
-        if let Some(index) = vm_output
-            .observations
-            .iter()
-            .position(|observation| matches!(observation, VmObservation::ScopedDeferFailure(_)))
-        {
-            let VmObservation::ScopedDeferFailure(trap) = vm_output.observations.remove(index)
-            else {
-                unreachable!("selected scoped defer failure observation");
-            };
-            match self
-                .program
-                .trap_fiber(&mut child.fiber, &mut self.presentation, trap)
-            {
-                Ok(failed) => {
-                    vm_output.exit = failed.exit;
-                    vm_output.observations.extend(failed.observations);
-                }
-                Err(error) => {
-                    if self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.record_error(ProductStepError::Vm(error), output);
-                    }
-                    return false;
-                }
-            }
-        }
-        if registry_activation.is_some() {
-            // The owner reports the trap after its terminal scope has unwound.
-            vm_output
-                .observations
-                .retain(|observation| !matches!(observation, VmObservation::Trap(_)));
-        }
-        if !skip_vm_instruction && deferred_owner && child.fiber.status == FiberStatus::Suspended {
-            if let Err(error) = self.initialize_deferred_child_suspension(
-                &mut child,
-                &mut staged_resume_output,
-                pure_backend,
-                &mut resume_journal,
-            ) {
-                resume_journal.stage_trap(error.trap_code(), error.to_string());
-            }
-            match self.commit_deferred_trap(&mut child, &mut resume_journal) {
-                Ok(Some(exit)) => vm_output.exit = exit,
-                Ok(None) => {}
-                Err(error) => {
-                    if self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.record_error(ProductStepError::Vm(error), output);
-                    }
-                    return false;
-                }
-            }
-        }
-        if let crate::awbc::fiber::AwbcFiberRoot::RootReducer(entry) = child.fiber.root {
-            let returned = match &mut vm_output.exit {
-                VmExit::Returned(value) => Some(value.take().ok_or_else(|| {
-                    crate::root::RootCallableEvaluationError::new("Root reducer returned no value")
-                })),
-                VmExit::Trapped(trap) => Some(Err(crate::root::RootCallableEvaluationError::new(
-                    trap.message
-                        .clone()
-                        .unwrap_or_else(|| "Root reducer trapped".into()),
-                ))),
-                VmExit::Running | VmExit::BudgetYield(_) => None,
-                _ if matches!(
-                    child
-                        .fiber
-                        .suspension
-                        .as_ref()
-                        .map(|suspension| &suspension.reason),
-                    Some(FiberSuspensionReason::BudgetYield)
-                ) =>
-                {
-                    None
-                }
-                _ => Some(Err(crate::root::RootCallableEvaluationError::new(
-                    "pure Root reducer attempted to suspend",
-                ))),
-            };
-            self.compact_pure_stats = candidate_stats;
-            if let Some(returned) = returned {
-                if let Err(error) = self.finish_root_reducer(entry, returned, output) {
-                    self.fail_with_error(ProductStepError::Internal(error), output);
-                }
-            } else {
-                self.child_fibers.push_front(child);
-            }
-            return true;
-        }
-        let program_returned = matches!(&vm_output.exit, VmExit::TaskReturned);
-        if let VmExit::DialogueResultSelected(value) = vm_output.exit {
-            // VmExit is the first-delivery owner. The child remains the sole
-            // live carrier until result-selection admission moves it to the
-            // dialogue line transaction below.
-            child.fiber.terminal = Some(FiberTerminalValue::DialogueResultSelected(value));
-        }
-        let (drop_policy, mut observations) =
-            match partition_drop_observation(vm_output.observations) {
-                Ok(parts) => parts,
-                Err(error) => match &owner {
-                    ProductChildFiberOwner::LineTask { tag, .. } => {
-                        if !self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            return true;
-                        }
-                        return self.begin_product_line_task_child_failure(
-                            &tag,
-                            error.into(),
-                            output,
-                        );
-                    }
-                    ProductChildFiberOwner::Program { .. }
-                    | ProductChildFiberOwner::Deferred { .. }
-                    | ProductChildFiberOwner::ScopedDeferred { .. }
-                    | ProductChildFiberOwner::FlowDeferred { .. } => {
-                        child.fiber.mark_trapped(FiberTrap {
-                            code: AwbcTrapCode::InternalInvariant,
-                            message: Some(error.to_string()),
-                            source_map: None,
-                        });
-                        (Default::default(), Vec::new())
-                    }
-                    ProductChildFiberOwner::Independent => {
-                        if !self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            return true;
-                        }
-                        self.fail_with_error(error.into(), output);
-                        return true;
-                    }
-                },
-            };
-        let mut drop_policy = match resume_journal.merge_drop_authorization(drop_policy) {
-            Ok(policy) => policy,
-            Err(error) => {
-                if !self.rollback_selected_child_step(
-                    child,
-                    checkpoint,
-                    pending_host_call_before,
-                    resume_journal,
-                    need_states,
-                    output,
-                ) {
-                    return true;
-                }
-                self.fail_with_error(error, output);
-                return true;
-            }
-        };
-        if matches!(&owner, ProductChildFiberOwner::FlowDeferred { .. })
-            && let Some((registry_owner, write)) = &pending_registry_mutation
-            && let Err(error) = self.reserve_reached_registry_mutation(
-                registry_origin.expect("ordinary defer retains its actual parent"),
-                *registry_owner,
-                None,
-                write,
-            )
-        {
-            if self.rollback_selected_child_step(
-                child,
-                checkpoint,
-                pending_host_call_before,
-                resume_journal,
-                need_states,
-                output,
-            ) {
-                self.record_error(error, output);
-            }
-            return true;
-        }
-        if let Some(before_flow_owners) = before_flow_owners.as_ref()
-            && !observations.iter().any(|observation| {
-                matches!(
-                    observation,
-                    VmObservation::ScopedDeferRegistration { .. }
-                        | VmObservation::ScopedDeferUnwind { .. }
-                ) && owner.line_activation().is_some()
-            })
-        {
-            let mut batch = line::empty_activation_batch(self);
-            let prepared = match if owner.line_activation().is_none() {
-                self.prepare_flow_defer_step(
-                    &child.fiber,
-                    ProductCheckpointTarget::Detached(&child),
-                    &mut observations,
-                    &batch,
-                )
-            } else {
-                Ok(None)
-            } {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    if self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.record_error(error, output);
-                    }
-                    return true;
-                }
-            };
-            let custody = (|| {
-                let mut after = self.published_flow_handle_owners(Some(&child.fiber))?;
-                if let Some(prepared) = &prepared {
-                    prepared.project_custody(
-                        self.facade_fiber.execution,
-                        &child.fiber,
-                        &mut after,
-                        &mut drop_policy,
-                    )?;
-                }
-                self.dialogues
-                    .inspect_parent_fiber_reconciliation(
-                        self.facade_fiber.execution,
-                        before_flow_owners,
-                        &after,
-                        &drop_policy.for_tokens(|token| {
-                            owner
-                                .line_activation()
-                                .is_none_or(|activation| token.activation() != &activation)
-                        }),
-                    )
-                    .map_err(ProductStepError::from)
-            })();
-            let custody = match custody {
-                Ok(custody) => custody,
-                Err(error) => {
-                    if self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.record_error(error, output);
-                    }
-                    return true;
-                }
-            };
-            if let Some(prepared) = prepared {
-                if let Some(spawn) = Self::commit_flow_defer_step(
-                    &mut child.fiber,
-                    prepared,
-                    &mut self.flow_defer_frontier,
-                ) {
-                    spawn.commit(self, &mut batch);
-                }
-            }
-            staged_resume_output.requests.line_commands.extend(
-                self.dialogues
-                    .commit_parent_fiber_reconciliation(custody)
-                    .into_commands(),
-            );
-            self.commit_line_task_commands(batch, output);
-        }
-        if matches!(&owner, ProductChildFiberOwner::FlowDeferred { .. }) {
-            if let Some((registry_owner, write)) = pending_registry_mutation {
-                self.commit_reached_registry_mutation(
-                    registry_origin.expect("ordinary defer retains its actual parent"),
-                    registry_owner,
-                    None,
-                    write,
-                );
-            }
-            resume_journal.commit_staged_need_ready(
-                &mut self.need_producers,
-                need_states,
-                &self.program,
-                &mut child.fiber,
-            );
-            resume_journal.commit_staged_host_call(&mut input.host_call_results, &mut child);
-            resume_journal.commit(self, staged_resume_output, output);
-            self.compact_pure_stats = candidate_stats;
-            if child.fiber.status.is_terminal() && !child.fiber.has_exit_work() {
-                if let Err(error) = self.finish_flow_defer_child(child) {
-                    self.fail_with_error(error, output);
-                }
-            } else {
-                self.child_fibers.push_back(child);
-            }
-            self.consume_observations(observations, output);
-            return true;
-        }
-        if matches!(&owner, ProductChildFiberOwner::Program { .. }) {
-            // Program children use the prepared Ready/Host-result transfer
-            // without a dialogue transaction. Commit the payload and resume
-            // before retaining the fiber; a cursor alone leaves Await stale.
-            resume_journal.commit_staged_need_ready(
-                &mut self.need_producers,
-                need_states,
-                &self.program,
-                &mut child.fiber,
-            );
-            resume_journal.commit_staged_host_call(&mut input.host_call_results, &mut child);
-            if program_returned {
-                let value = child
-                    .fiber
-                    .return_summary
-                    .clone()
-                    .unwrap_or_else(|| crate::value::runtime_value_label(&RuntimeValue::Unit));
-                output.flow_events.push(FlowEvent::Return { value });
-            }
-            resume_journal.commit(self, staged_resume_output, output);
-            self.compact_pure_stats = candidate_stats;
-            if child.fiber.status.is_terminal() && !child.fiber.has_exit_work() {
-                self.retire_program_child(child, output);
-            } else {
-                self.child_fibers.push_back(child);
-            }
-            self.consume_observations(observations, output);
-            return true;
-        }
-        if matches!(&owner, ProductChildFiberOwner::Independent) {
-            if matches!(
-                child.fiber.status,
-                FiberStatus::Running | FiberStatus::Suspended
-            ) {
-                self.child_fibers.push_back(child);
-            }
-            resume_journal.commit(self, staged_resume_output, output);
-            self.compact_pure_stats = candidate_stats;
-            self.consume_observations(observations, output);
-            return true;
-        }
-        let (content, tag, policy, phase, deferred) = match owner {
-            ProductChildFiberOwner::LineTask {
-                content,
-                tag,
-                policy,
-                phase,
-            } => (content, tag, policy, phase, None),
-            ProductChildFiberOwner::Deferred {
-                content,
-                activation,
-                registration,
-                site,
-            } => (
-                content,
-                LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Defer(registration)),
-                LineTaskExitPolicy::default(),
-                ProductLineTaskFiberPhase::Active,
-                Some(ProductDeferredChildKind::LineRoot {
-                    activation,
-                    registration,
-                    site,
-                }),
-            ),
-            ProductChildFiberOwner::ScopedDeferred {
-                content,
-                activation,
-                owner,
-                registration,
-                site,
-            } => (
-                content,
-                LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Defer(registration)),
-                LineTaskExitPolicy::default(),
-                ProductLineTaskFiberPhase::Active,
-                Some(ProductDeferredChildKind::Scoped {
-                    activation,
-                    owner,
-                    registration,
-                    site,
-                }),
-            ),
-            ProductChildFiberOwner::Independent
-            | ProductChildFiberOwner::Program { .. }
-            | ProductChildFiberOwner::FlowDeferred { .. } => {
-                self.fail_with_error(
-                    crate::line_task::LineRuntimeError::InvalidActivationOperation.into(),
-                    output,
-                );
-                return true;
-            }
-        };
-        if child.fiber.status == FiberStatus::Suspended && deferred.is_none() {
-            if !self.rollback_selected_child_step(
-                child,
-                checkpoint,
-                pending_host_call_before,
-                resume_journal,
-                need_states,
-                output,
-            ) {
-                return true;
-            }
-            return self.begin_product_line_task_child_failure(
-                &tag,
-                ProductStepError::Internal(
-                    "AWBC line-task action suspended without an owned resume protocol".to_owned(),
-                ),
-                output,
-            );
-        }
-        let mut transaction = match self.dialogues.begin_transaction(tag.activation_id()) {
-            Ok(transaction) => transaction,
-            Err(error) => {
-                if !self.rollback_selected_child_step(
-                    child,
-                    checkpoint,
-                    pending_host_call_before,
-                    resume_journal,
-                    need_states,
-                    output,
-                ) {
-                    return true;
-                }
-                self.fail_with_error(error.into(), output);
-                return true;
-            }
-        };
-        let after_handles =
-            match line::product_fiber_handle_tokens(self.facade_fiber.execution, &child.fiber) {
-                Ok(handles) => handles
-                    .into_iter()
-                    .filter(|token| token.activation() == tag.activation_id())
-                    .collect(),
-                Err(error) => {
-                    if !self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        let _ = self.dialogues.restore_transaction(transaction);
-                        return true;
-                    }
-                    return self.begin_product_dialogue_failure(transaction, error, output);
-                }
-            };
-        let Some(before_handles) = before_handles.as_ref() else {
-            if !self.rollback_selected_child_step(
-                child,
-                checkpoint,
-                pending_host_call_before,
-                resume_journal,
-                need_states,
-                output,
-            ) {
-                let _ = self.dialogues.restore_transaction(transaction);
-                return true;
-            }
-            return self.begin_product_dialogue_failure(
-                transaction,
-                LineRuntimeError::InvalidActivationOperation.into(),
-                output,
-            );
-        };
-        let mut scoped_unwind_batch = None;
-        let line_operation = observations
-            .iter()
-            .position(|observation| matches!(observation, VmObservation::LineOperation { .. }));
-        let admitted_step = (|| {
-            if let Some(index) = line_operation {
-                if child.fiber.status != FiberStatus::Running
-                    || pending_registry_mutation.is_some()
-                    || drop_policy.displaced_tokens().next().is_some()
-                    || observations.iter().enumerate().any(|(other, observation)| {
-                        other != index && !matches!(observation, VmObservation::Instruction { .. })
-                    })
-                {
-                    return Err(LineRuntimeError::InvalidActivationOperation.into());
-                }
-                line::inspect_child_line_operation_operands(
-                    &observations[index],
-                    before_handles,
-                    &after_handles,
-                )?;
-                return Ok(None);
-            }
-            if let Some(index) = observations.iter().position(|observation| {
-                matches!(
-                    observation,
-                    VmObservation::ScopedDeferRegistration { .. }
-                        | VmObservation::ScopedDeferUnwind { .. }
-                )
-            }) {
-                if observations.iter().enumerate().any(|(other, observation)| {
-                    other != index && !matches!(observation, VmObservation::Instruction { .. })
-                }) {
-                    return Err(LineRuntimeError::InvalidActivationOperation.into());
-                }
-                let observation = &observations[index];
-                if (child.fiber.status != FiberStatus::Running && terminal_unwind.is_none())
-                    || pending_registry_mutation.is_some()
-                {
-                    return Err(LineRuntimeError::InvalidActivationOperation.into());
-                }
-                let mut staged = match observation {
-                    VmObservation::ScopedDeferRegistration { .. } => {
-                        PreparedChildScopedDeferStep::Register(
-                            self.inspect_child_scoped_defer_registration(
-                                transaction.line(),
-                                &tag,
-                                &child.fiber,
-                                observation,
-                                before_handles,
-                                &after_handles,
-                                &drop_policy,
-                            )?,
-                        )
-                    }
-                    VmObservation::ScopedDeferUnwind { cursor, scope } => {
-                        if before_handles != &after_handles
-                            || drop_policy.displaced_tokens().next().is_some()
-                        {
-                            return Err(LineRuntimeError::InvalidDeferredTransition.into());
-                        }
-                        let batch = line::empty_activation_batch(self);
-                        let unwind = self.inspect_scoped_defer_unwind(
-                            tag.activation_id(),
-                            content,
-                            transaction.line_mut(),
-                            &child.fiber,
-                            *cursor,
-                            *scope,
-                            terminal_unwind.unwrap_or(ScopeExit::Completed),
-                            &batch,
-                        )?;
-                        scoped_unwind_batch = Some(batch);
-                        PreparedChildScopedDeferStep::Unwind(unwind)
-                    }
-                    _ => return Err(LineRuntimeError::InvalidActivationOperation.into()),
-                };
-                let received = match &mut staged {
-                    PreparedChildScopedDeferStep::Register(prepared) => prepared.take_received(),
-                    PreparedChildScopedDeferStep::Unwind(prepared) => prepared.take_received(),
-                };
-                transaction.stage_received_handles(received);
-                return Ok(Some((index, staged)));
-            }
-            let line = transaction.line_mut();
-            if let Some((owner, write)) = &pending_registry_mutation {
-                self.reserve_reached_registry_mutation(
-                    ProductRegistryOrigin::Dialogue(*tag.activation_id()),
-                    *owner,
-                    Some(line),
-                    write,
-                )?;
-            }
-            let change = pending_registry_mutation
-                .as_ref()
-                .map(|(_, write)| write.line_change())
-                .transpose()
-                .map_err(crate::awbc::fiber::FiberStateError::Snapshot)?
-                .flatten();
-            self.dialogues.reconcile_child_registry_step(
-                &mut transaction,
-                self.facade_fiber.execution,
-                &tag,
-                before_handles,
-                &after_handles,
-                &drop_policy,
-                change.as_ref(),
-            )?;
-            Ok::<_, ProductStepError>(None)
-        })();
-        let scoped_step = match admitted_step {
-            Ok(scoped) => scoped,
-            Err(error) => {
-                if let Some(index) = line_operation {
-                    line::restore_owned_vm_observation(
-                        &self.program,
-                        &mut child.fiber,
-                        observations.remove(index),
-                    );
-                }
-                if !self.rollback_selected_child_step(
-                    child,
-                    checkpoint,
-                    pending_host_call_before,
-                    resume_journal,
-                    need_states,
-                    output,
-                ) {
-                    let _ = self.dialogues.restore_transaction(transaction);
-                    return true;
-                }
-                return self.begin_product_dialogue_failure(transaction, error, output);
-            }
-        };
-
-        if child.fiber.status == FiberStatus::Running
-            || (child.fiber.status == FiberStatus::Suspended && deferred.is_some())
-            || (child.fiber.status.is_terminal() && child.fiber.has_exit_work())
-        {
-            let proof = match self.dialogues.inspect_commit(&transaction) {
-                Ok(proof) => proof,
-                Err(error) => {
-                    if let Some(index) = line_operation {
-                        line::restore_owned_vm_observation(
-                            &self.program,
-                            &mut child.fiber,
-                            observations.remove(index),
-                        );
-                    }
-                    if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                        self.fail_with_error(restore_error.into(), output);
-                        return true;
-                    }
-                    if !self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        return true;
-                    }
-                    self.fail_with_error(error.into(), output);
-                    return true;
-                }
-            };
-            if let Some(index) = line_operation
-                && let Err(error) = self.execute_child_line_operation(
-                    &mut transaction,
-                    &mut child,
-                    &tag,
-                    observations.remove(index),
-                )
-            {
-                if !self.rollback_selected_child_step(
-                    child,
-                    checkpoint,
-                    pending_host_call_before,
-                    resume_journal,
-                    need_states,
-                    output,
-                ) {
-                    let _ = self.dialogues.restore_transaction(transaction);
-                    return true;
-                }
-                return self.begin_product_dialogue_failure(transaction, error, output);
-            }
-            resume_journal.commit_staged_need_ready(
-                &mut self.need_producers,
-                need_states,
-                &self.program,
-                &mut child.fiber,
-            );
-            resume_journal.commit_staged_host_call(&mut input.host_call_results, &mut child);
-            if let Some((owner, write)) = pending_registry_mutation {
-                self.commit_reached_registry_mutation(
-                    ProductRegistryOrigin::Dialogue(*tag.activation_id()),
-                    owner,
-                    Some(transaction.line_mut()),
-                    write,
-                );
-            }
-            if let Some((index, scoped_step)) = scoped_step {
-                let observation = observations.remove(index);
-                match scoped_step {
-                    PreparedChildScopedDeferStep::Register(registration) => {
-                        registration.commit(transaction.line_mut(), &mut child.fiber, observation);
-                    }
-                    PreparedChildScopedDeferStep::Unwind(unwind) => {
-                        let batch = scoped_unwind_batch
-                            .as_mut()
-                            .expect("preflight retained the child scoped defer batch");
-                        self.commit_scoped_defer_unwind(
-                            transaction.line_mut(),
-                            &mut child.fiber,
-                            batch,
-                            unwind,
-                        );
-                    }
-                }
-            }
-            let receipt = self.dialogues.commit_prepared(transaction, proof);
-            self.child_fibers.push_back(child);
-            resume_journal.commit(self, staged_resume_output, output);
-            self.compact_pure_stats = candidate_stats;
-            if let Some(batch) = scoped_unwind_batch {
-                self.commit_line_task_commands(batch, output);
-            }
-            let commands = receipt.into_line().into_commands();
-            output.requests.line_commands.extend(commands);
-            self.consume_observations(observations, output);
-            return true;
-        }
-        let failed = child.fiber.status == FiberStatus::Trapped;
-        let cancelled = child.fiber.status == FiberStatus::Cancelled
-            || phase == ProductLineTaskFiberPhase::Closing;
-        let mut batch = ProductLineTaskExecutionBatch {
-            child_fibers: VecDeque::new(),
-            existing_child_actions: BTreeMap::new(),
-            line_task_activations: Vec::new(),
-            line_task_baseline: None,
-            line_task_reserved_runs: Vec::new(),
-            dialogue_effect_callback_activations: self.dialogue_effect_callback_activations.clone(),
-            next_generation: self.next_generation,
-            next_fiber_instance: self.next_fiber_instance,
-            observations,
-            pure_stats: Some(candidate_stats),
-        };
-        if let Some(deferred_kind) = deferred.clone() {
-            let mut scoped_completion = None;
-            let failure = match child.fiber.terminal.as_ref() {
-                Some(FiberTerminalValue::Trapped(trap)) => Some(trap.clone()),
-                Some(FiberTerminalValue::Cancelled) => Some(FiberTrap {
-                    code: AwbcTrapCode::InternalInvariant,
-                    message: Some("defer child was cancelled".to_owned()),
-                    source_map: None,
-                }),
-                Some(FiberTerminalValue::Returned(_) | FiberTerminalValue::ReturnedTransferred) => {
-                    None
-                }
-                Some(
-                    FiberTerminalValue::DialogueResultSelected(_)
-                    | FiberTerminalValue::DialogueResultTransferred,
-                ) => Some(FiberTrap {
-                    code: AwbcTrapCode::InternalInvariant,
-                    message: Some("defer child selected a dialogue result".to_owned()),
-                    source_map: None,
-                }),
-                None => Some(FiberTrap {
-                    code: AwbcTrapCode::InternalInvariant,
-                    message: Some("line-root defer child terminated without a value".to_owned()),
-                    source_map: None,
-                }),
-            };
-            match deferred_kind {
-                ProductDeferredChildKind::LineRoot {
-                    activation: deferred_activation,
-                    registration,
-                    site,
-                } => {
-                    if let Err(error) = transaction.line_mut().complete_deferred_child(
-                        &deferred_activation,
-                        registration,
-                        site,
-                        &after_handles,
-                    ) {
-                        if !self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            return true;
-                        }
-                        return self.begin_product_dialogue_failure(
-                            transaction,
-                            error.into(),
-                            output,
-                        );
-                    }
-                    if let Some(trap) = failure {
-                        let reported = trap.clone();
-                        let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
-                            transaction,
-                            AwbcProductDialogueAbandonment::Failed(trap),
-                            batch,
-                        ) {
-                            Ok(prepared) => prepared,
-                            Err((transaction, batch, error)) => {
-                                self.child_fibers.push_front(child);
-                                self.fail_transaction_preflight_preserving_batch(
-                                    transaction,
-                                    batch,
-                                    error,
-                                    output,
-                                );
-                                return true;
-                            }
-                        };
-                        resume_journal
-                            .commit_staged_host_call(&mut input.host_call_results, &mut child);
-                        resume_journal.commit(self, staged_resume_output, output);
-                        self.record_trap(&reported, output);
-                        return self.commit_product_dialogue_abandoned_close(
-                            transaction,
-                            batch,
-                            output,
-                        );
-                    }
-                }
-                ProductDeferredChildKind::Scoped {
-                    activation: deferred_activation,
-                    owner,
-                    registration,
-                    site,
-                } => {
-                    let inflight = crate::awbc::fiber::FiberDeferredInFlight { registration, site };
-                    let parent = transaction
-                        .frame()
-                        .activation_fiber()
-                        .and_then(|fiber| owner.active_scope(fiber))
-                        .map(|scope| (ProductScopedDeferParent::Activation, scope))
-                        .or_else(|| {
-                            self.child_fibers
-                                .iter()
-                                .find(|child| {
-                                    child.fiber.instance == owner.fiber
-                                        && child.owner.line_activation()
-                                            == Some(deferred_activation)
-                                })
-                                .and_then(|child| owner.active_scope(&child.fiber))
-                                .map(|scope| (ProductScopedDeferParent::Child, scope))
-                        });
-                    let Some((parent, _)) = parent.filter(|(_, scope)| {
-                        scope.defer_exit.is_some() && scope.defer_inflight == Some(inflight)
-                    }) else {
-                        if !self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            return true;
-                        }
-                        return self.begin_product_dialogue_failure(
-                            transaction,
-                            LineRuntimeError::InvalidDeferredTransition.into(),
-                            output,
-                        );
-                    };
-                    scoped_completion = Some(PreparedProductScopedDeferCompletion {
-                        parent,
-                        owner,
-                        failure,
-                    });
-                }
-            }
-            let prepared = match self.preflight_line_task_commands_with_scoped_defer(
-                &mut transaction,
-                &batch,
-                line::ProductLineTaskCommit::Commands,
-                scoped_completion.as_ref().map(|_| line::ScopedDeferFinish {
-                    tag: &tag,
-                    live: &after_handles,
-                }),
-            ) {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.rollback_line_task_preview(&mut transaction, &mut batch);
-                    if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                        self.fail_with_error(restore_error.into(), output);
-                        self.child_fibers.append(&mut batch.child_fibers);
-                        return true;
-                    }
-                    if !self.rollback_selected_child_step(
-                        child,
-                        checkpoint,
-                        pending_host_call_before,
-                        resume_journal,
-                        need_states,
-                        output,
-                    ) {
-                        self.child_fibers.append(&mut batch.child_fibers);
-                        return true;
-                    }
-                    self.child_fibers.append(&mut batch.child_fibers);
-                    self.fail_with_error(error, output);
-                    return true;
-                }
-            };
-            let proof = match self.dialogues.inspect_commit(&transaction) {
-                Ok(proof) => proof,
-                Err(error) => {
-                    self.rollback_line_task_preview(&mut transaction, &mut batch);
-                    if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                        self.fail_with_error(restore_error.into(), output);
-                        self.child_fibers.append(&mut batch.child_fibers);
-                    } else {
-                        if self.rollback_selected_child_step(
-                            child,
-                            checkpoint,
-                            pending_host_call_before,
-                            resume_journal,
-                            need_states,
-                            output,
-                        ) {
-                            self.child_fibers.append(&mut batch.child_fibers);
-                            self.fail_with_error(error.into(), output);
-                        } else {
-                            self.child_fibers.append(&mut batch.child_fibers);
-                        }
-                    }
-                    return true;
-                }
-            };
-            resume_journal.commit_staged_host_call(&mut input.host_call_results, &mut child);
-            if let Some(completion) = scoped_completion {
-                let fiber = match completion.parent {
-                    ProductScopedDeferParent::Activation => {
-                        transaction.frame_mut().activation_fiber_mut()
-                    }
-                    ProductScopedDeferParent::Child => self
-                        .child_fibers
-                        .iter_mut()
-                        .find(|child| child.fiber.instance == completion.owner.fiber)
-                        .map(|child| &mut child.fiber),
-                }
-                .expect("preflight retained the owning fiber");
-                let scope = completion
-                    .owner
-                    .active_scope_mut(fiber)
-                    .expect("preflight retained the exact lexical scope");
-                scope.defer_inflight = None;
-                if scope.defer_failure.is_none() {
-                    scope.defer_failure = completion.failure;
-                }
-            }
-            self.realize_line_task_commands(&mut transaction, &mut batch, prepared);
-            let receipt = self.dialogues.commit_prepared(transaction, proof);
-            resume_journal.commit(self, staged_resume_output, output);
-            self.commit_line_task_commands(batch, output);
-            output
-                .requests
-                .line_commands
-                .extend(receipt.into_line().into_commands());
-            return true;
-        }
-        let mut batch = match self.prepare_owned_line_task_completion(
-            &mut transaction,
-            content,
-            tag,
-            &mut child.fiber,
-            failed,
-            cancelled,
-            policy.join == ChildJoinPolicy::Join,
-            batch,
-        ) {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.child_fibers.push_front(child);
-                resume_journal.commit(self, staged_resume_output, output);
-                return self.begin_product_dialogue_failure(transaction, error, output);
-            }
-        };
-        if let Some(FiberTerminalValue::Trapped(trap)) = child.fiber.terminal.as_ref() {
-            let trap = trap.clone();
-            resume_journal.commit(self, staged_resume_output, output);
-            self.record_trap(&trap, output);
-            let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
-                transaction,
-                AwbcProductDialogueAbandonment::Failed(trap),
-                batch,
-            ) {
-                Ok(prepared) => prepared,
-                Err((transaction, batch, error)) => {
-                    self.child_fibers.push_front(child);
-                    self.fail_transaction_preflight_preserving_batch(
-                        transaction,
-                        batch,
-                        error,
-                        output,
-                    );
-                    return true;
-                }
-            };
-            return self.commit_product_dialogue_abandoned_close(transaction, batch, output);
-        }
-        let prepared = match self.preflight_line_task_commands(
-            &mut transaction,
-            &batch,
-            line::ProductLineTaskCommit::Commands,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.rollback_line_task_preview(&mut transaction, &mut batch);
-                if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                    self.child_fibers.push_front(child);
-                    resume_journal.commit(self, staged_resume_output, output);
-                    self.fail_with_error(restore_error.into(), output);
-                    self.child_fibers.append(&mut batch.child_fibers);
-                    return true;
-                }
-                self.child_fibers.push_front(child);
-                resume_journal.commit(self, staged_resume_output, output);
-                self.child_fibers.append(&mut batch.child_fibers);
-                self.fail_with_error(error, output);
-                return true;
-            }
-        };
-        let proof = match self.dialogues.inspect_commit(&transaction) {
-            Ok(proof) => proof,
-            Err(error) => {
-                self.rollback_line_task_preview(&mut transaction, &mut batch);
-                if let Err(restore_error) = self.dialogues.restore_transaction(transaction) {
-                    self.child_fibers.push_front(child);
-                    resume_journal.commit(self, staged_resume_output, output);
-                    self.fail_with_error(restore_error.into(), output);
-                    self.child_fibers.append(&mut batch.child_fibers);
-                } else {
-                    self.child_fibers.push_front(child);
-                    resume_journal.commit(self, staged_resume_output, output);
-                    self.child_fibers.append(&mut batch.child_fibers);
-                    self.fail_with_error(error.into(), output);
-                }
-                return true;
-            }
-        };
-        self.realize_line_task_commands(&mut transaction, &mut batch, prepared);
-        let receipt = self.dialogues.commit_prepared(transaction, proof);
-        resume_journal.commit(self, staged_resume_output, output);
-        self.commit_line_task_commands(batch, output);
-        let commands = receipt.into_line().into_commands();
-        output.requests.line_commands.extend(commands);
-        true
-    }
-
     fn initialize_suspension(
         &mut self,
         need_states: &mut Vec<RuntimeNeedState>,
@@ -5160,13 +3231,13 @@ impl AwbcProductStepExecutor {
         match dispatch {
             Dispatch::Other => {}
             Dispatch::Choice(choice) => {
-                self.present_choice(choice, output, pure_backend);
+                self.present_choice(choice, output);
             }
             Dispatch::AwaitNeed(id, item_type, binding, observer) => {
                 let task = self
                     .need_producers
                     .launch_for_correlation(&id)
-                    .map(|launch| launch.task().clone());
+                    .map(|launch| *launch.task());
                 output.flow_events.push(FlowEvent::AwaitStarted {
                     need: id.need,
                     task,
@@ -5310,7 +3381,7 @@ impl AwbcProductStepExecutor {
         (match dispatch {
             Dispatch::Other | Dispatch::BudgetYield => false,
             Dispatch::Choice(choice, destination) => {
-                self.resume_choice(choice, destination, resume, input, output, pure_backend)
+                self.resume_choice(choice, destination, resume, input, output)
             }
             Dispatch::AwaitNeed(id, item_type, binding, observer) => self.resume_need(
                 &id,
@@ -5328,7 +3399,7 @@ impl AwbcProductStepExecutor {
                 ) {
                     Ok(owners) => owners,
                     Err(error) => {
-                        self.fail_with_error(error.into(), output);
+                        self.fail_with_error(error, output);
                         return false.into();
                     }
                 };
@@ -5414,7 +3485,7 @@ impl AwbcProductStepExecutor {
                     .ok_or(ProductStepError::Internal(
                         "dialogue effect callback state is absent".to_owned(),
                     ))?;
-                if state.parameters.len() != 0
+                if !state.parameters.is_empty()
                     || !matches!(
                         state.attached,
                         crate::plan::RuntimeCallableAttachedContract::None
@@ -5627,15 +3698,9 @@ impl AwbcProductStepExecutor {
             unreachable!("the admitted suspension owns one pending Dialogue packet")
         };
         let captures = line_task_captures;
-        let effect_callbacks = match self.materialize_dialogue_effect_callbacks(content, effects) {
-            Ok(callbacks) => callbacks,
-            Err(error) => return Err(error),
-        };
+        let effect_callbacks = self.materialize_dialogue_effect_callbacks(content, effects)?;
         let line = self.content_public_id(content);
-        let line_id = match line_id_from_awbc_public_id(&line) {
-            Ok(line_id) => line_id,
-            Err(error) => return Err(error),
-        };
+        let line_id = line_id_from_awbc_public_id(&line)?;
         let content_unit = self
             .program
             .content_units
@@ -5659,10 +3724,7 @@ impl AwbcProductStepExecutor {
                 crate::presentation::RuntimeDialogueVoiceState::Lazy,
             );
         let (activation, occurrence_key, next_occurrence) =
-            match self.prepare_dialogue_activation(owner, content) {
-                Ok(prepared) => prepared,
-                Err(error) => return Err(error),
-            };
+            self.prepare_dialogue_activation(owner, content)?;
         let Some(group_id) = self.dialogue_group(content) else {
             return Err(crate::line_task::LineRuntimeError::MissingTaskGroup.into());
         };
@@ -5676,11 +3738,10 @@ impl AwbcProductStepExecutor {
             return Err(ProductStepError::ChildGenerationOverflow);
         };
         let mut next_fiber_instance = self.next_fiber_instance;
-        let activation_fiber_instance = match next_fiber_instance
-            .take_next(crate::runtime_id::RuntimeIdNamespace::FiberInstance)
-        {
-            Ok(instance) => crate::runtime_id::RuntimeFiberInstanceId::from_allocated(instance),
-            Err(error) => return Err(error.into()),
+        let activation_fiber_instance = {
+            let instance = next_fiber_instance
+                .take_next(crate::runtime_id::RuntimeIdNamespace::FiberInstance)?;
+            crate::runtime_id::RuntimeFiberInstanceId::from_allocated(instance)
         };
         let inputs = crate::awbc::fiber::validate_function_argument_values(
             &self.program,
@@ -5874,7 +3935,7 @@ impl AwbcProductStepExecutor {
         let Ok(mut transaction) = self.dialogues.begin_transaction(&activation) else {
             return false.into();
         };
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         if matches!(transaction.frame().phase, ProductDialoguePhase::Closing(_)) {
             return self
                 .resume_product_dialogue_abandoned_close(transaction, output)
@@ -6399,12 +4460,7 @@ impl AwbcProductStepExecutor {
         output: &mut RuntimeStepOutput,
     ) -> bool {
         self.rollback_line_task_preview(&mut transaction, &mut batch);
-        let message = error.to_string();
-        let trap = FiberTrap {
-            code: error.trap_code(),
-            message: Some(message),
-            source_map: None,
-        };
+        let trap = error.trap();
         self.record_error(error, output);
         let (transaction, batch) = match self.prepare_product_dialogue_abandonment(
             transaction,
@@ -6569,7 +4625,7 @@ impl AwbcProductStepExecutor {
         mut transaction: dialogue::ProductDialogueTransaction,
         output: &mut RuntimeStepOutput,
     ) -> bool {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let ProductDialoguePhase::Closing(closing) = &transaction.frame().phase else {
             unreachable!("only closing dialogues enter abandonment")
         };
@@ -6760,7 +4816,7 @@ impl AwbcProductStepExecutor {
                 return true;
             }
         };
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         if prepared.terminal_abandonment {
             let ProductDialoguePhase::Closing(closing) = &transaction.frame().phase else {
                 self.fail_with_error(LineRuntimeError::InvalidResultTransition.into(), output);
@@ -7161,172 +5217,6 @@ impl AwbcProductStepExecutor {
         }?;
         self.prepare_line_task_commands_from(transaction, completion, &mut batch)?;
         Ok(batch)
-    }
-
-    fn present_choice(
-        &mut self,
-        choice: AwbcChoiceId,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-    ) {
-        if self
-            .active_choice
-            .as_ref()
-            .is_some_and(|active| active.choice == choice)
-        {
-            return;
-        }
-        let Some(record) = self.program.choices.get(choice.index()).cloned() else {
-            self.fail_with_error(
-                ProductStepError::Internal(format!("missing AWBC choice {}", choice.0)),
-                output,
-            );
-            return;
-        };
-        let start = record.options.start as usize;
-        let end = start.saturating_add(record.options.len as usize);
-        let candidates =
-            self.program.choice_options[start..end.min(self.program.choice_options.len())].to_vec();
-        let mut options = Vec::new();
-        let mut option_indices = Vec::new();
-        for (relative_index, option) in candidates.into_iter().enumerate() {
-            if let Some(condition) = option.condition {
-                match run_function(
-                    &self.program,
-                    &self.format_context,
-                    condition,
-                    Vec::new(),
-                    pure_backend,
-                    &mut self.compact_pure_stats,
-                ) {
-                    Ok(RuntimeValue::Bool(true)) => {}
-                    Ok(RuntimeValue::Bool(false)) => continue,
-                    Ok(value) => {
-                        self.record_error(
-                            ProductStepError::Type(format!(
-                                "choice condition returned {}, expected bool",
-                                runtime_value_label(&value)
-                            )),
-                            output,
-                        );
-                        continue;
-                    }
-                    Err(error) => {
-                        self.record_error(ProductStepError::Internal(error.to_string()), output);
-                        continue;
-                    }
-                }
-            }
-            options.push(self.choice_runtime_option(&option));
-            option_indices.push(start + relative_index);
-        }
-        let public_id = record
-            .public_id
-            .and_then(|id| self.program.strings.get(id.index()).cloned());
-        output.flow_events.push(FlowEvent::ChoicePresented {
-            id: public_id.clone(),
-            options: options.clone(),
-        });
-        self.active_choice = Some(ActiveChoice {
-            choice,
-            public_id,
-            options,
-            option_indices,
-        });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resume_choice(
-        &mut self,
-        choice: AwbcChoiceId,
-        destination: crate::awbc::schema::AwbcRegisterId,
-        resume: AwbcResumePointId,
-        input: &RuntimeStepInput,
-        output: &mut RuntimeStepOutput,
-        pure_backend: &mut impl RuntimeCallBackend,
-    ) -> bool {
-        if self.active_choice.is_none() {
-            self.present_choice(choice, output, pure_backend);
-        }
-        let Some((requested_choice, selection)) = input_choice_selection(input) else {
-            return false;
-        };
-        let Some(active) = self.active_choice.clone() else {
-            return false;
-        };
-        if requested_choice.is_some() && requested_choice != active.public_id.as_deref() {
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Input,
-                format!(
-                    "stale choice selection for `{}` while waiting on `{}`",
-                    requested_choice.unwrap_or_default(),
-                    active.public_id.as_deref().unwrap_or("-")
-                ),
-            ));
-            return false;
-        }
-        let Some(position) = active.options.iter().position(|option| {
-            option.id.as_deref() == Some(selection) || option.label == selection
-        }) else {
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Input,
-                format!(
-                    "invalid option `{selection}` for choice `{}`",
-                    active.public_id.as_deref().unwrap_or("-")
-                ),
-            ));
-            return false;
-        };
-        let selected = active.options[position]
-            .id
-            .clone()
-            .unwrap_or_else(|| active.options[position].label.clone());
-        let option = self.program.choice_options[active.option_indices[position]].clone();
-        let source = self.fiber.cursor;
-        let option_index = u32::try_from(active.option_indices[position])
-            .expect("verified choice table index fits u32");
-        if let Ok(frame) = self.fiber.active_frame_mut()
-            && let Err(error) =
-                frame.set_register(destination, RuntimeValue::String(selected.clone()))
-        {
-            self.record_error(ProductStepError::Internal(error.to_string()), output);
-            return false;
-        }
-        output.flow_events.push(FlowEvent::ChoiceSelected {
-            id: active.public_id,
-            option: selected,
-        });
-        for effect in option.effects {
-            self.emit_effect(effect, &[], output);
-        }
-        if let Some(effect) = option.out_effect {
-            self.emit_effect(effect, &[], output);
-        }
-        self.active_choice = None;
-        if !self.resume_at(resume, output) {
-            return false;
-        }
-        if let Some(target) = option.target {
-            let prepared = match self
-                .fiber
-                .prepare_root_replacement(&self.program, target, &[])
-            {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.fail_with_error(ProductStepError::Internal(error.to_string()), output);
-                    return false;
-                }
-            };
-            self.fiber.stage_flow_transfer(
-                prepared,
-                Vec::new(),
-                crate::awbc::fiber::FiberFlowTransferOrigin::Choice {
-                    source,
-                    option: option_index,
-                },
-            );
-        }
-        true
     }
 }
 

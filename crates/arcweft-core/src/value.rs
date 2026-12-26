@@ -2,7 +2,10 @@ use crate::entry::{
     FlowParameterCoordinate, RuntimeCallableId, RuntimeIdentityError, RuntimeSchemaError,
     RuntimeValueDigest,
 };
-use crate::math::{DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64};
+use crate::math::{
+    DenseMatrixBF16, DenseMatrixF16, DenseMatrixF32, DenseMatrixF64, DenseMatrixF128,
+    DenseTensorBF16, DenseTensorF16, DenseTensorF32, DenseTensorF64, DenseTensorF128,
+};
 use crate::pattern::{RuntimeBuiltinVariantCaseIdentity, RuntimePattern, RuntimeVariantIdentity};
 use crate::plan::{
     RuntimeLineId, RuntimePlanValueTypeError, RuntimePureHelperId, RuntimePureInputType,
@@ -34,6 +37,7 @@ pub use arc_error::{
 pub(crate) use arc_error::{RuntimeArcErrorContextKind, RuntimeArcErrorContextStart};
 mod awbc_save;
 pub use awbc_save::RuntimeRetainedValueAdmission;
+#[cfg(test)]
 pub(crate) use awbc_save::RuntimeRetainedValueAdmissionState;
 pub(crate) use awbc_save::RuntimeValueRestoreContext;
 mod callable;
@@ -41,6 +45,12 @@ mod canonical_transform;
 pub use canonical_transform::{RuntimeValueMergeError, RuntimeValueNormalizationError};
 mod character_dialogue;
 mod collection;
+mod float;
+pub use arcweft_primitives::SumAccumulator;
+pub use arcweft_primitives::float::{
+    BF16, F16, F128, FloatBits, FloatFormat, StdFloatCallableId, StdFloatOperation, format_bf16,
+    format_f16, format_f128, parse_bf16, parse_f16, parse_f128,
+};
 mod string;
 pub use string::{RuntimeStringOperation, RuntimeStringResultKind};
 mod color;
@@ -54,11 +64,13 @@ pub(crate) use quantity::quantity_payload_is_valid;
 pub use quantity::{RuntimeQuantity, RuntimeQuantityKind};
 mod data_shape;
 mod dense_numeric;
+pub use dense_numeric::{RuntimeDenseNumericValue, RuntimeFloatSlice};
 mod entity_identity;
 mod entity_type;
 pub(crate) use entity_identity::RuntimeEntityIdentityVisitor;
 pub use entity_type::{RuntimeEntityReferenceType, RuntimeProjectEntityReferenceType};
 mod env;
+#[cfg(test)]
 mod expression_literals;
 mod expression_locals;
 mod expression_semantic;
@@ -70,7 +82,7 @@ pub use external_callable::{
     RuntimeExternalCallableProvider, StandardEnvironmentId,
 };
 pub(crate) mod expression_tree;
-mod float_storage_serde;
+pub(crate) mod float_storage_serde;
 mod format_content;
 mod imported_entity;
 pub(crate) use imported_entity::ImportedProjectTarget;
@@ -96,6 +108,8 @@ mod record_id;
 mod reduction;
 mod runtime_value_visit;
 mod sequence_constructors;
+mod sequence_storage;
+pub use sequence_storage::{DenseSeq, DenseSeqKind};
 mod sequence_impls;
 mod shape;
 mod storage;
@@ -198,9 +212,10 @@ pub use opaque::{
     RuntimeDialogueFormattedOutcome, RuntimeDialogueFormattedSuccess,
     RuntimeDialogueFormattedValue, RuntimeDialogueFormattedValueError, RuntimeDialogueOpaqueRole,
     RuntimeDialoguePlainTextContextTemplateProof, RuntimeDialoguePlainTextContextTemplateRef,
-    RuntimeDialogueValueError, RuntimeDialogueViewField, RuntimeDialogueViewValue,
-    RuntimeHandleKind, RuntimeInlineTextValue, RuntimeInlineTextValueError,
-    RuntimeOpaquePersistence, RuntimeOpaqueValue, RuntimeOpaqueValueClass, RuntimeOpaqueValueError,
+    RuntimeDialogueValueError, RuntimeDialogueViewField, RuntimeDialogueViewFieldType,
+    RuntimeDialogueViewValue, RuntimeHandleKind, RuntimeInlineTextValue,
+    RuntimeInlineTextValueError, RuntimeOpaquePersistence, RuntimeOpaqueValue,
+    RuntimeOpaqueValueClass, RuntimeOpaqueValueError,
 };
 pub use option_value::{
     evaluate_core_option_is_some_intrinsic, evaluate_core_option_unwrap_intrinsic,
@@ -221,18 +236,20 @@ pub use reduction::{
 };
 pub use runtime_value_visit::visit_runtime_value_graph;
 pub use sequence_constructors::{
-    runtime_sequence_dense_bool, runtime_sequence_dense_bytes, runtime_sequence_dense_chars,
-    runtime_sequence_dense_durations, runtime_sequence_dense_entity_refs,
-    runtime_sequence_dense_f32, runtime_sequence_dense_f64, runtime_sequence_dense_i8,
+    runtime_sequence_dense_bf16, runtime_sequence_dense_bool, runtime_sequence_dense_bytes,
+    runtime_sequence_dense_chars, runtime_sequence_dense_durations,
+    runtime_sequence_dense_entity_refs, runtime_sequence_dense_f16, runtime_sequence_dense_f32,
+    runtime_sequence_dense_f64, runtime_sequence_dense_f128, runtime_sequence_dense_i8,
     runtime_sequence_dense_i16, runtime_sequence_dense_i32, runtime_sequence_dense_i64,
     runtime_sequence_dense_i128, runtime_sequence_dense_isize, runtime_sequence_dense_strings,
     runtime_sequence_dense_u8, runtime_sequence_dense_u16, runtime_sequence_dense_u32,
     runtime_sequence_dense_u64, runtime_sequence_dense_u128, runtime_sequence_dense_units,
-    runtime_sequence_dense_usize, runtime_sequence_repeat_value,
+    runtime_sequence_dense_usize, runtime_sequence_from_literal_values,
+    runtime_sequence_repeat_value,
 };
 pub use sequence_impls::{RecordSeq, RecordSeqField, TupleSeq};
 pub use shape::RuntimeValueShape;
-pub use virtual_path::{RuntimeVirtualPath, RuntimeVirtualPathError, RuntimeVirtualPathSpace};
+pub use virtual_path::{RuntimeVirtualPath, RuntimeVirtualPathError};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RuntimeBinding {
@@ -339,20 +356,20 @@ pub struct RuntimePayload(pub RuntimeValue);
 
 /// Deterministic value domain used by the Sans I/O flow runtime.
 ///
-/// Typed floats use Rust's native `f32`/`f64` values. Exact bit identity is an
-/// explicit operation rather than language equality.
+/// Floats retain their declared width. Language equality follows IEEE 754.
+/// The standard bit casts expose exact payload identity.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum RuntimeValue {
     Unit,
     Bool(bool),
     Int(RuntimeInt),
     UInt(RuntimeUInt),
+    F16(F16),
+    BF16(BF16),
+    F128(F128),
     F32(f32),
     F64(f64),
-    MatrixF32(DenseMatrixF32),
-    MatrixF64(DenseMatrixF64),
-    TensorF32(DenseTensorF32),
-    TensorF64(DenseTensorF64),
+    DenseNumeric(RuntimeDenseNumericValue),
     String(String),
     Color(RuntimeColor),
     /// Opaque identity of a one-shot temporal value. The payload type is owned
@@ -656,12 +673,12 @@ impl RuntimeValue {
             | Self::Bool(_)
             | Self::Int(_)
             | Self::UInt(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
-            | Self::MatrixF32(_)
-            | Self::MatrixF64(_)
-            | Self::TensorF32(_)
-            | Self::TensorF64(_)
+            | Self::DenseNumeric(_)
             | Self::String(_)
             | Self::Color(_)
             | Self::Char(_)
@@ -720,12 +737,12 @@ impl RuntimeValue {
             | Self::Bool(_)
             | Self::Int(_)
             | Self::UInt(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
-            | Self::MatrixF32(_)
-            | Self::MatrixF64(_)
-            | Self::TensorF32(_)
-            | Self::TensorF64(_)
+            | Self::DenseNumeric(_)
             | Self::String(_)
             | Self::Color(_)
             | Self::Char(_)
@@ -794,6 +811,20 @@ impl RuntimeCallTarget {
         }
     }
 
+    pub(crate) fn presentation_layout(
+        &self,
+    ) -> Option<crate::presentation::RuntimePresentationResourceLayoutRef<'_>> {
+        use crate::presentation::RuntimePresentationResourceLayoutRef as Layout;
+        match self {
+            Self::PresentationFactory(call) => Some(Layout::Factory(call)),
+            Self::PresentationView(call) => Some(Layout::View(call)),
+            Self::Intrinsic(_)
+            | Self::Callable(_)
+            | Self::External(_)
+            | Self::PresentationSlot(_) => None,
+        }
+    }
+
     /// Whether execution must borrow the actual presentation custody owner.
     /// Inert slot addresses do not acquire this execution requirement.
     pub const fn requires_presentation_owner(&self) -> bool {
@@ -848,7 +879,7 @@ pub enum RuntimeIntrinsic {
     CoreRange,
     CoreIterCollect,
     CoreSeqLen,
-    CoreSeqSum,
+    CoreSeqSum(SumAccumulator),
     /// Checks the actual retained graph and returns the same owned value.
     CoreRequireUnrestricted,
     /// Requires a value with a deterministic, replay-safe canonical encoding.
@@ -883,64 +914,8 @@ pub enum RuntimeIntrinsic {
     VecShrink,
     StringShrink,
     BytesShrink,
-    StdF32Abs,
-    StdF32Floor,
-    StdF32Ceil,
-    StdF32Round,
-    StdF32Trunc,
-    StdF32Fract,
-    StdF32Sqrt,
-    StdF32Sin,
-    StdF32Cos,
-    StdF32Tan,
-    StdF32Exp,
-    StdF32Exp2,
-    StdF32Ln,
-    StdF32Log2,
-    StdF32Log10,
-    StdF32Powf,
-    StdF32Atan2,
-    StdF32MulAdd,
-    StdF32IsNan,
-    StdF32IsInfinite,
-    StdF32IsFinite,
-    StdF32IsSignPositive,
-    StdF32IsSignNegative,
-    StdF32ToBits,
-    StdF32FromBits,
-    StdF32ToF64,
-    StdF64Abs,
-    StdF64Floor,
-    StdF64Ceil,
-    StdF64Round,
-    StdF64Trunc,
-    StdF64Fract,
-    StdF64Sqrt,
-    StdF64Sin,
-    StdF64Cos,
-    StdF64Tan,
-    StdF64Exp,
-    StdF64Exp2,
-    StdF64Ln,
-    StdF64Log2,
-    StdF64Log10,
-    StdF64Powf,
-    StdF64Atan2,
-    StdF64MulAdd,
-    StdF64IsNan,
-    StdF64IsInfinite,
-    StdF64IsFinite,
-    StdF64IsSignPositive,
-    StdF64IsSignNegative,
-    StdF64ToBits,
-    StdF64FromBits,
-    StdF64ToF32,
-    MathMatmulF32,
-    MathMatrixAddF32,
-    MathTensorAddF32,
-    MathMatmulF64,
-    MathMatrixAddF64,
-    MathTensorAddF64,
+    StdFloat(StdFloatCallableId),
+    Math(crate::math::MathCallableId),
 }
 
 /// Closed capacity intrinsic family shared by execution and bytecode verification.
@@ -991,6 +966,12 @@ impl RuntimeIntrinsic {
         {
             return Some(Self::String(operation));
         }
+        if let Some(format) = label
+            .strip_prefix("core.seq.sum.")
+            .and_then(FloatFormat::parse)
+        {
+            return Some(Self::CoreSeqSum(SumAccumulator::Float(format)));
+        }
         match label {
             "add" => Some(Self::Add),
             "core.range" => Some(Self::CoreRange),
@@ -999,7 +980,7 @@ impl RuntimeIntrinsic {
             "core.value.require_unrestricted" => Some(Self::CoreRequireUnrestricted),
             "core.value.require_replay_safe" => Some(Self::CoreRequireReplaySafe),
             "core.fanout.inputs" => Some(Self::CoreFanoutInputs),
-            "core.seq.sum" => Some(Self::CoreSeqSum),
+            "core.seq.sum" => Some(Self::CoreSeqSum(SumAccumulator::I64)),
             "core.iter.into_iter.range" => Some(Self::CoreRangeIntoIter),
             "core.iter.into_iter.seq" => Some(Self::CoreSeqIntoIter),
             "core.iter.into_iter.stream" => Some(Self::CoreStreamIntoIter),
@@ -1027,65 +1008,10 @@ impl RuntimeIntrinsic {
             "vec.shrink" => Some(Self::VecShrink),
             "string.shrink" => Some(Self::StringShrink),
             "bytes.shrink" => Some(Self::BytesShrink),
-            "std.f32.abs" => Some(Self::StdF32Abs),
-            "std.f32.floor" => Some(Self::StdF32Floor),
-            "std.f32.ceil" => Some(Self::StdF32Ceil),
-            "std.f32.round" => Some(Self::StdF32Round),
-            "std.f32.trunc" => Some(Self::StdF32Trunc),
-            "std.f32.fract" => Some(Self::StdF32Fract),
-            "std.f32.sqrt" => Some(Self::StdF32Sqrt),
-            "std.f32.sin" => Some(Self::StdF32Sin),
-            "std.f32.cos" => Some(Self::StdF32Cos),
-            "std.f32.tan" => Some(Self::StdF32Tan),
-            "std.f32.exp" => Some(Self::StdF32Exp),
-            "std.f32.exp2" => Some(Self::StdF32Exp2),
-            "std.f32.ln" => Some(Self::StdF32Ln),
-            "std.f32.log2" => Some(Self::StdF32Log2),
-            "std.f32.log10" => Some(Self::StdF32Log10),
-            "std.f32.powf" => Some(Self::StdF32Powf),
-            "std.f32.atan2" => Some(Self::StdF32Atan2),
-            "std.f32.mul_add" => Some(Self::StdF32MulAdd),
-            "std.f32.is_nan" => Some(Self::StdF32IsNan),
-            "std.f32.is_infinite" => Some(Self::StdF32IsInfinite),
-            "std.f32.is_finite" => Some(Self::StdF32IsFinite),
-            "std.f32.is_sign_positive" => Some(Self::StdF32IsSignPositive),
-            "std.f32.is_sign_negative" => Some(Self::StdF32IsSignNegative),
-            "std.f32.to_bits" => Some(Self::StdF32ToBits),
-            "std.f32.from_bits" => Some(Self::StdF32FromBits),
-            "std.f32.to_f64" => Some(Self::StdF32ToF64),
-            "std.f64.abs" => Some(Self::StdF64Abs),
-            "std.f64.floor" => Some(Self::StdF64Floor),
-            "std.f64.ceil" => Some(Self::StdF64Ceil),
-            "std.f64.round" => Some(Self::StdF64Round),
-            "std.f64.trunc" => Some(Self::StdF64Trunc),
-            "std.f64.fract" => Some(Self::StdF64Fract),
-            "std.f64.sqrt" => Some(Self::StdF64Sqrt),
-            "std.f64.sin" => Some(Self::StdF64Sin),
-            "std.f64.cos" => Some(Self::StdF64Cos),
-            "std.f64.tan" => Some(Self::StdF64Tan),
-            "std.f64.exp" => Some(Self::StdF64Exp),
-            "std.f64.exp2" => Some(Self::StdF64Exp2),
-            "std.f64.ln" => Some(Self::StdF64Ln),
-            "std.f64.log2" => Some(Self::StdF64Log2),
-            "std.f64.log10" => Some(Self::StdF64Log10),
-            "std.f64.powf" => Some(Self::StdF64Powf),
-            "std.f64.atan2" => Some(Self::StdF64Atan2),
-            "std.f64.mul_add" => Some(Self::StdF64MulAdd),
-            "std.f64.is_nan" => Some(Self::StdF64IsNan),
-            "std.f64.is_infinite" => Some(Self::StdF64IsInfinite),
-            "std.f64.is_finite" => Some(Self::StdF64IsFinite),
-            "std.f64.is_sign_positive" => Some(Self::StdF64IsSignPositive),
-            "std.f64.is_sign_negative" => Some(Self::StdF64IsSignNegative),
-            "std.f64.to_bits" => Some(Self::StdF64ToBits),
-            "std.f64.from_bits" => Some(Self::StdF64FromBits),
-            "std.f64.to_f32" => Some(Self::StdF64ToF32),
-            "math.matmul_f32" => Some(Self::MathMatmulF32),
-            "math.matrix_add_f32" => Some(Self::MathMatrixAddF32),
-            "math.tensor_add_f32" => Some(Self::MathTensorAddF32),
-            "math.matmul_f64" => Some(Self::MathMatmulF64),
-            "math.matrix_add_f64" => Some(Self::MathMatrixAddF64),
-            "math.tensor_add_f64" => Some(Self::MathTensorAddF64),
-            _ => None,
+            label if let Some(member) = label.strip_prefix("math.") => {
+                crate::math::MathCallableId::from_member(member).map(Self::Math)
+            }
+            _ => StdFloatCallableId::from_label(label).map(Self::StdFloat),
         }
     }
 
@@ -1098,7 +1024,14 @@ impl RuntimeIntrinsic {
             Self::CoreRequireUnrestricted => "core.value.require_unrestricted",
             Self::CoreRequireReplaySafe => "core.value.require_replay_safe",
             Self::CoreFanoutInputs => "core.fanout.inputs",
-            Self::CoreSeqSum => "core.seq.sum",
+            Self::CoreSeqSum(SumAccumulator::I64) => "core.seq.sum",
+            Self::CoreSeqSum(SumAccumulator::Float(format)) => match format {
+                FloatFormat::F16 => "core.seq.sum.f16",
+                FloatFormat::BF16 => "core.seq.sum.bf16",
+                FloatFormat::F32 => "core.seq.sum.f32",
+                FloatFormat::F64 => "core.seq.sum.f64",
+                FloatFormat::F128 => "core.seq.sum.f128",
+            },
             Self::CoreRangeIntoIter => "core.iter.into_iter.range",
             Self::CoreSeqIntoIter => "core.iter.into_iter.seq",
             Self::CoreStreamIntoIter => "core.iter.into_iter.stream",
@@ -1127,64 +1060,8 @@ impl RuntimeIntrinsic {
             Self::VecShrink => "vec.shrink",
             Self::StringShrink => "string.shrink",
             Self::BytesShrink => "bytes.shrink",
-            Self::StdF32Abs => "std.f32.abs",
-            Self::StdF32Floor => "std.f32.floor",
-            Self::StdF32Ceil => "std.f32.ceil",
-            Self::StdF32Round => "std.f32.round",
-            Self::StdF32Trunc => "std.f32.trunc",
-            Self::StdF32Fract => "std.f32.fract",
-            Self::StdF32Sqrt => "std.f32.sqrt",
-            Self::StdF32Sin => "std.f32.sin",
-            Self::StdF32Cos => "std.f32.cos",
-            Self::StdF32Tan => "std.f32.tan",
-            Self::StdF32Exp => "std.f32.exp",
-            Self::StdF32Exp2 => "std.f32.exp2",
-            Self::StdF32Ln => "std.f32.ln",
-            Self::StdF32Log2 => "std.f32.log2",
-            Self::StdF32Log10 => "std.f32.log10",
-            Self::StdF32Powf => "std.f32.powf",
-            Self::StdF32Atan2 => "std.f32.atan2",
-            Self::StdF32MulAdd => "std.f32.mul_add",
-            Self::StdF32IsNan => "std.f32.is_nan",
-            Self::StdF32IsInfinite => "std.f32.is_infinite",
-            Self::StdF32IsFinite => "std.f32.is_finite",
-            Self::StdF32IsSignPositive => "std.f32.is_sign_positive",
-            Self::StdF32IsSignNegative => "std.f32.is_sign_negative",
-            Self::StdF32ToBits => "std.f32.to_bits",
-            Self::StdF32FromBits => "std.f32.from_bits",
-            Self::StdF32ToF64 => "std.f32.to_f64",
-            Self::StdF64Abs => "std.f64.abs",
-            Self::StdF64Floor => "std.f64.floor",
-            Self::StdF64Ceil => "std.f64.ceil",
-            Self::StdF64Round => "std.f64.round",
-            Self::StdF64Trunc => "std.f64.trunc",
-            Self::StdF64Fract => "std.f64.fract",
-            Self::StdF64Sqrt => "std.f64.sqrt",
-            Self::StdF64Sin => "std.f64.sin",
-            Self::StdF64Cos => "std.f64.cos",
-            Self::StdF64Tan => "std.f64.tan",
-            Self::StdF64Exp => "std.f64.exp",
-            Self::StdF64Exp2 => "std.f64.exp2",
-            Self::StdF64Ln => "std.f64.ln",
-            Self::StdF64Log2 => "std.f64.log2",
-            Self::StdF64Log10 => "std.f64.log10",
-            Self::StdF64Powf => "std.f64.powf",
-            Self::StdF64Atan2 => "std.f64.atan2",
-            Self::StdF64MulAdd => "std.f64.mul_add",
-            Self::StdF64IsNan => "std.f64.is_nan",
-            Self::StdF64IsInfinite => "std.f64.is_infinite",
-            Self::StdF64IsFinite => "std.f64.is_finite",
-            Self::StdF64IsSignPositive => "std.f64.is_sign_positive",
-            Self::StdF64IsSignNegative => "std.f64.is_sign_negative",
-            Self::StdF64ToBits => "std.f64.to_bits",
-            Self::StdF64FromBits => "std.f64.from_bits",
-            Self::StdF64ToF32 => "std.f64.to_f32",
-            Self::MathMatmulF32 => "math.matmul_f32",
-            Self::MathMatrixAddF32 => "math.matrix_add_f32",
-            Self::MathTensorAddF32 => "math.tensor_add_f32",
-            Self::MathMatmulF64 => "math.matmul_f64",
-            Self::MathMatrixAddF64 => "math.matrix_add_f64",
-            Self::MathTensorAddF64 => "math.tensor_add_f64",
+            Self::StdFloat(id) => id.as_label(),
+            Self::Math(id) => id.as_label(),
         }
     }
 
@@ -1442,6 +1319,18 @@ impl RuntimeValue {
         Self::UInt(RuntimeUInt::usize(value))
     }
 
+    pub const fn f16(value: F16) -> Self {
+        Self::F16(value)
+    }
+
+    pub const fn bf16(value: BF16) -> Self {
+        Self::BF16(value)
+    }
+
+    pub const fn f128(value: F128) -> Self {
+        Self::F128(value)
+    }
+
     pub const fn f32(value: f32) -> Self {
         Self::F32(value)
     }
@@ -1450,20 +1339,44 @@ impl RuntimeValue {
         Self::F64(value)
     }
 
+    pub fn matrix_f16(value: DenseMatrixF16) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::MatrixF16(value))
+    }
+
+    pub fn matrix_bf16(value: DenseMatrixBF16) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::MatrixBF16(value))
+    }
+
+    pub fn matrix_f128(value: DenseMatrixF128) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::MatrixF128(value))
+    }
+
     pub fn matrix_f32(value: DenseMatrixF32) -> Self {
-        Self::MatrixF32(value)
+        Self::DenseNumeric(RuntimeDenseNumericValue::MatrixF32(value))
     }
 
     pub fn matrix_f64(value: DenseMatrixF64) -> Self {
-        Self::MatrixF64(value)
+        Self::DenseNumeric(RuntimeDenseNumericValue::MatrixF64(value))
+    }
+
+    pub fn tensor_f16(value: DenseTensorF16) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::TensorF16(value))
+    }
+
+    pub fn tensor_bf16(value: DenseTensorBF16) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::TensorBF16(value))
+    }
+
+    pub fn tensor_f128(value: DenseTensorF128) -> Self {
+        Self::DenseNumeric(RuntimeDenseNumericValue::TensorF128(value))
     }
 
     pub fn tensor_f32(value: DenseTensorF32) -> Self {
-        Self::TensorF32(value)
+        Self::DenseNumeric(RuntimeDenseNumericValue::TensorF32(value))
     }
 
     pub fn tensor_f64(value: DenseTensorF64) -> Self {
-        Self::TensorF64(value)
+        Self::DenseNumeric(RuntimeDenseNumericValue::TensorF64(value))
     }
 
     pub fn as_identifier(&self) -> Option<String> {
@@ -1575,7 +1488,8 @@ pub trait RuntimeExactInteger: Copy + 'static {
 
     fn into_runtime_value(self) -> RuntimeValue;
     fn try_from_runtime_value(helper: &str, value: RuntimeValue) -> Result<Self, RuntimeEvalError>;
-    fn try_sum_as_i64(self, helper: &str) -> Result<i64, RuntimeEvalError>;
+    /// Admits exactly one source value before the wrapping i64 fold.
+    fn try_sum_as_i64(self) -> Result<i64, RuntimeEvalError>;
     fn exact_slice(values: &[Self]) -> RuntimeExactIntegerSlice<'_>;
     fn exact_slice_mut(values: &mut [Self]) -> RuntimeExactIntegerSliceMut<'_>;
     fn seq_slice(seq: &RuntimeSeq) -> Option<&[Self]>;
@@ -1614,60 +1528,9 @@ pub enum RuntimeExactIntegerSliceMut<'a> {
     USize(&'a mut [RuntimeUSizeValue]),
 }
 
-/// Homogeneous storage kind used by a dense runtime sequence.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub enum DenseSeqKind {
-    Units,
-    I8,
-    I16,
-    I32,
-    I64,
-    I128,
-    ISize,
-    U8,
-    U16,
-    U32,
-    U64,
-    U128,
-    USize,
-    F32,
-    F64,
-    Bool,
-    Bytes,
-    Chars,
-    Durations,
-    Strings,
-    EntityRefs,
-}
-
-/// Dense sequence storage for homogeneous scalar data.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub enum DenseSeq {
-    Units(usize),
-    I8(DenseSeqStorage<i8>),
-    I16(DenseSeqStorage<i16>),
-    I32(DenseSeqStorage<i32>),
-    I64(DenseSeqStorage<i64>),
-    I128(DenseSeqStorage<i128>),
-    ISize(DenseSeqStorage<RuntimeISizeValue>),
-    U8(DenseSeqStorage<u8>),
-    U16(DenseSeqStorage<u16>),
-    U32(DenseSeqStorage<u32>),
-    U64(DenseSeqStorage<u64>),
-    U128(DenseSeqStorage<u128>),
-    USize(DenseSeqStorage<RuntimeUSizeValue>),
-    F32(#[serde(with = "float_storage_serde::width32")] DenseSeqStorage<f32>),
-    F64(#[serde(with = "float_storage_serde::width64")] DenseSeqStorage<f64>),
-    Bool(DenseSeqStorage<bool>),
-    Bytes(DenseSeqStorage<u8>),
-    Chars(DenseSeqStorage<char>),
-    Durations(DenseSeqStorage<LogicalDuration>),
-    Strings(DenseSeqStorage<String>),
-    EntityRefs(DenseSeqStorage<RuntimeEntityReference>),
-}
-
 /// Generic backing store for one dense homogeneous sequence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DenseSeqStorage<T> {
     values: Vec<T>,
 }
@@ -2365,15 +2228,16 @@ pub struct RuntimeDialogueContentEffectBindingExpr {
     pub captures: Vec<RuntimeExpr>,
 }
 
-/// Closed executable family of the standard `map` callable.
+/// The checked callback schedule. Only map preserves input cardinality.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeStandardMapFamily {
-    Vec,
-    Seq,
-    Array,
-    Slice,
-    Option,
-    Result,
+pub enum RuntimeTransformKind {
+    VecMap,
+    SeqMap,
+    ArrayMap,
+    SliceMap,
+    OptionMap,
+    ResultMap,
+    Filter,
 }
 
 /// One call operand in resolved runtime order.
@@ -2431,6 +2295,9 @@ impl RuntimeExpr {
                 RuntimeValue::Bool(_)
                 | RuntimeValue::Int(_)
                 | RuntimeValue::UInt(_)
+                | RuntimeValue::F16(_)
+                | RuntimeValue::BF16(_)
+                | RuntimeValue::F128(_)
                 | RuntimeValue::F32(_)
                 | RuntimeValue::F64(_),
             )
@@ -2716,9 +2583,27 @@ impl RuntimeBinaryOp {
         }
     }
 
-    fn unsupported_error(self, lhs: &RuntimeValue, rhs: &RuntimeValue) -> RuntimeEvalError {
+    pub(crate) fn compare<T: RuntimeDeterministicNumeric + PartialOrd>(
+        self,
+        lhs: T,
+        rhs: T,
+    ) -> bool {
+        match self {
+            Self::Lt => lhs < rhs,
+            Self::Le => lhs <= rhs,
+            Self::Gt => lhs > rhs,
+            Self::Ge => lhs >= rhs,
+            _ => unreachable!("only ordered comparison operators reach comparison"),
+        }
+    }
+
+    pub(crate) fn unsupported_error(
+        self,
+        lhs: &RuntimeValue,
+        rhs: &RuntimeValue,
+    ) -> RuntimeEvalError {
         RuntimeEvalError::UnsupportedBinary {
-            op: self.as_label(),
+            op: self,
             lhs: runtime_value_label(lhs),
             rhs: runtime_value_label(rhs),
         }
@@ -2866,6 +2751,8 @@ pub enum RuntimeEvalError {
     #[error(transparent)]
     Presentation(#[from] crate::presentation::RuntimePresentationError),
     #[error(transparent)]
+    PresentationLayout(#[from] crate::presentation::RuntimePresentationResourceLayoutError),
+    #[error(transparent)]
     Scope(#[from] crate::scope::RuntimeScopeExitError),
     #[error("native work admission failed: {source}")]
     NativeWorkAdmission {
@@ -2965,6 +2852,8 @@ pub enum RuntimeEvalError {
     ExpectedBool(String),
     #[error("expected integer expression, found {0}")]
     ExpectedInt(String),
+    #[error("expected a boolean or numeric scalar, found {0}")]
+    ExpectedPureScalar(String),
     #[error("expected entity reference expression, found {0}")]
     ExpectedEntityRef(String),
     #[error(transparent)]
@@ -2987,6 +2876,23 @@ pub enum RuntimeEvalError {
     ExpectedFunction(String),
     #[error("runtime function expected {expected} argument(s), found {found}")]
     FunctionArgumentCount { expected: usize, found: usize },
+    #[error("pure helper `{helper}` requires a homogeneous {element:?} signature")]
+    NumericSignatureMismatch {
+        helper: String,
+        element: RuntimePureOutputType,
+    },
+    #[error("pure batch cannot address {rows} rows with i64 indices")]
+    BatchRowCount { rows: usize },
+    #[error("pure batch has {inputs} inputs for {rows} rows of arity {arity}")]
+    BatchShape {
+        inputs: usize,
+        rows: usize,
+        arity: usize,
+    },
+    #[error("pure batch requires {rows} output slots, got {outputs}")]
+    BatchOutputCount { rows: usize, outputs: usize },
+    #[error("pure batch for `{helper}` belongs to another admitted plan")]
+    ForeignBatchPlan { helper: String },
     #[error(transparent)]
     FunctionApply(#[from] RuntimeFunctionApplyError),
     #[error(transparent)]
@@ -3024,16 +2930,28 @@ pub enum RuntimeEvalError {
     },
     #[error("trait method `{method}` cannot update receiver `{receiver}`")]
     InvalidTraitReceiverUpdate { method: String, receiver: String },
+    #[error("signed integer {0:?} cannot be represented in an i64 sum")]
+    SignedSumOutOfRange(RuntimeInt),
+    #[error("unsigned integer {0:?} cannot be represented in an i64 sum")]
+    UnsignedSumOutOfRange(RuntimeUInt),
     #[error("operator `{op}` is not supported for {lhs} and {rhs}")]
     UnsupportedBinary {
-        op: &'static str,
+        op: RuntimeBinaryOp,
         lhs: String,
         rhs: String,
     },
     #[error("operator `{op}` is not supported for {value}")]
-    UnsupportedUnary { op: &'static str, value: String },
+    UnsupportedUnary { op: RuntimeUnaryOp, value: String },
     #[error("pure helper `{name}` cannot evaluate {reason}")]
     UnsupportedPure { name: String, reason: String },
+    #[error("standalone VM invocation of {name} exhausted its {max_ops}-operation budget")]
+    PureBudgetExhausted { name: String, max_ops: usize },
+    #[error("standalone VM invocation of {name} failed: {source}")]
+    PureInvocationFailed {
+        name: String,
+        #[source]
+        source: Box<crate::step::RuntimeDiagnostic>,
+    },
     #[error("pattern did not match {0}")]
     PatternMismatch(String),
     #[error(transparent)]
@@ -3137,19 +3055,22 @@ pub(crate) fn evaluate_unary(
         (RuntimeUnaryOp::Neg, RuntimeValue::Int(value)) => {
             Ok(RuntimeValue::Int(evaluate_signed_integer_neg(value)))
         }
+        (RuntimeUnaryOp::Neg, RuntimeValue::F16(value)) => Ok(RuntimeValue::F16(-value)),
+        (RuntimeUnaryOp::Neg, RuntimeValue::BF16(value)) => Ok(RuntimeValue::BF16(-value)),
+        (RuntimeUnaryOp::Neg, RuntimeValue::F128(value)) => Ok(RuntimeValue::F128(-value)),
         (RuntimeUnaryOp::Neg, RuntimeValue::F32(value)) => Ok(RuntimeValue::F32(-value)),
         (RuntimeUnaryOp::Neg, RuntimeValue::F64(value)) => Ok(RuntimeValue::F64(-value)),
         (RuntimeUnaryOp::Neg, RuntimeValue::Opaque(value)) => {
             let quantity = RuntimeQuantity::from_value(&value)
                 .and_then(RuntimeQuantity::checked_neg)
                 .ok_or_else(|| RuntimeEvalError::UnsupportedUnary {
-                    op: "-",
+                    op,
                     value: format!("opaque/{}", value.producer().as_str()),
                 })?;
             Ok(quantity.into_runtime_value(value.semantic_identity())?)
         }
         (op, value) => Err(RuntimeEvalError::UnsupportedUnary {
-            op: op.as_label(),
+            op,
             value: runtime_value_label(&value),
         }),
     }
@@ -3183,11 +3104,20 @@ pub(crate) fn evaluate_binary(
                 (RuntimeValue::UInt(lhs), RuntimeValue::UInt(rhs)) => {
                     evaluate_unsigned_integer_compare(lhs, op, rhs).map(RuntimeValue::Bool)
                 }
+                (RuntimeValue::F16(lhs), RuntimeValue::F16(rhs)) => {
+                    Ok(RuntimeValue::Bool(op.compare(lhs, rhs)))
+                }
+                (RuntimeValue::BF16(lhs), RuntimeValue::BF16(rhs)) => {
+                    Ok(RuntimeValue::Bool(op.compare(lhs, rhs)))
+                }
+                (RuntimeValue::F128(lhs), RuntimeValue::F128(rhs)) => {
+                    Ok(RuntimeValue::Bool(op.compare(lhs, rhs)))
+                }
                 (RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
-                    Ok(RuntimeValue::Bool(compare_float(&lhs, op, &rhs)))
+                    Ok(RuntimeValue::Bool(op.compare(lhs, rhs)))
                 }
                 (RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
-                    Ok(RuntimeValue::Bool(compare_float(&lhs, op, &rhs)))
+                    Ok(RuntimeValue::Bool(op.compare(lhs, rhs)))
                 }
                 (lhs, rhs) => Err(op.unsupported_error(&lhs, &rhs)),
             }
@@ -3203,14 +3133,86 @@ pub(crate) fn evaluate_binary(
             (RuntimeValue::UInt(lhs), RuntimeValue::UInt(rhs)) => {
                 evaluate_unsigned_integer_op(lhs, op, rhs).map(RuntimeValue::UInt)
             }
+            (RuntimeValue::F16(lhs), RuntimeValue::F16(rhs)) => {
+                evaluate_numeric_op(lhs, op, rhs).map(RuntimeValue::F16)
+            }
+            (RuntimeValue::BF16(lhs), RuntimeValue::BF16(rhs)) => {
+                evaluate_numeric_op(lhs, op, rhs).map(RuntimeValue::BF16)
+            }
+            (RuntimeValue::F128(lhs), RuntimeValue::F128(rhs)) => {
+                evaluate_numeric_op(lhs, op, rhs).map(RuntimeValue::F128)
+            }
             (RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)) => {
-                evaluate_f32_op(lhs, op, rhs).map(RuntimeValue::F32)
+                evaluate_numeric_op(lhs, op, rhs).map(RuntimeValue::F32)
             }
             (RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)) => {
-                evaluate_f64_op(lhs, op, rhs).map(RuntimeValue::F64)
+                evaluate_numeric_op(lhs, op, rhs).map(RuntimeValue::F64)
             }
             (lhs, rhs) => Err(op.unsupported_error(&lhs, &rhs)),
         },
+    }
+}
+
+impl RuntimeIntrinsic {
+    /// Executes the intrinsic families that operate on values alone.
+    /// A missing result leaves all arguments for the caller's backend.
+    /// Ownership and iterator operations may consume their inputs on success.
+    ///
+    /// # Errors
+    /// Returns the selected operation's type, bounds or ownership error.
+    pub fn evaluate_values(
+        self,
+        args: &mut Vec<RuntimeValue>,
+    ) -> Result<Option<RuntimeValue>, RuntimeEvalError> {
+        match self {
+            Self::Add => match args.as_slice() {
+                [RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)] => evaluate_binary(
+                    RuntimeValue::Int(*lhs),
+                    RuntimeBinaryOp::Add,
+                    RuntimeValue::Int(*rhs),
+                )
+                .map(Some),
+                _ => Ok(None),
+            },
+            Self::CoreRange => evaluate_core_range_intrinsic(args).map(Some),
+            Self::CoreRequireUnrestricted | Self::CoreRequireReplaySafe => {
+                evaluate_ownership_intrinsic(self, args)
+            }
+            Self::CoreSeqLen | Self::CoreSeqSum(_) | Self::CoreFanoutInputs => {
+                evaluate_collection_intrinsic(self, args)
+            }
+            Self::StdFloat(_) => evaluate_std_float_intrinsic(self, args),
+            Self::String(_) => evaluate_string_intrinsic(self, args),
+            Self::VecWithCapacity
+            | Self::StringWithCapacity
+            | Self::BytesWithCapacity
+            | Self::VecReserve
+            | Self::StringReserve
+            | Self::BytesReserve
+            | Self::VecShrinkTo
+            | Self::StringShrinkTo
+            | Self::BytesShrinkTo
+            | Self::VecShrink
+            | Self::StringShrink
+            | Self::BytesShrink => evaluate_capacity_intrinsic(self, args),
+            Self::CoreIndex => evaluate_index_intrinsic(self, args),
+            Self::CoreIterCollect
+            | Self::CoreRangeIntoIter
+            | Self::CoreSeqIntoIter
+            | Self::CoreStreamIntoIter
+            | Self::CoreVecIntoIter
+            | Self::CoreArrayIntoIter
+            | Self::CoreSliceIntoIter
+            | Self::CoreTupleIntoIter
+            | Self::CoreIterNext
+            | Self::CoreOptionIsSome
+            | Self::CoreOptionUnwrap => evaluate_core_iterator_intrinsic(self, args).transpose(),
+            Self::StdOptionContext
+            | Self::StdOptionWithContext
+            | Self::StdResultContext
+            | Self::StdResultWithContext
+            | Self::Math(_) => Ok(None),
+        }
     }
 }
 
@@ -3218,10 +3220,10 @@ pub fn evaluate_std_float_intrinsic(
     intrinsic: RuntimeIntrinsic,
     args: &[RuntimeValue],
 ) -> Result<Option<RuntimeValue>, RuntimeEvalError> {
-    if let Some(value) = evaluate_std_f32_intrinsic(intrinsic, args)? {
-        return Ok(Some(value));
+    match intrinsic {
+        RuntimeIntrinsic::StdFloat(id) => float::evaluate(id, args).map(Some),
+        _ => Ok(None),
     }
-    evaluate_std_f64_intrinsic(intrinsic, args)
 }
 
 pub fn evaluate_string_intrinsic(
@@ -3350,313 +3352,18 @@ fn index_intrinsic_error(reason: &str) -> RuntimeEvalError {
     }
 }
 
-fn evaluate_std_f32_intrinsic(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<Option<RuntimeValue>, RuntimeEvalError> {
-    let value = match intrinsic {
-        RuntimeIntrinsic::StdF32Abs => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.abs()),
-        RuntimeIntrinsic::StdF32Floor => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.floor())
-        }
-        RuntimeIntrinsic::StdF32Ceil => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.ceil())
-        }
-        RuntimeIntrinsic::StdF32Round => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.round())
-        }
-        RuntimeIntrinsic::StdF32Trunc => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.trunc())
-        }
-        RuntimeIntrinsic::StdF32Fract => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.fract())
-        }
-        RuntimeIntrinsic::StdF32Sqrt => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.sqrt())
-        }
-        RuntimeIntrinsic::StdF32Sin => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.sin()),
-        RuntimeIntrinsic::StdF32Cos => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.cos()),
-        RuntimeIntrinsic::StdF32Tan => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.tan()),
-        RuntimeIntrinsic::StdF32Exp => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.exp()),
-        RuntimeIntrinsic::StdF32Exp2 => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.exp2())
-        }
-        RuntimeIntrinsic::StdF32Ln => RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.ln()),
-        RuntimeIntrinsic::StdF32Log2 => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.log2())
-        }
-        RuntimeIntrinsic::StdF32Log10 => {
-            RuntimeValue::F32(expect_unary_f32(intrinsic, args)?.log10())
-        }
-        RuntimeIntrinsic::StdF32Powf => {
-            let (lhs, rhs) = expect_binary_f32(intrinsic, args)?;
-            RuntimeValue::F32(lhs.powf(rhs))
-        }
-        RuntimeIntrinsic::StdF32Atan2 => {
-            let (lhs, rhs) = expect_binary_f32(intrinsic, args)?;
-            RuntimeValue::F32(lhs.atan2(rhs))
-        }
-        RuntimeIntrinsic::StdF32MulAdd => {
-            let (a, b, c) = expect_ternary_f32(intrinsic, args)?;
-            RuntimeValue::F32(a.mul_add(b, c))
-        }
-        RuntimeIntrinsic::StdF32IsNan => {
-            RuntimeValue::Bool(expect_unary_f32(intrinsic, args)?.is_nan())
-        }
-        RuntimeIntrinsic::StdF32IsInfinite => {
-            RuntimeValue::Bool(expect_unary_f32(intrinsic, args)?.is_infinite())
-        }
-        RuntimeIntrinsic::StdF32IsFinite => {
-            RuntimeValue::Bool(expect_unary_f32(intrinsic, args)?.is_finite())
-        }
-        RuntimeIntrinsic::StdF32IsSignPositive => {
-            RuntimeValue::Bool(expect_unary_f32(intrinsic, args)?.is_sign_positive())
-        }
-        RuntimeIntrinsic::StdF32IsSignNegative => {
-            RuntimeValue::Bool(expect_unary_f32(intrinsic, args)?.is_sign_negative())
-        }
-        RuntimeIntrinsic::StdF32ToBits => {
-            RuntimeValue::u32(expect_unary_f32(intrinsic, args)?.to_bits())
-        }
-        RuntimeIntrinsic::StdF32FromBits => {
-            RuntimeValue::F32(f32::from_bits(expect_unary_u32(intrinsic, args)?))
-        }
-        RuntimeIntrinsic::StdF32ToF64 => {
-            RuntimeValue::F64(f64::from(expect_unary_f32(intrinsic, args)?))
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(value))
-}
-
-fn evaluate_std_f64_intrinsic(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<Option<RuntimeValue>, RuntimeEvalError> {
-    let value = match intrinsic {
-        RuntimeIntrinsic::StdF64Abs => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.abs()),
-        RuntimeIntrinsic::StdF64Floor => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.floor())
-        }
-        RuntimeIntrinsic::StdF64Ceil => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.ceil())
-        }
-        RuntimeIntrinsic::StdF64Round => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.round())
-        }
-        RuntimeIntrinsic::StdF64Trunc => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.trunc())
-        }
-        RuntimeIntrinsic::StdF64Fract => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.fract())
-        }
-        RuntimeIntrinsic::StdF64Sqrt => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.sqrt())
-        }
-        RuntimeIntrinsic::StdF64Sin => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.sin()),
-        RuntimeIntrinsic::StdF64Cos => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.cos()),
-        RuntimeIntrinsic::StdF64Tan => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.tan()),
-        RuntimeIntrinsic::StdF64Exp => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.exp()),
-        RuntimeIntrinsic::StdF64Exp2 => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.exp2())
-        }
-        RuntimeIntrinsic::StdF64Ln => RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.ln()),
-        RuntimeIntrinsic::StdF64Log2 => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.log2())
-        }
-        RuntimeIntrinsic::StdF64Log10 => {
-            RuntimeValue::F64(expect_unary_f64(intrinsic, args)?.log10())
-        }
-        RuntimeIntrinsic::StdF64Powf => {
-            let (lhs, rhs) = expect_binary_f64(intrinsic, args)?;
-            RuntimeValue::F64(lhs.powf(rhs))
-        }
-        RuntimeIntrinsic::StdF64Atan2 => {
-            let (lhs, rhs) = expect_binary_f64(intrinsic, args)?;
-            RuntimeValue::F64(lhs.atan2(rhs))
-        }
-        RuntimeIntrinsic::StdF64MulAdd => {
-            let (a, b, c) = expect_ternary_f64(intrinsic, args)?;
-            RuntimeValue::F64(a.mul_add(b, c))
-        }
-        RuntimeIntrinsic::StdF64IsNan => {
-            RuntimeValue::Bool(expect_unary_f64(intrinsic, args)?.is_nan())
-        }
-        RuntimeIntrinsic::StdF64IsInfinite => {
-            RuntimeValue::Bool(expect_unary_f64(intrinsic, args)?.is_infinite())
-        }
-        RuntimeIntrinsic::StdF64IsFinite => {
-            RuntimeValue::Bool(expect_unary_f64(intrinsic, args)?.is_finite())
-        }
-        RuntimeIntrinsic::StdF64IsSignPositive => {
-            RuntimeValue::Bool(expect_unary_f64(intrinsic, args)?.is_sign_positive())
-        }
-        RuntimeIntrinsic::StdF64IsSignNegative => {
-            RuntimeValue::Bool(expect_unary_f64(intrinsic, args)?.is_sign_negative())
-        }
-        RuntimeIntrinsic::StdF64ToBits => {
-            RuntimeValue::u64(expect_unary_f64(intrinsic, args)?.to_bits())
-        }
-        RuntimeIntrinsic::StdF64FromBits => {
-            RuntimeValue::F64(f64::from_bits(expect_unary_u64(intrinsic, args)?))
-        }
-        RuntimeIntrinsic::StdF64ToF32 => {
-            RuntimeValue::F32(narrow_f64_to_f32(expect_unary_f64(intrinsic, args)?))
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(value))
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "std.f64.to_f32 is the explicit Arcweft narrowing operation"
-)]
-fn narrow_f64_to_f32(value: f64) -> f32 {
-    value as f32
-}
-
-fn expect_unary_f32(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<f32, RuntimeEvalError> {
-    match args {
-        [RuntimeValue::F32(value)] => Ok(*value),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f32", args)),
-    }
-}
-
-fn expect_binary_f32(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<(f32, f32), RuntimeEvalError> {
-    match args {
-        [RuntimeValue::F32(lhs), RuntimeValue::F32(rhs)] => Ok((*lhs, *rhs)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f32, f32", args)),
-    }
-}
-
-fn expect_ternary_f32(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<(f32, f32, f32), RuntimeEvalError> {
-    match args {
-        [
-            RuntimeValue::F32(a),
-            RuntimeValue::F32(b),
-            RuntimeValue::F32(c),
-        ] => Ok((*a, *b, *c)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f32, f32, f32", args)),
-    }
-}
-
-fn expect_unary_f64(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<f64, RuntimeEvalError> {
-    match args {
-        [RuntimeValue::F64(value)] => Ok(*value),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f64", args)),
-    }
-}
-
-fn expect_binary_f64(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<(f64, f64), RuntimeEvalError> {
-    match args {
-        [RuntimeValue::F64(lhs), RuntimeValue::F64(rhs)] => Ok((*lhs, *rhs)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f64, f64", args)),
-    }
-}
-
-fn expect_ternary_f64(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<(f64, f64, f64), RuntimeEvalError> {
-    match args {
-        [
-            RuntimeValue::F64(a),
-            RuntimeValue::F64(b),
-            RuntimeValue::F64(c),
-        ] => Ok((*a, *b, *c)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "f64, f64, f64", args)),
-    }
-}
-
-fn expect_unary_u32(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<u32, RuntimeEvalError> {
-    match args {
-        [RuntimeValue::UInt(value)] => value
-            .try_into_u32()
-            .ok_or_else(|| float_intrinsic_arg_error(intrinsic, "u32", args)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "u32", args)),
-    }
-}
-
-fn expect_unary_u64(
-    intrinsic: RuntimeIntrinsic,
-    args: &[RuntimeValue],
-) -> Result<u64, RuntimeEvalError> {
-    match args {
-        [RuntimeValue::UInt(value)] => value
-            .exact_u64()
-            .ok_or_else(|| float_intrinsic_arg_error(intrinsic, "u64", args)),
-        _ => Err(float_intrinsic_arg_error(intrinsic, "u64", args)),
-    }
-}
-
-fn float_intrinsic_arg_error(
-    intrinsic: RuntimeIntrinsic,
-    expected: &'static str,
-    args: &[RuntimeValue],
-) -> RuntimeEvalError {
-    RuntimeEvalError::UnsupportedPure {
-        name: intrinsic.as_label().to_owned(),
-        reason: format!(
-            "expected ({expected}), got ({})",
-            args.iter()
-                .map(runtime_value_label)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-fn compare_ordered<T: Ord>(lhs: &T, op: RuntimeBinaryOp, rhs: &T) -> bool {
-    match op {
-        RuntimeBinaryOp::Lt => lhs < rhs,
-        RuntimeBinaryOp::Le => lhs <= rhs,
-        RuntimeBinaryOp::Gt => lhs > rhs,
-        RuntimeBinaryOp::Ge => lhs >= rhs,
-        _ => unreachable!(),
-    }
-}
-
-fn compare_float<T: PartialOrd>(lhs: &T, op: RuntimeBinaryOp, rhs: &T) -> bool {
-    match op {
-        RuntimeBinaryOp::Lt => lhs < rhs,
-        RuntimeBinaryOp::Le => lhs <= rhs,
-        RuntimeBinaryOp::Gt => lhs > rhs,
-        RuntimeBinaryOp::Ge => lhs >= rhs,
-        _ => unreachable!(),
-    }
-}
-
 fn evaluate_signed_integer_compare(
     lhs: RuntimeInt,
     op: RuntimeBinaryOp,
     rhs: RuntimeInt,
 ) -> Result<bool, RuntimeEvalError> {
     match (lhs, rhs) {
-        (RuntimeInt::I8(lhs), RuntimeInt::I8(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeInt::I16(lhs), RuntimeInt::I16(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeInt::I32(lhs), RuntimeInt::I32(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
+        (RuntimeInt::I8(lhs), RuntimeInt::I8(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeInt::I16(lhs), RuntimeInt::I16(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeInt::I32(lhs), RuntimeInt::I32(rhs)) => Ok(op.compare(lhs, rhs)),
         (RuntimeInt::I64(lhs), RuntimeInt::I64(rhs))
-        | (RuntimeInt::ISize(lhs), RuntimeInt::ISize(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeInt::I128(lhs), RuntimeInt::I128(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
+        | (RuntimeInt::ISize(lhs), RuntimeInt::ISize(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeInt::I128(lhs), RuntimeInt::I128(rhs)) => Ok(op.compare(lhs, rhs)),
         (lhs, rhs) => Err(op.unsupported_error(&RuntimeValue::Int(lhs), &RuntimeValue::Int(rhs))),
     }
 }
@@ -3667,12 +3374,12 @@ fn evaluate_unsigned_integer_compare(
     rhs: RuntimeUInt,
 ) -> Result<bool, RuntimeEvalError> {
     match (lhs, rhs) {
-        (RuntimeUInt::U8(lhs), RuntimeUInt::U8(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeUInt::U16(lhs), RuntimeUInt::U16(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeUInt::U32(lhs), RuntimeUInt::U32(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
+        (RuntimeUInt::U8(lhs), RuntimeUInt::U8(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeUInt::U16(lhs), RuntimeUInt::U16(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeUInt::U32(lhs), RuntimeUInt::U32(rhs)) => Ok(op.compare(lhs, rhs)),
         (RuntimeUInt::U64(lhs), RuntimeUInt::U64(rhs))
-        | (RuntimeUInt::USize(lhs), RuntimeUInt::USize(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
-        (RuntimeUInt::U128(lhs), RuntimeUInt::U128(rhs)) => Ok(compare_ordered(&lhs, op, &rhs)),
+        | (RuntimeUInt::USize(lhs), RuntimeUInt::USize(rhs)) => Ok(op.compare(lhs, rhs)),
+        (RuntimeUInt::U128(lhs), RuntimeUInt::U128(rhs)) => Ok(op.compare(lhs, rhs)),
         (lhs, rhs) => Err(op.unsupported_error(&RuntimeValue::UInt(lhs), &RuntimeValue::UInt(rhs))),
     }
 }
@@ -3744,14 +3451,6 @@ fn evaluate_unsigned_integer_op(
     }
 }
 
-fn evaluate_f32_op(lhs: f32, op: RuntimeBinaryOp, rhs: f32) -> Result<f32, RuntimeEvalError> {
-    evaluate_numeric_op(lhs, op, rhs)
-}
-
-fn evaluate_f64_op(lhs: f64, op: RuntimeBinaryOp, rhs: f64) -> Result<f64, RuntimeEvalError> {
-    evaluate_numeric_op(lhs, op, rhs)
-}
-
 pub(crate) trait RuntimeDeterministicNumeric: Copy {
     fn add(lhs: Self, rhs: Self) -> Self;
     fn sub(lhs: Self, rhs: Self) -> Self;
@@ -3817,7 +3516,7 @@ macro_rules! impl_float_numeric {
 }
 
 impl_wrapping_numeric!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
-impl_float_numeric!(f32, f64);
+impl_float_numeric!(F16, BF16, f32, f64, F128);
 
 impl RuntimeDeterministicNumeric for RuntimeISizeValue {
     fn add(lhs: Self, rhs: Self) -> Self {
@@ -3881,24 +3580,10 @@ pub(crate) fn evaluate_numeric_op<T: RuntimeDeterministicNumeric>(
 
 pub(crate) fn sum_i64_sequence_ref(items: &[RuntimeValue]) -> Result<i64, RuntimeEvalError> {
     items.iter().try_fold(0_i64, |acc, item| match item {
-        RuntimeValue::Int(value) => value
-            .try_sum_as_i64()
-            .map(|value| acc.wrapping_add(value))
-            .ok_or_else(|| RuntimeEvalError::UnsupportedBinary {
-                op: "+",
-                lhs: "int".to_owned(),
-                rhs: runtime_value_label(item),
-            }),
-        RuntimeValue::UInt(value) => value
-            .try_sum_as_i64()
-            .map(|value| acc.wrapping_add(value))
-            .ok_or_else(|| RuntimeEvalError::UnsupportedBinary {
-                op: "+",
-                lhs: "int".to_owned(),
-                rhs: runtime_value_label(item),
-            }),
+        RuntimeValue::Int(value) => value.try_sum_as_i64().map(|value| acc.wrapping_add(value)),
+        RuntimeValue::UInt(value) => value.try_sum_as_i64().map(|value| acc.wrapping_add(value)),
         value => Err(RuntimeEvalError::UnsupportedBinary {
-            op: "+",
+            op: RuntimeBinaryOp::Add,
             lhs: "int".to_owned(),
             rhs: runtime_value_label(value),
         }),
@@ -4005,408 +3690,6 @@ pub fn runtime_sequence_values(values: Vec<RuntimeValue>) -> RuntimeValue {
     RuntimeValue::Seq(RuntimeSeq::values(values))
 }
 
-pub fn runtime_sequence_from_literal_values(values: Vec<RuntimeValue>) -> RuntimeValue {
-    match values.first().cloned() {
-        Some(RuntimeValue::Unit)
-            if values
-                .iter()
-                .all(|value| matches!(value, RuntimeValue::Unit)) =>
-        {
-            runtime_sequence_dense_units(values.len())
-        }
-        Some(RuntimeValue::Bool(_)) => collect_dense_or_values(
-            values,
-            take_bool_value,
-            RuntimeValue::Bool,
-            runtime_sequence_dense_bool,
-        ),
-        Some(RuntimeValue::Int(value)) => collect_runtime_int_dense_or_values(values, value),
-        Some(RuntimeValue::UInt(value)) => collect_runtime_uint_dense_or_values(values, value),
-        Some(RuntimeValue::F32(_)) => collect_dense_or_values(
-            values,
-            take_f32_value,
-            RuntimeValue::F32,
-            runtime_sequence_dense_f32,
-        ),
-        Some(RuntimeValue::F64(_)) => collect_dense_or_values(
-            values,
-            take_f64_value,
-            RuntimeValue::F64,
-            runtime_sequence_dense_f64,
-        ),
-        Some(RuntimeValue::Char(_)) => collect_dense_or_values(
-            values,
-            take_char_value,
-            RuntimeValue::Char,
-            runtime_sequence_dense_chars,
-        ),
-        Some(RuntimeValue::Duration(_)) => collect_dense_or_values(
-            values,
-            take_duration_value,
-            RuntimeValue::Duration,
-            runtime_sequence_dense_durations,
-        ),
-        Some(RuntimeValue::String(_)) => collect_dense_or_values(
-            values,
-            take_string_value,
-            RuntimeValue::String,
-            runtime_sequence_dense_strings,
-        ),
-        Some(RuntimeValue::EntityRef(_)) => collect_dense_or_values(
-            values,
-            take_entity_ref_value,
-            RuntimeValue::EntityRef,
-            runtime_sequence_dense_entity_refs,
-        ),
-        Some(RuntimeValue::Tuple(_)) => collect_tuple_columns_or_values(values),
-        Some(RuntimeValue::Record(_)) => collect_record_columns_or_values(values),
-        _ => runtime_sequence_values(values),
-    }
-}
-
-fn collect_dense_or_values<T>(
-    values: Vec<RuntimeValue>,
-    extract: impl Fn(RuntimeValue) -> Result<T, RuntimeValue>,
-    rebuild: impl Fn(T) -> RuntimeValue,
-    wrap: impl Fn(Vec<T>) -> RuntimeValue,
-) -> RuntimeValue {
-    let mut dense = Vec::with_capacity(values.len());
-    let mut iter = values.into_iter();
-    while let Some(value) = iter.next() {
-        match extract(value) {
-            Ok(value) => dense.push(value),
-            Err(value) => {
-                let mut fallback = dense.into_iter().map(rebuild).collect::<Vec<_>>();
-                fallback.push(value);
-                fallback.extend(iter);
-                return runtime_sequence_values(fallback);
-            }
-        }
-    }
-    wrap(dense)
-}
-
-fn take_bool_value(value: RuntimeValue) -> Result<bool, RuntimeValue> {
-    match value {
-        RuntimeValue::Bool(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn collect_runtime_int_dense_or_values(
-    values: Vec<RuntimeValue>,
-    first: RuntimeInt,
-) -> RuntimeValue {
-    match first {
-        RuntimeInt::I8(_) => collect_dense_or_values(
-            values,
-            take_i8_value,
-            RuntimeValue::i8,
-            runtime_sequence_dense_i8,
-        ),
-        RuntimeInt::I16(_) => collect_dense_or_values(
-            values,
-            take_i16_value,
-            RuntimeValue::i16,
-            runtime_sequence_dense_i16,
-        ),
-        RuntimeInt::I32(_) => collect_dense_or_values(
-            values,
-            take_i32_value,
-            RuntimeValue::i32,
-            runtime_sequence_dense_i32,
-        ),
-        RuntimeInt::I64(_) => collect_dense_or_values(
-            values,
-            take_i64_value,
-            RuntimeValue::i64,
-            runtime_sequence_dense_i64,
-        ),
-        RuntimeInt::I128(_) => collect_dense_or_values(
-            values,
-            take_i128_value,
-            RuntimeValue::i128,
-            runtime_sequence_dense_i128,
-        ),
-        RuntimeInt::ISize(_) => collect_dense_or_values(
-            values,
-            take_isize_value,
-            RuntimeValue::isize,
-            runtime_sequence_dense_isize,
-        ),
-    }
-}
-
-fn collect_runtime_uint_dense_or_values(
-    values: Vec<RuntimeValue>,
-    first: RuntimeUInt,
-) -> RuntimeValue {
-    match first {
-        RuntimeUInt::U8(_) => collect_dense_or_values(
-            values,
-            take_u8_value,
-            RuntimeValue::u8,
-            runtime_sequence_dense_u8,
-        ),
-        RuntimeUInt::U16(_) => collect_dense_or_values(
-            values,
-            take_u16_value,
-            RuntimeValue::u16,
-            runtime_sequence_dense_u16,
-        ),
-        RuntimeUInt::U32(_) => collect_dense_or_values(
-            values,
-            take_u32_value,
-            RuntimeValue::u32,
-            runtime_sequence_dense_u32,
-        ),
-        RuntimeUInt::U64(_) => collect_dense_or_values(
-            values,
-            take_u64_value,
-            RuntimeValue::u64,
-            runtime_sequence_dense_u64,
-        ),
-        RuntimeUInt::U128(_) => collect_dense_or_values(
-            values,
-            take_u128_value,
-            RuntimeValue::u128,
-            runtime_sequence_dense_u128,
-        ),
-        RuntimeUInt::USize(_) => collect_dense_or_values(
-            values,
-            take_usize_value,
-            RuntimeValue::usize,
-            runtime_sequence_dense_usize,
-        ),
-    }
-}
-
-fn take_i8_value(value: RuntimeValue) -> Result<i8, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::I8(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_i16_value(value: RuntimeValue) -> Result<i16, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::I16(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_i32_value(value: RuntimeValue) -> Result<i32, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::I32(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_i64_value(value: RuntimeValue) -> Result<i64, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::I64(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_i128_value(value: RuntimeValue) -> Result<i128, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::I128(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_isize_value(value: RuntimeValue) -> Result<i64, RuntimeValue> {
-    match value {
-        RuntimeValue::Int(RuntimeInt::ISize(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_u8_value(value: RuntimeValue) -> Result<u8, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::U8(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_u16_value(value: RuntimeValue) -> Result<u16, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::U16(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_u32_value(value: RuntimeValue) -> Result<u32, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::U32(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_u64_value(value: RuntimeValue) -> Result<u64, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::U64(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_u128_value(value: RuntimeValue) -> Result<u128, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::U128(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_usize_value(value: RuntimeValue) -> Result<u64, RuntimeValue> {
-    match value {
-        RuntimeValue::UInt(RuntimeUInt::USize(value)) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_f32_value(value: RuntimeValue) -> Result<f32, RuntimeValue> {
-    match value {
-        RuntimeValue::F32(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_f64_value(value: RuntimeValue) -> Result<f64, RuntimeValue> {
-    match value {
-        RuntimeValue::F64(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_char_value(value: RuntimeValue) -> Result<char, RuntimeValue> {
-    match value {
-        RuntimeValue::Char(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_duration_value(value: RuntimeValue) -> Result<LogicalDuration, RuntimeValue> {
-    match value {
-        RuntimeValue::Duration(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_string_value(value: RuntimeValue) -> Result<String, RuntimeValue> {
-    match value {
-        RuntimeValue::String(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn take_entity_ref_value(value: RuntimeValue) -> Result<RuntimeEntityReference, RuntimeValue> {
-    match value {
-        RuntimeValue::EntityRef(value) => Ok(value),
-        value => Err(value),
-    }
-}
-
-fn collect_tuple_columns_or_values(values: Vec<RuntimeValue>) -> RuntimeValue {
-    let mut rows = Vec::with_capacity(values.len());
-    let mut iter = values.into_iter();
-    while let Some(value) = iter.next() {
-        let RuntimeValue::Tuple(items) = value else {
-            let mut fallback = rows
-                .into_iter()
-                .map(RuntimeValue::Tuple)
-                .collect::<Vec<_>>();
-            fallback.push(value);
-            fallback.extend(iter);
-            return runtime_sequence_values(fallback);
-        };
-        rows.push(items);
-    }
-    tuple_rows_to_columnar(rows).map_or_else(runtime_sequence_values, |seq| {
-        RuntimeValue::Seq(RuntimeSeq::TupleColumns(seq))
-    })
-}
-
-fn tuple_rows_to_columnar(mut rows: Vec<Vec<RuntimeValue>>) -> Result<TupleSeq, Vec<RuntimeValue>> {
-    let len = rows.len();
-    let Some(first) = rows.first() else {
-        return TupleSeq::new(0, Vec::new()).map_err(|_| Vec::new());
-    };
-    let width = first.len();
-    if rows.iter().any(|row| row.len() != width) {
-        return Err(rows.into_iter().map(RuntimeValue::Tuple).collect());
-    }
-    let mut columns = (0..width)
-        .map(|_| Vec::with_capacity(len))
-        .collect::<Vec<_>>();
-    for row in &mut rows {
-        for (ordinal, value) in row.drain(..).enumerate() {
-            columns[ordinal].push(value);
-        }
-    }
-    let columns = columns
-        .into_iter()
-        .map(runtime_sequence_from_literal_values)
-        .map(|value| match value {
-            RuntimeValue::Seq(seq) => seq,
-            value => RuntimeSeq::Values(vec![value]),
-        })
-        .collect();
-    TupleSeq::new(len, columns).map_err(|_| rows.into_iter().map(RuntimeValue::Tuple).collect())
-}
-
-fn collect_record_columns_or_values(values: Vec<RuntimeValue>) -> RuntimeValue {
-    let mut rows = Vec::with_capacity(values.len());
-    let mut iter = values.into_iter();
-    while let Some(value) = iter.next() {
-        let RuntimeValue::Record(fields) = value else {
-            let mut fallback = rows
-                .into_iter()
-                .map(RuntimeValue::Record)
-                .collect::<Vec<_>>();
-            fallback.push(value);
-            fallback.extend(iter);
-            return runtime_sequence_values(fallback);
-        };
-        rows.push(fields);
-    }
-    record_rows_to_columnar(rows).map_or_else(runtime_sequence_values, |seq| {
-        RuntimeValue::Seq(RuntimeSeq::RecordColumns(seq))
-    })
-}
-
-fn record_rows_to_columnar(rows: Vec<RuntimeRecordValue>) -> Result<RecordSeq, Vec<RuntimeValue>> {
-    let len = rows.len();
-    let Some(first) = rows.first() else {
-        return Ok(
-            RecordSeq::try_from_accepted_fields(0, Vec::new()).expect("empty record columns")
-        );
-    };
-    if rows.iter().any(|row| !first.same_layout(row)) {
-        return Err(rows.into_iter().map(RuntimeValue::Record).collect());
-    }
-    let mut columns = first
-        .iter()
-        .map(|field| (field.name().to_owned(), Vec::with_capacity(len)))
-        .collect::<Vec<_>>();
-    for row in rows {
-        for (field, (_, values)) in row.into_iter().zip(&mut columns) {
-            values.push(field.into_value());
-        }
-    }
-    let fields = columns
-        .into_iter()
-        .map(|(name, values)| {
-            let RuntimeValue::Seq(values) = runtime_sequence_from_literal_values(values) else {
-                unreachable!("sequence literal lowering returns a sequence");
-            };
-            (name, values)
-        })
-        .collect();
-    Ok(RecordSeq::try_from_accepted_fields(len, fields)
-        .expect("admitted rows retain their layout and column lengths"))
-}
-
 pub(crate) fn runtime_value_into_sequence_values(
     value: RuntimeValue,
 ) -> Result<Vec<RuntimeValue>, RuntimeValue> {
@@ -4414,6 +3697,14 @@ pub(crate) fn runtime_value_into_sequence_values(
         RuntimeValue::Seq(seq) => Ok(seq.into_values()),
         RuntimeValue::Tuple(values) => Ok(values),
         value => Err(value),
+    }
+}
+
+impl RuntimeValue {
+    /// A compact diagnostic label shared with persisted values.
+    #[must_use]
+    pub fn label(&self) -> String {
+        runtime_value_label(self)
     }
 }
 
@@ -4451,27 +3742,29 @@ impl RuntimeCallArgumentMode {
     }
 }
 
-impl RuntimeStandardMapFamily {
+impl RuntimeTransformKind {
     pub(crate) const fn from_semantic_tag(tag: u8) -> Option<Self> {
         match tag {
-            0 => Some(Self::Vec),
-            1 => Some(Self::Seq),
-            2 => Some(Self::Array),
-            3 => Some(Self::Slice),
-            4 => Some(Self::Option),
-            5 => Some(Self::Result),
+            0 => Some(Self::VecMap),
+            1 => Some(Self::SeqMap),
+            2 => Some(Self::ArrayMap),
+            3 => Some(Self::SliceMap),
+            4 => Some(Self::OptionMap),
+            5 => Some(Self::ResultMap),
+            6 => Some(Self::Filter),
             _ => None,
         }
     }
 
     pub(crate) const fn semantic_tag(self) -> u8 {
         match self {
-            Self::Vec => 0,
-            Self::Seq => 1,
-            Self::Array => 2,
-            Self::Slice => 3,
-            Self::Option => 4,
-            Self::Result => 5,
+            Self::VecMap => 0,
+            Self::SeqMap => 1,
+            Self::ArrayMap => 2,
+            Self::SliceMap => 3,
+            Self::OptionMap => 4,
+            Self::ResultMap => 5,
+            Self::Filter => 6,
         }
     }
 }
@@ -4570,8 +3863,26 @@ impl RuntimeExprKind {
 }
 
 impl RuntimeIntrinsic {
-    pub(crate) const fn semantic_tag(self) -> u8 {
+    /// Numeric intrinsics take homogeneous operands. Both plan admission and
+    /// bytecode verification project this signature to their own type algebra.
+    pub(crate) fn numeric_signature<T>(self) -> Option<(usize, T, T)>
+    where
+        T: From<arcweft_primitives::float::FloatOperand>
+            + From<crate::math::RuntimeDenseNumericType>,
+    {
         match self {
+            Self::StdFloat(id) => {
+                let sig = id.signature();
+                Some((usize::from(sig.arity), sig.input.into(), sig.output.into()))
+            }
+            Self::Math(id) => Some((2, id.ty().into(), id.ty().into())),
+            _ => None,
+        }
+    }
+
+    /// The first byte selects the intrinsic family. The second is its closed member ID.
+    pub(crate) const fn semantic_tag(self) -> [u8; 2] {
+        let core = match self {
             Self::Add => 0,
             Self::CoreRange => 1,
             Self::CoreIterCollect => 2,
@@ -4603,73 +3914,40 @@ impl RuntimeIntrinsic {
             Self::VecShrink => 29,
             Self::StringShrink => 30,
             Self::BytesShrink => 31,
-            Self::StdF32Abs => 32,
-            Self::StdF32Floor => 33,
-            Self::StdF32Ceil => 34,
-            Self::StdF32Round => 35,
-            Self::StdF32Trunc => 36,
-            Self::StdF32Fract => 37,
-            Self::StdF32Sqrt => 38,
-            Self::StdF32Sin => 39,
-            Self::StdF32Cos => 40,
-            Self::StdF32Tan => 41,
-            Self::StdF32Exp => 42,
-            Self::StdF32Exp2 => 43,
-            Self::StdF32Ln => 44,
-            Self::StdF32Log2 => 45,
-            Self::StdF32Log10 => 46,
-            Self::StdF32Powf => 47,
-            Self::StdF32Atan2 => 48,
-            Self::StdF32MulAdd => 49,
-            Self::StdF32IsNan => 50,
-            Self::StdF32IsInfinite => 51,
-            Self::StdF32IsFinite => 52,
-            Self::StdF32IsSignPositive => 53,
-            Self::StdF32IsSignNegative => 54,
-            Self::StdF32ToBits => 55,
-            Self::StdF32FromBits => 56,
-            Self::StdF32ToF64 => 57,
-            Self::StdF64Abs => 58,
-            Self::StdF64Floor => 59,
-            Self::StdF64Ceil => 60,
-            Self::StdF64Round => 61,
-            Self::StdF64Trunc => 62,
-            Self::StdF64Fract => 63,
-            Self::StdF64Sqrt => 64,
-            Self::StdF64Sin => 65,
-            Self::StdF64Cos => 66,
-            Self::StdF64Tan => 67,
-            Self::StdF64Exp => 68,
-            Self::StdF64Exp2 => 69,
-            Self::StdF64Ln => 70,
-            Self::StdF64Log2 => 71,
-            Self::StdF64Log10 => 72,
-            Self::StdF64Powf => 73,
-            Self::StdF64Atan2 => 74,
-            Self::StdF64MulAdd => 75,
-            Self::StdF64IsNan => 76,
-            Self::StdF64IsInfinite => 77,
-            Self::StdF64IsFinite => 78,
-            Self::StdF64IsSignPositive => 79,
-            Self::StdF64IsSignNegative => 80,
-            Self::StdF64ToBits => 81,
-            Self::StdF64FromBits => 82,
-            Self::StdF64ToF32 => 83,
-            Self::MathMatmulF32 => 84,
-            Self::MathMatrixAddF32 => 85,
-            Self::MathTensorAddF32 => 86,
-            Self::MathMatmulF64 => 87,
-            Self::MathMatrixAddF64 => 88,
-            Self::MathTensorAddF64 => 89,
+            Self::StdFloat(id) => return [1, id.packed()],
+            Self::Math(id) => return [2, id.semantic_tag()],
             Self::CoreSeqLen => 90,
-            Self::CoreSeqSum => 91,
+            Self::CoreSeqSum(accumulator) => return [3, accumulator.semantic_tag()],
             Self::CoreRequireUnrestricted => 92,
             Self::CoreFanoutInputs => 93,
             Self::CoreRequireReplaySafe => 95,
-        }
+        };
+        [0, core]
     }
 
-    pub(crate) const fn from_source_tag(tag: u8) -> Option<Self> {
+    pub(crate) const fn from_source_tag([family, tag]: [u8; 2]) -> Option<Self> {
+        match family {
+            0 => {}
+            1 => {
+                return match StdFloatCallableId::from_packed(tag) {
+                    Some(id) => Some(Self::StdFloat(id)),
+                    None => None,
+                };
+            }
+            2 => {
+                return match crate::math::MathCallableId::from_semantic_tag(tag) {
+                    Some(id) => Some(Self::Math(id)),
+                    None => None,
+                };
+            }
+            3 => {
+                return match SumAccumulator::from_semantic_tag(tag) {
+                    Some(accumulator) => Some(Self::CoreSeqSum(accumulator)),
+                    None => None,
+                };
+            }
+            _ => return None,
+        }
         if let Some(operation) = RuntimeStringOperation::from_intrinsic_tag(tag) {
             return Some(Self::String(operation));
         }
@@ -4704,66 +3982,7 @@ impl RuntimeIntrinsic {
             29 => Some(Self::VecShrink),
             30 => Some(Self::StringShrink),
             31 => Some(Self::BytesShrink),
-            32 => Some(Self::StdF32Abs),
-            33 => Some(Self::StdF32Floor),
-            34 => Some(Self::StdF32Ceil),
-            35 => Some(Self::StdF32Round),
-            36 => Some(Self::StdF32Trunc),
-            37 => Some(Self::StdF32Fract),
-            38 => Some(Self::StdF32Sqrt),
-            39 => Some(Self::StdF32Sin),
-            40 => Some(Self::StdF32Cos),
-            41 => Some(Self::StdF32Tan),
-            42 => Some(Self::StdF32Exp),
-            43 => Some(Self::StdF32Exp2),
-            44 => Some(Self::StdF32Ln),
-            45 => Some(Self::StdF32Log2),
-            46 => Some(Self::StdF32Log10),
-            47 => Some(Self::StdF32Powf),
-            48 => Some(Self::StdF32Atan2),
-            49 => Some(Self::StdF32MulAdd),
-            50 => Some(Self::StdF32IsNan),
-            51 => Some(Self::StdF32IsInfinite),
-            52 => Some(Self::StdF32IsFinite),
-            53 => Some(Self::StdF32IsSignPositive),
-            54 => Some(Self::StdF32IsSignNegative),
-            55 => Some(Self::StdF32ToBits),
-            56 => Some(Self::StdF32FromBits),
-            57 => Some(Self::StdF32ToF64),
-            58 => Some(Self::StdF64Abs),
-            59 => Some(Self::StdF64Floor),
-            60 => Some(Self::StdF64Ceil),
-            61 => Some(Self::StdF64Round),
-            62 => Some(Self::StdF64Trunc),
-            63 => Some(Self::StdF64Fract),
-            64 => Some(Self::StdF64Sqrt),
-            65 => Some(Self::StdF64Sin),
-            66 => Some(Self::StdF64Cos),
-            67 => Some(Self::StdF64Tan),
-            68 => Some(Self::StdF64Exp),
-            69 => Some(Self::StdF64Exp2),
-            70 => Some(Self::StdF64Ln),
-            71 => Some(Self::StdF64Log2),
-            72 => Some(Self::StdF64Log10),
-            73 => Some(Self::StdF64Powf),
-            74 => Some(Self::StdF64Atan2),
-            75 => Some(Self::StdF64MulAdd),
-            76 => Some(Self::StdF64IsNan),
-            77 => Some(Self::StdF64IsInfinite),
-            78 => Some(Self::StdF64IsFinite),
-            79 => Some(Self::StdF64IsSignPositive),
-            80 => Some(Self::StdF64IsSignNegative),
-            81 => Some(Self::StdF64ToBits),
-            82 => Some(Self::StdF64FromBits),
-            83 => Some(Self::StdF64ToF32),
-            84 => Some(Self::MathMatmulF32),
-            85 => Some(Self::MathMatrixAddF32),
-            86 => Some(Self::MathTensorAddF32),
-            87 => Some(Self::MathMatmulF64),
-            88 => Some(Self::MathMatrixAddF64),
-            89 => Some(Self::MathTensorAddF64),
             90 => Some(Self::CoreSeqLen),
-            91 => Some(Self::CoreSeqSum),
             92 => Some(Self::CoreRequireUnrestricted),
             93 => Some(Self::CoreFanoutInputs),
             95 => Some(Self::CoreRequireReplaySafe),
@@ -4896,20 +4115,6 @@ impl RuntimeEntityReference {
             Self::StructuralFlow(flow) => Some(flow.public_label_ref().as_str()),
             Self::ImportedProject(entity) => Some(entity.public_id().as_str()),
             Self::DialogueLine(_) | Self::CharacterLook { .. } => None,
-        }
-    }
-}
-
-impl RuntimeValue {
-    /// Exact closed numeric descriptor of this value's actual owning container.
-    pub(crate) const fn dense_numeric_type(&self) -> Option<crate::math::RuntimeDenseNumericType> {
-        use crate::math::{RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width};
-        match self {
-            Self::MatrixF32(_) => Some(Dense::Matrix(Width::F32)),
-            Self::MatrixF64(_) => Some(Dense::Matrix(Width::F64)),
-            Self::TensorF32(_) => Some(Dense::Tensor(Width::F32)),
-            Self::TensorF64(_) => Some(Dense::Tensor(Width::F64)),
-            _ => None,
         }
     }
 }

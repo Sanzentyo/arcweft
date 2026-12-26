@@ -568,6 +568,7 @@ pub enum CheckedValueResolution {
     Entry(CheckedEntryReference),
     Registered(RegisteredSemanticValueId),
     Constant(HirLiteral),
+    StandardFloat(crate::callable::StdFloatConstant),
 }
 
 impl CheckedValueResolution {
@@ -590,6 +591,7 @@ impl CheckedValueResolution {
             | Self::DialogueVoiceReference(_)
             | Self::Entry(_)
             | Self::Registered(_)
+            | Self::StandardFloat(_)
             | Self::Constant(_) => None,
         }
     }
@@ -614,6 +616,7 @@ impl CheckedValueResolution {
             | Self::DialogueVoiceReference(_)
             | Self::Entry(_)
             | Self::Registered(_)
+            | Self::StandardFloat(_)
             | Self::Constant(_) => Ok(()),
         }
     }
@@ -1077,6 +1080,7 @@ impl CheckedExpressionResolution {
                 | CheckedValueResolution::ProjectItem(_)
                 | CheckedValueResolution::ImportedProjectEntity(_)
                 | CheckedValueResolution::Registered(_)
+                | CheckedValueResolution::StandardFloat(_)
                 | CheckedValueResolution::CharacterField { .. },
             ) => {
                 Some(arcweft_lang_hir::project::HirSelectedSelectTargetDisposition::StaticQualifier)
@@ -1166,8 +1170,8 @@ impl CheckedExpressionResolution {
             Self::Variant(variant) => variant.visit_types(visitor),
             Self::CompileTimeEnum(_) => Ok(()),
             Self::Choice(choice) => {
-                for goto in choice.gotos() {
-                    goto.target().visit_types(visitor)?;
+                for target in choice.routes().targets() {
+                    target.visit_types(visitor)?;
                 }
                 Ok(())
             }
@@ -1219,25 +1223,86 @@ impl CheckedExpressionResolution {
     }
 }
 
-/// One compact Choice arm whose `goto` target was resolved against the exact
-/// accepted project-symbol generation.
+/// Static option identity and its action are a single row. A checked target
+/// is carried into executable facts by a fallible, order-preserving map.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CheckedChoiceGoto {
-    arm: u32,
-    target: CheckedProjectItem,
+pub struct ChoiceRoute<T> {
+    pub(crate) id: PublicId,
+    pub(crate) label: ExprId,
+    pub(crate) action: ChoiceAction<T>,
 }
 
-impl CheckedChoiceGoto {
-    pub const fn new(arm: u32, target: CheckedProjectItem) -> Self {
-        Self { arm, target }
-    }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChoiceAction<T> {
+    Goto(T),
+    Out(ExprId),
+}
 
-    pub const fn arm(&self) -> u32 {
-        self.arm
+impl<T> ChoiceRoute<T> {
+    pub const fn label(&self) -> ExprId {
+        self.label
     }
+    pub const fn id(&self) -> &PublicId {
+        &self.id
+    }
+    pub const fn action(&self) -> &ChoiceAction<T> {
+        &self.action
+    }
+    pub const fn target(&self) -> Option<&T> {
+        match &self.action {
+            ChoiceAction::Goto(target) => Some(target),
+            ChoiceAction::Out(_) => None,
+        }
+    }
+}
 
-    pub const fn target(&self) -> &CheckedProjectItem {
-        &self.target
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChoiceRoutes<T> {
+    pub(crate) public_id: Option<PublicId>,
+    pub(crate) options: Box<[ChoiceRoute<T>]>,
+    pub(crate) fallback: Option<T>,
+}
+
+impl<T> ChoiceRoutes<T> {
+    pub const fn public_id(&self) -> Option<&PublicId> {
+        self.public_id.as_ref()
+    }
+    pub fn options(&self) -> &[ChoiceRoute<T>] {
+        &self.options
+    }
+    pub const fn fallback(&self) -> Option<&T> {
+        self.fallback.as_ref()
+    }
+    pub fn targets(&self) -> impl Iterator<Item = &T> {
+        self.options
+            .iter()
+            .filter_map(ChoiceRoute::target)
+            .chain(self.fallback())
+    }
+    pub fn try_map<U, E>(
+        &self,
+        mut map: impl FnMut(&T) -> Result<U, E>,
+    ) -> Result<ChoiceRoutes<U>, E> {
+        let options = self
+            .options
+            .iter()
+            .map(|row| {
+                let action = match &row.action {
+                    ChoiceAction::Goto(target) => ChoiceAction::Goto(map(target)?),
+                    ChoiceAction::Out(value) => ChoiceAction::Out(*value),
+                };
+                Ok(ChoiceRoute {
+                    id: row.id.clone(),
+                    label: row.label,
+                    action,
+                })
+            })
+            .collect::<Result<Box<[_]>, E>>()?;
+        Ok(ChoiceRoutes {
+            public_id: self.public_id.clone(),
+            options,
+            fallback: self.fallback().map(map).transpose()?,
+        })
     }
 }
 
@@ -1312,39 +1377,23 @@ impl CheckedChoicePlan {
 /// selected `goto` targets and closed plan rows live in this checked fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedChoice {
-    public_id: Option<PublicId>,
-    option_ids: Box<[PublicId]>,
-    gotos: Box<[CheckedChoiceGoto]>,
+    routes: ChoiceRoutes<CheckedProjectItem>,
     plan: Option<CheckedChoicePlan>,
 }
 
 impl CheckedChoice {
-    pub(crate) fn new(
-        public_id: Option<PublicId>,
-        option_ids: impl Into<Box<[PublicId]>>,
-        gotos: impl Into<Box<[CheckedChoiceGoto]>>,
+    pub(crate) const fn new(
+        routes: ChoiceRoutes<CheckedProjectItem>,
         plan: Option<CheckedChoicePlan>,
     ) -> Self {
-        Self {
-            public_id,
-            option_ids: option_ids.into(),
-            gotos: gotos.into(),
-            plan,
-        }
+        Self { routes, plan }
     }
-
+    pub const fn routes(&self) -> &ChoiceRoutes<CheckedProjectItem> {
+        &self.routes
+    }
     pub const fn public_id(&self) -> Option<&PublicId> {
-        self.public_id.as_ref()
+        self.routes.public_id()
     }
-
-    pub fn option_ids(&self) -> &[PublicId] {
-        &self.option_ids
-    }
-
-    pub fn gotos(&self) -> &[CheckedChoiceGoto] {
-        &self.gotos
-    }
-
     pub const fn plan(&self) -> Option<&CheckedChoicePlan> {
         self.plan.as_ref()
     }
@@ -2473,10 +2522,14 @@ pub enum CheckedRuntimeValueDisposition {
 /// The reason is part of the checked expression authority.  Consumers do not
 /// infer omission from resolution spelling, a missing call row, or a side
 /// table assembled after semantic publication.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CheckedStructuralExecutionReason {
     Value,
     Literal,
+    Integer(super::CheckedInteger),
+    Float(arcweft_primitives::float::FloatBits),
+    /// Source magnitude belongs to the enclosing negative literal.
+    IntegerMagnitude,
     Structural,
     CompileTimeOnly,
     ContentEmission,
@@ -2625,6 +2678,23 @@ impl CheckedExpressionExecutionPlan {
             Self::Structural { value, .. } => *value,
             Self::Call { result, .. } => *result,
             Self::ResidualValue { result, .. } => *result,
+        }
+    }
+
+    /// Returns the value at its evaluation site, with any literal sign applied.
+    pub const fn integer(&self) -> Option<super::CheckedInteger> {
+        match self.structural_reason() {
+            Some(CheckedStructuralExecutionReason::Integer(integer)) => Some(integer),
+            _ => None,
+        }
+    }
+
+    /// Project the admitted numeric value without reinterpreting a source token.
+    pub fn numeric_literal(&self) -> Option<arcweft_core::value::RuntimeValue> {
+        match self.structural_reason()? {
+            CheckedStructuralExecutionReason::Integer(value) => Some(value.into()),
+            CheckedStructuralExecutionReason::Float(bits) => Some(bits.into()),
+            _ => None,
         }
     }
 
@@ -2857,13 +2927,6 @@ impl<R, D: TypeEffectDomain> ExpressionData<R, D> {
             }) => Some(CheckedFieldReceiver::Expression(*receiver)),
             _ => None,
         }
-    }
-
-    pub(crate) fn inspection_root(
-        &self,
-        source: impl Fn(ExprId) -> Option<CheckedFieldReceiver>,
-    ) -> Option<LocalId> {
-        self.inspection_receiver()?.local_root(source)
     }
 
     pub(crate) fn local_place_source(&self) -> Option<CheckedFieldReceiver> {
@@ -3158,31 +3221,15 @@ impl PreparedResolvedExpression {
         }
     }
 
-    pub(crate) fn required_type_selection(
-        &self,
-        owner: ExprId,
-    ) -> Result<CheckedTypeSelection, super::FinalSemanticAnalysisError> {
-        self.type_selection()
-            .ok_or(super::FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner })
-    }
-
     pub const fn effects(&self) -> &EffectSet {
         self.data.effects()
     }
 
+    #[cfg(test)]
     pub(crate) fn with_completed_effects(self, effects: EffectSet) -> Self {
         Self {
             data: Box::new((*self.data).with_completed_effects(effects)),
         }
-    }
-
-    pub(super) fn with_completed_thread_body_effects(
-        self,
-        effects: EffectSet,
-    ) -> Result<Self, super::FinalSemanticAnalysisError> {
-        Ok(Self {
-            data: Box::new((*self.data).with_completed_thread_body_effects(effects)?),
-        })
     }
 
     pub(crate) fn with_resolution(self, resolution: CheckedExpressionResolution) -> Self {
@@ -3203,13 +3250,6 @@ impl PreparedResolvedExpression {
         self.data.inspection_receiver()
     }
 
-    pub(crate) fn inspection_root(
-        &self,
-        source: impl Fn(ExprId) -> Option<CheckedFieldReceiver>,
-    ) -> Option<LocalId> {
-        self.data.inspection_root(source)
-    }
-
     pub(crate) fn local_place_source(&self) -> Option<CheckedFieldReceiver> {
         self.data.local_place_source()
     }
@@ -3223,10 +3263,6 @@ impl PreparedResolvedExpression {
 
     pub const fn execution_plan(&self) -> Option<&CheckedExpressionExecutionPlan> {
         self.data.execution_plan()
-    }
-
-    pub fn evaluated_effect(&self) -> Option<&CheckedEvaluatedEffect> {
-        self.data.evaluated_effect()
     }
 
     /// Installs the selected operation only after its original expression
@@ -3249,15 +3285,6 @@ impl PreparedResolvedExpression {
                 self.data.evaluated_effect = Some(Box::new(effect));
                 Ok(self)
             }
-        }
-    }
-
-    pub(super) fn with_execution_plan(
-        self,
-        execution: Option<CheckedExpressionExecutionPlan>,
-    ) -> Self {
-        Self {
-            data: Box::new((*self.data).with_execution_plan(execution)),
         }
     }
 
@@ -3339,7 +3366,7 @@ impl CheckedExpression {
             CheckedExpressionResult::NonValue(
                 CheckedNonValueExpressionResult::ContentEmission(callable),
             ) => PreparedExpressionResult::NonValue(
-                PreparedNonValueExpressionResult::ContentEmission(callable.clone()),
+                PreparedNonValueExpressionResult::ContentEmission(*callable),
             ),
             CheckedExpressionResult::NonValue(
                 CheckedNonValueExpressionResult::RegistryAddress(address),
@@ -3379,26 +3406,7 @@ impl CheckedExpression {
             .and_then(|_| self.value_type())
     }
 
-    pub(crate) fn registry_address(address: Arc<CheckedRegistryAddress>) -> Self {
-        Self {
-            data: Box::new(ExpressionData {
-                result: CheckedExpressionResult::NonValue(
-                    CheckedNonValueExpressionResult::RegistryAddress(address.statement()),
-                ),
-                effects: EffectSet::new(),
-                resolution: CheckedExpressionResolution::RegistryAddress(address),
-                mutable_place: None,
-                execution: Some(CheckedExpressionExecutionPlan::structural(
-                    CheckedRuntimeValueDisposition::Omit,
-                    CheckedStructuralExecutionReason::RegistryAddress,
-                )),
-                evaluated_effect: None,
-                match_fact: None,
-                carrier_block: None,
-                nested_path_evidence: None,
-            }),
-        }
-    }
+    #[cfg(test)]
     pub(crate) fn unavailable_call() -> Self {
         Self {
             data: Box::new(ExpressionData {
@@ -3549,14 +3557,6 @@ impl CheckedExpression {
         self.data.result.type_selection()
     }
 
-    pub(crate) fn required_type_selection(
-        &self,
-        owner: ExprId,
-    ) -> Result<CheckedTypeSelection, super::FinalSemanticAnalysisError> {
-        self.type_selection()
-            .ok_or(super::FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner })
-    }
-
     pub const fn effects(&self) -> &EffectSet {
         self.data.effects()
     }
@@ -3579,6 +3579,7 @@ impl CheckedExpression {
         })
     }
 
+    #[cfg(test)]
     /// Replaces only the semantic resolution while retaining the already
     /// checked result, effects, nested Match payload, and path evidence.
     #[must_use]
@@ -3604,11 +3605,18 @@ impl CheckedExpression {
         self.data.inspection_receiver()
     }
 
-    pub(crate) fn inspection_root(
+    /// An observation may pass through another registered read-only
+    /// projection. Writable places continue to follow only field sources.
+    pub(crate) fn inspection_root<'a>(
         &self,
-        source: impl Fn(ExprId) -> Option<CheckedFieldReceiver>,
+        expression: impl Fn(ExprId) -> Option<&'a Self>,
     ) -> Option<LocalId> {
-        self.data.inspection_root(source)
+        self.inspection_receiver()?.local_root(|owner| {
+            let receiver = expression(owner)?;
+            receiver
+                .inspection_receiver()
+                .or_else(|| receiver.local_place_source())
+        })
     }
 
     pub(crate) fn local_place_source(&self) -> Option<CheckedFieldReceiver> {
@@ -3678,31 +3686,9 @@ impl CheckedExpression {
         self.data.execution_local_use()
     }
 
-    /// Returns the exact postfix candidate selected by this checked fact.
-    /// HIR remains the authority for validating that the candidate belongs to
-    /// the source-backed postfix owner.
-    #[must_use]
-    pub(crate) const fn selected_postfix_candidate(&self) -> Option<ExprId> {
-        self.data.selected_postfix_candidate()
-    }
-
-    /// Adds the checker-owned ordinary Match evidence to this expression.
-    #[must_use]
-    pub(crate) fn with_match_fact(self, fact: CheckedMatchFact) -> Self {
-        Self {
-            data: Box::new((*self.data).with_match_fact(fact)),
-        }
-    }
-
     /// Returns the exact checked Match evidence, when this owner is a Match.
     pub const fn match_fact(&self) -> Option<&CheckedMatchFact> {
         self.data.match_fact()
-    }
-
-    pub(crate) fn with_carrier_block(self, carrier: CheckedCarrierBlock) -> Self {
-        Self {
-            data: Box::new((*self.data).with_carrier_block(carrier)),
-        }
     }
 
     /// Returns the local propagation contract of this carrier block's body.
@@ -3715,16 +3701,6 @@ impl CheckedExpression {
         &self,
     ) -> Option<&Result<NestedPathEvidence, super::CheckedChildEdgeError>> {
         self.data.nested_path_evidence()
-    }
-
-    #[must_use]
-    pub(crate) fn with_nested_path_evidence(
-        self,
-        evidence: Result<NestedPathEvidence, super::CheckedChildEdgeError>,
-    ) -> Self {
-        Self {
-            data: Box::new((*self.data).with_nested_path_evidence(evidence)),
-        }
     }
 
     pub(crate) fn visit_types<E>(
@@ -3878,8 +3854,8 @@ pub(in crate::final_analysis) use registry::{
 mod statement;
 pub use statement::{
     CheckedAssertionDisposition, CheckedAssignment, CheckedDefer, CheckedIncludeFlowTarget,
-    CheckedIteration, CheckedIteratorFamily, CheckedScopeIdentity, CheckedSelectBranchHead,
-    CheckedSelectStatement, CheckedSelectStatementView, CheckedStatement, CheckedStatementPayload,
+    CheckedIteration, CheckedScopeIdentity, CheckedSelectBranchHead, CheckedSelectStatement,
+    CheckedSelectStatementView, CheckedStatement, CheckedStatementPayload,
     CheckedSuspensionStatement, CheckedTraitConformance, CheckedTraitIdentity, CheckedTrigger,
     CheckedTriggerView, CheckedUnsafeAudit,
 };

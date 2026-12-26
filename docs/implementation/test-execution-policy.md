@@ -28,10 +28,33 @@ using `-E 'rdeps(=crate-name)'` or the union of the affected package predicates.
 `just test-affected crate-name` applies this selection to the same library,
 integration and CLI surfaces as `just test-workspace`. Record selected packages,
 filters and actual test counts; an empty selection is not behavioral evidence.
+The shared [runner](../../tools/test-workspace.ps1) uses PowerShell 7 (`pwsh`)
+on all platforms. Only an affected-package filter can skip a group with
+nextest's no-tests status. It reports that group, fails an empty aggregate,
+and propagates every other failure. Unfiltered CI groups must each run tests.
 Add explicit owner tests where a semantic consumer is outside the Cargo graph.
-The nextest `cargo-fixtures` group serializes trybuild owners sharing the fixture
-target directory; ordinary tests retain nextest's default concurrency.
-Doctests retain Cargo's supported doctest runner. Historical Cargo test receipts
+
+The CLI `integration` group discovers test targets through Cargo metadata
+and runs them with default features. The `minimal-cli` group runs `check`
+and `check_core_cli` with default features disabled. Native Agent Script, REPL,
+MCP and capture tests require `native-capture`. To run the entire `check`
+suite on a suitable host, use
+`cargo nextest run --locked --no-tests fail -p arcweft-cli --features native-capture --test check`
+and repeat with `--run-ignored only --test-threads 1` for the opt-in cases.
+`just test-cli-native` selects a smaller set of native smoke tests.
+
+The unfiltered local suite and the CI `api` group check public contracts. Run
+`pwsh -NoProfile -File tools/test-workspace.ps1 -Group api` to select these
+checks directly. The group compiles trait and signature assertions, tests
+each forbidden use independently with Rustdoc, and exercises data derives.
+This includes the restrictions on cloning or encoding live sessions, assigning
+unchecked image alignment, serializing view slots and omitting inherited axes.
+The affected-package filter selects nextest targets. Add the API group for
+public-boundary changes.
+
+Check the type, diagnostic code, source location or observable state that
+identifies a rejection. Text comparisons belong in tests of the presented
+text itself. Doctests use Cargo's supported doctest runner. Historical Cargo test receipts
 remain evidence for their original bytes and are not relabeled as nextest runs.
 Broaden or repeat only for changed inputs, failures, unresolved coverage, or an
 applicable acceptance requirement. Once the evidence is sufficient, deliver the

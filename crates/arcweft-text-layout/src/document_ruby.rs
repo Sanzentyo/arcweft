@@ -860,7 +860,9 @@ fn usize_to_f32(value: usize) -> f32 {
     // conversion and does not collapse counts after u16::MAX.
     value
         .to_le_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .rev()
         .fold(0.0, |total, word| {
             total * 65_536.0 + f32::from(u16::from_le_bytes([word[0], word[1]]))

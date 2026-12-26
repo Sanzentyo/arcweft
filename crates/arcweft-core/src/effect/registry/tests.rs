@@ -124,7 +124,12 @@ fn registry_drop_checks_item_type_and_rejects_a_replaced_row() {
     let required = RuntimeRegistryReadKind::Required;
     let optional = RuntimeRegistryReadKind::Optional;
     assert!(prepare(&rows, &target, required, semantic(2)).is_err());
-    assert!(prepare(&rows, &missing, required, semantic(1)).is_err());
+    assert!(matches!(
+        prepare(&rows, &missing, required, semantic(1)),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::MissingValue
+        ))
+    ));
     prepare(&rows, &missing, optional, semantic(1))
         .unwrap()
         .commit(&mut rows)
@@ -132,7 +137,12 @@ fn registry_drop_checks_item_type_and_rejects_a_replaced_row() {
 
     let stale = prepare(&rows, &target, required, semantic(1)).unwrap();
     put(&mut rows, &target, false);
-    assert!(stale.commit(&mut rows).is_err());
+    assert!(matches!(
+        stale.commit(&mut rows),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::RowChanged
+        ))
+    ));
     let read = |rows: &RuntimeScopeRegistry, key| {
         rows.read(
             owner,
@@ -148,7 +158,10 @@ fn registry_drop_checks_item_type_and_rejects_a_replaced_row() {
         .unwrap()
         .commit(&mut rows)
         .unwrap();
-    assert!(read(&rows, &target).is_err());
+    assert_eq!(
+        read(&rows, &target),
+        Err(RuntimeRegistryError::MissingValue.into())
+    );
     assert_eq!(read(&rows, &sibling).unwrap(), RuntimeValue::Bool(true));
 }
 
@@ -200,7 +213,12 @@ fn prepared_registry_write_tracks_its_row_across_sibling_changes() {
     let stale = stage(&rows, &target, true);
     stale.reserve(&mut rows).unwrap();
     stage(&rows, &target, false).commit(&mut rows).unwrap();
-    assert!(stale.commit(&mut rows).is_err());
+    assert!(matches!(
+        stale.commit(&mut rows),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::RowChanged
+        ))
+    ));
     assert_eq!(read(&rows, &target).unwrap(), RuntimeValue::Bool(false));
     assert_eq!(read(&rows, &last).unwrap(), RuntimeValue::Bool(true));
 }
@@ -238,12 +256,18 @@ fn prepared_registry_mutations_require_the_same_live_table() {
     let mut rows = RuntimeScopeRegistry::default();
     let mut other = RuntimeScopeRegistry::default();
     let staged = write(&rows);
-    assert!(staged.reserve(&mut other).is_err());
-    assert!(
-        drop(&rows, RuntimeRegistryReadKind::Optional)
-            .commit(&mut other)
-            .is_err()
-    );
+    assert!(matches!(
+        staged.reserve(&mut other),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
+    assert!(matches!(
+        drop(&rows, RuntimeRegistryReadKind::Optional).commit(&mut other),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
     staged.commit(&mut rows).unwrap();
     assert!(other.is_empty());
 
@@ -254,16 +278,36 @@ fn prepared_registry_mutations_require_the_same_live_table() {
     let mut restored = serde_json::from_value::<RuntimeScopeRegistry>(encoded).unwrap();
     assert_eq!(restored, rows);
     let staged = write(&rows);
-    assert!(staged.reserve(&mut inert_copy).is_err());
-    assert!(staged.reserve(&mut restored).is_err());
+    assert!(matches!(
+        staged.reserve(&mut inert_copy),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
+    assert!(matches!(
+        staged.reserve(&mut restored),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
     let removal = drop(&rows, RuntimeRegistryReadKind::Required);
-    assert!(removal.commit(&mut inert_copy).is_err());
+    assert!(matches!(
+        removal.commit(&mut inert_copy),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
     assert_eq!(inert_copy, rows);
 
     rows.clear();
     let stale_absence = write(&rows);
     rows.clear();
-    assert!(stale_absence.commit(&mut rows).is_err());
+    assert!(matches!(
+        stale_absence.commit(&mut rows),
+        Err(AwbcRuntimeValueSnapshotError::Registry(
+            RuntimeRegistryError::ForeignRegistry
+        ))
+    ));
     assert!(rows.is_empty());
 }
 

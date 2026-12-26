@@ -292,12 +292,12 @@ impl CheckedCaptureExpression {
             descends: false,
         })
     }
-    pub(super) fn from_checked(
+    pub(super) fn from_checked<'expr>(
         owner: ExprId,
         checked: &CheckedExpression,
         record_fields: &[super::CheckedExpressionRecordField],
         local_type: impl Fn(LocalId) -> Option<TypeKind>,
-        source: impl Fn(ExprId) -> Option<super::CheckedFieldReceiver>,
+        source: impl Fn(ExprId) -> Option<&'expr CheckedExpression>,
         access: CaptureAccess,
     ) -> Result<Self, FinalSemanticAnalysisError> {
         let mut value = Self {
@@ -326,7 +326,9 @@ impl CheckedCaptureExpression {
                 access,
             )?;
         }
-        if let Some(local) = checked.field_root(&source) {
+        if let Some(local) = checked
+            .field_root(|child| source(child).and_then(CheckedExpression::local_place_source))
+        {
             let ty = local_type(local)
                 .ok_or(FinalSemanticAnalysisError::LocalTypeUnavailable { owner: local })?;
             value.push_typed(
@@ -423,7 +425,7 @@ impl<'a> CheckedCaptureExpression<PreparedCaptureType<'a>> {
         owner: ExprId,
         fact: &'a PreparedExpressionFact,
         local_type: impl Fn(LocalId) -> Option<&'a TypeKind<PreparedEffects>>,
-        source: impl Fn(ExprId) -> Option<super::CheckedFieldReceiver>,
+        source: impl Fn(ExprId) -> Option<&'a PreparedExpressionFact>,
         access: CaptureAccess,
     ) -> Result<Self, FinalSemanticAnalysisError> {
         let resolution = fact.checked_resolution();
@@ -471,7 +473,9 @@ impl<'a> CheckedCaptureExpression<PreparedCaptureType<'a>> {
                 }
             }
         }
-        if let Some(local) = fact.field_root(&source) {
+        if let Some(local) = fact
+            .field_root(|child| source(child).and_then(PreparedExpressionFact::local_place_source))
+        {
             value.push_source(
                 CheckedLocalUseSite::Expression(owner),
                 local,
@@ -825,7 +829,7 @@ pub(super) fn collect_checked_free_locals(
         |owner| {
             structural_edges
                 .free_capture_children(owner)
-                .map(|children| children.collect())
+                .map(Iterator::collect)
                 .map_err(|_| FinalSemanticAnalysisError::WrongPayloadFamily)
         },
         |_| true,
@@ -895,10 +899,7 @@ impl super::FinalSemanticAnalysis {
             checked,
             fields,
             |local| self.local(local).map(|binding| binding.ty().clone()),
-            |child| {
-                self.expression(child)
-                    .and_then(CheckedExpression::local_place_source)
-            },
+            |child| self.expression(child),
             access,
         )
     }

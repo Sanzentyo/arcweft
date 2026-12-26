@@ -21,7 +21,7 @@ use crate::identity::{
     CaptureId, ExprId, HirModuleId, HirSnapshotId, ItemId, LocalId, PatternId, ScopeId, StmtId,
     SyntheticOwner, TypeId,
 };
-use crate::item::{HirEntryMember, HirImplMember, HirItemKind};
+use crate::item::{HirEntryMember, HirItemKind};
 use crate::module::HirModule;
 use crate::pattern::HirPatternChild;
 use crate::scope::HirScopeOwner;
@@ -75,6 +75,7 @@ pub enum HirRuntimeReachabilityRootKind {
     CheckedEntry,
     SelectedEntry,
     CheckedProgram,
+    ConstEval,
 }
 
 /// Exact standard-trait operation selected by one checked `for` witness.
@@ -297,7 +298,9 @@ impl HirRuntimeSemanticReachabilityInput {
             .windows(2)
             .find_map(|pair| (pair[0] == pair[1]).then(|| pair[0].clone()))
         {
-            return Err(HirRuntimeReachabilityError::DuplicateRoot { root });
+            return Err(HirRuntimeReachabilityError::DuplicateRoot {
+                root: Box::new(root),
+            });
         }
         edges.sort();
         if let Some(edge) = edges
@@ -389,7 +392,9 @@ pub enum HirRuntimeReachabilityError {
     #[error("runtime reachability root references an unknown executable owner")]
     UnknownRoot { owner: HirRuntimeExecutableOwner },
     #[error("runtime reachability root kind does not match its executable owner")]
-    InvalidRootKind { root: HirRuntimeReachabilityRoot },
+    InvalidRootKind {
+        root: Box<HirRuntimeReachabilityRoot>,
+    },
     #[error("runtime reachability edge source is unresolved")]
     UnknownEdgeSource { site: HirRuntimeReachabilitySite },
     #[error("runtime reachability edge target {target:?} is unresolved")]
@@ -397,7 +402,9 @@ pub enum HirRuntimeReachabilityError {
     #[error("runtime reachability edge targets a presentation product")]
     PresentationTarget { target: HirRuntimeExecutableOwner },
     #[error("runtime reachability contains a duplicate root")]
-    DuplicateRoot { root: HirRuntimeReachabilityRoot },
+    DuplicateRoot {
+        root: Box<HirRuntimeReachabilityRoot>,
+    },
     #[error("runtime reachability contains a duplicate edge")]
     DuplicateEdge {
         edge: Box<HirRuntimeReachabilityEdge>,
@@ -623,7 +630,7 @@ impl HirRuntimeSemanticReachability<'_> {
                 index
                     .expression_edges
                     .get(owner)
-                    .is_some_and(|(_, _, closure)| *closure)
+                    .is_some_and(ExpressionEdges::is_closure)
             })
             .collect::<Vec<_>>();
         while let Some(closure) = pending.pop() {
@@ -643,7 +650,7 @@ impl HirRuntimeSemanticReachability<'_> {
                 index
                     .expression_edges
                     .get(owner)
-                    .is_some_and(|(_, _, closure)| *closure)
+                    .is_some_and(ExpressionEdges::is_closure)
             }));
             closures.insert(closure, selected);
         }
@@ -672,13 +679,14 @@ impl HirRuntimeSemanticReachability<'_> {
             -> Option<super::HirSelectedSelectTargetDisposition>,
         expression_projection: &mut impl FnMut(ExprId) -> Option<HirRuntimeExpressionProjection>,
     ) -> Result<HirRuntimeExecutableSemanticOwners, HirRuntimeReachabilityError> {
-        let (mut structural, execution_roots) = self.project.close_executable(index, executable)?;
+        let (mut structural, execution_roots) =
+            self.project.close_executable(index, executable, false)?;
         structural.select_regions(topology, selected_postfix)?;
         let captures = if let HirRuntimeExecutableOwner::CallableBody(closure) = executable
             && index
                 .expression_edges
                 .get(closure)
-                .is_some_and(|(_, _, explicit)| *explicit)
+                .is_some_and(ExpressionEdges::is_closure)
         {
             topology
                 .module(closure.module())
@@ -709,7 +717,7 @@ impl HirRuntimeSemanticReachability<'_> {
                     || !index
                         .expression_edges
                         .get(owner)
-                        .is_some_and(|(_, _, is_closure)| *is_closure)
+                        .is_some_and(ExpressionEdges::is_closure)
             })
             .map(|owner| {
                 let children = edges
@@ -862,12 +870,37 @@ struct ScopedOwners {
     patterns: Vec<PatternId>,
 }
 
+/// Structural edges stop at separately executed bodies. Their source
+/// expression still belongs to the outer partition as a value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExpressionBoundary {
+    Inline,
+    Closure,
+    Const,
+}
+
+struct ExpressionEdges {
+    children: Vec<ExprId>,
+    types: Vec<HirExpressionTypeRoot>,
+    boundary: ExpressionBoundary,
+}
+
+impl ExpressionEdges {
+    fn is_closure(&self) -> bool {
+        self.boundary == ExpressionBoundary::Closure
+    }
+
+    fn enters_body(&self, owner: ExprId, active: Option<ExprId>) -> bool {
+        self.boundary == ExpressionBoundary::Inline || active == Some(owner)
+    }
+}
+
 struct StructuralIndex<'projection> {
     topology: &'projection super::HirProjectEvaluationTopology,
     scopes: BTreeMap<ScopeId, ScopeEdges>,
     scope_members: BTreeMap<ScopeId, ScopedOwners>,
     local_types: BTreeMap<LocalId, Option<TypeId>>,
-    expression_edges: BTreeMap<ExprId, (Vec<ExprId>, Vec<HirExpressionTypeRoot>, bool)>,
+    expression_edges: BTreeMap<ExprId, ExpressionEdges>,
     type_root_projection: &'projection HirExpressionTypeRootProjection,
     statement_edges: BTreeMap<StmtId, Vec<HirStatementChild>>,
     type_edges: BTreeMap<TypeId, Vec<TypeId>>,
@@ -1039,10 +1072,6 @@ impl HirItemKind {
 }
 
 impl<'project> HirAnalysisProjectView<'project> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one atomic transaction validates the generation, closes structural owners, and records deterministic paths"
-    )]
     pub fn runtime_semantic_reachability(
         self,
         input: HirRuntimeSemanticReachabilityInput,
@@ -1111,14 +1140,18 @@ impl<'project> HirAnalysisProjectView<'project> {
                 continue;
             }
             first_paths.insert(owner.clone(), path.clone());
-            let (mut structural, execution_expression_roots) =
-                self.close_executable(&index, &owner)?;
+            let (mut structural, execution_expression_roots) = self.close_executable(
+                &index,
+                &owner,
+                path.root.kind == HirRuntimeReachabilityRootKind::ConstEval
+                    && path.steps.is_empty(),
+            )?;
             structural.select_regions(topology, &mut selected_postfix)?;
             let captures = if let HirRuntimeExecutableOwner::CallableBody(closure) = owner
                 && index
                     .expression_edges
                     .get(&closure)
-                    .is_some_and(|(_, _, explicit)| *explicit)
+                    .is_some_and(ExpressionEdges::is_closure)
             {
                 topology
                     .module(closure.module())
@@ -1155,7 +1188,7 @@ impl<'project> HirAnalysisProjectView<'project> {
                     && index
                         .expression_edges
                         .get(owner)
-                        .is_some_and(|(_, _, is_closure)| *is_closure)
+                        .is_some_and(ExpressionEdges::is_closure)
                 {
                     continue;
                 }
@@ -1195,7 +1228,7 @@ impl<'project> HirAnalysisProjectView<'project> {
                 .is_some()
             {
                 return Err(HirRuntimeReachabilityError::DuplicateRoot {
-                    root: path.root.clone(),
+                    root: Box::new(path.root.clone()),
                 });
             }
             expression_type_owners.extend(typed);
@@ -1299,6 +1332,7 @@ impl<'project> HirAnalysisProjectView<'project> {
         self,
         index: &StructuralIndex,
         owner: &HirRuntimeExecutableOwner,
+        evaluating_const: bool,
     ) -> Result<(StructuralOwners, Vec<ExprId>), HirRuntimeReachabilityError> {
         let roots = execution_roots(self, index.topology, owner)?;
         let iteration_owner = if let HirRuntimeExecutableOwner::IterationBindings(owner) = owner {
@@ -1335,7 +1369,8 @@ impl<'project> HirAnalysisProjectView<'project> {
         }
         expression_roots.sort_unstable();
         expression_roots.dedup();
-        let active_closure = match owner {
+        let active_body = match owner {
+            HirRuntimeExecutableOwner::Value(expression) if evaluating_const => Some(*expression),
             HirRuntimeExecutableOwner::CallableBody(expression) => Some(*expression),
             HirRuntimeExecutableOwner::Value(_)
             | HirRuntimeExecutableOwner::MatchSelection(_)
@@ -1346,7 +1381,7 @@ impl<'project> HirAnalysisProjectView<'project> {
             | HirRuntimeExecutableOwner::ImplMethod(_) => None,
         };
         index
-            .close(roots, active_closure, iteration_owner)
+            .close(roots, active_body, iteration_owner)
             .map(|owners| (owners, expression_roots))
     }
 }
@@ -1404,11 +1439,19 @@ impl<'projection> StructuralIndex<'projection> {
                 .push(owner);
             index.expression_edges.insert(
                 owner,
-                (
-                    expression.kind().direct_expression_children(),
-                    type_roots,
-                    matches!(expression.kind(), HirExprKind::Closure(_)),
-                ),
+                ExpressionEdges {
+                    children: expression.kind().direct_expression_children(),
+                    types: type_roots,
+                    boundary: match expression.kind() {
+                        HirExprKind::Closure(_) => ExpressionBoundary::Closure,
+                        HirExprKind::ComputationBlock(block)
+                            if block.kind() == crate::expr::HirComputationBlockKind::Const =>
+                        {
+                            ExpressionBoundary::Const
+                        }
+                        _ => ExpressionBoundary::Inline,
+                    },
+                },
             );
         }
         for (owner, statement) in module.statements() {
@@ -1467,7 +1510,7 @@ impl<'projection> StructuralIndex<'projection> {
     fn close(
         &self,
         roots: HirRuntimeExecutionRoots,
-        active_closure: Option<ExprId>,
+        active_body: Option<ExprId>,
         iteration_owner: Option<StmtId>,
     ) -> Result<StructuralOwners, HirRuntimeReachabilityError> {
         let mut pending = VecDeque::new();
@@ -1491,7 +1534,7 @@ impl<'projection> StructuralIndex<'projection> {
                         .get(&owner)
                         .ok_or(HirRuntimeReachabilityError::UnresolvedScope { scope: owner })?;
                     for child in edges.children.iter().copied() {
-                        if self.scope_is_inactive_closure(child, active_closure) {
+                        if self.scope_is_inactive_body(child, active_body) {
                             continue;
                         }
                         pending.push_back(PendingOwner::Scope(child));
@@ -1530,12 +1573,12 @@ impl<'projection> StructuralIndex<'projection> {
                     if !owners.expressions.insert(owner) {
                         continue;
                     }
-                    let (expressions, types, is_closure) =
-                        self.expression_edges.get(&owner).ok_or(
-                            HirRuntimeReachabilityError::UnresolvedExpression { expression: owner },
-                        )?;
-                    if !*is_closure || active_closure == Some(owner) {
-                        pending.extend(expressions.iter().copied().map(PendingOwner::Expression));
+                    let edges = self.expression_edges.get(&owner).ok_or(
+                        HirRuntimeReachabilityError::UnresolvedExpression { expression: owner },
+                    )?;
+                    if edges.enters_body(owner, active_body) {
+                        pending
+                            .extend(edges.children.iter().copied().map(PendingOwner::Expression));
                         pending.extend(
                             self.owned_scopes
                                 .get(&HirScopeOwner::Expr(owner))
@@ -1546,7 +1589,8 @@ impl<'projection> StructuralIndex<'projection> {
                         );
                     }
                     pending.extend(
-                        types
+                        edges
+                            .types
                             .iter()
                             .filter(|root| {
                                 root.disposition() == HirTypeRootDisposition::RuntimeBearing
@@ -1599,7 +1643,7 @@ impl<'projection> StructuralIndex<'projection> {
         Ok(owners)
     }
 
-    fn scope_is_inactive_closure(&self, scope: ScopeId, active_closure: Option<ExprId>) -> bool {
+    fn scope_is_inactive_body(&self, scope: ScopeId, active_body: Option<ExprId>) -> bool {
         let Some(edges) = self.scopes.get(&scope) else {
             return false;
         };
@@ -1608,7 +1652,7 @@ impl<'projection> StructuralIndex<'projection> {
         };
         self.expression_edges
             .get(&owner)
-            .is_some_and(|(_, _, is_closure)| *is_closure && active_closure != Some(owner))
+            .is_some_and(|edges| !edges.enters_body(owner, active_body))
     }
 }
 
@@ -1633,6 +1677,27 @@ fn execution_roots(
                     owner: owner.clone(),
                 })?;
             let mut roots = HirRuntimeExecutionRoots::default();
+            roots.expressions.extend(
+                view.body()
+                    .contract_roots()
+                    .iter()
+                    .filter_map(super::HirDeclarationContractRoot::runtime_condition),
+            );
+            if view.body().contract_roots().iter().any(|clause| {
+                clause.runtime_condition().is_some()
+                    && matches!(
+                        clause.role(),
+                        super::HirDeclarationContractRootRole::Ensures { .. }
+                    )
+            }) {
+                roots
+                    .locals
+                    .extend(view.body().paths().locals().filter_map(|(local, _)| {
+                        (view.local_origin(local)?.kind()
+                            == crate::scope::HirLocalKind::PostconditionResult)
+                            .then_some(local)
+                    }));
+            }
             for edge in root.projection().children() {
                 match edge.child() {
                     crate::body_edges::HirBodyChild::Expression(expression) => {
@@ -1799,48 +1864,12 @@ fn impl_method_roots(
     project: HirAnalysisProjectView<'_>,
     method: &ImplMethodDeclarationId,
 ) -> Result<HirRuntimeExecutionRoots, HirRuntimeReachabilityError> {
-    let implementation = method.implementation();
-    let module = project
-        .modules()
-        .find_map(|(path, module)| (path == implementation.module()).then_some(module.as_ref()))
+    let (_, function) = project
+        .module(method.implementation().module())
+        .and_then(|module| method.resolve_in(module))
         .ok_or_else(|| HirRuntimeReachabilityError::UnknownRoot {
             owner: HirRuntimeExecutableOwner::ImplMethod(method.clone()),
         })?;
-    let source_ordinal = usize::try_from(implementation.source_ordinal()).ok();
-    let Some(implementation) = source_ordinal.and_then(|ordinal| {
-        module
-            .items()
-            .filter_map(|(_, item)| match item.kind() {
-                HirItemKind::Impl(implementation) => Some(implementation),
-                _ => None,
-            })
-            .nth(ordinal)
-    }) else {
-        return Err(HirRuntimeReachabilityError::UnknownRoot {
-            owner: HirRuntimeExecutableOwner::ImplMethod(method.clone()),
-        });
-    };
-    let function = implementation
-        .members()
-        .iter()
-        .find_map(|member| match member {
-            HirImplMember::Function(function)
-                if function
-                    .name()
-                    .resolved()
-                    .is_some_and(|name| name.as_str() == method.method().as_str()) =>
-            {
-                Some(function)
-            }
-            HirImplMember::AssociatedType(_)
-            | HirImplMember::Function(_)
-            | HirImplMember::Error => None,
-        });
-    let Some(function) = function else {
-        return Err(HirRuntimeReachabilityError::UnknownRoot {
-            owner: HirRuntimeExecutableOwner::ImplMethod(method.clone()),
-        });
-    };
     Ok(HirRuntimeExecutionRoots {
         scopes: vec![function.callable_scope()],
         types: function.return_type().into_iter().collect(),

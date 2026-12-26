@@ -304,8 +304,26 @@ impl<'a> SchemaValueValidation<'a> {
             | (Schema::U64, View::Scalar(Scalar::UInt(RuntimeUInt::U64(_))))
             | (Schema::U128, View::Scalar(Scalar::UInt(RuntimeUInt::U128(_))))
             | (Schema::USize, View::Scalar(Scalar::UInt(RuntimeUInt::USize(_))))
-            | (Schema::F32, View::Scalar(Scalar::F32(_)))
-            | (Schema::F64, View::Scalar(Scalar::F64(_)))
+            | (
+                Schema::Float(arcweft_primitives::float::FloatFormat::F16),
+                View::Scalar(Scalar::F16(_)),
+            )
+            | (
+                Schema::Float(arcweft_primitives::float::FloatFormat::BF16),
+                View::Scalar(Scalar::BF16(_)),
+            )
+            | (
+                Schema::Float(arcweft_primitives::float::FloatFormat::F128),
+                View::Scalar(Scalar::F128(_)),
+            )
+            | (
+                Schema::Float(arcweft_primitives::float::FloatFormat::F32),
+                View::Scalar(Scalar::F32(_)),
+            )
+            | (
+                Schema::Float(arcweft_primitives::float::FloatFormat::F64),
+                View::Scalar(Scalar::F64(_)),
+            )
             | (Schema::String, View::Scalar(Scalar::String(_)))
             | (Schema::Color, View::Scalar(Scalar::Color(_)))
             | (Schema::Char, View::Scalar(Scalar::Char(_)))
@@ -381,7 +399,7 @@ impl<'a> SchemaValueValidation<'a> {
                     return Err(Error::BuiltinVariantOwner {
                         path: "$".to_owned(),
                         expected: builtin.owner(),
-                        actual: owner.clone(),
+                        actual: Box::new(owner.clone()),
                     });
                 }
                 let (_, expected) = usize::try_from(ordinal)

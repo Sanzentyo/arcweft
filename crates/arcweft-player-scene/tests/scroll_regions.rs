@@ -646,6 +646,7 @@ fn mounted_view_localized_and_display_stage_sources_prepare_without_plain_fallba
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         RuntimeLineId::from_runtime_line_value("say.typed_sources.display").unwrap(),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.typed_sources.display").expect("text key"),
         &template,
         support::character_plan(),

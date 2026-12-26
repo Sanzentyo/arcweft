@@ -202,6 +202,33 @@ fn init_colon_form_in_indented_plan_keeps_the_following_item_outside_init() {
 }
 
 #[test]
+fn indented_line_plan_consumes_separators_without_taking_child_statements() {
+    let source = concat!(
+        "flow main() {\n",
+        "    alice()[本文。[p]] with:\n",
+        "        let a = 1; let b = 2;\n",
+        "        init:\n",
+        "            let c = a; log.info(\"setup\");\n",
+        "        out b;\n",
+        "}\n",
+    );
+    let plan = line_plan(source);
+    let [a, b, init, out] = plan.body().items() else {
+        panic!("two bindings, a nested Init and a following output");
+    };
+    assert_eq!(a.kind(), SyntaxKind::LetStatement);
+    assert_eq!(b.kind(), SyntaxKind::LetStatement);
+    assert_eq!(out.kind(), SyntaxKind::OutStatement);
+    let init = expect_init(init);
+    let [binding, call] = init.statements() else {
+        panic!("the inner separator belongs to the Init suite");
+    };
+    assert_eq!(binding.kind(), SyntaxKind::LetStatement);
+    assert_eq!(call.kind(), SyntaxKind::ExpressionStatement);
+    assert!(!init.has_recovery());
+}
+
+#[test]
 fn init_without_a_body_has_a_bounded_recovery_span() {
     let source = concat!(
         "flow main() {\n",

@@ -234,6 +234,15 @@ impl<R> PatternSourceMap<R> {
         &self.components
     }
 
+    /// Components belonging to this node only, in canonical role order.
+    pub fn components_at(&self, owner: &PatternNodePath) -> &[PatternComponentSource<R>] {
+        let start = self
+            .components
+            .partition_point(|component| component.owner() < owner);
+        let tail = &self.components[start..];
+        &tail[..tail.partition_point(|component| component.owner() == owner)]
+    }
+
     pub fn source_at(&self, path: &PatternNodePath) -> Option<&R> {
         self.nodes
             .binary_search_by(|(candidate, _)| candidate.cmp(path))

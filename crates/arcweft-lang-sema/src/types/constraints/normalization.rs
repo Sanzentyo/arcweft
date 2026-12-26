@@ -177,8 +177,10 @@ pub(in crate::types::constraints) use effects::{
 pub(in crate::types::constraints) use effects::{
     ConstraintClosedEffectHeader, ConstraintEffectProjection, ConstraintProjectedEffectHeader,
 };
+use projection::project_array_length;
 pub(super) use projection::project_type;
-use projection::{project_array_length, project_type_inner};
+#[cfg(test)]
+use projection::project_type_inner;
 #[cfg(test)]
 pub(in crate::types::constraints) use projection::{project_closed_operand, project_closed_type};
 
@@ -703,6 +705,7 @@ where
     }
 }
 
+#[cfg(test)]
 pub(crate) fn occurs_in_type<A, D>(
     ty: &TypeKind<PreparedEffects>,
     parameter: &GenericTypeReference,

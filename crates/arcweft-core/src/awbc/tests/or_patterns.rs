@@ -65,17 +65,26 @@ fn canonical_or_patterns_reject_bad_arity_cycles_and_binding_inventories() {
                 .is_err()
         );
     }
-    let mut invalid = program;
-    invalid.patterns[1] = AwbcPattern::Bind {
-        target: AwbcRegisterId(2),
-        mutable: false,
-        expected: Some(AwbcTypeId(0)),
-    };
-    assert!(matches!(
-        invalid.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "alternative binding inventories differ"
-    ));
+    // Either local is a valid binding target. Only the disagreement is illegal.
+    for left in [AwbcRegisterId(1), AwbcRegisterId(2)] {
+        for right in [AwbcRegisterId(1), AwbcRegisterId(2)] {
+            for (pattern, target) in program.patterns.iter_mut().zip([left, right]) {
+                let AwbcPattern::Bind { target: slot, .. } = pattern else {
+                    unreachable!()
+                };
+                *slot = target;
+            }
+            let result = program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default());
+            if left == right {
+                result.unwrap();
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(AwbcVerifyError::InvalidInvariant { .. })
+                ));
+            }
+        }
+    }
 }
 
 fn manual_awbc_formal_identity(declaration: &str) -> crate::plan::RuntimeFunctionParameterIdentity {

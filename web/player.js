@@ -75,34 +75,33 @@ async function loadEditContextGlue(url = DEFAULT_EDIT_CONTEXT_URL) {
 export async function startArcweftWebPlayer(options = {}) {
   const canvasId = options.canvasId || "arcweft-canvas";
   const canvas = document.getElementById(canvasId);
-  const loading = document.getElementById("arcweft-loading");
-  const fatal = document.getElementById("arcweft-fatal");
   const params = new URLSearchParams(window.location.search);
 
-  const showFatal = (error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    if (loading) {
-      loading.hidden = true;
-    }
-    if (fatal) {
-      fatal.hidden = false;
-      fatal.textContent = `Arcweft player could not start.\n${message}`;
-    }
-    window.__arcweftFatal = { kind: "unsupported_or_fatal", message };
-    document.dispatchEvent(
-      new CustomEvent("arcweft-player-fatal", {
-        detail: message,
-      }),
-    );
+  const failStartup = (error) => {
+    const detail = {
+      kind: "startup_fatal",
+      canvas: canvasId,
+      code: typeof error?.code === "string" ? error.code : "web_player.startup",
+      message: String(error?.message ?? error),
+    };
+    if (error?.field !== undefined) detail.field = error.field;
+    if (error?.playerId !== undefined) detail.playerId = error.playerId;
+    document.dispatchEvent(new CustomEvent("arcweft-player-fatal", { detail }));
   };
 
+  if (!globalThis.isSecureContext) {
+    return failStartup({
+      code: "web_player.insecure_context",
+      message: "WebGPU requires a secure context (HTTPS or localhost)",
+    });
+  }
+  if (!navigator.gpu) {
+    return failStartup({
+      code: "web_player.webgpu_unavailable",
+      message: "WebGPU is unsupported: navigator.gpu is unavailable",
+    });
+  }
   try {
-    if (!globalThis.isSecureContext) {
-      throw new Error("WebGPU requires a secure context (HTTPS or localhost)");
-    }
-    if (!navigator.gpu) {
-      throw new Error("WebGPU is unsupported: navigator.gpu is unavailable");
-    }
     const wasmUrls = resolveWasmUrls(options, params);
     const bundleUrl = withAssetCachebust(
       options.bundleUrl || params.get("bundle") || "./demo.awfb",
@@ -130,7 +129,10 @@ export async function startArcweftWebPlayer(options = {}) {
     }
 
     if (typeof wasm.start_arcweft_player_with_options !== "function") {
-      throw new Error("Arcweft Web player options ABI is unavailable");
+      return failStartup({
+        code: "web_player.missing_options_abi",
+        message: "Arcweft Web player options ABI is unavailable",
+      });
     }
     const audioButton = document.getElementById("arcweft-resume-audio");
     if (audioButton) {
@@ -159,7 +161,7 @@ export async function startArcweftWebPlayer(options = {}) {
     });
     canvas?.focus();
   } catch (error) {
-    showFatal(error);
+    failStartup(error);
   }
 }
 
@@ -343,9 +345,9 @@ async function fetchBytes(url, label) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-document.addEventListener("arcweft-player-ready", () => {
+document.addEventListener("arcweft-player-ready", ({ detail }) => {
   const loading = document.getElementById("arcweft-loading");
-  const canvas = document.getElementById("arcweft-canvas");
+  const canvas = document.getElementById(detail.canvas);
   if (loading) {
     loading.hidden = true;
   }
@@ -370,17 +372,22 @@ document.addEventListener("arcweft-frame-observation", (event) => {
   }
 });
 
-document.addEventListener("arcweft-player-fatal", (event) => {
-  const message = String(event.detail ?? "Arcweft player failed");
-  window.__arcweftFatal = { kind: "runtime_fatal", message };
+document.addEventListener("arcweft-player-fatal", ({ detail }) => {
+  window.__arcweftFatal = detail;
+  const canvas = document.getElementById(detail.canvas);
+  if (canvas) delete canvas.dataset.arcweftReady;
   const loading = document.getElementById("arcweft-loading");
-  const fatal = document.getElementById("arcweft-fatal");
-  if (loading) {
-    loading.hidden = true;
+  if (loading) loading.hidden = true;
+  const audioButton = document.getElementById("arcweft-resume-audio");
+  if (audioButton) {
+    audioButton.hidden = true;
+    audioButton.onclick = null;
   }
+  const fatal = document.getElementById("arcweft-fatal");
   if (fatal) {
+    const action = detail.kind === "startup_fatal" ? "start" : "continue";
+    fatal.textContent = `Arcweft player could not ${action}.\n${detail.message}`;
     fatal.hidden = false;
-    fatal.textContent = `Arcweft player could not continue.\n${message}`;
   }
 });
 

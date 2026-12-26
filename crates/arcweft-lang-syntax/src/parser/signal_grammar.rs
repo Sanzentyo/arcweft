@@ -13,7 +13,7 @@ use super::shadow_recovery::{
 use super::type_ref::{emit_type, nominal_type_prefix_end};
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -36,9 +36,8 @@ pub(super) fn emit_declaration(
 fn emit_observable_type(parser: &mut DocumentParser<'_, '_>) {
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.signal.missing_colon",
         "Signal declaration requires `: ObservableType`",
     );

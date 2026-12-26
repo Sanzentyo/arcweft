@@ -50,6 +50,20 @@ glyphon/WGPU, atlas lifetime and renderer-coordinate adjustments stay above
 the Sans-I/O layout owner. Native, Web and headless consumers use the common
 layout rather than selecting different break plans.
 
+The shared resolver derives a `TextDocumentRevision` from the displayed UTF-8
+text, its source origin, the ordered run boundaries and source roles, and the
+ownership, base runs and text of each ruby annotation. A dialogue run includes
+its node index. The revision uses the first eight BLAKE3 bytes in the
+`arcweft.text-document-revision.v1` domain, interpreted as a little-endian
+integer. A subrange retains its owner's revision. A caller with an explicit
+source revision can supply it when constructing a resolved document.
+
+`TextLayoutHash` also covers the shaping styles, font inventory, layout
+constraints and resulting geometry. With the same source mapping, changing
+paint color or reissuing the containing program leaves the layout identity
+unchanged. The observed dialogue still retains its actual artifact and
+presentation generation.
+
 UAX #29 grapheme boundaries keep combining sequences and emoji ZWJ sequences
 intact through layout, hit testing and capture source ranges. UAX #50 vertical
 orientation distinguishes upright, sideways and alternate-form requests.

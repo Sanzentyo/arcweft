@@ -53,7 +53,12 @@ fn view_snapshot_metadata_preflight_precedes_earlier_payload_rejection() {
         },
     ];
     let error = inert.into_live(&owner).unwrap_err();
-    assert!(error.contains("string_bytes"), "{error}");
+    assert_eq!(
+        error,
+        AwbcRuntimeValueSnapshotError::Resource(RuntimeSchemaError::BudgetExceeded {
+            budget: "string_bytes"
+        })
+    );
 }
 
 #[test]
@@ -69,5 +74,10 @@ fn view_snapshot_tables_are_bounded_before_inert_activation() {
         })
         .collect();
     let error = inert.into_live(&owner).unwrap_err();
-    assert!(error.contains("sequence_items"), "{error}");
+    assert_eq!(
+        error,
+        AwbcRuntimeValueSnapshotError::Resource(RuntimeSchemaError::BudgetExceeded {
+            budget: "sequence_items"
+        })
+    );
 }

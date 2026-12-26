@@ -1,0 +1,8 @@
+flow opening() {
+    // @example
+}
+
+flow alice_intro() {}
+flow quiet_intro() {}
+flow silent() {}
+flow title() {}

@@ -43,8 +43,7 @@ impl ProofCallWitnessProjection {
             }
             CallAnalysisOutcome::Ambiguous(_)
             | CallAnalysisOutcome::Rejected(_)
-            | CallAnalysisOutcome::NonCallable(_)
-            | CallAnalysisOutcome::Missing(_) => None,
+            | CallAnalysisOutcome::NonCallable(_) => None,
         };
         Self {
             expression: facts.expression(),

@@ -334,26 +334,34 @@ pub(crate) fn parse_public_id(source: &str) -> Result<PublicId, RichTextDiagnost
     PublicId::try_new(source.to_owned()).map_err(|_| RichTextDiagnosticCode::InvalidSelector)
 }
 
-pub(crate) fn parse_color(source: &str) -> Result<CheckedColor, RichTextDiagnosticCode> {
-    if let Some(hex) = source.strip_prefix('#') {
-        if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(RichTextDiagnosticCode::InvalidColor);
+/// A Color expression denotes a literal RGBA8 value. Palette resources
+/// and named colors belong to rich text attribute grammar.
+pub(crate) fn parse_color_literal(source: &str) -> Result<CheckedColor, RichTextDiagnosticCode> {
+    let hex = source
+        .strip_prefix('#')
+        .ok_or(RichTextDiagnosticCode::InvalidColor)?;
+    if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(RichTextDiagnosticCode::InvalidColor);
+    }
+    let mut rgba = [255_u8; 4];
+    if matches!(hex.len(), 3 | 4) {
+        for (index, byte) in hex.bytes().enumerate() {
+            let channel = hex_nibble(byte)?;
+            rgba[index] = channel * 17;
         }
-        let mut rgba = [255_u8; 4];
-        if matches!(hex.len(), 3 | 4) {
-            for (index, byte) in hex.bytes().enumerate() {
-                let channel = hex_nibble(byte)?;
-                rgba[index] = channel * 17;
-            }
-        } else {
-            for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
-                let high = hex_nibble(pair[0])?;
-                let low = hex_nibble(pair[1])?;
-                rgba[index] = (high << 4) | low;
-            }
+    } else {
+        for (index, pair) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            let high = hex_nibble(pair[0])?;
+            let low = hex_nibble(pair[1])?;
+            rgba[index] = (high << 4) | low;
         }
-        return Ok(CheckedColor::Rgba8(rgba));
+    }
+    Ok(CheckedColor::Rgba8(rgba))
+}
+
+fn parse_color(source: &str) -> Result<CheckedColor, RichTextDiagnosticCode> {
+    if source.starts_with('#') {
+        return parse_color_literal(source);
     }
     let rgba = match source {
         "black" => [0, 0, 0, 255],
@@ -523,7 +531,7 @@ fn is_non_finite_spelling(source: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckedColor, parse_color, parse_integer};
+    use super::{CheckedColor, parse_color, parse_color_literal, parse_integer};
     use crate::checked_rich_text::RichTextDiagnosticCode;
 
     #[test]
@@ -541,6 +549,22 @@ mod tests {
         assert_eq!(
             parse_integer("-9223372036854775809"),
             Err(RichTextDiagnosticCode::Overflow)
+        );
+    }
+
+    #[test]
+    fn rich_text_names_do_not_become_color_literals() {
+        assert_eq!(
+            parse_color("blue"),
+            Ok(CheckedColor::Rgba8([0, 0, 255, 255]))
+        );
+        assert_eq!(
+            parse_color_literal("blue"),
+            Err(RichTextDiagnosticCode::InvalidColor)
+        );
+        assert_eq!(
+            parse_color_literal("@color.primary"),
+            Err(RichTextDiagnosticCode::InvalidColor)
         );
     }
 

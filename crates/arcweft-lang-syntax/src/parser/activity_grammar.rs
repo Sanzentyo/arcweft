@@ -10,7 +10,7 @@ use super::declaration::emit_retained_declaration_header;
 use super::expression::emit_expression;
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_open_delimiter, expected, find_matching_close,
+    bump_until, emit_close_delimiter, emit_open_delimiter, find_matching_close,
     find_statement_terminator, find_top_level_boundary, token_count, trimmed_end,
 };
 use super::type_ref::emit_type;
@@ -20,7 +20,7 @@ use crate::expressions::{
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{ActivityPolicySyntaxValue, SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{ActivityPolicySyntaxValue, FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -101,15 +101,14 @@ fn emit_activity_body(parser: &mut DocumentParser<'_, '_>) {
     }
 
     parser.start(SyntaxKind::ActivityBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{");
     let body_end = close.unwrap_or_else(|| token_count(parser));
     emit_activity_sections(parser, body_end);
     bump_until(parser, body_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.activity.missing_body_close",
     );
     parser.finish();
@@ -119,7 +118,7 @@ fn emit_missing_body(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::OPEN_BRACE.expected(),
         at,
     });
     parser.finish();
@@ -347,15 +346,14 @@ fn emit_port_block(
         parser.finish();
         return;
     }
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .map_or(section_end, |index| index.min(section_end));
     emit_ports(parser, close, direction, names);
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.activity.missing_port_block_close",
     );
     bump_until(parser, section_end);
@@ -437,7 +435,7 @@ fn emit_port_type(parser: &mut DocumentParser<'_, '_>, entry_end: usize) {
     if !parser.at(":") {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::COLON.expected(),
             at,
         });
         parser.finish();
@@ -491,15 +489,14 @@ fn emit_contract_block(
         parser.finish();
         return;
     }
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .map_or(section_end, |index| index.min(section_end));
     emit_activity_contract_clauses(parser, close);
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.activity.missing_contract_close",
     );
     bump_until(parser, section_end);
@@ -653,7 +650,7 @@ fn emit_assignment(parser: &mut DocumentParser<'_, '_>, code: &'static str) {
     }
     let at = parser.current_offset();
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::EQUALS.expected(),
         at,
     });
     parser.finish();

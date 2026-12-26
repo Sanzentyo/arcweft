@@ -74,6 +74,24 @@ programs do not synthesize an Entry ID. Entry invocation retains its complete
 target validation; program invocation resolves the unique verified program
 binding and its complete function signature.
 
+Product admission keeps the [verified resume conditions](../05-build-and-security/product-awfb-bytecode.md#resume-conditions)
+with the immutable executable. A checkpoint uses the current cursor of the
+active frame and the exact return cursor of each caller. It checks the values
+that would occupy the registers after a projected instruction against the
+conditions at its next cursor. During unwinding the remaining scopes must
+form a prefix of the verified stack. Other frames require an exact match.
+A change of program also changes the authority for these checks, while all
+retained values continue to share the enclosing resource allowance.
+
+A private instruction checkpoint records the declared register count and
+each occupied place with its original index. A record with moved fields
+retains its identity and remaining children, even when every child has moved.
+Rollback reinstates the gaps and trailing vacant slots before replacing the
+live frame. This also applies to the destination frame of a pending Flow
+transfer. The full register inventory is checked and charged before capture.
+The private checkpoint has no decoder and cannot be cloned. A public save
+still contains every register in layout order.
+
 A directly launched Flow keeps its original function origin across `goto`.
 The current root frame may then belong to another exact Flow binding in the
 same program. Live checkpoints, inert restore, and terminal-result admission
@@ -139,6 +157,10 @@ parent's original result binding and resume point. The version-one save
 retains both the pending dialogue packet and the active receiver relation at
 their respective step boundaries. A Line registry belongs to its activation,
 and Flow registry access follows that activation's receiver ancestry.
+An optional read of an absent row produces `None`. A required read or drop
+of an absent row traps with `MissingRegistryValue` (wire tag `11`, parity
+label `missing_registry_value`). The step reports a runtime diagnostic.
+The absence of the execution scope itself is a separate admission error.
 
 A line handle returned to an activation retains the issuing dialogue's
 identity. Moves and drops update the exact receiving fiber slot and the
@@ -217,17 +239,29 @@ A dialogue terminator:
 
 ### Choice
 
-A choice terminator:
+The Flow evaluates each visited condition once into a typed boolean local.
+A branch that was skipped has neither outcome. The terminator reads these
+locals from its active frame and freezes one state per original source row.
+Only visible rows are presented. A disabled row has no selection action.
+A menu with no eligible row transfers to its fallback or fails before
+suspending. The [language rules](../01-language/grammar.md#choice)
+define the difference between absence, visibility and eligibility.
 
-- evaluates every option guard in declaration order;
-- presents the complete filtered option vector with public IDs, labels, and
-  mapped effects;
-- stores the option-to-table-index mapping in the active choice state;
-- exposes `FlowFiberStatus::Choice` until explicit selection;
-- accepts selection by public ID or label and optionally checks the choice public
-  ID carried by the routed input;
-- diagnoses invalid or stale selections without resuming;
-- writes the selected canonical value and resumes exactly once.
+Each presentation receives a fresh nonzero `ChoiceInstanceId`. The
+`choice` event carries `InteractionPayload::Choice` with that instance and
+the selected option’s public ID. A stale, disabled, hidden, unknown or
+ambiguous selection emits an input diagnostic and leaves the wait intact.
+Re-entering the same Flow issues a new instance. The runtime uses the
+original source ordinal for transfer and effects. A successful selection
+emits a single `ChoiceSelected` event and resumes once.
+
+Text-driven tools first check for an exact public ID. Otherwise a unique
+visible label may be resolved to a selection. A disabled match fails and
+an ambiguous label cannot pick the first row. Automated input and replay
+retain the resolved selection. A restored menu must agree with its issuing
+operation, saved activation, retained booleans and active suspension.
+Restoration evaluates no authored conditions and imports no executable
+targets from the presentation.
 
 ## Await and await-many
 

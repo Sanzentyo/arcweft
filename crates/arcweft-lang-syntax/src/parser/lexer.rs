@@ -10,7 +10,10 @@ pub(super) use id_ref::{typed_entity_reference, typed_entity_reference_source};
 pub(super) use lifetime::typed_lifetime_registry_path;
 pub(super) use literal::typed_literal;
 
+use super::fragment::{ExpectedToken, ParseCompletion};
+
 use crate::grammar::kinds::SyntaxKind;
+use crate::literal::{IntRadix, NumericSuffix};
 use crate::name::{is_identifier_continue, is_identifier_start};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,17 +75,19 @@ fn token_local_range(token: LexToken, start: usize, end: usize) -> SourceRange {
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BlockCommentKind {
-    Ordinary,
-    Documentation,
+pub(super) const BLOCK_COMMENT_END: &str = "*/";
+
+#[derive(Clone, Copy)]
+struct BlockComment {
+    kind: SyntaxKind,
+    opener: SourceRange,
 }
 
 pub(super) struct DocumentLexer<'a> {
     source: &'a str,
     cursor: usize,
     end: usize,
-    block_comment: Option<BlockCommentKind>,
+    block_comment: Option<BlockComment>,
 }
 
 impl<'a> DocumentLexer<'a> {
@@ -95,7 +100,38 @@ impl<'a> DocumentLexer<'a> {
         }
     }
 
-    pub(super) fn lex(mut self) -> Box<[LexToken]> {
+    pub(super) fn unclosed_comment(&self) -> Option<SourceRange> {
+        self.block_comment.map(|comment| comment.opener)
+    }
+
+    /// A quote can only be continued at the end of its own lexical token.
+    /// Recovery can expose a newline or a closing bracket after a broken string.
+    pub(super) fn lex_fragment(mut self) -> (Box<[LexToken]>, ParseCompletion) {
+        let tokens = self.lex();
+        let state = if let Some(token) = tokens
+            .iter()
+            .find(|t| t.kind() == SyntaxKind::UnterminatedStringToken)
+        {
+            if token.range().end() == self.end {
+                let spelling = &self.source[token.range().as_range()];
+                let hashes = raw_string_hashes(spelling).unwrap_or_default();
+                ParseCompletion::Incomplete {
+                    expected: vec![ExpectedToken::new(format!("\"{hashes}"))],
+                }
+            } else {
+                ParseCompletion::Invalid
+            }
+        } else if self.block_comment.is_some() {
+            ParseCompletion::Incomplete {
+                expected: vec![ExpectedToken::new(BLOCK_COMMENT_END)],
+            }
+        } else {
+            ParseCompletion::Complete
+        };
+        (tokens, state)
+    }
+
+    pub(super) fn lex(&mut self) -> Box<[LexToken]> {
         let mut tokens = Vec::new();
         while let Some(token) = self.next_token() {
             tokens.push(token);
@@ -140,13 +176,18 @@ impl<'a> DocumentLexer<'a> {
         if source.starts_with("//") {
             return Some((SyntaxKind::CommentToken, take_until_newline(source)));
         }
-        if source.starts_with("/**") || source.starts_with("/*!") {
-            self.block_comment = Some(BlockCommentKind::Documentation);
-            return Some(self.block_comment_token(source, BlockCommentKind::Documentation));
-        }
         if source.starts_with("/*") {
-            self.block_comment = Some(BlockCommentKind::Ordinary);
-            return Some(self.block_comment_token(source, BlockCommentKind::Ordinary));
+            let kind = if source.starts_with("/**") || source.starts_with("/*!") {
+                SyntaxKind::DocCommentToken
+            } else {
+                SyntaxKind::CommentToken
+            };
+            let comment = BlockComment {
+                kind,
+                opener: SourceRange::new(self.cursor, self.cursor + "/*".len()),
+            };
+            self.block_comment = Some(comment);
+            return Some(self.block_comment_token(source, comment));
         }
         if let Some((len, closed)) = raw_string_len(source) {
             return Some((
@@ -209,35 +250,26 @@ impl<'a> DocumentLexer<'a> {
         Some((SyntaxKind::TextToken, first.len_utf8()))
     }
 
-    fn block_comment_token(
-        &mut self,
-        source: &str,
-        comment: BlockCommentKind,
-    ) -> (SyntaxKind, usize) {
+    fn block_comment_token(&mut self, source: &str, comment: BlockComment) -> (SyntaxKind, usize) {
         if let Some(len) = newline_len(source) {
             return (SyntaxKind::NewlineToken, len);
         }
-        let close = source.find("*/").map(|index| index + 2);
-        let newline = source.find(['\r', '\n']);
-        let len = match (close, newline) {
-            (Some(close), Some(newline)) if close <= newline => {
-                self.block_comment = None;
-                close
+        // Stop at the first boundary instead of rescanning the remaining comment
+        // for every newline. The opening star cannot also close the comment.
+        let bytes = source.as_bytes();
+        let mut end = comment.opener.end().saturating_sub(self.cursor);
+        while let Some(byte) = bytes.get(end) {
+            match byte {
+                b'\r' | b'\n' => break,
+                b'*' if bytes[end..].starts_with(BLOCK_COMMENT_END.as_bytes()) => {
+                    self.block_comment = None;
+                    end += BLOCK_COMMENT_END.len();
+                    break;
+                }
+                _ => end += 1,
             }
-            (Some(close), None) => {
-                self.block_comment = None;
-                close
-            }
-            (_, Some(newline)) => newline,
-            (None, None) => source.len(),
-        };
-        (
-            match comment {
-                BlockCommentKind::Ordinary => SyntaxKind::CommentToken,
-                BlockCommentKind::Documentation => SyntaxKind::DocCommentToken,
-            },
-            len,
-        )
+        }
+        (comment.kind, end)
     }
 }
 
@@ -263,7 +295,7 @@ fn take_while(source: &str, predicate: impl Fn(char) -> bool) -> usize {
         .unwrap_or(0)
 }
 
-fn raw_string_len(source: &str) -> Option<(usize, bool)> {
+fn raw_string_hashes(source: &str) -> Option<&str> {
     let bytes = source.as_bytes();
     if bytes.first() != Some(&b'r') {
         return None;
@@ -272,11 +304,13 @@ fn raw_string_len(source: &str) -> Option<(usize, bool)> {
     while bytes.get(quote) == Some(&b'#') {
         quote += 1;
     }
-    if bytes.get(quote) != Some(&b'"') {
-        return None;
-    }
-    let hashes = quote - 1;
-    let body_start = quote + 1;
+    (bytes.get(quote) == Some(&b'"')).then_some(&source[1..quote])
+}
+
+fn raw_string_len(source: &str) -> Option<(usize, bool)> {
+    let hashes = raw_string_hashes(source)?.len();
+    let bytes = source.as_bytes();
+    let body_start = 2 + hashes;
     let mut search = body_start;
     while let Some(relative) = source[search..].find('"') {
         let close_quote = search + relative;
@@ -363,40 +397,22 @@ fn entity_reference_len(source: &str) -> usize {
 }
 
 fn number_len(source: &str) -> usize {
-    let bytes = source.as_bytes();
-    let (_, mut cursor) = number_body_bounds(source);
-    while bytes
-        .get(cursor)
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-    {
-        cursor += 1;
-    }
-    if bytes.get(cursor) == Some(&b'%') {
-        cursor += 1;
-    }
-    cursor
+    let (_, body_end) = number_body_bounds(source);
+    body_end + NumericSuffix::spelling(&source[body_end..]).len()
 }
 
-fn number_body_bounds(source: &str) -> (usize, usize) {
+fn number_body_bounds(source: &str) -> (IntRadix, usize) {
     let bytes = source.as_bytes();
-    if bytes.first() == Some(&b'0')
-        && let Some(prefix) = bytes.get(1).copied()
-        && matches!(prefix, b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
-    {
-        let radix = match prefix {
-            b'x' | b'X' => 16,
-            b'b' | b'B' => 2,
-            b'o' | b'O' => 8,
-            _ => unreachable!("matched the closed radix-prefix inventory"),
-        };
-        let mut cursor = 2;
+    let radix = IntRadix::from_number_source(source);
+    if radix != IntRadix::Decimal {
+        let mut cursor = radix.prefix_len();
         while bytes
             .get(cursor)
-            .is_some_and(|byte| *byte == b'_' || char::from(*byte).is_digit(radix))
+            .is_some_and(|&byte| byte == b'_' || char::from(byte).is_digit(radix.base()))
         {
             cursor += 1;
         }
-        return (2, cursor);
+        return (radix, cursor);
     }
 
     let mut cursor = 1;
@@ -416,13 +432,8 @@ fn number_body_bounds(source: &str) -> (usize, usize) {
         }
     }
     if matches!(bytes.get(cursor), Some(b'e' | b'E')) {
-        let suffix_end = cursor
-            + bytes[cursor..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
-                .count();
-        if crate::literal::UnitNumberSuffix::parse(&source[cursor..suffix_end]).is_some() {
-            return (0, cursor);
+        if NumericSuffix::starts_decimal_suffix(&source[cursor..]) {
+            return (radix, cursor);
         }
         cursor += 1;
         if matches!(bytes.get(cursor), Some(b'+' | b'-')) {
@@ -435,7 +446,7 @@ fn number_body_bounds(source: &str) -> (usize, usize) {
             cursor += 1;
         }
     }
-    (0, cursor)
+    (radix, cursor)
 }
 
 fn punctuation_len(source: &str) -> Option<usize> {
@@ -557,6 +568,83 @@ fn is_keyword(spelling: &str) -> bool {
 mod tests {
     use super::DocumentLexer;
     use crate::grammar::kinds::SyntaxKind;
+
+    #[test]
+    fn zero_accepts_complete_float_and_unit_suffixes_before_a_separator() {
+        use super::LiteralLexemePart;
+        use crate::literal::{FloatSuffix, IntRadix, SyntaxLiteralValue, UnitNumberSuffix};
+
+        for format in FloatSuffix::ALL {
+            let suffix = format.as_str();
+            let source = format!("0{suffix}+1{suffix}");
+            let tokens = DocumentLexer::new(&source).lex();
+            assert_eq!(tokens.len(), 3, "{source}");
+            let spelling = &source[tokens[0].range().as_range()];
+            assert_eq!(spelling, format!("0{suffix}"));
+            assert_eq!(IntRadix::from_number_source(&source), IntRadix::Decimal);
+            let literal = super::typed_literal(tokens[0], spelling);
+            let SyntaxLiteralValue::Decimal(value) = literal.syntax().value() else {
+                panic!("expected a decimal for {spelling}");
+            };
+            assert_eq!(value.integral_digits(), "0");
+            assert_eq!(value.suffix(), Some(format));
+            assert_eq!(literal.syntax().numeric_digit_count(), Some(1));
+            let [body, ending] = literal.components() else {
+                panic!("a zero value has a body and a suffix");
+            };
+            assert_eq!(body.part(), LiteralLexemePart::Body);
+            assert_eq!(ending.part(), LiteralLexemePart::Suffix);
+            assert_eq!(&source[body.range().as_range()], "0");
+            assert_eq!(&source[ending.range().as_range()], suffix);
+        }
+
+        for unit in [
+            UnitNumberSuffix::Bpm,
+            UnitNumberSuffix::Bars,
+            UnitNumberSuffix::Em,
+        ] {
+            let source = format!("0{}", unit.as_str());
+            let tokens = DocumentLexer::new(&source).lex();
+            let literal = super::typed_literal(tokens[0], &source);
+            assert!(
+                matches!(literal.syntax().value(), SyntaxLiteralValue::Unit { unit: actual, .. } if *actual == unit),
+                "{source}"
+            );
+            assert!(!literal.syntax().shape().has_prefix());
+            assert!(literal.syntax().shape().has_unit());
+        }
+    }
+
+    #[test]
+    fn radix_digits_win_and_partial_suffixes_do_not_turn_into_decimal_zero() {
+        use crate::literal::{IntRadix, SyntaxLiteralValue};
+
+        for (source, radix, digits) in [
+            ("0b1010", IntRadix::Binary, "1010"),
+            ("0B0u16", IntRadix::Binary, "0"),
+            ("0xbf16", IntRadix::Hexadecimal, "bf16"),
+            ("0xf128", IntRadix::Hexadecimal, "f128"),
+        ] {
+            let tokens = DocumentLexer::new(source).lex();
+            let literal = super::typed_literal(tokens[0], source);
+            let SyntaxLiteralValue::Integer(integer) = literal.syntax().value() else {
+                panic!("expected a radix integer for {source}");
+            };
+            assert_eq!(integer.radix(), radix);
+            assert_eq!(integer.digits(), digits);
+            assert!(literal.syntax().shape().has_prefix());
+        }
+        for source in ["0b", "0b2", "0bf", "0bf16tail", "0b1bf16", "0bpmx"] {
+            let tokens = DocumentLexer::new(source).lex();
+            assert_eq!(tokens.len(), 1);
+            let literal = super::typed_literal(tokens[0], source);
+            assert!(
+                matches!(literal.syntax().value(), SyntaxLiteralValue::Invalid(_)),
+                "{source}"
+            );
+            assert!(literal.syntax().shape().has_prefix());
+        }
+    }
 
     #[test]
     fn registered_units_starting_with_e_are_distinct_from_exponents() {

@@ -1043,27 +1043,31 @@ impl CallableEvaluatedEffect {
         let group = coordinate.group().get();
         let parameter = coordinate.parameter().get();
         match (self, group, parameter) {
-            (Self::Log(_), 0, 0) | (Self::Panic | Self::Fail | Self::Bail, 0, 0) => Some(Message),
+            (Self::Log(_) | Self::Panic | Self::Fail | Self::Bail, 0, 0) | (Self::Ensure, 0, 1) => {
+                Some(Message)
+            }
             (Self::SignalWrite | Self::MetricWrite, 0, 0) => Some(Target),
             (Self::SignalWrite | Self::MetricWrite, 0, 1) => Some(Value),
             (Self::EmitEvent, 0, 0) => Some(Event),
             (Self::EmitAction, 0, 0) => Some(Value),
             (Self::Ensure, 0, 0) => Some(Condition),
-            (Self::Ensure, 0, 1) => Some(Message),
             (Self::Drop(DropCallableId::Drop | DropCallableId::DropOptional), 0, 0)
             | (Self::Drop(DropCallableId::DropWithPolicy), 1, 0) => Some(Target),
             (Self::Drop(DropCallableId::DropWithPolicy), 0, 0) => Some(Policy),
-            (Self::Drop(DropCallableId::OnDrop), _, _)
-            | (Self::Log(_), _, _)
-            | (Self::SignalWrite, _, _)
-            | (Self::MetricWrite, _, _)
-            | (Self::EmitEvent, _, _)
-            | (Self::EmitAction, _, _)
-            | (Self::Panic, _, _)
-            | (Self::Fail, _, _)
-            | (Self::Bail, _, _)
-            | (Self::Ensure, _, _)
-            | (Self::Drop(_), _, _) => None,
+            (
+                Self::Drop(DropCallableId::OnDrop | _)
+                | Self::Log(_)
+                | Self::SignalWrite
+                | Self::MetricWrite
+                | Self::EmitEvent
+                | Self::EmitAction
+                | Self::Panic
+                | Self::Fail
+                | Self::Bail
+                | Self::Ensure,
+                _,
+                _,
+            ) => None,
         }
     }
 
@@ -1682,7 +1686,7 @@ impl CallableParameterValueRule {
         match (matching.next(), matching.next()) {
             (Some(selected), None) => selected == index,
             (None, None) => index == self.guarded.len(),
-            (Some(_), Some(_)) | (None, Some(_)) => false,
+            (Some(_) | None, Some(_)) => false,
         }
     }
 }
@@ -2143,7 +2147,7 @@ pub enum CallableValidator {
     Dialogue(DialogueCallableId),
     Content(ContentCallableIdentity),
     Collection(CollectionMethodId),
-    StandardMap(super::StandardMapFamily),
+    StandardTransform(super::StandardTransform),
     PresentationHandle(PresentationHandleMethodId),
     Integer(IntegerMethodId),
     Domain(DomainMethodId),
@@ -2731,7 +2735,7 @@ impl CallableSignatureSchema {
             self.core
                 .groups
                 .iter()
-                .flat_map(|group| group.parameters())
+                .flat_map(CallableParameterGroup::parameters)
                 .any(|parameter| {
                     parameter
                         .name()
@@ -2744,7 +2748,7 @@ impl CallableSignatureSchema {
                     self.core
                         .groups
                         .iter()
-                        .flat_map(|group| group.parameters())
+                        .flat_map(CallableParameterGroup::parameters)
                         .any(|parameter| {
                             parameter
                                 .name()

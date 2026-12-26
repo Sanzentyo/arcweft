@@ -1,42 +1,35 @@
 //! Expression-family checking outside ordinary-call resolution.
 
-#[path = "expressions/completion.rs"]
+mod binary;
 mod completion;
-#[path = "expressions/control_results.rs"]
 mod control_results;
-#[path = "dialogue_line_plan.rs"]
 pub(super) mod dialogue_line_plan;
-#[path = "expressions/records.rs"]
 mod records;
-#[path = "expressions/source_effects.rs"]
 mod source_effects;
-#[path = "expressions/style.rs"]
 mod style;
-#[path = "expressions/thread.rs"]
 mod thread;
 
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use super::pending_effects::SourceTypeDecisionUse;
 use super::{
     Analyzer, ArrayLength, BTreeSet, BorrowKind, CandidateSemanticProjection, CheckedAwait,
-    CheckedAwaitPendingObserver, CheckedChoice, CheckedChoiceGoto, CheckedChoicePlan,
-    CheckedChoicePlanItem, CheckedChoicePlanKey, CheckedClosure, CheckedDialogueEffectSiteOrdinal,
+    CheckedAwaitPendingObserver, CheckedChoice, CheckedChoicePlan, CheckedChoicePlanItem,
+    CheckedChoicePlanKey, CheckedClosure, CheckedDialogueEffectSiteOrdinal,
     CheckedDialogueEffectTrigger, CheckedExpressionResolution, CheckedProjectItem,
     CheckedStageLook, CheckedTrigger, CheckedTryCarrier, CheckedTypeSelection,
     CheckedValueResolution, CheckedViewCall, EffectId, EffectSet, EntityKind, ExprId,
     FinalSemanticAnalysisError, HirAwaitBranchKind, HirBinaryOp, HirBorrowKind, HirCallArgument,
-    HirChoiceCompactAction, HirChoiceItem, HirComputationBlockKind, HirExpr, HirExprKind, HirIdRef,
-    HirIntegerLiteral, HirItemKind, HirLiteral, HirModule, HirPathRoot, HirPathSegment,
-    HirPostfixBracket, HirPostfixBracketCandidates, HirRecordField, HirScopeKind, HirScopeOwner,
-    HirSelectedMember, HirSourcePresence, HirSourceQuery, HirSourceSite, HirStmtKind,
-    HirTypeSourceRole, HirUnaryOp, LocalLookup, PostfixBracketResolution,
-    PreparedDialogueApplication, PreparedDialogueEffectPlan, PreparedDialogueEffectSite,
-    PreparedExpressionFact, PreparedExpressionShell, PreparedImplicitCallableBody,
-    PreparedOwnerBoundExpression, PreparedOwnerBoundResolution, PreparedResolvedExpression,
-    PreparedTryBoundary, ProjectNominalBody, ProjectNominalDeclaration, ProjectNominalType,
-    ProjectTypeTarget, ProjectValueLookup, RegisteredSemanticValueId, ScopeId, SourceSpan,
-    TypeKind,
+    HirComputationBlockKind, HirExpr, HirExprKind, HirIdRef, HirIntegerLiteral, HirItemKind,
+    HirLiteral, HirModule, HirPathRoot, HirPathSegment, HirPostfixBracket,
+    HirPostfixBracketCandidates, HirRecordField, HirScopeKind, HirScopeOwner, HirSelectedMember,
+    HirSourcePresence, HirSourceQuery, HirSourceSite, HirStmtKind, HirTypeSourceRole, HirUnaryOp,
+    LocalLookup, PostfixBracketResolution, PreparedDialogueApplication, PreparedDialogueEffectPlan,
+    PreparedDialogueEffectSite, PreparedExpressionFact, PreparedExpressionShell,
+    PreparedImplicitCallableBody, PreparedOwnerBoundExpression, PreparedOwnerBoundResolution,
+    PreparedResolvedExpression, PreparedTryBoundary, ProjectNominalBody, ProjectNominalDeclaration,
+    ProjectNominalType, ProjectTypeTarget, ProjectValueLookup, RegisteredSemanticValueId, ScopeId,
+    SourceSpan, TypeKind,
     calls::checked_character_dialogue_target,
     expression_types::{
         SourceTypePreparation, common_type, expected_item, indexed_item, literal_type,
@@ -53,7 +46,7 @@ use crate::callable::{
 use crate::effect_row::{DecisionControl, DecisionWork};
 use crate::final_analysis::CheckedCompileTimeCallee;
 use crate::final_analysis::prepared::{PreparedTryDiagnosticSites, TryDestination};
-use crate::final_analysis::type_rules::{integer_suffix_type, nonnegative_integer_magnitude_fits};
+use crate::final_analysis::type_rules::{CheckedInteger, integer_suffix_type};
 use crate::registration::RegisteredExternalOwner;
 use crate::types::PreparedEffects;
 use arcweft_lang_hir::body_edges::{HirBodyChild, HirBodyKind};
@@ -158,13 +151,22 @@ impl AnalyzerApplicationCalleeExpectation<'_> {
         };
         *params = self.parameters.to_vec();
         if let Some(result) = self.result {
-            *return_type = Box::new(result.clone());
+            **return_type = result.clone();
         }
         Some(expected)
     }
 }
 
 impl<'a> AnalyzerExpressionExpectation<'a> {
+    /// A positional application can determine the input of an implicit
+    /// function even when its result must be inferred from the body.
+    fn unary_invocation(&self) -> Option<AnalyzerApplicationCalleeExpectation<'a>> {
+        match self {
+            Self::ApplicationCallee(expected) if expected.parameters.len() == 1 => Some(*expected),
+            _ => None,
+        }
+    }
+
     pub(super) fn application_callee(&self) -> Option<AnalyzerApplicationCalleeExpectation<'_>> {
         match self {
             Self::ApplicationCallee(expected) => Some(*expected),
@@ -641,7 +643,7 @@ impl Analyzer<'_, '_, '_> {
         }
     }
 
-    fn cached_expression_fact(
+    pub(super) fn cached_expression_fact(
         &self,
         context: &AnalyzerExpressionContext<'_>,
         owner: ExprId,
@@ -951,6 +953,7 @@ impl Analyzer<'_, '_, '_> {
             })?;
         let required = region.requires_abstraction();
         if !required
+            && expectation.unary_invocation().is_none()
             && !matches!(expectation.contextual_shape(), Some(TypeKind::Function { params, .. }) if params.len() == 1)
         {
             return Ok(None);
@@ -1136,7 +1139,7 @@ impl Analyzer<'_, '_, '_> {
                             authority,
                         ) => self
                             .facts
-                            .candidate_expression(&authority, owner)
+                            .candidate_expression(authority, owner)
                             .ok()
                             .flatten(),
                     };
@@ -1165,14 +1168,19 @@ impl Analyzer<'_, '_, '_> {
                     result.map(|result| (scope_context.parameter.clone(), result))
                 }),
         };
+        let invocation = expectation.unary_invocation();
         let parameter = contextual
             .as_ref()
             .map(|(parameter, _)| parameter.clone())
+            .or_else(|| invocation.map(|callee| callee.parameters[0].clone()))
             .map_or_else(
                 || self.infer_implicit_parameter(context, module, owner, expression, &placeholders),
                 Ok,
             )?;
-        let expected_result = contextual.as_ref().map(|(_, result)| result);
+        let expected_result = contextual
+            .as_ref()
+            .map(|(_, result)| result)
+            .or_else(|| invocation.and_then(|callee| callee.result));
         let body_expectation =
             self.project_expression_expectation(context, owner, expectation, expected_result)?;
         let (body, result, body_effects, value_results) = if matches!(
@@ -1447,12 +1455,7 @@ impl Analyzer<'_, '_, '_> {
             expression,
             fact,
             |local| self.facts.locals().get(&local),
-            |child| {
-                self.facts
-                    .expressions()
-                    .get(&child)
-                    .and_then(PreparedExpressionFact::local_place_source)
-            },
+            |child| self.facts.expressions().get(&child),
             access,
         )?;
         let uses = inputs
@@ -1539,41 +1542,26 @@ impl Analyzer<'_, '_, '_> {
                 .prepare_pipe_expression(context, owner, pipe, expectation)
                 .map(Some),
             HirExprKind::Placeholder(HirPlaceholderKind::PipeLeft) => {
-                let pipe_owner = self
-                    .topology
-                    .module(owner.module())
-                    .ok_or_else(|| {
-                        AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
-                    })?
-                    .expression_uses()
-                    .pipe_left_owner(owner)
-                    .map_err(|_| {
-                        AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
-                    })?;
-                let pipe = self
-                    .pipe_stack
-                    .iter()
-                    .rev()
-                    .find(|context| pipe_owner == Some(context.owner))
+                let (pipe, input) = self
+                    .pipe_input(owner)
+                    .map_err(AnalyzerExpressionError::fatal)?
                     .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?;
+                // Read the binding by its lexical owner. Statement inference
+                // may revisit an initializer with no active call frame.
+                let left = self.evaluate_expression(context, input, None)?;
+                let value = left
+                    .value_type()
+                    .ok_or_else(|| AnalyzerExpressionError::rejected(input))?;
                 if let Some(expected) = expectation.complete_type() {
-                    let mismatch = self
-                        .source_type_preparation(context.work())
-                        .and_then(|types| {
-                            types.contextual_type_mismatch(owner, expected, &pipe.value)
-                        })
-                        .map_err(AnalyzerExpressionError::fatal)?;
-                    if mismatch {
-                        return Err(AnalyzerExpressionError::rejected(owner));
-                    }
+                    self.check_prepared_contextual_type(context, owner, expected, value)?;
                 }
                 let prepared = PreparedOwnerBoundExpression::new(
                     PreparedExpressionShell::value(
-                        pipe.value.clone(),
+                        value.clone(),
                         CheckedTypeSelection::Expected,
                         EffectSet::new(),
                     ),
-                    PreparedOwnerBoundResolution::pipe_left(pipe.owner),
+                    PreparedOwnerBoundResolution::pipe_left(pipe),
                 );
                 Ok(Some(PreparedExpressionFact::from(prepared)))
             }
@@ -1692,7 +1680,7 @@ impl Analyzer<'_, '_, '_> {
                     return Ok(Some(variant));
                 }
                 if let Some(callable) =
-                    self.prepare_declared_callable_value(context, module, owner, expected)?
+                    self.prepare_qualified_value(context, module, owner, expected)?
                 {
                     return Ok(Some(callable));
                 }
@@ -1991,7 +1979,7 @@ impl Analyzer<'_, '_, '_> {
                 )
                 .map_err(E::from),
             HirExprKind::NamedBlock(block) => self
-                .check_control_named_block_expression(context, module, owner, block, expectation)
+                .check_control_named_block_expression(context, module, block, expectation)
                 .map_err(E::from),
             HirExprKind::Loop(loop_expression) => self
                 .check_control_loop_expression(context, module, owner, loop_expression, expectation)
@@ -2116,9 +2104,7 @@ impl Analyzer<'_, '_, '_> {
                 .into(),
             );
         }
-        if let Some(callable) =
-            self.prepare_declared_callable_value(context, module, owner, expected)?
-        {
+        if let Some(callable) = self.prepare_qualified_value(context, module, owner, expected)? {
             return Ok(callable);
         }
         if let Some(field) = self.prepare_project_field_path_receiver(
@@ -2162,7 +2148,7 @@ impl Analyzer<'_, '_, '_> {
                 &self
                     .source_type_preparation(context.work())
                     .map_err(AnalyzerExpressionError::fatal)?,
-                self.catalogs.world.environment().typecheck_env(),
+                self.catalogs.world.environment(),
                 path,
                 owner,
             )
@@ -2171,6 +2157,12 @@ impl Analyzer<'_, '_, '_> {
                 return Err(AnalyzerExpressionError::fatal(
                     FinalSemanticAnalysisError::UnknownValuePath {
                         owner,
+                        in_interpolation: matches!(
+                            self.topology.module(owner.module())
+                                .and_then(|module| module.expression_uses().row(owner))
+                                .and_then(|row| row.parent_role()),
+                            Some(arcweft_lang_hir::expr::HirExpressionChildRole::DialogueInterpolation { .. })
+                        ),
                         path: Box::new(path.clone()),
                         path_source: expression_span(module, owner)
                             .map_err(AnalyzerExpressionError::fatal)?,
@@ -2203,43 +2195,13 @@ impl Analyzer<'_, '_, '_> {
                 CheckedTypeSelection::Inferred,
             )),
             HirExprKind::Literal(literal) => {
-                if matches!(literal, HirLiteral::String(_))
-                    && let Some(expected @ TypeKind::CompileTimeScalar(scalar)) = expected
-                    && scalar.kind() == crate::types::CompileTimeScalarKind::FontFamily
-                {
-                    crate::checked_text_proxy::reduce_scalar_literal(
-                        literal,
-                        &crate::checked_text_proxy::CheckedCompileTimeScalarKind::FontFamily,
-                    )
-                    .map_err(|_| AnalyzerExpressionError::rejected(owner))?;
-                    return Ok(Some(
-                        crate::final_analysis::prepared::PreparedResolvedExpression::value(
-                            expected.clone(),
-                            CheckedTypeSelection::Expected,
-                            EffectSet::new(),
-                            CheckedExpressionResolution::Literal(literal.clone()),
-                        ),
-                    ));
-                }
                 if let HirLiteral::UnitNumber(arcweft_lang_hir::leaf::HirUnitNumberLiteral::Value {
                     unit,
                     ..
                 }) = literal
                     && let Some(kind) = super::expression_types::unit_scalar_kind(*unit, expected)
                 {
-                    use crate::checked_text_proxy::CheckedCompileTimeScalarKind;
-                    let checked_kind = match kind {
-                        crate::types::CompileTimeScalarKind::Length => {
-                            CheckedCompileTimeScalarKind::Length
-                        }
-                        crate::types::CompileTimeScalarKind::Ratio => {
-                            CheckedCompileTimeScalarKind::Ratio
-                        }
-                        crate::types::CompileTimeScalarKind::Angle => {
-                            CheckedCompileTimeScalarKind::Angle
-                        }
-                        _ => return Err(AnalyzerExpressionError::rejected(owner)),
-                    };
+                    let checked_kind = kind.into();
                     crate::checked_text_proxy::reduce_scalar_literal(literal, &checked_kind)
                         .map_err(|_| AnalyzerExpressionError::rejected(owner))?;
                     let (ty, selection) = match literal_type(literal, expected) {
@@ -2365,7 +2327,7 @@ impl Analyzer<'_, '_, '_> {
                     .or_else(|| expected_item(expected).cloned())
                     .unwrap_or(TypeKind::I32);
                 for (ordinal, element) in sequence.elements().iter().enumerate() {
-                    if !nonnegative_integer_magnitude_fits(element.magnitude(), &item) {
+                    if CheckedInteger::nonnegative(element.magnitude(), &item).is_none() {
                         let item = self
                             .observe_source_type_with_dependencies(context, owner, &item)
                             .map_err(AnalyzerExpressionError::fatal)?;
@@ -2501,58 +2463,6 @@ impl Analyzer<'_, '_, '_> {
         Ok(structural_expression(ty, selection))
     }
 
-    fn check_binary_expression_kind(
-        &mut self,
-        context: &AnalyzerExpressionContext<'_>,
-        _module: &HirModule,
-        owner: ExprId,
-        expression: &HirExpr,
-        expected: Option<&TypeKind<crate::types::PreparedEffects>>,
-    ) -> Result<Option<PreparedResolvedExpression>, AnalyzerExpressionError> {
-        match expression.kind() {
-            HirExprKind::Binary(binary) => {
-                let left = self.evaluate_expression(context, binary.left(), None)?;
-                let left_type = left.value_type().ok_or_else(|| {
-                    AnalyzerExpressionError::fatal(
-                        FinalSemanticAnalysisError::ExpressionTypeUnavailable {
-                            owner: binary.left(),
-                        },
-                    )
-                })?;
-                let right = self.evaluate_expression(context, binary.right(), Some(left_type))?;
-                let right_type = right.value_type().ok_or_else(|| {
-                    AnalyzerExpressionError::fatal(
-                        FinalSemanticAnalysisError::ExpressionTypeUnavailable {
-                            owner: binary.right(),
-                        },
-                    )
-                })?;
-                let ty = match binary.operator() {
-                    HirBinaryOp::Implies
-                    | HirBinaryOp::Or
-                    | HirBinaryOp::And
-                    | HirBinaryOp::In
-                    | HirBinaryOp::Equal
-                    | HirBinaryOp::NotEqual
-                    | HirBinaryOp::GreaterOrEqual
-                    | HirBinaryOp::LessOrEqual
-                    | HirBinaryOp::Greater
-                    | HirBinaryOp::Less => TypeKind::Bool,
-                    HirBinaryOp::Merge
-                    | HirBinaryOp::Add
-                    | HirBinaryOp::Subtract
-                    | HirBinaryOp::Multiply
-                    | HirBinaryOp::Divide
-                    | HirBinaryOp::Remainder => common_type([left_type, right_type], expected)
-                        .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?,
-                };
-                Ok(structural_expression(ty, CheckedTypeSelection::Inferred))
-            }
-            _ => return Ok(None),
-        }
-        .map(Some)
-    }
-
     fn check_unary_expression_kind(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
@@ -2576,8 +2486,16 @@ impl Analyzer<'_, '_, '_> {
                     )
                 })?;
                 let ty = match unary.operator() {
-                    HirUnaryOp::Not => TypeKind::Bool,
-                    HirUnaryOp::Negate => operand_type.clone(),
+                    HirUnaryOp::Not => {
+                        self.require_source_type(
+                            context,
+                            unary.operand(),
+                            &TypeKind::Bool,
+                            operand_type,
+                        )?;
+                        TypeKind::Bool
+                    }
+                    HirUnaryOp::Negate | HirUnaryOp::Old => operand_type.clone(),
                 };
                 Ok(structural_expression(ty, CheckedTypeSelection::Inferred))
             }
@@ -2877,6 +2795,7 @@ impl Analyzer<'_, '_, '_> {
             (HirComputationBlockKind::Result, Some(TypeKind::Result { ok, .. })) => {
                 Some(ok.as_ref())
             }
+            (HirComputationBlockKind::Const, _) => expected,
             (HirComputationBlockKind::Option, Some(TypeKind::Option(item))) => Some(item.as_ref()),
             _ => None,
         };
@@ -2962,6 +2881,7 @@ impl Analyzer<'_, '_, '_> {
                 }
             }
             HirComputationBlockKind::Option => TypeKind::Option(Box::new(tail_type.clone())),
+            HirComputationBlockKind::Const => tail_type,
             HirComputationBlockKind::Seq => TypeKind::Seq(Box::new(tail_type.clone())),
             HirComputationBlockKind::Stream => TypeKind::Stream {
                 item: Box::new(tail_type),
@@ -2984,7 +2904,6 @@ impl Analyzer<'_, '_, '_> {
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
         module: &HirModule,
-        owner: ExprId,
         block: &arcweft_lang_hir::expr::HirNamedBlockExpr,
         expectation: &AnalyzerExpressionExpectation<'_>,
     ) -> Result<PreparedResolvedExpression, AnalyzerExpressionError> {
@@ -3291,7 +3210,7 @@ impl Analyzer<'_, '_, '_> {
                         module,
                         &source_context,
                         self.symbols,
-                        self.catalogs.world.environment().typecheck_env(),
+                        self.catalogs.world.environment(),
                         owner,
                         statement.kind(),
                         &mut self.facts,
@@ -3451,6 +3370,16 @@ impl Analyzer<'_, '_, '_> {
                         })?
                         .kind();
                     if let HirExprKind::ComputationBlock(block) = expression_kind {
+                        if block.kind() == HirComputationBlockKind::Const {
+                            return Err(AnalyzerExpressionError::fatal(
+                                FinalSemanticAnalysisError::InvalidConstBlock {
+                                    source_span: expression_span(module, *expression)
+                                        .map_err(AnalyzerExpressionError::fatal)?,
+                                    reason:
+                                        crate::final_analysis::ConstAdmissionError::ResidualEscape,
+                                },
+                            ));
+                        }
                         let matches = matches!(
                             (block.kind(), carrier),
                             (
@@ -3551,6 +3480,105 @@ impl Analyzer<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn reject_type_mismatch(
+        &self,
+        context: &AnalyzerExpressionContext<'_>,
+        owner: ExprId,
+        expected: &TypeKind<PreparedEffects>,
+        actual: &TypeKind<PreparedEffects>,
+    ) -> Result<(), AnalyzerExpressionError> {
+        // Probing an overload must be able to discard a mismatch and continue.
+        if context.is_candidate() {
+            return Err(AnalyzerExpressionError::rejected(owner));
+        }
+        let types = self
+            .source_type_preparation(context.work())
+            .map_err(AnalyzerExpressionError::fatal)?;
+        let observe =
+            |ty| types.observe_diagnostic_type(owner, ty, self.facts.effect_declarations()?.read());
+        let (Some(expected), Some(actual)) = (
+            observe(expected).map_err(AnalyzerExpressionError::fatal)?,
+            observe(actual).map_err(AnalyzerExpressionError::fatal)?,
+        ) else {
+            return Err(AnalyzerExpressionError::rejected(owner));
+        };
+        let module = self
+            .module(owner.module())
+            .map_err(AnalyzerExpressionError::fatal)?;
+        let source = Self::type_mismatch(module, owner, &expected, &actual)
+            .map_err(AnalyzerExpressionError::fatal)?;
+        Err(AnalyzerExpressionError::Rejected(
+            super::expression_error::AnalyzerExpressionRejection::TypeMismatch(source),
+        ))
+    }
+
+    pub(super) fn type_mismatch(
+        module: &HirModule,
+        owner: ExprId,
+        expected: &TypeKind,
+        actual: &TypeKind,
+    ) -> Result<Box<super::super::error::ExpressionTypeMismatch>, FinalSemanticAnalysisError> {
+        use arcweft_lang_hir::{
+            leaf::{HirFloatLiteral, HirIntegerRadix},
+            source_index::HirExprSourceRole,
+        };
+
+        let expression = module
+            .resolve_expr(owner)
+            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+        let suffix = match expression.kind() {
+            HirExprKind::Literal(HirLiteral::Integer(HirIntegerLiteral::Value {
+                suffix,
+                radix,
+                ..
+            })) if expected.is_integer()
+                || (expected.is_float() && *radix == HirIntegerRadix::Decimal) =>
+            {
+                Some(suffix.is_some())
+            }
+            HirExprKind::Literal(HirLiteral::Float(HirFloatLiteral::Value {
+                explicit_format,
+                ..
+            })) if expected.is_float() => Some(explicit_format.is_some()),
+            _ => None,
+        };
+        let suffix = match suffix {
+            Some(true) => module
+                .source_anchor(HirSourceQuery::Expr {
+                    owner,
+                    role: HirExprSourceRole::LiteralSuffix,
+                })
+                .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?,
+            Some(false) => {
+                let end = module
+                    .source_anchor(HirSourceQuery::Expr {
+                        owner,
+                        role: HirExprSourceRole::LiteralBody,
+                    })
+                    .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
+                    .ok_or(FinalSemanticAnalysisError::InvalidOwner)?
+                    .range()
+                    .end();
+                Some(
+                    module
+                        .provenance()
+                        .document()
+                        .span(arcweft_source::SourceRange::new(end, end))
+                        .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?,
+                )
+            }
+            None => None,
+        };
+        Ok(Box::new(super::super::error::ExpressionTypeMismatch {
+            expression: owner,
+            expected: expected.source_label(),
+            actual: actual.source_label(),
+            at: expression_span(module, owner)?,
+            declaration: None,
+            suffix,
+        }))
+    }
+
     pub(super) fn require_source_type(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
@@ -3565,7 +3593,7 @@ impl Analyzer<'_, '_, '_> {
             actual,
             SourceTypeDecisionUse::RequireAcceptance,
         )? {
-            return Err(AnalyzerExpressionError::rejected(owner));
+            return self.reject_type_mismatch(context, owner, expected, actual);
         }
         Ok(())
     }
@@ -3584,7 +3612,7 @@ impl Analyzer<'_, '_, '_> {
             .contextual_type_mismatch(owner, expected, actual)
             .map_err(AnalyzerExpressionError::fatal)?
         {
-            return Err(AnalyzerExpressionError::rejected(owner));
+            return self.reject_type_mismatch(context, owner, expected, actual);
         }
         Ok(())
     }
@@ -3884,6 +3912,27 @@ impl Analyzer<'_, '_, '_> {
         .map(Some)
     }
 
+    pub(super) fn pipe_input(
+        &self,
+        placeholder: ExprId,
+    ) -> Result<Option<(ExprId, ExprId)>, FinalSemanticAnalysisError> {
+        let uses = self
+            .topology
+            .module(placeholder.module())
+            .ok_or(FinalSemanticAnalysisError::InvalidOwner)?
+            .expression_uses();
+        let Some(owner) = uses
+            .pipe_left_owner(placeholder)
+            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
+        else {
+            return Ok(None);
+        };
+        let region = uses
+            .pipe_left_region(owner)
+            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+        Ok(Some((owner, region.left())))
+    }
+
     fn prepare_pipe_expression(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
@@ -3898,26 +3947,24 @@ impl Analyzer<'_, '_, '_> {
             })
         })?;
         let placeholders = self.pipe_placeholders(owner)?;
-        self.pipe_stack.push(super::PipeContext {
-            owner,
-            left: pipe.left(),
-            right: pipe.right(),
-            value: left_type.clone(),
-        });
         let right =
-            self.evaluate_expression_with_expectation(context, pipe.right(), expectation.clone());
-        self.pipe_stack.pop().expect("pipe context was just pushed");
-        let right = right?;
-        let right_type = right.value_type().cloned().ok_or_else(|| {
-            AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::ExpressionTypeUnavailable {
-                owner: pipe.right(),
-            })
-        })?;
-        let right_selection = right.type_selection().ok_or_else(|| {
-            AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::ExpressionTypeUnavailable {
-                owner: pipe.right(),
-            })
-        })?;
+            self.evaluate_expression_with_expectation(context, pipe.right(), expectation.clone())?;
+        let (Some(right_type), Some(right_selection)) =
+            (right.value_type().cloned(), right.type_selection())
+        else {
+            if pipe.implicit_application().is_some() && !context.is_candidate() {
+                let module = self
+                    .module(owner.module())
+                    .map_err(AnalyzerExpressionError::fatal)?;
+                return Err(AnalyzerExpressionError::fatal(
+                    FinalSemanticAnalysisError::InvalidPipeApplication {
+                        source_span: expression_span(module, pipe.written_right())
+                            .map_err(AnalyzerExpressionError::fatal)?,
+                    },
+                ));
+            }
+            return Err(AnalyzerExpressionError::rejected(pipe.right()));
+        };
         let mut effects = left.effects().clone();
         effects.union_with(right.effects());
         Ok(PreparedExpressionFact::from(
@@ -4039,84 +4086,55 @@ impl Analyzer<'_, '_, '_> {
         choice: &arcweft_lang_hir::expr::HirChoiceExpr,
         expectation: &AnalyzerExpressionExpectation<'_>,
     ) -> Result<PreparedResolvedExpression, AnalyzerExpressionError> {
-        let public_id = choice
-            .id()
-            .map(|id| {
-                super::super::choice_identity::public_id(
-                    self.symbols,
-                    module,
-                    expression.scope(),
-                    id,
-                )
-                .map_err(AnalyzerExpressionError::fatal)
-            })
-            .transpose()?;
-        let mut option_ids = Vec::with_capacity(choice.body().items().len());
-        let mut gotos = Vec::new();
+        use arcweft_lang_hir::expr::{HirChoiceAction, HirChoiceStep};
+        let projection =
+            super::super::choice_identity::project(self.symbols, module, owner, |_, _| Ok(()))
+                .map_err(AnalyzerExpressionError::fatal)?;
         let mut outputs = Vec::new();
         let mut effects = EffectSet::new();
-        for (arm, item) in choice.body().items().iter().enumerate() {
-            let HirChoiceItem::CompactArm(candidate) = item else {
-                return Err(AnalyzerExpressionError::fatal(
-                    FinalSemanticAnalysisError::WrongPayloadFamily,
-                ));
+        for step in projection.menu.steps {
+            let offer = match step {
+                HirChoiceStep::Test { condition, .. } => {
+                    let condition =
+                        self.evaluate_expression(context, condition, Some(&TypeKind::Bool))?;
+                    effects.union_with(condition.effects());
+                    continue;
+                }
+                HirChoiceStep::Offer(offer) => offer,
             };
-            option_ids.push(
-                super::super::choice_identity::option_id(candidate.id(), public_id.as_ref())
-                    .map_err(AnalyzerExpressionError::fatal)?,
-            );
-            let label =
-                self.evaluate_expression(context, candidate.label(), Some(&TypeKind::String))?;
+            if let Some(id) = offer.id_expression {
+                self.evaluate_expression_with_expectation(
+                    context,
+                    id,
+                    AnalyzerExpressionExpectation::compile_time_public_id(&TypeKind::String),
+                )?;
+            }
+            let label = self.evaluate_expression(context, offer.label, Some(&TypeKind::String))?;
             effects.union_with(label.effects());
-            if let Some(condition) = candidate.condition() {
+            for condition in [offer.visible, offer.enabled].into_iter().flatten() {
                 let condition =
                     self.evaluate_expression(context, condition, Some(&TypeKind::Bool))?;
                 effects.union_with(condition.effects());
             }
-            match candidate.action() {
-                HirChoiceCompactAction::Goto(target) => {
-                    let ordinal = u32::try_from(arm).map_err(|_| {
-                        AnalyzerExpressionError::fatal(
-                            FinalSemanticAnalysisError::AccountingOverflow,
-                        )
-                    })?;
-                    let target = super::super::choice_identity::goto(
-                        self.symbols,
-                        module,
-                        owner,
-                        ordinal,
-                        target,
+            if let HirChoiceAction::Goto {
+                select: Some((body, _)),
+                ..
+            } = offer.action
+            {
+                self.evaluate_thread_body_uses(context, module, body)?;
+            }
+            if let HirChoiceAction::Out(value_id) = offer.action {
+                let value = self.evaluate_expression_with_expectation(
+                    context,
+                    value_id,
+                    expectation.clone(),
+                )?;
+                effects.union_with(value.effects());
+                outputs.push(value.value_type().cloned().ok_or_else(|| {
+                    AnalyzerExpressionError::fatal(
+                        FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner: value_id },
                     )
-                    .map_err(AnalyzerExpressionError::fatal)?;
-                    gotos.push(CheckedChoiceGoto::new(
-                        u32::try_from(arm).map_err(|_| {
-                            AnalyzerExpressionError::fatal(
-                                FinalSemanticAnalysisError::AccountingOverflow,
-                            )
-                        })?,
-                        target,
-                    ));
-                }
-                HirChoiceCompactAction::Out(value_id) => {
-                    let value = self.evaluate_expression_with_expectation(
-                        context,
-                        *value_id,
-                        expectation.clone(),
-                    )?;
-                    effects.union_with(value.effects());
-                    outputs.push(value.value_type().cloned().ok_or_else(|| {
-                        AnalyzerExpressionError::fatal(
-                            FinalSemanticAnalysisError::ExpressionTypeUnavailable {
-                                owner: *value_id,
-                            },
-                        )
-                    })?);
-                }
-                HirChoiceCompactAction::Missing => {
-                    return Err(AnalyzerExpressionError::fatal(
-                        FinalSemanticAnalysisError::RecoveredOwner,
-                    ));
-                }
+                })?);
             }
         }
         let ty = if outputs.is_empty() {
@@ -4198,9 +4216,7 @@ impl Analyzer<'_, '_, '_> {
                     CheckedTypeSelection::Inferred
                 },
                 effects,
-                CheckedExpressionResolution::Choice(CheckedChoice::new(
-                    public_id, option_ids, gotos, plan,
-                )),
+                CheckedExpressionResolution::Choice(CheckedChoice::new(projection.routes, plan)),
             ),
         )
     }
@@ -4395,12 +4411,10 @@ impl Analyzer<'_, '_, '_> {
         Ok(())
     }
 
-    /// Residualizes selected `rgb` calls after the candidate graph is sealed.
+    /// Materializes typed color literals and selected RGB calls after candidate selection.
     /// At this cut the exact builtin application is available and the outer
     /// expression transaction can publish the prepared scalar replacement.
-    pub(super) fn residualize_runtime_rgb_colors(
-        &mut self,
-    ) -> Result<(), FinalSemanticAnalysisError> {
+    pub(super) fn materialize_runtime_colors(&mut self) -> Result<(), FinalSemanticAnalysisError> {
         let kind = crate::checked_text_proxy::CheckedCompileTimeScalarKind::Color;
         let TypeKind::CompileTimeScalar(color_type) = self.compile_time_scalar_type(&kind) else {
             return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
@@ -4412,11 +4426,11 @@ impl Analyzer<'_, '_, '_> {
             .filter_map(|(owner, fact)| {
                 (matches!(fact, PreparedExpressionFact::Resolved(_))
                     && matches!(fact.value_type(), Some(TypeKind::CompileTimeScalar(ty)) if ty == &color_type)
-                    && matches!(
-                        fact.checked_resolution(),
-                        Some(CheckedExpressionResolution::Call)
-                    )
-                    && self.is_exact_rgb_call(*owner))
+                    && match fact.checked_resolution() {
+                        Some(CheckedExpressionResolution::Literal(HirLiteral::String(_))) => true,
+                        Some(CheckedExpressionResolution::Call) => self.is_exact_rgb_call(*owner),
+                        _ => false,
+                    })
                 .then_some(*owner)
             })
             .collect::<Vec<_>>();
@@ -4530,8 +4544,7 @@ impl Analyzer<'_, '_, '_> {
         for name in names.into_iter().rev() {
             let ty = selected
                 .as_ref()
-                .map(|field| field.field_type())
-                .unwrap_or(&root_ty);
+                .map_or(&root_ty, |field| field.field_type());
             if !matches!(ty, TypeKind::ProjectNominal(_)) {
                 return Ok(None);
             }
@@ -4961,24 +4974,19 @@ impl Analyzer<'_, '_, '_> {
         if type_path.root() != HirPathRoot::ImplicitCrate {
             return Ok(None);
         }
-        let environment = self.catalogs.world.environment().typecheck_env();
+        let environment = self.catalogs.world.environment();
         let Some((declared_ty, schema)) = environment.closed_enum_by_owner(type_name.as_str())
         else {
             return Ok(None);
         };
-        let Some((ordinal, selected)) = schema
-            .variants()
-            .iter()
-            .enumerate()
-            .find(|(_, variant)| variant.name() == case_name)
-        else {
+        let Some((ordinal, selected)) = schema.case(case_name) else {
             return Err(AnalyzerExpressionError::rejected(owner));
         };
-        if !matches!(selected.payload(), crate::env::EnumVariantPayload::Unit) {
+        if !matches!(selected, crate::env::EnumVariantPayload::Unit) {
             return Err(AnalyzerExpressionError::rejected(owner));
         }
         let (ty, seed) = self
-            .retain_environment_variant(context, owner, schema, declared_ty)
+            .retain_environment_variant(context, owner, &schema, &declared_ty)
             .map_err(AnalyzerExpressionError::fatal)?;
         let ordinal = u32::try_from(ordinal).map_err(|_| {
             AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::AccountingOverflow)
@@ -5254,7 +5262,7 @@ impl Analyzer<'_, '_, '_> {
                 if role == arcweft_view::ViewElementArgumentRole::Value {
                     let place = checked
                         .resolved()
-                        .and_then(|checked| checked.mutable_place())
+                        .and_then(PreparedResolvedExpression::mutable_place)
                         .filter(|place| place.fields().is_empty())
                         .ok_or_else(|| AnalyzerExpressionError::rejected(argument.value()))?;
                     let declaration = self
@@ -5392,28 +5400,6 @@ impl Analyzer<'_, '_, '_> {
                 )),
             ),
         )
-    }
-
-    fn direct_callee_name(
-        module: &HirModule,
-        owner: ExprId,
-    ) -> Result<Option<String>, AnalyzerExpressionError> {
-        let expression = module.resolve_expr(owner).map_err(|_| {
-            AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
-        })?;
-        let HirExprKind::Path(path) = expression.kind() else {
-            return Ok(None);
-        };
-        let Some(path) = path.as_resolved() else {
-            return Ok(None);
-        };
-        if path.root() != super::HirPathRoot::ImplicitCrate || path.segments().len() != 1 {
-            return Ok(None);
-        }
-        let super::HirPathSegment::Identifier(name) = &path.segments()[0] else {
-            return Ok(None);
-        };
-        Ok(Some(name.as_str().to_owned()))
     }
 
     fn view_direct_callee(
@@ -5573,11 +5559,10 @@ impl Analyzer<'_, '_, '_> {
                     .catalogs
                     .world
                     .environment()
-                    .typecheck_env()
                     .closed_enum(&authored)
                     .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?;
                 source
-                    .environment_variant(owner, schema, &authored)
+                    .environment_variant(owner, &schema, &authored)
                     .map_err(AnalyzerExpressionError::fatal)?
                     .1
             }
@@ -6276,23 +6261,13 @@ impl Analyzer<'_, '_, '_> {
         let outcome = self.run_candidate_fact_transaction(
             context.work(),
             |this, authority, _transaction| {
+                let type_error =
+                    |error| AnalyzerExpressionError::for_candidate_type(error, module, candidate);
                 this.resolve_region_types(Some(candidate))
-                    .map_err(|error| match error {
-                        FinalSemanticAnalysisError::TypeResolutionFailed { owner }
-                            if module
-                                .candidate_provenance()
-                                .owner_region(arcweft_lang_hir::identity::SyntheticOwner::Type(
-                                    owner,
-                                ))
-                                .is_some_and(|region| region.root() == candidate) =>
-                        {
-                            AnalyzerExpressionError::rejected_type(owner)
-                        }
-                        error => AnalyzerExpressionError::fatal(error),
-                    })?;
+                    .map_err(type_error)?;
                 let child_context = context.child_candidate(authority);
                 this.seed_local_types(&child_context, Some(candidate))
-                    .map_err(AnalyzerExpressionError::fatal)?;
+                    .map_err(type_error)?;
                 let result = this.evaluate_expression_with_expectation(
                     &child_context,
                     candidate,
@@ -6370,7 +6345,7 @@ impl Analyzer<'_, '_, '_> {
                         .map_err(|_| FinalSemanticAnalysisError::WrongPayloadFamily)?,
                 )
                 .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)?;
-                return Ok(Some(CheckedValueResolution::ProjectItem(item)));
+                Ok(Some(CheckedValueResolution::ProjectItem(item)))
             }
             ProjectValueLookup::External(symbol) => {
                 let owner = self
@@ -6379,7 +6354,7 @@ impl Analyzer<'_, '_, '_> {
                     .environment()
                     .bound_external_owner(self.symbols, symbol.declaration())
                     .map_err(|_| FinalSemanticAnalysisError::WrongPayloadFamily)?;
-                return Ok(Some(match owner {
+                Ok(Some(match owner {
                     RegisteredExternalOwner::Character(character) => {
                         CheckedValueResolution::ProjectItem(
                             CheckedProjectItem::new_external_character(
@@ -6404,7 +6379,7 @@ impl Analyzer<'_, '_, '_> {
                             ),
                         )
                     }
-                }));
+                }))
             }
             ProjectValueLookup::Absent => {
                 if let Some((receiver_path, member)) = path.split_terminal_segment()

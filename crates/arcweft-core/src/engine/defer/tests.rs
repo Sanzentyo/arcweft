@@ -195,8 +195,7 @@ fn ordinary_flow_defer_engine(exit: OrdinaryFlowExit) -> crate::engine::Engine {
             && matches!(
                 exit,
                 OrdinaryFlowExit::FailDuringReturn
-                    | OrdinaryFlowExit::Goto(GotoCase::CleanupFailure)
-                    | OrdinaryFlowExit::Goto(GotoCase::ChoiceFailure)
+                    | OrdinaryFlowExit::Goto(GotoCase::CleanupFailure | GotoCase::ChoiceFailure)
             )
         {
             ops.push(RuntimeFlowOpSeed::Effect(RuntimeLineEffectSeed::Static(
@@ -414,10 +413,12 @@ fn ordinary_flow_defer_engine(exit: OrdinaryFlowExit) -> crate::engine::Engine {
                 ),
                 GotoCase::Choice | GotoCase::ChoiceFailure | GotoCase::ChoiceContinue => {
                     RuntimeFlowOpSeed::Choice {
+                        selection: None,
                         id: Some("test.choice".into()),
                         options: vec![
                             RuntimeChoiceOptionSeed {
-                                id: Some("next".into()),
+                                conditions: crate::plan::ChoiceConditions::unrestricted(),
+                                id: arcweft_id::PublicId::try_new("next").unwrap(),
                                 label: "Next".into(),
                                 target: (case != GotoCase::ChoiceContinue).then_some(target),
                                 out: None,
@@ -430,7 +431,8 @@ fn ordinary_flow_defer_engine(exit: OrdinaryFlowExit) -> crate::engine::Engine {
                                 )],
                             },
                             RuntimeChoiceOptionSeed {
-                                id: Some("alternate".into()),
+                                conditions: crate::plan::ChoiceConditions::unrestricted(),
+                                id: arcweft_id::PublicId::try_new("alternate").unwrap(),
                                 label: "Next".into(),
                                 target: Some(alternate),
                                 out: None,
@@ -599,9 +601,16 @@ fn ordinary_native_flow_unwinds_defer_and_restores_its_exact_owner() {
                     complete = true;
                     break;
                 }
-                FlowFiberStatus::Failed(message) => {
-                    assert!(fail, "{message}");
-                    assert_eq!(message, "ordinary Flow failed");
+                FlowFiberStatus::Failed(failure) => {
+                    assert!(fail, "{failure}");
+                    assert_eq!(
+                        failure.trap_code(),
+                        Some(crate::step::RuntimeTrapCode::ExplicitPanic)
+                    );
+                    assert_eq!(
+                        engine.effective_fiber_status(),
+                        FlowFiberStatus::Failed(failure)
+                    );
                     assert_eq!(logs, ["inside", "failed cleanup", "always cleanup"]);
                     complete = true;
                     break;
@@ -774,8 +783,15 @@ fn ordinary_native_return_is_discarded_when_inner_cleanup_fails() {
         );
         engine =
             Engine::from_rollback_image(engine.inert_rollback_image().unwrap(), &owner).unwrap();
-        if let FlowFiberStatus::Failed(message) = step.fiber_status {
-            assert_eq!(message, "inner cleanup failed");
+        if let FlowFiberStatus::Failed(failure) = step.fiber_status {
+            assert_eq!(
+                failure.trap_code(),
+                Some(crate::step::RuntimeTrapCode::ExplicitPanic)
+            );
+            assert_eq!(
+                engine.effective_fiber_status(),
+                FlowFiberStatus::Failed(failure)
+            );
             assert_eq!(
                 logs,
                 [
@@ -1131,7 +1147,7 @@ fn native_goto_uses_failure_cleanup_without_publishing_an_unaccepted_transfer() 
                 .is_some_and(|exit| matches!(exit.action, NativeLexicalExitAction::Goto { .. }));
             engine = Engine::from_rollback_image(engine.inert_rollback_image().unwrap(), &owner)
                 .unwrap();
-            if let FlowFiberStatus::Failed(message) = step.fiber_status {
+            if let FlowFiberStatus::Failed(failure) = step.fiber_status {
                 assert_eq!(
                     logs,
                     [
@@ -1143,11 +1159,16 @@ fn native_goto_uses_failure_cleanup_without_publishing_an_unaccepted_transfer() 
                 );
                 assert!(engine.fiber.frame.lexical_exit.is_none());
                 assert_eq!(reached_goto, case == GotoCase::CleanupFailure);
-                if case == GotoCase::CleanupFailure {
-                    assert_eq!(message, "inner cleanup failed");
+                let expected = if case == GotoCase::CleanupFailure {
+                    crate::step::RuntimeTrapCode::ExplicitPanic
                 } else {
-                    assert!(message.contains("test.goto_needs_argument"), "{message}");
-                }
+                    crate::step::RuntimeTrapCode::ArgumentCount
+                };
+                assert_eq!(failure.trap_code(), Some(expected));
+                assert_eq!(
+                    engine.effective_fiber_status(),
+                    FlowFiberStatus::Failed(failure)
+                );
                 failed = true;
                 break;
             }
@@ -1161,7 +1182,6 @@ fn ordinary_native_flow_reports_cleanup_start_failure_after_draining_scope() {
     use crate::engine::FlowFiberStatus;
     use crate::step::{RuntimeStepInput, RuntimeStepOptions};
     use crate::time::TickId;
-    use crate::value::RuntimeEvalError;
 
     let mut engine = ordinary_flow_defer_engine(OrdinaryFlowExit::End);
     engine.next_fiber_id = u64::MAX;
@@ -1173,8 +1193,11 @@ fn ordinary_native_flow_reports_cleanup_start_failure_after_draining_scope() {
             },
             RuntimeStepOptions::default(),
         );
-        if let FlowFiberStatus::Failed(message) = result.fiber_status {
-            assert!(message.contains(&RuntimeEvalError::FiberIdentityOverflow.to_string()));
+        if let FlowFiberStatus::Failed(failure) = result.fiber_status {
+            assert_eq!(
+                failure.trap_code(),
+                Some(crate::step::RuntimeTrapCode::FiberIdentityOverflow)
+            );
             assert!(!engine.fiber.frame.has_scope_defer_work());
             assert!(engine.child_fibers.is_empty());
             assert_eq!(result.output.diagnostics.len(), 1);

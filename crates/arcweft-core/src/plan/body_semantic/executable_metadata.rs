@@ -314,6 +314,7 @@ impl RuntimeBodySemanticContext<'_> {
     }
     /// Prepares the actual producer transcript, then writes table four from
     /// that same owner. The body/endpoint walk is shared with F preparation.
+    #[cfg(test)]
     pub(crate) fn function_row_digest(
         &self,
         meter: &mut crate::task::semantic::TaskSemanticMeter,

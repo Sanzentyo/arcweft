@@ -375,10 +375,9 @@ impl super::NeedProducerRegistry {
                 .launches
                 .get_mut(&key)
                 .filter(|row| row.correlation == correlation)
+                && row.cancel_timeout()
             {
-                if row.cancel_timeout() {
-                    self.waiting_timeouts.remove(&correlation);
-                }
+                self.waiting_timeouts.remove(&correlation);
             }
         }
     }
@@ -697,6 +696,19 @@ impl super::RuntimeNeedProducerLaunch {
 impl RuntimeTimeoutLaunch {
     pub(super) fn waiting(self) -> bool {
         matches!(self.clock.phase, RuntimeTimeoutPhase::Waiting(_))
+    }
+}
+
+impl From<RuntimeTimeoutTransitionError> for crate::step::RuntimeDiagnostic {
+    fn from(error: RuntimeTimeoutTransitionError) -> Self {
+        match error {
+            RuntimeTimeoutTransitionError::Transfer(source) => source.into(),
+            RuntimeTimeoutTransitionError::Value(source) => source.into(),
+            _ => Self::trapped(
+                crate::step::RuntimeTrapCode::InternalInvariant,
+                error.to_string(),
+            ),
+        }
     }
 }
 

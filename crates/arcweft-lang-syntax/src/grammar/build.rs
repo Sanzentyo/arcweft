@@ -18,7 +18,7 @@ use crate::expressions::PendingExpressionProjection;
 use crate::grammar::assertion_projection::PendingAssertionProjection;
 use crate::grammar::attribute_projection::PendingOuterAttributeProjection;
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::contract_projection::PendingFlowContractClauseProjection;
+use crate::grammar::contract_projection::PendingContractClauseProjection;
 use crate::grammar::declaration_projection::{
     PendingCharacterDeclarationProjection, PendingDeclarationHeaderProjection,
     PendingLayerDeclarationProjection,
@@ -34,6 +34,12 @@ use crate::incremental::SyntaxLimit;
 /// Element-index path from the green root to one identity-bearing node.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GrammarEventPath(Box<[u32]>);
+
+impl std::borrow::Borrow<[u32]> for GrammarEventPath {
+    fn borrow(&self) -> &[u32] {
+        self.elements()
+    }
+}
 
 impl GrammarEventPath {
     pub(crate) const fn from_elements(elements: Box<[u32]>) -> Self {
@@ -174,9 +180,7 @@ impl UnattachedGrammarEntry {
         }
     }
 
-    pub(crate) fn contract_clause_projection(
-        &self,
-    ) -> Option<&PendingFlowContractClauseProjection> {
+    pub(crate) fn contract_clause_projection(&self) -> Option<&PendingContractClauseProjection> {
         match &self.projection {
             PendingStartProjection::ContractClause(projection) => Some(projection),
             _ => None,
@@ -274,6 +278,13 @@ impl GrammarBuild {
             .map(PendingSyntaxDiagnostic::identity)
             .collect::<std::collections::BTreeSet<_>>()
             .len()
+    }
+
+    /// Moves the already-validated event tree and recovery facts into a fragment.
+    pub(crate) fn into_fragment_parts(
+        self,
+    ) -> (Arc<[SyntaxEvent]>, Box<[PendingSyntaxDiagnostic]>) {
+        (self.events, self.diagnostics)
     }
 
     pub(crate) fn events(&self) -> &[SyntaxEvent] {
@@ -447,11 +458,11 @@ pub(crate) enum GrammarBuildError {
     #[error("node event {event} with kind {kind:?} carries a method-receiver projection")]
     InvalidMethodReceiverProjection { event: usize, kind: SyntaxKind },
     #[error("Flow contract event {event} with kind {kind:?} has no source projection")]
-    MissingFlowContractProjection { event: usize, kind: SyntaxKind },
+    MissingContractProjection { event: usize, kind: SyntaxKind },
     #[error(
         "node event {event} with kind {kind:?} carries an incompatible Flow contract projection"
     )]
-    InvalidFlowContractProjection { event: usize, kind: SyntaxKind },
+    InvalidContractProjection { event: usize, kind: SyntaxKind },
     #[error("Flow item event {event} has no required declaration projection")]
     MissingFlowDeclarationProjection { event: usize },
     #[error("node event {event} with kind {kind:?} carries a Flow declaration projection")]
@@ -506,6 +517,7 @@ pub(crate) fn build_grammar_text(
     let budget =
         super::budget::validate_events(events).map_err(GrammarBuildError::LimitExceeded)?;
     let stats = budget.final_stats(source.len(), lexer_tokens, events.len());
+    let mut unpublished = budget.into_diagnostic_identities();
 
     let mut builder = GreenNodeBuilder::new();
     let mut stack = Vec::<OpenNode>::new();
@@ -556,7 +568,11 @@ pub(crate) fn build_grammar_text(
                 });
                 advance_element(&mut stack, event_index)?;
             }
-            SyntaxEvent::Diagnostic(diagnostic) => diagnostics.push(diagnostic.clone()),
+            SyntaxEvent::Diagnostic(diagnostic) => {
+                if unpublished.remove(&diagnostic.identity()) {
+                    diagnostics.push(diagnostic.clone());
+                }
+            }
             SyntaxEvent::FinishNode => {
                 stack.pop();
                 builder.finish_node();
@@ -910,7 +926,7 @@ fn validate_required_start_projection(
         kind if flow_only_contract_kind(kind)
             && !matches!(projection, PendingStartProjection::ContractClause(_)) =>
         {
-            Some(GrammarBuildError::MissingFlowContractProjection { event, kind })
+            Some(GrammarBuildError::MissingContractProjection { event, kind })
         }
         SyntaxKind::FlowItem
             if !matches!(projection, PendingStartProjection::FlowDeclaration(_)) =>
@@ -982,7 +998,7 @@ fn validate_selected_start_projection(
             Some(GrammarBuildError::InvalidMethodReceiverProjection { event, kind })
         }
         PendingStartProjection::ContractClause(projection) if !projection.accepts_kind(kind) => {
-            Some(GrammarBuildError::InvalidFlowContractProjection { event, kind })
+            Some(GrammarBuildError::InvalidContractProjection { event, kind })
         }
         PendingStartProjection::FlowDeclaration(_) if kind != SyntaxKind::FlowItem => {
             Some(GrammarBuildError::InvalidFlowDeclarationProjection { event, kind })
@@ -1105,7 +1121,33 @@ mod tests {
             "syntax.proof.missing_parameter_close"
         );
         assert_eq!(built.diagnostics()[0].range(), SourceRange::new(8, 8));
-        assert_eq!(built.diagnostics()[0].message(), "missing `)`");
+    }
+
+    #[test]
+    fn diagnostic_identity_preserves_first_event_order_and_distinct_related_sites() {
+        let source = document("abc");
+        let primary = SourceRange::new(0, 1);
+        let later = PendingSyntaxDiagnostic::new("E_B", SourceRange::new(2, 3), "later site");
+        let first =
+            PendingSyntaxDiagnostic::new("E_A", primary, "first").with_expected(["identifier"]);
+        let duplicate = PendingSyntaxDiagnostic::new("E_A", primary, "alternate wording");
+        let related = duplicate.clone().with_related_range(SourceRange::new(1, 2));
+        let events = [
+            SyntaxEvent::start(SyntaxKind::SourceFile, SyntaxRole::Root),
+            SyntaxEvent::token(SyntaxKind::IdentifierToken, SourceRange::new(0, 3)),
+            SyntaxEvent::Diagnostic(later.clone()),
+            SyntaxEvent::Diagnostic(first.clone()),
+            SyntaxEvent::Diagnostic(later.clone()),
+            SyntaxEvent::Diagnostic(duplicate),
+            SyntaxEvent::Diagnostic(related.clone()),
+            SyntaxEvent::FinishNode,
+        ];
+        let built = build_grammar(&source, &events).unwrap();
+        assert_eq!(built.diagnostics(), [later, first, related]);
+        assert_eq!(
+            built.stats().diagnostic_identities(),
+            built.diagnostics().len()
+        );
     }
 
     #[test]

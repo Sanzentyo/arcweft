@@ -162,7 +162,8 @@ fn parameters(application: u32) -> TypeConstraintParameterScope {
         [],
     )
     .expect("application effect inventory");
-    let parameters = TypeConstraintParameterScope::seal_call_scope(
+
+    TypeConstraintParameterScope::seal_call_scope(
         GenericBinder::EMPTY,
         [TypeConstraintTypeParameterScopeRow::new(
             GenericTypeParameterId::new(owner.clone(), 0),
@@ -176,8 +177,7 @@ fn parameters(application: u32) -> TypeConstraintParameterScope {
         [],
         [],
     )
-    .expect("application parameter inventory");
-    parameters
+    .expect("application parameter inventory")
 }
 
 fn scope(
@@ -287,7 +287,7 @@ fn binding_owners_keep_their_original_source_across_imports_and_equal_frame_shap
     assert_eq!(binding.original, &original);
     let lease = root
         .applications
-        .import_parameters(&[key.clone()], &mut context)
+        .import_parameters(std::slice::from_ref(&key), &mut context)
         .unwrap();
     let child_original = context.fixture_original_context(Some(&lease)).unwrap();
     assert_ne!(child_original, original);
@@ -392,7 +392,7 @@ fn imported_bindable_parameters_solve_locally_without_mutating_or_exporting_the_
             item: Box::new(TypeKind::String),
             len: ArrayLength::Const(3),
         },
-        EffectRow::closed(EffectSet::from_labels(&["fs.read"]).unwrap()),
+        EffectRow::closed(EffectSet::from_labels(["fs.read"]).unwrap()),
     );
     let child = relation(&mut effect_graph, child, &expected, &actual, &mut context);
     let child = seal_path(child, &mut effect_graph, &mut context).unwrap();
@@ -561,7 +561,7 @@ fn imported_rigid_and_future_parameters_cannot_be_specialized_by_a_child() {
                 TypeKind::function_with_effects(
                     [],
                     TypeKind::Unit,
-                    EffectRow::closed(EffectSet::from_labels(&["fs.read"]).unwrap()),
+                    EffectRow::closed(EffectSet::from_labels(["fs.read"]).unwrap()),
                 ),
             ),
         ] {
@@ -1410,9 +1410,9 @@ fn completed_parent_retains_chosen_child_captures_read_only_in_its_continuation(
         .unwrap();
     let original = context
         .fixture_original_context_with_rigid(crate::types::constraints::OriginalRigidScope {
-            types: &[ty.clone()],
-            consts: &[length.clone()],
-            effects: &[row.clone()],
+            types: std::slice::from_ref(&ty),
+            consts: std::slice::from_ref(&length),
+            effects: std::slice::from_ref(&row),
             imported: None,
         })
         .unwrap();

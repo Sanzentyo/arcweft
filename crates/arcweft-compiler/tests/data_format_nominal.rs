@@ -106,8 +106,8 @@ flow main() -> Result<DataValue, DataError> {
         (
             "DataValue",
             vec![
-                "Unit", "Bool", "I128", "U128", "F32", "F64", "String", "Char", "Bytes", "Option",
-                "Seq", "Tuple", "Map", "Record", "Enum",
+                "Unit", "Bool", "I128", "U128", "F16", "BF16", "F128", "F32", "F64", "String",
+                "Char", "Bytes", "Option", "Seq", "Tuple", "Map", "Record", "Enum",
             ],
         ),
         (

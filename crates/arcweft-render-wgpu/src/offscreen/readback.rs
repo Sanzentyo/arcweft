@@ -175,7 +175,13 @@ fn unpad_alpha_rows(
     .map_err(|_| SharedOffscreenCaptureError::CaptureExtentOverflow { width, height })?;
     let mut alpha = Vec::with_capacity(alpha_len);
     for row in mapped.chunks_exact(padded).take(height_usize) {
-        alpha.extend(row[..row_bytes].chunks_exact(4).map(|pixel| pixel[3]));
+        alpha.extend(
+            row[..row_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3]),
+        );
     }
     Ok(alpha)
 }

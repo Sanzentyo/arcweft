@@ -10,6 +10,7 @@ use super::{
 };
 use crate::entry::RuntimeValueDigest;
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NeedProducerAssertionField {
     Plan,
@@ -20,6 +21,7 @@ pub(crate) enum NeedProducerAssertionField {
     Key,
 }
 
+#[cfg(test)]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NeedProducerAssertionError {
     #[error("stored producer differs from its original source in {field:?}")]
@@ -93,6 +95,7 @@ impl NeedProducerInstance {
 
     /// Called after the enclosing source/value batch is admitted. The issued
     /// key and immutable invocation metadata become original-source assertions.
+    #[cfg(test)]
     pub(crate) fn plan_assertion(&self) -> NeedProducerInstance<super::ExpectedTaskPlanKey> {
         NeedProducerInstance {
             key: self.key,
@@ -132,6 +135,7 @@ impl NeedProducerInstance {
 impl NeedProducerInstance<super::ExpectedTaskPlanKey> {
     /// The caller supplies the original producer binding, never a spec rebuilt
     /// from assertion fields. No assertion bytes are converted into a key.
+    #[cfg(test)]
     pub(crate) fn admit_original_spec(
         self,
         original: &NeedProducerSpec,
@@ -217,10 +221,11 @@ impl<P, S> TaskSpec<P, TaskPlanSemanticDigest, S> {
             debug_label: self.debug_label,
         })
     }
-}
 
-impl<P, S: super::TaskExecutionSource> TaskSpec<P, TaskPlanSemanticDigest, S> {
-    pub(crate) fn validate_outcome(&self) -> Result<(), super::TaskEnsureError> {
+    pub(crate) fn validate_outcome(&self) -> Result<(), super::TaskEnsureError>
+    where
+        S: super::TaskExecutionSource,
+    {
         self.request
             .validate_handle_type(self.producer.handle_type())?;
         if !self.request.matches_plan(self.producer.plan()) {
@@ -234,7 +239,10 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, TaskPlanSemanticDigest, S> {
         self.outcome.validate_producer(&self.producer)
     }
 
-    pub(crate) fn validate_handle(&self, handle: TaskHandle) -> Result<(), super::TaskEnsureError> {
+    pub(crate) fn validate_handle(&self, handle: TaskHandle) -> Result<(), super::TaskEnsureError>
+    where
+        S: super::TaskExecutionSource,
+    {
         self.validate_outcome()?;
         let expected = self.correlation(handle.correlation.launch_ordinal)?;
         if expected != handle.correlation {

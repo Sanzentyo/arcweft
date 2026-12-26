@@ -7,9 +7,8 @@
 use super::RuntimePresentationError;
 use crate::effect::RuntimeArtifactFingerprint;
 use crate::runtime_id::{
-    ExecutionInstanceId, RuntimeIdCursor, RuntimeIdExhausted, RuntimeIdNamespace,
-    RuntimePersistentFiberId, RuntimePresentationBankId, RuntimePresentationHandleToken,
-    RuntimeScopeInstanceId,
+    ExecutionInstanceId, RuntimeIdCursor, RuntimeIdNamespace, RuntimePersistentFiberId,
+    RuntimePresentationBankId, RuntimePresentationHandleToken, RuntimeScopeInstanceId,
 };
 use crate::task::RuntimeProgramOwner;
 #[cfg(test)]
@@ -18,7 +17,6 @@ use arcweft_interaction_model::presentation::{PresentationResourceKind, Presenta
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
-mod bank_rows;
 mod banks;
 mod execution;
 mod frame;
@@ -120,7 +118,7 @@ pub(crate) struct PresentationLedgerState<V> {
     artifact: RuntimeArtifactFingerprint,
     next: RuntimeIdCursor,
     next_scope: RuntimeIdCursor,
-    #[serde(deserialize_with = "storage::deserialize_unique_map")]
+    #[serde(with = "crate::ordered_rows")]
     scopes: BTreeMap<
         RuntimeScopeInstanceId,
         (
@@ -129,7 +127,7 @@ pub(crate) struct PresentationLedgerState<V> {
             PresentationScopeAnchor,
         ),
     >,
-    #[serde(deserialize_with = "storage::deserialize_unique_map")]
+    #[serde(with = "crate::ordered_rows")]
     leases: BTreeMap<NonZeroU64, PresentationLease<V>>,
 }
 

@@ -243,7 +243,7 @@ fn source_needs_flow(
     Ok(false)
 }
 
-impl<'a> FinalFlowLowerer<'a> {
+impl FinalFlowLowerer<'_> {
     pub(super) fn lower_format_attempt_call(
         &mut self,
         expression: ExprId,
@@ -251,14 +251,14 @@ impl<'a> FinalFlowLowerer<'a> {
         formatted: &crate::semantic_facts::RuntimeResolvedFormatCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let key = RuntimeFormatTemplateKey::for_call(self.semantic_facts.scope(), formatted);
         let attempt = self.format_attempts.get(&key).cloned().ok_or_else(|| {
             RuntimePlanLowerError::new(format!(
                 "formatter call {expression:?} has no builder-issued operand attempt"
             ))
         })?;
-        let mut ops = Vec::with_capacity(call.operands().len() + 1);
+        let mut ops = FlowSequence::default();
         for operand in call.operands() {
             let (parameter, source) = source_expression(operand)?;
             let (body, value) = if source_needs_flow(self.module, self.semantic_facts, source)? {
@@ -271,40 +271,43 @@ impl<'a> FinalFlowLowerer<'a> {
                             "formatter call {expression:?} Flow operand {parameter:?} has no admitted result local"
                         ))
                     })?;
-                let body = self.lower_flow_value_with_overrides(
+                let body = self.schedule_value_with_overrides(
                     source,
                     RuntimeFlowValueContinuation::Bind {
                         pattern: bind_seed(operand.ty(), local.clone()),
                         tail: RuntimeFlowTail::None,
                     },
                     overrides.clone(),
-                )?;
+                );
                 (
                     body,
                     local_seed(operand.ty(), local, RuntimeLocalReadMode::Move),
                 )
             } else {
                 (
-                    Vec::new(),
+                    FlowSequence::default(),
                     self.expr_lowerer()
                         .with_overrides(overrides.clone())
                         .lower_source(source)
                         .map_err(RuntimePlanLowerError::new)?,
                 )
             };
-            ops.push(RuntimeFlowOpSeed::FormatOperandAttempt {
-                attempt: attempt.clone(),
-                parameter,
-                body,
-                value,
-            });
+            let target_attempt = attempt.clone();
+            ops.extend(
+                body.wrap(move |body| RuntimeFlowOpSeed::FormatOperandAttempt {
+                    attempt: target_attempt,
+                    parameter,
+                    body,
+                    value,
+                }),
+            );
         }
         let content = self
             .expr_lowerer()
             .with_overrides(overrides)
             .lower_source(expression)
             .map_err(RuntimePlanLowerError::new)?;
-        ops.extend(self.apply_value_continuation(content, continuation)?);
+        ops.extend(self.schedule_continuation(content, continuation));
         Ok(ops)
     }
 }

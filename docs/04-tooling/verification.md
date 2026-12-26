@@ -74,8 +74,16 @@ complete enclosing audit supplies `audited_unsafe` discharge. An accepted
 with the exact checked receiver type and reached destination. The verifier
 checks this structural rule directly. If a requested solver backend has
 no SMT query for that relation, the report records `unknown` with the encoding
-error and no backend output. The obligation remains pending and test and release
-verification fail.
+error and no backend output, without calling the solver. The obligation remains
+pending and test and release verification fail. This is distinct from a solver
+returning `unknown` (no encoding error) and from an adapter failing to answer
+(`outcome: null`).
+
+For a live report, the verifier dispatches encoded queries in obligation order
+and attaches each result to its originating row. A successful discharge clears
+only that row's pending diagnostic, even if diagnostics have been sorted or
+reworded. Proof summaries are updated by registered proof identity. Report
+labels, diagnostic text and spans are for presentation, not lookup keys.
 
 Effects are checked as semantic facts, not as ordinary value expressions.
 Flow/function effects clauses bound the inferred effects of their bodies:
@@ -103,7 +111,14 @@ report has `status: "denied"`, its original compilation `stage`, and canonical
 diagnostic rows. Typed effect rejections carry
 `rejected_obligation_kind: "effect_capability"`. Codes, severity, messages,
 source revision-bound spans, primary/secondary labels, notes, suggestions and
-commands come from the original diagnostic authority. Solver execution and
+commands come from the original diagnostic authority. Each command carries
+a `kind` of `fix` for a proposed change or `inspect` for navigation and inspection.
+Both the rejected project and a successful verification report use the same
+action classification in the [language server](lsp.md). A failed type annotation
+retains every diagnostic reported by the nominal resolver, including separate
+labels for independent bad arguments and the declaration of a generic type.
+The CLI, Agent script operations and REPL share the compiler rejection format.
+Solver execution and
 `--emit-obligations` and `--emit-smt` require an accepted semantic generation.
 The runtime compiler separately checks executable admission. A checked promotion
 without an executable transfer fails at `runtime-plan-lower` and labels the
@@ -112,6 +127,16 @@ receiver, reached scope selector, and any referenced proof or enclosing audit.
 The report draws proof references and unsafe audit metadata from checked inputs.
 The language contract defines proof admission and the checker's ownership and
 region rules. [Proofs and Unsafe Lifetime Audits](../01-language/proofs-and-unsafe-audits.md).
+
+Each condition of an ordinary `assert.prove` carries its own expression span.
+An unresolved condition uses `verify.proof.unresolved` and points to the
+expression that still needs a proof. A combined proof obligation covering
+multiple claims retains the enclosing proof location.
+
+Project instantiation limits use `compiler.project_instantiation.limit.`
+followed by `instances`, `edges`, `structural_nodes`, `type_depth` or `work`.
+The compiler rejects the candidate before publishing a cache entry or a
+partial plan.
 
 Verifier JSON serializes proof expressions with adjacent tags so string-carrying
 variants remain stable across serde implementations:

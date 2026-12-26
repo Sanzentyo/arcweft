@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use arcweft_data::{
     Bytes, BytesFormat, Codec, DataError, DataErrorKind, DecodeBudget, DecodeLimits, DecodeOptions,
@@ -21,11 +18,11 @@ pub struct CsvCodec;
 
 impl Codec for CsvCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("csv")
+        FormatId::new(arcweft_data::DataFormat::Csv.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["text/csv"]
+        arcweft_data::DataFormat::Csv.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -246,12 +243,7 @@ fn reject_encoded_csv_bytes_len_over_budget(
 ) -> Result<()> {
     match format {
         BytesFormat::Binary | BytesFormat::Base64 => {
-            let max_encoded_len = budget
-                .max_bytes_len()
-                .saturating_add(2)
-                .checked_div(3)
-                .unwrap_or(usize::MAX)
-                .saturating_mul(4);
+            let max_encoded_len = budget.max_bytes_len().div_ceil(3).saturating_mul(4);
             if encoded_len > max_encoded_len {
                 budget.bytes_len(decoded_len_estimate(encoded_len))
             } else {
@@ -260,7 +252,7 @@ fn reject_encoded_csv_bytes_len_over_budget(
         }
         BytesFormat::Hex => {
             if encoded_len > budget.max_bytes_len().saturating_mul(2) {
-                budget.bytes_len(encoded_len.saturating_add(1) / 2)
+                budget.bytes_len(encoded_len.div_ceil(2))
             } else {
                 Ok(())
             }
@@ -345,8 +337,7 @@ fn validate_cell_shape(shape: ShapeRef<'_>, access: &dyn ShapeAccess) -> Result<
         | TypeShape::U64
         | TypeShape::U128
         | TypeShape::Usize
-        | TypeShape::F32
-        | TypeShape::F64
+        | TypeShape::Float(_)
         | TypeShape::String
         | TypeShape::Char
         | TypeShape::Bytes { .. } => Ok(()),
@@ -571,7 +562,7 @@ fn encode_cell(value: &Value, shape_ref: ShapeRef<'_>, access: &dyn ShapeAccess)
             Value::Bytes(bytes) => encode_bytes(bytes.as_slice(), *format),
             other => Err(DataError::invalid_type("bytes", other.type_name())),
         },
-        TypeShape::F32 | TypeShape::F64 => encode_float_cell(value, shape.as_ref()),
+        TypeShape::Float(_) => encode_float_cell(value, shape.as_ref()),
         TypeShape::I8
         | TypeShape::I16
         | TypeShape::I32
@@ -636,7 +627,7 @@ fn decode_cell(
             let bytes = decode_bytes(value, *format, budget)?;
             Ok(Value::Bytes(Bytes::new(bytes)))
         }
-        TypeShape::F32 | TypeShape::F64 => parse_float(value, shape.as_ref()),
+        TypeShape::Float(_) => parse_float(value, shape.as_ref()),
         TypeShape::I8
         | TypeShape::I16
         | TypeShape::I32
@@ -675,9 +666,7 @@ fn encode_integer_cell(value: &Value, shape: &TypeShape) -> Result<String> {
             DataErrorKind::NumberOutOfRange,
             format!("number is out of range for {}", shape.type_name()),
         )),
-        Number::F32(_) | Number::F64(_) => {
-            Err(DataError::invalid_type("integer", number.type_name()))
-        }
+        _ => Err(DataError::invalid_type("integer", number.type_name())),
     }
 }
 
@@ -685,18 +674,17 @@ fn encode_float_cell(value: &Value, shape: &TypeShape) -> Result<String> {
     let Value::Number(number) = value else {
         return Err(DataError::invalid_type("number", value.type_name()));
     };
-    match (shape, number) {
-        (TypeShape::F32, Number::F32(value)) if value.is_finite() => Ok(value.to_string()),
-        (TypeShape::F64, Number::F64(value)) if value.is_finite() => Ok(value.to_string()),
-        (TypeShape::F32 | TypeShape::F64, Number::F32(_) | Number::F64(_)) => Err(DataError::new(
+    let bits = number
+        .float_bits()
+        .filter(|bits| *shape == TypeShape::Float(bits.format()))
+        .ok_or_else(|| DataError::invalid_type(shape.type_name(), number.type_name()))?;
+    if !bits.is_finite() {
+        return Err(DataError::new(
             DataErrorKind::InvalidEncoding,
             "CSV floats must be finite",
-        )),
-        _ => Err(DataError::invalid_type(
-            shape.type_name(),
-            number.type_name(),
-        )),
+        ));
     }
+    Ok(bits.to_string())
 }
 
 fn parse_bool(value: &str) -> Result<Value> {
@@ -751,48 +739,24 @@ fn parse_integer(value: &str, shape: &TypeShape) -> Result<Value> {
 }
 
 fn parse_float(value: &str, shape: &TypeShape) -> Result<Value> {
-    match shape {
-        TypeShape::F32 => {
-            let parsed = value.parse::<f32>().map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            if parsed.is_finite() {
-                Ok(Value::Number(Number::F32(parsed)))
-            } else {
-                Err(DataError::new(
-                    DataErrorKind::InvalidEncoding,
-                    "CSV floats must be finite",
-                ))
-            }
-        }
-        TypeShape::F64 => {
-            let parsed = value.parse::<f64>().map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            if parsed.is_finite() {
-                Ok(Value::Number(Number::F64(parsed)))
-            } else {
-                Err(DataError::new(
-                    DataErrorKind::InvalidEncoding,
-                    "CSV floats must be finite",
-                ))
-            }
-        }
-        other => Err(DataError::invalid_type("float", other.type_name())),
-    }
+    let TypeShape::Float(format) = shape else {
+        return Err(DataError::invalid_type("float", shape.type_name()));
+    };
+    format
+        .parse_finite(value)
+        .map(|bits| Value::Number(Number::from(bits)))
+        .ok_or_else(|| {
+            DataError::new(
+                DataErrorKind::InvalidEncoding,
+                format!("invalid or out-of-range CSV {format}"),
+            )
+        })
 }
 
 fn encode_bytes(bytes: &[u8], format: BytesFormat) -> Result<String> {
     match format {
         BytesFormat::Binary | BytesFormat::Base64 => Ok(BASE64_STANDARD.encode(bytes)),
-        BytesFormat::Hex => {
-            let mut encoded = String::with_capacity(bytes.len() * 2);
-            bytes
-                .iter()
-                .try_for_each(|byte| write!(&mut encoded, "{byte:02x}"))
-                .expect("writing to String cannot fail");
-            Ok(encoded)
-        }
+        BytesFormat::Hex => arcweft_data::codec::hex::encode(bytes),
         BytesFormat::Array => Err(DataError::unsupported(
             "CSV bytes cannot use array representation",
         )),
@@ -800,60 +764,16 @@ fn encode_bytes(bytes: &[u8], format: BytesFormat) -> Result<String> {
 }
 
 fn decode_bytes(value: &str, format: BytesFormat, budget: &DecodeBudget<'_>) -> Result<Vec<u8>> {
+    reject_encoded_csv_bytes_len_over_budget(value.len(), format, budget)?;
     let bytes = match format {
-        BytesFormat::Binary | BytesFormat::Base64 => {
-            reject_base64_len_over_budget(value, budget)?;
-            BASE64_STANDARD.decode(value.as_bytes()).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?
-        }
-        BytesFormat::Hex => {
-            reject_hex_len_over_budget(value, budget)?;
-            decode_hex(value)?
-        }
+        BytesFormat::Binary | BytesFormat::Base64 => BASE64_STANDARD
+            .decode(value.as_bytes())
+            .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))?,
+        BytesFormat::Hex => arcweft_data::codec::hex::decode(value)?,
         BytesFormat::Array => Err(DataError::unsupported(
             "CSV bytes cannot use array representation",
         ))?,
     };
     budget.bytes_len(bytes.len())?;
     Ok(bytes)
-}
-
-fn reject_base64_len_over_budget(value: &str, budget: &DecodeBudget<'_>) -> Result<()> {
-    let max_encoded_len = budget
-        .max_bytes_len()
-        .saturating_add(2)
-        .checked_div(3)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(4);
-    if value.len() > max_encoded_len {
-        return budget.bytes_len(decoded_len_estimate(value.len()));
-    }
-    Ok(())
-}
-
-fn reject_hex_len_over_budget(value: &str, budget: &DecodeBudget<'_>) -> Result<()> {
-    if value.len() > budget.max_bytes_len().saturating_mul(2) {
-        return budget.bytes_len(value.len().saturating_add(1) / 2);
-    }
-    Ok(())
-}
-
-fn decode_hex(value: &str) -> Result<Vec<u8>> {
-    let chunks = value.as_bytes().chunks_exact(2);
-    if !chunks.remainder().is_empty() {
-        return Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "hex byte string has odd length",
-        ));
-    }
-    chunks
-        .map(|chunk| {
-            let text = std::str::from_utf8(chunk).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            u8::from_str_radix(text, 16)
-                .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))
-        })
-        .collect()
 }

@@ -264,12 +264,61 @@ fn dense_values_admit_only_their_exact_container_and_width_in_building_and_seale
     use crate::math::{DenseMatrix, DenseTensor, RuntimeDenseNumericType};
     use crate::pattern::RuntimeCheckedType;
 
+    use crate::math::FloatFormat;
+    use RuntimeDenseNumericType as Dense;
     let values = [
-        RuntimeValue::MatrixF32(DenseMatrix::new(1, 1, vec![1.0]).unwrap()),
-        RuntimeValue::MatrixF64(DenseMatrix::new(1, 1, vec![1.0]).unwrap()),
-        RuntimeValue::TensorF32(DenseTensor::new(vec![1], vec![1.0]).unwrap()),
-        RuntimeValue::TensorF64(DenseTensor::new(vec![1], vec![1.0]).unwrap()),
+        (
+            Dense::Matrix(FloatFormat::F16),
+            RuntimeValue::matrix_f16(DenseMatrix::new(1, 1, vec![crate::value::F16::ONE]).unwrap()),
+        ),
+        (
+            Dense::Matrix(FloatFormat::BF16),
+            RuntimeValue::matrix_bf16(
+                DenseMatrix::new(1, 1, vec![crate::value::BF16::ONE]).unwrap(),
+            ),
+        ),
+        (
+            Dense::Matrix(FloatFormat::F128),
+            RuntimeValue::matrix_f128(
+                DenseMatrix::new(1, 1, vec![crate::value::F128::ONE]).unwrap(),
+            ),
+        ),
+        (
+            Dense::Matrix(FloatFormat::F32),
+            RuntimeValue::matrix_f32(DenseMatrix::new(1, 1, vec![1.0]).unwrap()),
+        ),
+        (
+            Dense::Matrix(FloatFormat::F64),
+            RuntimeValue::matrix_f64(DenseMatrix::new(1, 1, vec![1.0]).unwrap()),
+        ),
+        (
+            Dense::Tensor(FloatFormat::F16),
+            RuntimeValue::tensor_f16(
+                DenseTensor::new(vec![1], vec![crate::value::F16::ONE]).unwrap(),
+            ),
+        ),
+        (
+            Dense::Tensor(FloatFormat::BF16),
+            RuntimeValue::tensor_bf16(
+                DenseTensor::new(vec![1], vec![crate::value::BF16::ONE]).unwrap(),
+            ),
+        ),
+        (
+            Dense::Tensor(FloatFormat::F128),
+            RuntimeValue::tensor_f128(
+                DenseTensor::new(vec![1], vec![crate::value::F128::ONE]).unwrap(),
+            ),
+        ),
+        (
+            Dense::Tensor(FloatFormat::F32),
+            RuntimeValue::tensor_f32(DenseTensor::new(vec![1], vec![1.0]).unwrap()),
+        ),
+        (
+            Dense::Tensor(FloatFormat::F64),
+            RuntimeValue::tensor_f64(DenseTensor::new(vec![1], vec![1.0]).unwrap()),
+        ),
     ];
+    assert_eq!(values.len(), Dense::ALL.len());
     let types = RuntimeDenseNumericType::ALL.map(|ty| {
         RuntimePlanTypeSeed::new(
             RuntimeCheckedType::DenseNumeric(ty).semantic_identity_digest(),
@@ -279,10 +328,10 @@ fn dense_values_admit_only_their_exact_container_and_width_in_building_and_seale
     let mut builder = RuntimePlanBuilder::new();
     builder.admit_type_batch(types.clone(), []).unwrap();
     let sealed = plan(types);
-    for (index, dense) in RuntimeDenseNumericType::ALL.into_iter().enumerate() {
+    for dense in Dense::ALL {
         let semantic = RuntimeCheckedType::DenseNumeric(dense).semantic_identity_digest();
         let ty = sealed.type_table().id_for_semantic(semantic).unwrap();
-        for (value_index, value) in values.iter().enumerate() {
+        for (kind, value) in &values {
             assert_eq!(
                 builder
                     .lower_expression(RuntimeExprSeed::new(
@@ -290,7 +339,7 @@ fn dense_values_admit_only_their_exact_container_and_width_in_building_and_seale
                         RuntimeExprSeedKind::Value(value.clone()),
                     ))
                     .is_ok(),
-                index == value_index,
+                dense == *kind,
                 "building {dense:?} with {value:?}"
             );
             assert_eq!(
@@ -301,7 +350,7 @@ fn dense_values_admit_only_their_exact_container_and_width_in_building_and_seale
                         crate::entry::RuntimeSchemaLimits::engine_default()
                     )
                     .is_ok(),
-                index == value_index,
+                dense == *kind,
                 "sealed {dense:?} with {value:?}"
             );
         }
@@ -310,7 +359,10 @@ fn dense_values_admit_only_their_exact_container_and_width_in_building_and_seale
 
 #[test]
 fn nonfinite_execution_values_admit_literals_live_values_and_snapshots_but_not_canonical_inputs() {
-    let types = [seed(1, Type::F32), seed(2, Type::F64)];
+    let types = [
+        seed(1, Type::Float(arcweft_primitives::float::FloatFormat::F32)),
+        seed(2, Type::Float(arcweft_primitives::float::FloatFormat::F64)),
+    ];
     let mut builder = RuntimePlanBuilder::new();
     builder.admit_type_batch(types.clone(), []).unwrap();
     let sealed = plan(types);
@@ -663,8 +715,14 @@ fn sum_construction_accepts_all_integer_widths_with_an_i64_result() {
 #[test]
 fn sum_construction_rejects_noninteger_elements_at_their_exact_type() {
     for (item, value) in [
-        (Type::F32, RuntimeValue::f32(7.0)),
-        (Type::F64, RuntimeValue::f64(7.0)),
+        (
+            Type::Float(arcweft_primitives::float::FloatFormat::F32),
+            RuntimeValue::f32(7.0),
+        ),
+        (
+            Type::Float(arcweft_primitives::float::FloatFormat::F64),
+            RuntimeValue::f64(7.0),
+        ),
         (Type::Bool, RuntimeValue::Bool(true)),
         (Type::String, RuntimeValue::String("seven".to_owned())),
     ] {
@@ -856,7 +914,7 @@ fn collection_intrinsic_construction_admits_exact_sequence_and_array_results() {
                 .unwrap();
             for (intrinsic, result, expected) in [
                 (
-                    RuntimeIntrinsic::CoreSeqSum,
+                    RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
                     3,
                     Type::Signed(RuntimeSignedIntWidth::I64),
                 ),
@@ -879,6 +937,41 @@ fn collection_intrinsic_construction_admits_exact_sequence_and_array_results() {
                 };
                 assert_eq!(callee.as_intrinsic(), Some(intrinsic));
                 assert_eq!(args.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn float_sum_construction_checks_result_and_accumulator_against_the_item() {
+    use crate::value::{FloatFormat, RuntimeIntrinsic, SumAccumulator};
+    for item in FloatFormat::ALL {
+        let mut builder = RuntimePlanBuilder::new();
+        builder
+            .admit_type_batch(
+                [
+                    seed(1, Type::Float(item)),
+                    seed(
+                        2,
+                        Type::Sequence {
+                            kind: RuntimePlanSequenceKind::Vec,
+                            item: semantic(1),
+                        },
+                    ),
+                    seed(3, Type::Signed(RuntimeSignedIntWidth::I64)),
+                ],
+                [],
+            )
+            .unwrap();
+        for format in FloatFormat::ALL {
+            let op = RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format));
+            for result in [1, 3] {
+                let value = item.round_integer(1, false).into();
+                let call = intrinsic_call_seed(op, result, vec![collection_receiver_seed(value)]);
+                assert_eq!(
+                    builder.lower_expression(call).is_ok(),
+                    format == item && result == 1
+                );
             }
         }
     }
@@ -988,7 +1081,11 @@ fn collection_intrinsic_construction_rejects_wrong_receiver_and_result_types() {
         RuntimeIntrinsic::CoreSeqLen,4,vec![RuntimeExprSeed::new(semantic(1),RuntimeExprSeedKind::Value(RuntimeValue::i32(7)))],
     )),Err(RuntimePlanBuildError::InvalidTypeProjection {context:"collection intrinsic receiver",ty}) if ty==scalar));
     for (intrinsic, result, context) in [
-        (RuntimeIntrinsic::CoreSeqSum, 1, "collection sum result"),
+        (
+            RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
+            1,
+            "collection sum result",
+        ),
         (RuntimeIntrinsic::CoreSeqLen, 3, "collection length result"),
     ] {
         let actual = builder
@@ -1025,7 +1122,7 @@ fn collection_intrinsic_construction_rejects_noninteger_sum_and_wrong_arity() {
         .resolve_seed_type("test bool element", semantic(1))
         .unwrap();
     assert!(matches!(builder.lower_expression(intrinsic_call_seed(
-        RuntimeIntrinsic::CoreSeqSum,3,vec![collection_receiver_seed(RuntimeValue::Bool(true))],
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),3,vec![collection_receiver_seed(RuntimeValue::Bool(true))],
     )),Err(RuntimePlanBuildError::InvalidTypeProjection {context:"collection sum element",ty}) if ty==item));
     for count in [0, 2] {
         assert!(matches!(builder.lower_expression(intrinsic_call_seed(

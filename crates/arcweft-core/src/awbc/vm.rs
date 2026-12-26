@@ -29,9 +29,9 @@ use super::schema::{
     AwbcMutablePlace, AwbcOpcode, AwbcPattern, AwbcPatternId, AwbcPatternRest, AwbcProgram,
     AwbcProjectCall, AwbcProjectCallAttachedPresence, AwbcProjectCallOperandMode,
     AwbcProjectCallOrdinaryMaterialization, AwbcPureHelperId, AwbcRegisterId, AwbcResumePointId,
-    AwbcRuntimeType, AwbcRuntimeTypeShape, AwbcSignedIntKind, AwbcSourceMapId, AwbcStreamPlanId,
-    AwbcStringId, AwbcTaskPlanId, AwbcTerminator, AwbcTraitMethodId, AwbcTrapCode, AwbcTypeId,
-    AwbcUnaryOp, AwbcUnsignedIntKind,
+    AwbcRuntimeType, AwbcRuntimeTypeShape, AwbcSignatureId, AwbcSignedIntKind, AwbcSourceMapId,
+    AwbcStreamPlanId, AwbcStringId, AwbcTaskPlanId, AwbcTerminator, AwbcTraitMethodId,
+    AwbcTrapCode, AwbcTypeId, AwbcUnaryOp, AwbcUnsignedIntKind,
 };
 use crate::effect::RuntimeArtifactFingerprint;
 use crate::pattern::RuntimeSemanticTypeId;
@@ -42,12 +42,11 @@ use crate::time::LogicalDuration;
 use crate::value::{
     LiveRuntimeValueView, RuntimeAgentValue, RuntimeArcError, RuntimeArcErrorContextKind,
     RuntimeArcErrorContextPending, RuntimeArcErrorContextStart, RuntimeArcErrorFrame,
-    RuntimeCallableApplication, RuntimeCallableBodyReference, RuntimeCallableInvocation,
-    RuntimeCallableMaterializedArgument, RuntimeCallableValue, RuntimeDialogueContentValue,
-    RuntimeFieldValue, RuntimeNominalRecordValue, RuntimeRecordFieldId, RuntimeRecordValue,
-    RuntimeReductionValue, RuntimeScalarView, RuntimeSeq, RuntimeValue, RuntimeValueView,
-    evaluate_binary, evaluate_unary, runtime_sequence_from_literal_values,
-    runtime_sequence_repeat_value, runtime_value_label,
+    RuntimeCallableApplication, RuntimeCallableInvocation, RuntimeCallableMaterializedArgument,
+    RuntimeCallableValue, RuntimeDialogueContentValue, RuntimeFieldValue,
+    RuntimeNominalRecordValue, RuntimeRecordFieldId, RuntimeRecordValue, RuntimeReductionValue,
+    RuntimeScalarView, RuntimeSeq, RuntimeValue, RuntimeValueView, evaluate_binary, evaluate_unary,
+    runtime_sequence_from_literal_values, runtime_sequence_repeat_value, runtime_value_label,
 };
 use arcweft_interaction_model::dialogue::{
     CharacterDialogueOperation, CharacterDialoguePatchField, CharacterDialoguePatchOperation,
@@ -58,6 +57,13 @@ use thiserror::Error;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VmStepOptions {
     pub max_instructions: u64,
+}
+
+impl VmStepOptions {
+    /// A product checkpoint admits only the instruction at the captured site.
+    pub(crate) const SINGLE_INSTRUCTION: Self = Self {
+        max_instructions: 1,
+    };
 }
 
 /// Immutable artifact authority required by runtime instructions that package
@@ -396,6 +402,19 @@ pub enum VmError {
     MissingPattern(AwbcPatternId),
     #[error("AWBC runtime type {0:?} does not exist")]
     MissingType(AwbcTypeId),
+    #[error("AWBC call signature {0:?} does not exist")]
+    MissingSignature(AwbcSignatureId),
+    #[error("AWBC presentation signature {0:?} requires a result")]
+    MissingPresentationResult(AwbcSignatureId),
+    #[error("AWBC presentation intrinsic {0:?} requires a destination")]
+    MissingPresentationDestination(AwbcIntrinsicId),
+    #[error("AWBC presentation result {expected:?} cannot be stored in {actual:?}")]
+    PresentationDestinationType {
+        expected: crate::pattern::RuntimeSemanticTypeId,
+        actual: Option<crate::pattern::RuntimeSemanticTypeId>,
+    },
+    #[error("AWBC presentation construction failed: {0}")]
+    PresentationConstruction(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
     #[error("AWBC intrinsic {0:?} was not resolved by the VM host")]
     MissingIntrinsic(AwbcIntrinsicId),
     #[error("AWBC pure helper {0:?} does not exist")]
@@ -408,6 +427,12 @@ pub enum VmError {
     FunctionArgumentCount { expected: usize, actual: usize },
     #[error("runtime error: {0}")]
     Runtime(String),
+}
+
+impl From<crate::presentation::RuntimePresentationResourceLayoutError> for VmError {
+    fn from(error: crate::presentation::RuntimePresentationResourceLayoutError) -> Self {
+        Self::Evaluation(error.into())
+    }
 }
 
 /// Fatal non-value exit of a nested call. This remains in-memory and
@@ -1721,7 +1746,7 @@ fn execute_instruction(
                 .registers
                 .get(base.index())
                 .ok_or(FiberStateError::InvalidFrame)?;
-            if !slot.matches_displacement(&path, displacement) {
+            if !slot.matches_displacement(path, displacement) {
                 return Err(VmError::Runtime(
                     "assignment cleanup contour does not match place storage".into(),
                 ));
@@ -1734,7 +1759,7 @@ fn execute_instruction(
                 return Err(FiberStateError::InvalidFrame.into());
             }
             let discarded = crate::value::ownership::RuntimeDisplacedHandles::inspect(
-                slot.values_at(&path).ok_or(FiberStateError::InvalidFrame)?,
+                slot.values_at(path).ok_or(FiberStateError::InvalidFrame)?,
             )
             .map_err(|error| VmError::Runtime(error.to_string()))?;
             execution.retire_displaced_presentation(program, fiber, &discarded.presentation)?;
@@ -1807,12 +1832,11 @@ fn execute_instruction(
             intrinsic,
             args,
         } => {
-            let identity = program
+            let intrinsic_row = program
                 .intrinsics
                 .get(intrinsic.index())
-                .ok_or(VmError::MissingIntrinsic(*intrinsic))?
-                .identity
-                .as_intrinsic();
+                .ok_or(VmError::MissingIntrinsic(*intrinsic))?;
+            let identity = intrinsic_row.identity.as_intrinsic();
             if identity.is_some_and(|identity| {
                 identity.is_ownership_guard() || identity.is_core_collection_intrinsic()
             }) && dst.is_none()
@@ -1821,33 +1845,17 @@ fn execute_instruction(
                     "owned Core intrinsic has no result destination".to_owned(),
                 ));
             }
-            let intrinsic_row = &program.intrinsics[intrinsic.index()];
-            if let Some(call) = match &intrinsic_row.identity {
-                crate::value::RuntimeCallTarget::PresentationFactory(call) => {
-                    Some(crate::presentation::RuntimePresentationResourceLayoutRef::Factory(call))
-                }
-                crate::value::RuntimeCallTarget::PresentationView(call) => {
-                    Some(crate::presentation::RuntimePresentationResourceLayoutRef::View(call))
-                }
-                _ => None,
-            } {
+            if let Some(call) = intrinsic_row.identity.presentation_layout() {
+                use crate::presentation::RuntimePresentationResourceLayoutRef as Layout;
+
                 let signature = program
                     .signatures
                     .get(intrinsic_row.signature.index())
-                    .ok_or_else(|| {
-                        VmError::Runtime("presentation factory has no signature".into())
-                    })?;
-                let result = signature.result.ok_or_else(|| {
-                    VmError::Runtime("presentation factory has no result type".into())
-                })?;
-                if signature.params.len() != call.input_count()
-                    || signature.params.len() != args.len()
-                    || dst.is_none()
-                {
-                    return Err(VmError::Runtime(
-                        "presentation factory has an invalid call signature".into(),
-                    ));
-                }
+                    .ok_or(VmError::MissingSignature(intrinsic_row.signature))?;
+                let result = signature
+                    .result
+                    .ok_or(VmError::MissingPresentationResult(intrinsic_row.signature))?;
+                let destination = dst.ok_or(VmError::MissingPresentationDestination(*intrinsic))?;
                 call.validate_input_types(
                     crate::program_types::RuntimeProgramTypes::Awbc(program),
                     signature.params.len(),
@@ -1856,17 +1864,15 @@ fn execute_instruction(
                             .params
                             .get(index)
                             .and_then(|ty| program.runtime_types.get(ty.index()))
-                            .map(|row| row.semantic_identity())
+                            .map(AwbcRuntimeType::semantic_identity)
                     },
-                )
-                .map_err(|cause| VmError::Runtime(cause.to_string()))?;
+                )?;
                 let result = program
                     .runtime_types
                     .get(result.index())
                     .ok_or(VmError::MissingType(result))?
                     .semantic_identity();
                 let frame = fiber.active_frame()?;
-                let destination = dst.expect("factory result destination checked");
                 let layout = program
                     .frame_layouts
                     .get(frame.layout.index())
@@ -1878,47 +1884,33 @@ fn execute_instruction(
                         args.get(index)
                             .and_then(|register| layout.slots.get(register.index()))
                             .and_then(|slot| program.runtime_types.get(slot.ty.index()))
-                            .map(|row| row.semantic_identity())
+                            .map(AwbcRuntimeType::semantic_identity)
                     },
-                )
-                .map_err(|cause| VmError::Runtime(cause.to_string()))?;
+                )?;
                 let slot = layout.slots.get(destination.index()).ok_or(
                     FiberStateError::RegisterOutOfBounds {
                         register: destination.0,
                         layout: frame.layout.0,
                     },
                 )?;
-                if program
+                let actual = program
                     .runtime_types
                     .get(slot.ty.index())
-                    .map(|row| row.semantic_identity())
-                    != Some(result)
-                {
-                    return Err(VmError::Runtime(
-                        "presentation factory result destination has a different type".into(),
-                    ));
+                    .map(AwbcRuntimeType::semantic_identity);
+                if actual != Some(result) {
+                    return Err(VmError::PresentationDestinationType {
+                        expected: result,
+                        actual,
+                    });
                 }
-                match &intrinsic_row.identity {
-                    crate::value::RuntimeCallTarget::PresentationFactory(call) => execution
-                        .validate_presentation_factory(program, call, args.len(), result)?,
-                    crate::value::RuntimeCallTarget::PresentationView(call) => execution
-                        .validate_presentation_view(program, fiber, call, args.len(), result)?,
-                    _ => unreachable!("retained producer selected"),
-                }
-                let args = fiber
-                    .active_frame_mut()?
-                    .take_register_values(program, args)?;
-                let value = match &intrinsic_row.identity {
-                    crate::value::RuntimeCallTarget::PresentationFactory(call) => execution
+                let value = match call {
+                    Layout::Factory(call) => execution
                         .construct_presentation_factory(program, fiber, call, args, result)?,
-                    crate::value::RuntimeCallTarget::PresentationView(call) => {
+                    Layout::View(call) => {
                         execution.construct_presentation_view(program, fiber, call, args, result)?
                     }
-                    _ => unreachable!("retained producer selected"),
                 };
-                fiber
-                    .active_frame_mut()?
-                    .set_register(dst.expect("factory result destination checked"), value)?;
+                fiber.active_frame_mut()?.set_register(destination, value)?;
                 return Ok(InstructionControl::Continue);
             }
             if let crate::value::RuntimeCallTarget::PresentationSlot(call) = &intrinsic_row.identity
@@ -1994,7 +1986,7 @@ fn execute_instruction(
                         program
                             .runtime_types
                             .get(ty.index())
-                            .map(|ty| ty.semantic_identity())
+                            .map(AwbcRuntimeType::semantic_identity)
                             .ok_or(VmError::MissingType(*ty))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -2514,22 +2506,20 @@ fn execute_instruction(
                 } else {
                     crate::value::RuntimeFormatPrimaryKind::ProjectContent
                 }
+            } else if let Some(value_operand) = attempt_operands
+                .iter()
+                .find(|operand| operand.parameter == crate::value::RuntimeFmtParameterId::Value)
+            {
+                format_primary_kind_for_type(program, value_operand.ty)?
             } else {
-                if let Some(value_operand) = attempt_operands
-                    .iter()
-                    .find(|operand| operand.parameter == crate::value::RuntimeFmtParameterId::Value)
-                {
-                    format_primary_kind_for_type(program, value_operand.ty)?
-                } else {
-                    let Some(value_operand) = operands.iter().find(|operand| {
-                        operand.parameter == crate::value::RuntimeFmtParameterId::Value
-                    }) else {
-                        return Err(VmError::Runtime(
-                            "FormatContent has no verified primary operand".to_owned(),
-                        ));
-                    };
-                    format_primary_kind(program, value_operand.function)?
-                }
+                let Some(value_operand) = operands.iter().find(|operand| {
+                    operand.parameter == crate::value::RuntimeFmtParameterId::Value
+                }) else {
+                    return Err(VmError::Runtime(
+                        "FormatContent has no verified primary operand".to_owned(),
+                    ));
+                };
+                format_primary_kind(program, value_operand.function)?
             };
             let manifest = program
                 .content_templates
@@ -4280,10 +4270,10 @@ fn project_call_return_point(
     })
 }
 
-fn project_call_at_site<'a>(
-    program: &'a AwbcProgram,
+fn project_call_at_site(
+    program: &AwbcProgram,
     site: AwbcProjectCallSite,
-) -> Result<&'a AwbcProjectCall, VmError> {
+) -> Result<&AwbcProjectCall, VmError> {
     let block = program
         .blocks
         .get(site.block.index())
@@ -4538,7 +4528,7 @@ fn mutable_sequence<'a>(
     let Some(receiver) = frame
         .registers
         .get_mut(base.index())
-        .and_then(|storage| storage.field_mut(&path))
+        .and_then(|storage| storage.field_mut(path))
     else {
         return Err(FiberStateError::RegisterOutOfBounds {
             register: base.0,
@@ -4981,6 +4971,15 @@ pub(crate) fn constant_value(
         AwbcConstant::Bool(value) => Ok(RuntimeValue::Bool(*value)),
         AwbcConstant::Int { kind, bits } => signed_value(*kind, *bits),
         AwbcConstant::UInt { kind, bits } => unsigned_value(*kind, *bits),
+        AwbcConstant::F16Bits(bits) => Ok(RuntimeValue::F16(
+            arcweft_primitives::float::F16::from_bits(*bits),
+        )),
+        AwbcConstant::BF16Bits(bits) => Ok(RuntimeValue::BF16(
+            arcweft_primitives::float::BF16::from_bits(*bits),
+        )),
+        AwbcConstant::F128Bits(bits) => Ok(RuntimeValue::F128(
+            arcweft_primitives::float::F128::from_bits(*bits),
+        )),
         AwbcConstant::F32Bits(bits) => Ok(RuntimeValue::F32(f32::from_bits(*bits))),
         AwbcConstant::F64Bits(bits) => Ok(RuntimeValue::F64(f64::from_bits(*bits))),
         AwbcConstant::String(id) => Ok(RuntimeValue::String(string(program, *id)?.to_owned())),
@@ -5510,23 +5509,6 @@ pub(crate) fn bind_pattern_owned_prepared(
         .expect("prepared pattern bind has no remaining validation failures");
 }
 
-/// Binds from a borrowed external payload only when that payload is explicitly
-/// proven copyable. Bytecode and owned product paths should use
-/// `bind_pattern_owned` so affine values move out of their source slot.
-pub(crate) fn bind_pattern_copyable(
-    program: &AwbcProgram,
-    fiber: &mut FiberState,
-    pattern: AwbcPatternId,
-    value: &RuntimeValue,
-) -> Result<(), VmError> {
-    if !value.ownership().permits_copy() {
-        return Err(VmError::Runtime(
-            "borrowed pattern payload cannot duplicate an affine value".to_owned(),
-        ));
-    }
-    bind_pattern_owned(program, fiber, pattern, value.clone())
-}
-
 /// Applies a pattern graph only after the complete root has matched.
 ///
 /// Keeping all writes behind the root pretest makes binding atomic with
@@ -5630,13 +5612,13 @@ fn bind_tested_pattern_owned(
             }
         }
         AwbcPattern::Variant { payload, .. } => {
-            if let (Some(pattern), RuntimeValue::Variant(variant)) = (payload, value) {
-                if pattern_has_binding(program, pattern, 0)? {
-                    let value = variant.into_payload().ok_or_else(|| {
-                        VmError::Runtime("matched variant has no payload".to_owned())
-                    })?;
-                    bind_tested_pattern_owned(program, fiber, pattern, value)?;
-                }
+            if let (Some(pattern), RuntimeValue::Variant(variant)) = (payload, value)
+                && pattern_has_binding(program, pattern, 0)?
+            {
+                let value = variant
+                    .into_payload()
+                    .ok_or_else(|| VmError::Runtime("matched variant has no payload".to_owned()))?;
+                bind_tested_pattern_owned(program, fiber, pattern, value)?;
             }
         }
         AwbcPattern::Discard | AwbcPattern::Literal(_) | AwbcPattern::Entity(_) => {}
@@ -5694,19 +5676,6 @@ fn pattern_has_binding(
         | AwbcPattern::Entity(_)
         | AwbcPattern::Variant { payload: None, .. } => Ok(false),
     }
-}
-
-/// Preflights every register that `bind_pattern_owned` will write, including
-/// target-slot type admission and duplication constraints, without moving any
-/// part of the borrowed result value.
-pub(crate) fn pattern_binding_registers(
-    program: &AwbcProgram,
-    fiber: &FiberState,
-    pattern: AwbcPatternId,
-    value: &RuntimeValue,
-) -> Result<Vec<AwbcRegisterId>, VmError> {
-    prepare_pattern_binding(program, fiber, pattern, value)
-        .map(|prepared| prepared.registers.into_vec())
 }
 
 trait PatternBindingValue: Copy {
@@ -6285,7 +6254,7 @@ impl VmError {
         )
     }
 
-    fn runtime_trap_code(&self) -> Option<AwbcTrapCode> {
+    pub(super) fn runtime_trap_code(&self) -> Option<AwbcTrapCode> {
         match self {
             Self::NestedCallExit(exit) => Some(match exit.as_ref() {
                 VmNestedCallExit::Trapped(trap) => trap.code,
@@ -6294,23 +6263,12 @@ impl VmError {
                 | VmNestedCallExit::Cancelled
                 | VmNestedCallExit::BudgetYield(_) => AwbcTrapCode::InternalInvariant,
             }),
-            Self::Evaluation(error) => Some(match error.recoverable_expression() {
-                Some(crate::value::RuntimeExpressionFailure::DivisionByZero) => {
-                    AwbcTrapCode::DivisionByZero
-                }
-                Some(crate::value::RuntimeExpressionFailure::OptionUnwrapNone) => {
-                    AwbcTrapCode::ExplicitPanic
-                }
-                Some(crate::value::RuntimeExpressionFailure::IndexOutOfBounds { .. }) => {
-                    AwbcTrapCode::InvalidIndex
-                }
-                None => AwbcTrapCode::InternalInvariant,
-            }),
+            Self::Evaluation(error) => {
+                Some(error.trap_code().unwrap_or(AwbcTrapCode::InternalInvariant))
+            }
+            Self::Fiber(FiberStateError::ArgumentCount { .. }) => Some(AwbcTrapCode::ArgumentCount),
             Self::PatternMismatch => Some(AwbcTrapCode::PatternMismatch),
             Self::DynamicTarget(_) => Some(AwbcTrapCode::MissingDynamicTarget),
-            Self::Runtime(_) | Self::EffectMaterialization(_) => {
-                Some(AwbcTrapCode::InternalInvariant)
-            }
             Self::Fiber(FiberStateError::RegisterOutOfBounds { .. }) => {
                 Some(AwbcTrapCode::UninitializedRegister)
             }
@@ -6319,7 +6277,18 @@ impl VmError {
             )
             | Self::FunctionArgumentCount { .. } => Some(AwbcTrapCode::TypeMismatch),
             Self::MissingIntrinsic(_) => Some(AwbcTrapCode::HostAbiMismatch),
-            Self::MissingExecutionContext | Self::Fiber(_) => Some(AwbcTrapCode::InternalInvariant),
+            Self::Fiber(FiberStateError::Snapshot(error)) => {
+                Some(error.trap_code().unwrap_or(AwbcTrapCode::InternalInvariant))
+            }
+            Self::MissingSignature(_)
+            | Self::MissingPresentationResult(_)
+            | Self::MissingPresentationDestination(_)
+            | Self::PresentationDestinationType { .. }
+            | Self::PresentationConstruction(_)
+            | Self::Runtime(_)
+            | Self::EffectMaterialization(_)
+            | Self::MissingExecutionContext
+            | Self::Fiber(_) => Some(AwbcTrapCode::InternalInvariant),
             Self::Presentation(_)
             | Self::PresentationAdmission(_)
             | Self::RetainedInstructionResource(_)

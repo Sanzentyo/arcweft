@@ -9,12 +9,12 @@ use std::{
 };
 
 use arcweft_agent_mcp::model::{McpCallToolResult, McpReadResourceResult, McpToolDescriptor};
-use arcweft_agent_mcp_client::{InitializeRequest, InitializeResult, McpClientTransport};
+use arcweft_agent_mcp::rpc::{InitializeResult, Message, ReplyError};
+use arcweft_agent_mcp_client::{ConnectOptions, McpClientTransport};
 use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 
-#[derive(Debug)]
 pub(in crate::app::agent) struct StdioMcpEndpoint {
     pub(in crate::app::agent) program: String,
     pub(in crate::app::agent) args: Vec<String>,
@@ -23,18 +23,16 @@ pub(in crate::app::agent) struct StdioMcpEndpoint {
 #[derive(Debug)]
 pub(in crate::app::agent) struct StdioMcpTransport {
     child: Child,
-    stdin: ChildStdin,
-    stdout_rx: mpsc::Receiver<Result<String, String>>,
+    stdin: Option<ChildStdin>,
+    stdout_rx: mpsc::Receiver<std::io::Result<String>>,
     stderr_tail: Arc<StderrCollector>,
     policy: StdioMcpTransportPolicy,
     next_id: u64,
-    shutdown_started: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct StdioMcpTransportPolicy {
     request_timeout: Duration,
-    shutdown_response_timeout: Duration,
     shutdown_grace_timeout: Duration,
     stderr_tail_bytes: usize,
 }
@@ -42,8 +40,7 @@ struct StdioMcpTransportPolicy {
 impl Default for StdioMcpTransportPolicy {
     fn default() -> Self {
         Self {
-            request_timeout: Duration::from_secs(30),
-            shutdown_response_timeout: Duration::from_secs(5),
+            request_timeout: ConnectOptions::default().timeout,
             shutdown_grace_timeout: Duration::from_secs(2),
             stderr_tail_bytes: 16 * 1024,
         }
@@ -56,31 +53,28 @@ struct BoundedStderrTail {
     capacity: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 enum StderrReadState {
     Reading,
     Eof,
-    Failed(String),
+    Failed(Arc<std::io::Error>),
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Debug, Error)]
 pub(in crate::app::agent) enum StderrCollectionError {
-    #[error("stderr closed before the expected publication")]
-    ClosedBeforePublication,
     #[error("stderr read failed: {0}")]
-    Read(String),
+    Read(#[source] Arc<std::io::Error>),
     #[error("stderr publication deadline expired")]
     DeadlineExpired,
     #[error("stderr collector state is poisoned")]
     Poisoned,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(in crate::app::agent) enum StderrCaptureOutcome {
     Complete,
-    ShutdownContinues,
-    ChildStatus(String),
-    ChildTermination(String),
+    ChildStatus(std::io::Error),
+    ChildTermination(std::io::Error),
     ChildExitDeadline,
     Collection(StderrCollectionError),
 }
@@ -89,7 +83,6 @@ impl Display for StderrCaptureOutcome {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Complete => formatter.write_str("complete"),
-            Self::ShutdownContinues => formatter.write_str("owned shutdown is continuing"),
             Self::ChildStatus(message) => write!(formatter, "child status read failed: {message}"),
             Self::ChildTermination(message) => {
                 write!(formatter, "child termination failed: {message}")
@@ -134,7 +127,6 @@ impl StderrCollector {
         if let Ok(mut collection) = self.collection.lock() {
             collection.tail.push(bytes);
         }
-        self.changed.notify_all();
     }
 
     fn finish(&self, state: StderrReadState) {
@@ -146,45 +138,24 @@ impl StderrCollector {
 
     /// Publishes only a completed stream or an explicit deadline/read failure.
     /// The buffer remains bounded even while a descendant still holds a pipe.
-    fn wait_until(
-        &self,
-        deadline: Instant,
-        ready: impl Fn(&StderrCollection) -> bool,
-    ) -> Result<String, StderrCollectionError> {
-        let mut collection = self
+    fn finish_capture(&self, deadline: Instant) -> Result<(), StderrCollectionError> {
+        let collection = self
             .collection
             .lock()
             .map_err(|_| StderrCollectionError::Poisoned)?;
-        loop {
-            if let StderrReadState::Failed(message) = &collection.state {
-                return Err(StderrCollectionError::Read(message.clone()));
-            }
-            if ready(&collection) {
-                return Ok(collection.tail.text());
-            }
-            match &collection.state {
-                StderrReadState::Eof => return Err(StderrCollectionError::ClosedBeforePublication),
-                StderrReadState::Failed(message) => {
-                    return Err(StderrCollectionError::Read(message.clone()));
-                }
-                StderrReadState::Reading => {}
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(StderrCollectionError::DeadlineExpired);
-            }
-            collection = self
-                .changed
-                .wait_timeout(collection, remaining)
-                .map_err(|_| StderrCollectionError::Poisoned)?
-                .0;
+        let (collection, _) = self
+            .changed
+            .wait_timeout_while(
+                collection,
+                deadline.saturating_duration_since(Instant::now()),
+                |collection| matches!(collection.state, StderrReadState::Reading),
+            )
+            .map_err(|_| StderrCollectionError::Poisoned)?;
+        match &collection.state {
+            StderrReadState::Eof => Ok(()),
+            StderrReadState::Failed(error) => Err(StderrCollectionError::Read(Arc::clone(error))),
+            StderrReadState::Reading => Err(StderrCollectionError::DeadlineExpired),
         }
-    }
-
-    fn finish_capture(&self, deadline: Instant) -> Result<String, StderrCollectionError> {
-        self.wait_until(deadline, |collection| {
-            collection.state == StderrReadState::Eof
-        })
     }
 }
 
@@ -197,15 +168,14 @@ impl BoundedStderrTail {
     }
 
     fn push(&mut self, chunk: &[u8]) {
-        if self.capacity == 0 {
+        if chunk.len() >= self.capacity {
+            self.bytes.clear();
+            self.bytes.extend(&chunk[chunk.len() - self.capacity..]);
             return;
         }
-        for byte in chunk {
-            if self.bytes.len() == self.capacity {
-                self.bytes.pop_front();
-            }
-            self.bytes.push_back(*byte);
-        }
+        let overflow = self.bytes.len().saturating_sub(self.capacity - chunk.len());
+        self.bytes.drain(..overflow);
+        self.bytes.extend(chunk);
     }
 
     fn text(&self) -> String {
@@ -218,35 +188,7 @@ impl StdioMcpTransport {
     pub(in crate::app::agent) fn spawn(
         endpoint: &StdioMcpEndpoint,
     ) -> Result<Self, StdioMcpTransportError> {
-        let mut child = Command::new(&endpoint.program)
-            .args(&endpoint.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| StdioMcpTransportError::Spawn {
-                program: endpoint.redacted_command(),
-                message: error.to_string(),
-            })?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or(StdioMcpTransportError::MissingPipe { pipe: "stdin" })?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or(StdioMcpTransportError::MissingPipe { pipe: "stdout" })?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or(StdioMcpTransportError::MissingPipe { pipe: "stderr" })?;
-        Ok(Self::from_child(
-            child,
-            stdin,
-            stdout,
-            stderr,
-            StdioMcpTransportPolicy::default(),
-        ))
+        Self::spawn_with_policy(endpoint, StdioMcpTransportPolicy::default())
     }
 
     fn from_child(
@@ -261,12 +203,11 @@ impl StdioMcpTransport {
         spawn_stderr_reader(stderr, Arc::clone(&stderr_tail));
         Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             stdout_rx,
             stderr_tail,
             policy,
             next_id: 1,
-            shutdown_started: false,
         }
     }
 
@@ -278,120 +219,91 @@ impl StdioMcpTransport {
     where
         T: serde::de::DeserializeOwned,
     {
-        self.request_with_timeout(method, params, self.policy.request_timeout)
-    }
-
-    fn request_with_timeout<T>(
-        &mut self,
-        method: &'static str,
-        params: &serde_json::Value,
-        timeout: Duration,
-    ) -> Result<T, StdioMcpTransportError>
-    where
-        T: serde::de::DeserializeOwned,
-    {
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        self.next_id = id
+            .checked_add(1)
+            .ok_or(StdioMcpTransportError::IdExhausted)?;
         let request = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         });
-        serde_json::to_writer(&mut self.stdin, &request).map_err(|error| {
-            StdioMcpTransportError::Write {
-                operation: method,
-                message: error.to_string(),
-                stderr_tail: self.stderr_tail_text(),
-            }
-        })?;
-        self.stdin
-            .write_all(b"\n")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|error| StdioMcpTransportError::Write {
-                operation: method,
-                message: error.to_string(),
-                stderr_tail: self.stderr_tail_text(),
-            })?;
+        self.write_message(method, &request)?;
 
-        let line = match self.stdout_rx.recv_timeout(timeout) {
-            Ok(Ok(line)) => line,
-            Ok(Err(message)) => {
-                return Err(StdioMcpTransportError::Read {
-                    operation: method,
-                    message,
-                    stderr_tail: self.stderr_tail_text(),
-                });
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let stderr_completion = if self.shutdown_started {
-                    // The shutdown owner must still send its exit notification
-                    // after an unanswered shutdown request before killing.
-                    StderrCaptureOutcome::ShutdownContinues
-                } else {
-                    self.abort_timed_out_request()
-                };
-                return Err(StdioMcpTransportError::Timeout {
-                    operation: method,
-                    timeout_millis: timeout.as_millis(),
-                    stderr_tail: self.stderr_tail_text(),
-                    stderr_completion,
-                });
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(StdioMcpTransportError::Closed {
-                    operation: method,
-                    stderr_tail: self.stderr_tail_text(),
-                });
-            }
-        };
-        let response = serde_json::from_str::<JsonRpcResponse>(&line).map_err(|error| {
-            StdioMcpTransportError::Decode {
+        let timeout = self.policy.request_timeout;
+        let started = Instant::now();
+        loop {
+            // Notifications share the response stream. Receiving one must
+            // neither fulfill the request nor extend its original deadline.
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let next = if remaining.is_zero() {
+                Err(mpsc::RecvTimeoutError::Timeout)
+            } else {
+                self.stdout_rx.recv_timeout(remaining)
+            };
+            let line = match next {
+                Ok(Ok(line)) => line,
+                Ok(Err(source)) => {
+                    return Err(StdioMcpTransportError::Read {
+                        operation: method,
+                        source,
+                        stderr_tail: self.stderr_tail_text(),
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let stderr_completion = self.abort_timed_out_request();
+                    return Err(StdioMcpTransportError::Timeout {
+                        operation: method,
+                        timeout_millis: timeout.as_millis(),
+                        stderr_tail: self.stderr_tail_text(),
+                        stderr_completion,
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(StdioMcpTransportError::Closed {
+                        operation: method,
+                        stderr_tail: self.stderr_tail_text(),
+                    });
+                }
+            };
+            let decode = |source| StdioMcpTransportError::Decode {
                 operation: method,
-                message: error.to_string(),
+                source,
+            };
+            let message = serde_json::from_str::<Message>(&line).map_err(decode)?;
+            if let Some(result) =
+                message
+                    .reply_to(id)
+                    .map_err(|source| StdioMcpTransportError::Reply {
+                        operation: method,
+                        source,
+                    })?
+            {
+                return serde_json::from_value(result).map_err(decode);
             }
-        })?;
-        if response.id != Some(id) {
-            return Err(StdioMcpTransportError::RequestId {
-                operation: method,
-                expected: id,
-                found: response.id,
-            });
         }
-        if let Some(error) = response.error {
-            return Err(StdioMcpTransportError::Remote {
-                operation: method,
-                code: error.code,
-                message: error.message,
-            });
-        }
-        let result = response
-            .result
-            .ok_or(StdioMcpTransportError::MissingResult { operation: method })?;
-        serde_json::from_value(result).map_err(|error| StdioMcpTransportError::Decode {
-            operation: method,
-            message: error.to_string(),
-        })
     }
 
-    fn write_exit_notification(&mut self) -> Result<(), StdioMcpTransportError> {
-        let notification = json!({
-            "jsonrpc": "2.0",
-            "method": "exit",
-        });
-        serde_json::to_writer(&mut self.stdin, &notification).map_err(|error| {
-            StdioMcpTransportError::Write {
-                operation: "exit",
-                message: error.to_string(),
+    fn write_message(
+        &mut self,
+        operation: &'static str,
+        message: &serde_json::Value,
+    ) -> Result<(), StdioMcpTransportError> {
+        let mut line = serde_json::to_vec(message)?;
+        line.push(b'\n');
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(StdioMcpTransportError::Closed {
+                operation,
                 stderr_tail: self.stderr_tail_text(),
-            }
-        })?;
-        self.stdin
-            .write_all(b"\n")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|error| StdioMcpTransportError::Write {
-                operation: "exit",
-                message: error.to_string(),
+            });
+        };
+        stdin
+            .write_all(&line)
+            .and_then(|()| stdin.flush())
+            .map_err(|source| StdioMcpTransportError::Write {
+                operation,
+                source,
                 stderr_tail: self.stderr_tail_text(),
             })
     }
@@ -414,27 +326,26 @@ impl StdioMcpTransport {
     }
 
     fn abort_timed_out_request(&mut self) -> StderrCaptureOutcome {
-        self.shutdown_started = true;
+        self.stdin.take();
         let deadline = Instant::now() + self.policy.shutdown_grace_timeout;
         match self.child.try_wait() {
             Ok(Some(_)) => {}
             Ok(None) => {
                 if let Err(error) = self.child.kill() {
-                    return StderrCaptureOutcome::ChildTermination(error.to_string());
+                    return StderrCaptureOutcome::ChildTermination(error);
                 }
                 if !self.wait_for_exit(deadline.saturating_duration_since(Instant::now())) {
                     return StderrCaptureOutcome::ChildExitDeadline;
                 }
             }
-            Err(error) => return StderrCaptureOutcome::ChildStatus(error.to_string()),
+            Err(error) => return StderrCaptureOutcome::ChildStatus(error),
         }
         match self.stderr_tail.finish_capture(deadline) {
-            Ok(_) => StderrCaptureOutcome::Complete,
+            Ok(()) => StderrCaptureOutcome::Complete,
             Err(error) => StderrCaptureOutcome::Collection(error),
         }
     }
 
-    #[cfg(test)]
     fn spawn_with_policy(
         endpoint: &StdioMcpEndpoint,
         policy: StdioMcpTransportPolicy,
@@ -446,8 +357,8 @@ impl StdioMcpTransport {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| StdioMcpTransportError::Spawn {
-                program: endpoint.redacted_command(),
-                message: error.to_string(),
+                program: endpoint.program.clone(),
+                source: error,
             })?;
         let stdin = child
             .stdin
@@ -468,31 +379,18 @@ impl StdioMcpTransport {
 impl McpClientTransport for StdioMcpTransport {
     type Error = StdioMcpTransportError;
 
-    fn initialize(&mut self, request: InitializeRequest) -> Result<InitializeResult, Self::Error> {
-        let params = serde_json::to_value(request)?;
-        let value = self.request::<serde_json::Value>("initialize", &params)?;
-        let protocol_version = value
-            .get("protocolVersion")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(StdioMcpTransportError::MissingField {
-                operation: "initialize",
-                field: "protocolVersion",
-            })?
-            .to_owned();
-        let server_name = value
-            .get("serverName")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| {
-                value
-                    .get("serverInfo")
-                    .and_then(|server| server.get("name"))
-                    .and_then(serde_json::Value::as_str)
-            })
-            .map(str::to_owned);
-        Ok(InitializeResult {
-            protocol_version,
-            server_name,
-        })
+    fn initialize(&mut self, options: &ConnectOptions) -> Result<InitializeResult, Self::Error> {
+        self.policy.request_timeout = options.timeout;
+        self.request("initialize", &serde_json::to_value(&options.initialize)?)
+    }
+
+    fn initialized(&mut self) -> Result<(), Self::Error> {
+        self.write_message(
+            "notifications/initialized",
+            &json!({
+                "jsonrpc": "2.0", "method": "notifications/initialized"
+            }),
+        )
     }
 
     fn list_tools(&mut self) -> Result<Vec<McpToolDescriptor>, Self::Error> {
@@ -521,38 +419,21 @@ impl McpClientTransport for StdioMcpTransport {
     fn read_resource(&mut self, uri: &str) -> Result<McpReadResourceResult, Self::Error> {
         self.request("resources/read", &json!({ "uri": uri }))
     }
-
-    fn shutdown(&mut self) -> Result<(), Self::Error> {
-        if self.shutdown_started {
-            return Ok(());
-        }
-        self.shutdown_started = true;
-        if self.child.try_wait().ok().flatten().is_some() {
-            let _ = self.child.wait();
-            return Ok(());
-        }
-        let _ = self.request_with_timeout::<serde_json::Value>(
-            "shutdown",
-            &json!({}),
-            self.policy.shutdown_response_timeout,
-        );
-        let _ = self.write_exit_notification();
-        if !self.wait_for_exit(self.policy.shutdown_grace_timeout) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-        Ok(())
-    }
 }
 
 impl Drop for StdioMcpTransport {
     fn drop(&mut self) {
-        let _ = self.shutdown();
+        // EOF is the MCP stdio shutdown signal. Timed-out requests already
+        // own termination and a separate bounded stderr collection deadline.
+        if self.stdin.take().is_some() && !self.wait_for_exit(self.policy.shutdown_grace_timeout) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
-fn spawn_stdout_reader(stdout: ChildStdout) -> mpsc::Receiver<Result<String, String>> {
-    let (tx, rx) = mpsc::channel();
+fn spawn_stdout_reader(stdout: ChildStdout) -> mpsc::Receiver<std::io::Result<String>> {
+    let (tx, rx) = mpsc::sync_channel(16);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
@@ -565,7 +446,7 @@ fn spawn_stdout_reader(stdout: ChildStdout) -> mpsc::Receiver<Result<String, Str
                     }
                 }
                 Err(error) => {
-                    let _ = tx.send(Err(error.to_string()));
+                    let _ = tx.send(Err(error));
                     break;
                 }
             }
@@ -587,8 +468,9 @@ fn collect_stderr(stderr: impl std::io::Read, tail: &StderrCollector) {
                 tail.finish(StderrReadState::Eof);
                 break;
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
-                tail.finish(StderrReadState::Failed(error.to_string()));
+                tail.finish(StderrReadState::Failed(Arc::new(error)));
                 break;
             }
             Ok(read) => {
@@ -598,32 +480,28 @@ fn collect_stderr(stderr: impl std::io::Read, tail: &StderrCollector) {
     }
 }
 
-impl StdioMcpEndpoint {
-    pub(in crate::app::agent) fn redacted_command(&self) -> String {
-        if self.args.is_empty() {
-            self.program.clone()
-        } else {
-            format!("{} {}", self.program, self.args.join(" "))
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub(in crate::app::agent) enum StdioMcpTransportError {
-    #[error("failed to spawn MCP stdio endpoint `{program}`: {message}")]
-    Spawn { program: String, message: String },
+    #[error("failed to spawn MCP stdio endpoint `{program}`: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("MCP stdio child did not expose {pipe}")]
     MissingPipe { pipe: &'static str },
-    #[error("failed to write MCP {operation} request: {message}")]
+    #[error("failed to write MCP {operation} request: {source}")]
     Write {
         operation: &'static str,
-        message: String,
+        #[source]
+        source: std::io::Error,
         stderr_tail: String,
     },
-    #[error("failed to read MCP {operation} response: {message}; stderr tail: {stderr_tail}")]
+    #[error("failed to read MCP {operation} response: {source}; stderr tail: {stderr_tail}")]
     Read {
         operation: &'static str,
-        message: String,
+        #[source]
+        source: std::io::Error,
         stderr_tail: String,
     },
     #[error(
@@ -640,29 +518,19 @@ pub(in crate::app::agent) enum StdioMcpTransportError {
         operation: &'static str,
         stderr_tail: String,
     },
-    #[error("failed to decode MCP {operation} response: {message}")]
+    #[error("failed to decode MCP {operation} response: {source}")]
     Decode {
         operation: &'static str,
-        message: String,
+        #[source]
+        source: serde_json::Error,
     },
-    #[error("MCP {operation} response id mismatch: expected {expected}, found {found:?}")]
-    RequestId {
+    #[error("MCP request IDs exhausted")]
+    IdExhausted,
+    #[error("MCP {operation} reply failed: {source}")]
+    Reply {
         operation: &'static str,
-        expected: u64,
-        found: Option<u64>,
-    },
-    #[error("MCP {operation} remote error {code}: {message}")]
-    Remote {
-        operation: &'static str,
-        code: i64,
-        message: String,
-    },
-    #[error("MCP {operation} response did not include a result")]
-    MissingResult { operation: &'static str },
-    #[error("MCP {operation} response is missing field `{field}`")]
-    MissingField {
-        operation: &'static str,
-        field: &'static str,
+        #[source]
+        source: ReplyError,
     },
     #[error("failed to encode MCP request params: {0}")]
     Encode(#[from] serde_json::Error),
@@ -670,27 +538,17 @@ pub(in crate::app::agent) enum StdioMcpTransportError {
 
 impl Display for StdioMcpEndpoint {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.redacted_command())
+        f.write_str(&self.program)
     }
-}
-
-#[derive(Deserialize)]
-struct JsonRpcResponse {
-    id: Option<u64>,
-    result: Option<serde_json::Value>,
-    error: Option<JsonRpcError>,
-}
-
-#[derive(Deserialize)]
-struct JsonRpcError {
-    code: i64,
-    message: String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arcweft_agent_mcp_client::{ConnectOptions, McpAgentSession};
+    #[cfg(not(windows))]
+    use crate::app::agent::mcp_fixture::sh_quote;
+    use crate::app::agent::mcp_fixture::tool_result;
+    use arcweft_agent_mcp_client::McpAgentSession;
     use arcweft_agent_protocol::{
         ids::AgentResourceUri,
         protocol::{
@@ -700,8 +558,27 @@ mod tests {
         resource::AgentResourceBody,
     };
     use arcweft_agent_runner::session::AgentSession;
-    use serde::Serialize;
     use std::{collections::BTreeMap, fs, path::Path};
+
+    #[test]
+    fn spawn_error_identifies_the_program_without_echoing_its_arguments() {
+        let fixture = tempfile::tempdir().unwrap();
+        let endpoint = StdioMcpEndpoint {
+            program: fixture
+                .path()
+                .join("absent-agent.exe")
+                .display()
+                .to_string(),
+            args: vec!["--private".into(), "sensitive-value".into()],
+        };
+        let failure = StdioMcpTransport::spawn(&endpoint).unwrap_err();
+        let StdioMcpTransportError::Spawn { program, source } = failure else {
+            panic!("absent executable should fail at spawn")
+        };
+        assert_eq!(program, endpoint.program);
+        assert_eq!(endpoint.to_string(), program);
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn stdio_transport_roundtrips_agent_session_calls_through_fake_child() {
@@ -742,31 +619,22 @@ mod tests {
             media_type: "image/png".to_owned(),
             byte_len: 7,
         };
-        let endpoint = fake_child_endpoint(vec![
-            rpc_result(
-                1,
-                &serde_json::json!({
-                    "protocolVersion": "2024-11-05",
-                    "serverInfo": { "name": "fake-child" }
-                }),
-            ),
-            rpc_result(2, &serde_json::json!({ "tools": required_tools() })),
-            rpc_result(3, &tool_result(&info)),
-            rpc_result(4, &tool_result(&observation)),
-            rpc_result(5, &tool_result(&action)),
-            rpc_result(6, &tool_result(&observation)),
-            rpc_result(7, &tool_result(&capture)),
-            rpc_result(
-                8,
-                &serde_json::json!({
+        let endpoint = StdioMcpEndpoint::session_fixture(
+            &info,
+            [
+                tool_result(&observation),
+                tool_result(&action),
+                tool_result(&observation),
+                tool_result(&capture),
+                json!({
                     "contents": [{
                         "uri": "agent://capture/fake/viewport.png",
                         "mimeType": "text/plain",
                         "text": "fake resource"
                     }]
                 }),
-            ),
-        ]);
+            ],
+        );
         let transport = StdioMcpTransport::spawn(&endpoint).expect("fake child spawns");
         let mut session =
             McpAgentSession::connect(transport, ConnectOptions::default()).expect("connect");
@@ -799,46 +667,59 @@ mod tests {
     }
 
     #[test]
-    fn stderr_publication_preserves_bounded_data_and_reports_eof_or_read_failure() {
-        let collector = StderrCollector::new(4);
-        collect_stderr(std::io::Cursor::new(b"prefix-tail"), &collector);
-        assert_eq!(collector.finish_capture(Instant::now()).unwrap(), "tail");
-        assert_eq!(
-            collector.wait_until(Instant::now(), |collection| collection
-                .tail
-                .text()
-                .contains("missing")),
-            Err(StderrCollectionError::ClosedBeforePublication)
-        );
-
-        struct FailedReader;
-        impl std::io::Read for FailedReader {
+    fn stderr_collector_distinguishes_completion_read_failure_and_deadline() {
+        struct InterruptedOnce(bool);
+        impl std::io::Read for InterruptedOnce {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("reader failed"))
+                if std::mem::take(&mut self.0) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                Err(std::io::ErrorKind::BrokenPipe.into())
             }
         }
-        let failed = StderrCollector::new(4);
-        collect_stderr(FailedReader, &failed);
-        assert_eq!(
-            failed.finish_capture(Instant::now()),
-            Err(StderrCollectionError::Read("reader failed".to_owned()))
-        );
-        let waiting = StderrCollector::new(4);
-        assert_eq!(
-            waiting.finish_capture(Instant::now()),
+
+        let collector = StderrCollector::new(4);
+        assert!(matches!(
+            collector.finish_capture(Instant::now()),
             Err(StderrCollectionError::DeadlineExpired)
-        );
+        ));
+
+        collect_stderr(InterruptedOnce(true), &collector);
+        assert!(matches!(
+            collector.finish_capture(Instant::now()),
+            Err(StderrCollectionError::Read(source)) if source.kind() == std::io::ErrorKind::BrokenPipe
+        ));
+        let closed = StderrCollector::new(4);
+        collect_stderr(std::io::empty(), &closed);
+        closed.finish_capture(Instant::now()).unwrap();
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_last_bytes_regardless_of_read_boundaries() {
+        let bytes = "日本語 / abcdef".as_bytes();
+        for capacity in 0..=bytes.len() + 1 {
+            for split in 0..=bytes.len() {
+                let mut tail = BoundedStderrTail::new(capacity);
+                tail.push(&bytes[..split]);
+                tail.push(&bytes[split..]);
+                let expected = &bytes[bytes.len().saturating_sub(capacity)..];
+                assert_eq!(tail.bytes.make_contiguous(), expected);
+                assert_eq!(tail.text(), String::from_utf8_lossy(expected));
+            }
+        }
     }
 
     #[test]
     fn stdio_transport_times_out_and_retains_bounded_stderr_tail() {
         let fixture = tempfile::tempdir().expect("child fixture directory");
-        let stderr = format!("prefix-start:{}:tail-end", "x".repeat(128));
+        let stderr = "0123456789abcdef".repeat(9);
         let policy = StdioMcpTransportPolicy {
-            request_timeout: Duration::from_millis(250),
-            shutdown_response_timeout: Duration::from_millis(50),
-            shutdown_grace_timeout: Duration::from_millis(100),
             stderr_tail_bytes: 32,
+            ..StdioMcpTransportPolicy::default()
+        };
+        let options = ConnectOptions {
+            timeout: Duration::from_millis(250),
+            ..ConnectOptions::default()
         };
         let mut transport = StdioMcpTransport::spawn_with_policy(
             &hanging_child_endpoint(fixture.path(), &stderr),
@@ -856,122 +737,38 @@ mod tests {
             transport.child.try_wait(),
             transport.stderr_tail_text()
         );
-        transport
-            .stderr_tail
-            .wait_until(deadline, |collection| {
-                collection.tail.text().contains("tail-end")
-            })
-            .unwrap_or_else(|error| {
-                panic!(
-                    "child stderr setup failed: {error}; child={:?}; stderr={}",
-                    transport.child.try_wait(),
-                    transport.stderr_tail_text()
-                )
-            });
         let error = transport
-            .request::<serde_json::Value>("initialize", &json!({}))
+            .initialize(&options)
             .expect_err("request should time out");
 
         let StdioMcpTransportError::Timeout {
             operation,
+            timeout_millis,
             stderr_tail,
             stderr_completion,
-            ..
         } = error
         else {
             panic!("expected timeout, got {error}");
         };
         assert_eq!(operation, "initialize");
-        assert!(stderr_tail.contains("tail-end"));
-        assert!(!stderr_tail.contains("prefix-start"));
-        assert!(stderr_tail.len() <= policy.stderr_tail_bytes);
-        assert_eq!(stderr_completion, StderrCaptureOutcome::Complete);
+        assert_eq!(timeout_millis, options.timeout.as_millis());
+        assert!(matches!(stderr_completion, StderrCaptureOutcome::Complete));
+        assert_eq!(
+            stderr_tail.as_bytes(),
+            &stderr.as_bytes()[stderr.len() - policy.stderr_tail_bytes..]
+        );
     }
 
     #[test]
-    fn stdio_transport_shutdown_requests_protocol_exit_before_kill() {
+    fn stdio_transport_shutdown_closes_stdin_before_kill() {
         let fixture = tempfile::tempdir().expect("child fixture directory");
         let marker = fixture.path().join("graceful-shutdown.txt");
-        let policy = StdioMcpTransportPolicy {
-            request_timeout: Duration::from_millis(500),
-            shutdown_response_timeout: Duration::from_secs(3),
-            shutdown_grace_timeout: Duration::from_secs(2),
-            stderr_tail_bytes: 1024,
-        };
-        let mut transport =
-            StdioMcpTransport::spawn_with_policy(&graceful_shutdown_endpoint(&marker), policy)
-                .expect("fake child spawns");
-
-        transport.shutdown().expect("shutdown");
+        let transport = StdioMcpTransport::spawn(&graceful_shutdown_endpoint(&marker))
+            .expect("fake child spawns");
+        drop(transport);
 
         let marker_text = fs::read_to_string(&marker).expect("shutdown marker");
         assert_eq!(marker_text.trim(), "graceful");
-    }
-
-    fn required_tools() -> Vec<serde_json::Value> {
-        [
-            "arcweft.session.info",
-            "arcweft.observe",
-            "arcweft.action",
-            "arcweft.capture",
-            "arcweft.resource.read",
-            "arcweft.session.step_frames",
-        ]
-        .into_iter()
-        .map(|name| {
-            serde_json::json!({
-                "name": name,
-                "title": null,
-                "description": "",
-                "inputSchema": { "type": "object" }
-            })
-        })
-        .collect()
-    }
-
-    fn tool_result(value: &impl Serialize) -> serde_json::Value {
-        serde_json::json!({
-            "content": [{
-                "type": "text",
-                "text": serde_json::to_string(value).expect("serializes")
-            }],
-            "isError": false
-        })
-    }
-
-    fn rpc_result(id: u64, result: &serde_json::Value) -> String {
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result
-        })
-        .to_string()
-    }
-
-    #[cfg(windows)]
-    fn fake_child_endpoint(responses: Vec<String>) -> StdioMcpEndpoint {
-        let cases = responses
-            .into_iter()
-            .enumerate()
-            .map(|(index, response)| {
-                format!(
-                    "{} {{ [Console]::Out.WriteLine('{}') }}",
-                    index + 1,
-                    response.replace('\'', "''")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        StdioMcpEndpoint {
-            program: "powershell".to_owned(),
-            args: vec![
-                "-NoProfile".to_owned(),
-                "-Command".to_owned(),
-                format!(
-                    "$i=0; while (($line=[Console]::In.ReadLine()) -ne $null) {{ $i++; switch ($i) {{ {cases} default {{ exit 0 }} }} [Console]::Out.Flush() }}"
-                ),
-            ],
-        }
     }
 
     #[cfg(windows)]
@@ -985,18 +782,9 @@ mod tests {
 
     #[cfg(windows)]
     fn graceful_shutdown_endpoint(marker: &Path) -> StdioMcpEndpoint {
-        let response = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {}
-        })
-        .to_string();
         let marker_path = marker.to_string_lossy().replace('%', "%%");
         let script = format!(
-            "@echo off\r\nset \"marker={marker_path}\"\r\nsetlocal EnableDelayedExpansion\r\n\
-             set /p \"line=\" || exit /b 1\r\n\
-             if \"!line:shutdown=!\"==\"!line!\" exit /b 1\r\n\
-             > \"!marker!\" echo graceful\r\necho {response}\r\n"
+            "@echo off\r\nset /p \"line=\" && exit /b 1\r\n> \"{marker_path}\" echo graceful\r\n"
         );
         cmd_fixture(&marker.with_extension("cmd"), &script)
     }
@@ -1011,27 +799,6 @@ mod tests {
                 "/Q".to_owned(),
                 "/C".to_owned(),
                 path.to_string_lossy().into_owned(),
-            ],
-        }
-    }
-
-    #[cfg(not(windows))]
-    fn fake_child_endpoint(responses: Vec<String>) -> StdioMcpEndpoint {
-        let cases = responses
-            .into_iter()
-            .enumerate()
-            .map(|(index, response)| {
-                format!("{}) printf '%s\\n' '{}' ;;", index + 1, sh_quote(&response))
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        StdioMcpEndpoint {
-            program: "/bin/sh".to_owned(),
-            args: vec![
-                "-c".to_owned(),
-                format!(
-                    "i=0; while IFS= read -r line; do i=$((i+1)); case $i in {cases} *) exit 0 ;; esac; done"
-                ),
             ],
         }
     }
@@ -1052,27 +819,15 @@ mod tests {
 
     #[cfg(not(windows))]
     fn graceful_shutdown_endpoint(marker: &Path) -> StdioMcpEndpoint {
-        let response = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {}
-        })
-        .to_string();
         StdioMcpEndpoint {
             program: "/bin/sh".to_owned(),
             args: vec![
                 "-c".to_owned(),
                 format!(
-                    "while IFS= read -r line; do case \"$line\" in *shutdown*) printf '%s\\n' '{}'; printf '%s' graceful > '{}'; exit 0 ;; esac; done",
-                    sh_quote(&response),
+                    "if IFS= read -r line; then exit 1; fi; printf '%s' graceful > '{}'",
                     sh_quote(&marker.display().to_string())
                 ),
             ],
         }
-    }
-
-    #[cfg(not(windows))]
-    fn sh_quote(value: &str) -> String {
-        value.replace('\'', "'\\''")
     }
 }

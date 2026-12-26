@@ -19,7 +19,7 @@ pub enum PositionEncoding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LineIndex {
     source: Arc<str>,
-    starts: Vec<usize>,
+    starts: Arc<[usize]>,
     encoding: PositionEncoding,
 }
 
@@ -84,8 +84,12 @@ impl LineIndex {
         let starts = std::iter::once(0)
             .chain(
                 source
-                    .char_indices()
-                    .filter_map(|(index, ch)| (ch == '\n').then_some(index + ch.len_utf8())),
+                    .match_indices(['\r', '\n'])
+                    .filter_map(|(index, ch)| {
+                        let end = index + 1;
+                        // A CRLF pair has exactly one line boundary, after the LF.
+                        (ch == "\n" || source.as_bytes().get(end) != Some(&b'\n')).then_some(end)
+                    }),
             )
             .collect();
         Self {
@@ -107,11 +111,12 @@ impl LineIndex {
 
     /// Converts a byte offset to an LSP position.
     pub fn position_from_byte_offset(&self, offset: usize) -> Position {
-        let offset = self.clamp_to_char_boundary(offset.min(self.source.len()));
+        let offset = self.source.floor_char_boundary(offset);
         let line = self.starts.partition_point(|start| *start <= offset);
         let line = line.saturating_sub(1);
         let line_start = self.starts[line];
-        let character = self.character_units(line_start, offset);
+        let content_end = self.authored_line_end(line, line_start);
+        let character = self.character_units(line_start, offset.min(content_end));
         Position::new(saturating_u32(line), character)
     }
 
@@ -157,7 +162,7 @@ impl LineIndex {
                 }
                 Ok(offset)
             }
-            PositionEncoding::Utf16 => {
+            PositionEncoding::Utf16 | PositionEncoding::Utf32 => {
                 let mut units = 0usize;
                 for (relative_offset, scalar) in self.source[line_start..line_end].char_indices() {
                     if units == target {
@@ -165,37 +170,20 @@ impl LineIndex {
                             .checked_add(relative_offset)
                             .ok_or(CheckedPositionError::ArithmeticOverflow);
                     }
-                    let next_units = units
-                        .checked_add(scalar.len_utf16())
+                    let width = if self.encoding == PositionEncoding::Utf16 {
+                        scalar.len_utf16()
+                    } else {
+                        1
+                    };
+                    units = units
+                        .checked_add(width)
                         .ok_or(CheckedPositionError::ArithmeticOverflow)?;
-                    if target < next_units {
+                    if target < units {
                         return Err(CheckedPositionError::SplitUtf16Scalar {
                             line: position.line,
                             character: position.character,
                         });
                     }
-                    units = next_units;
-                }
-                if units == target {
-                    Ok(line_end)
-                } else {
-                    Err(CheckedPositionError::CharacterOutOfBounds {
-                        line: position.line,
-                        character: position.character,
-                    })
-                }
-            }
-            PositionEncoding::Utf32 => {
-                let mut units = 0usize;
-                for (relative_offset, _) in self.source[line_start..line_end].char_indices() {
-                    if units == target {
-                        return line_start
-                            .checked_add(relative_offset)
-                            .ok_or(CheckedPositionError::ArithmeticOverflow);
-                    }
-                    units = units
-                        .checked_add(1)
-                        .ok_or(CheckedPositionError::ArithmeticOverflow)?;
                 }
                 if units == target {
                     Ok(line_end)
@@ -225,22 +213,13 @@ impl LineIndex {
     }
 
     fn character_units(&self, line_start: usize, offset: usize) -> u32 {
-        let units = self.source[line_start..offset]
-            .chars()
-            .map(|ch| match self.encoding {
-                PositionEncoding::Utf8 => ch.len_utf8(),
-                PositionEncoding::Utf16 => ch.len_utf16(),
-                PositionEncoding::Utf32 => 1,
-            })
-            .sum();
+        let text = &self.source[line_start..offset];
+        let units = match self.encoding {
+            PositionEncoding::Utf8 => text.len(),
+            PositionEncoding::Utf16 => text.encode_utf16().count(),
+            PositionEncoding::Utf32 => text.chars().count(),
+        };
         saturating_u32(units)
-    }
-
-    fn clamp_to_char_boundary(&self, mut offset: usize) -> usize {
-        while !self.source.is_char_boundary(offset) {
-            offset = offset.saturating_sub(1);
-        }
-        offset
     }
 }
 
@@ -351,6 +330,33 @@ mod tests {
                 character: 1,
             })
         );
+    }
+
+    #[test]
+    fn all_line_endings_round_trip_in_negotiated_positions() {
+        let text = "猫\r🪶\r\na\n\r";
+        for (encoding, first, second) in [
+            (PositionEncoding::Utf8, 3, 4),
+            (PositionEncoding::Utf16, 1, 2),
+            (PositionEncoding::Utf32, 1, 1),
+        ] {
+            let index = LineIndex::new(text, encoding);
+            for (offset, line, character) in [
+                (0, 0, 0),
+                (3, 0, first),
+                (4, 1, 0),
+                (8, 1, second),
+                (10, 2, 0),
+                (11, 2, 1),
+                (12, 3, 0),
+                (13, 4, 0),
+            ] {
+                let position = Position::new(line, character);
+                assert_eq!(index.position_from_byte_offset(offset), position);
+                assert_eq!(index.try_byte_offset_from_position(position), Ok(offset));
+            }
+            assert_eq!(index.position_from_byte_offset(9), Position::new(1, second));
+        }
     }
 
     #[test]

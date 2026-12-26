@@ -599,10 +599,8 @@ impl CheckedTextProxyDefinitionDigestEncoder {
             self.digest(field.field_type())?;
             self.tag(if field.default().is_some() {
                 2
-            } else if field.optional() {
-                1
             } else {
-                0
+                u8::from(field.optional())
             });
             self.scalar_kind(field.kind())?;
             self.option(field.default().map(CheckedTextProxyFieldDefault::value))?;

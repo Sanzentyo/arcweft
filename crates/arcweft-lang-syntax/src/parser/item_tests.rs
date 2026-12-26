@@ -23,7 +23,7 @@ fn document(source: &str) -> SourceDocument {
     .unwrap()
 }
 
-fn attached_first_item(source: &str) -> TypedItemNode {
+fn attached_items(source: &str) -> Vec<TypedItemNode> {
     let attached_document = Arc::new(document(source));
     let snapshot = SourceSnapshotId::initial(attached_document.display_name().clone());
     let mut database = SyntaxDatabase::try_new().unwrap();
@@ -34,9 +34,14 @@ fn attached_first_item(source: &str) -> TypedItemNode {
             crate::parser::ParseOptions::default(),
         )
         .unwrap();
-    let mut items = parsed.items().unwrap();
-    assert_eq!(items.len(), 1, "fixture must retain one source item");
-    items.remove(0)
+    parsed.items().unwrap()
+}
+
+fn attached_single_item(source: &str) -> TypedItemNode {
+    let [item]: [TypedItemNode; 1] = attached_items(source)
+        .try_into()
+        .expect("fixture must retain one source item");
+    item
 }
 
 #[test]
@@ -72,7 +77,7 @@ fn outer_attributes_own_dotted_paths_and_shared_ordinary_arguments_without_call_
         "dotted attribute paths must not manufacture Select expression owners"
     );
 
-    let item = attached_first_item(source);
+    let item = attached_single_item(source);
     let TypedItemNode::Proof(proof) = &item else {
         panic!("fixture item must be a Proof")
     };
@@ -179,7 +184,7 @@ fn invalid_attributes_recover_without_expression_owners() {
         );
     }
 
-    let item = attached_first_item(source);
+    let item = attached_single_item(source);
     let prefix = item.attached_prefix().unwrap();
     let [qualified, typed, callback, non_path] = prefix.attributes() else {
         panic!("four recovered attributes");
@@ -224,7 +229,7 @@ fn outer_attribute_delimiter_and_missing_value_recovery_remain_typed() {
     );
     assert_eq!(built.green().to_string(), source);
 
-    let item = attached_first_item(source);
+    let item = attached_single_item(source);
     let prefix = item.attached_prefix().unwrap();
     let [missing_value, missing_call_close, missing_attribute_close] = prefix.attributes() else {
         panic!("three recovered attributes");
@@ -257,10 +262,6 @@ fn outer_attribute_delimiter_and_missing_value_recovery_remain_typed() {
 }
 
 #[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "the declaration-family inventory is one closed lossless-root matrix"
-)]
 fn every_current_top_level_declaration_family_has_one_lossless_root() {
     let cases = [
         (SyntaxKind::ModuleDeclaration, "mod story\n"),
@@ -317,36 +318,14 @@ fn every_current_top_level_declaration_family_has_one_lossless_root() {
         .filter(|kind| kind.is_item())
         .collect::<Vec<_>>();
 
-    assert_eq!(
-        kinds,
-        [
-            SyntaxKind::ModuleDeclaration,
-            SyntaxKind::UseDeclaration,
-            SyntaxKind::FlowItem,
-            SyntaxKind::FunctionItem,
-            SyntaxKind::PredicateItem,
-            SyntaxKind::ProofItem,
-            SyntaxKind::TraitItem,
-            SyntaxKind::ImplItem,
-            SyntaxKind::EnumItem,
-            SyntaxKind::StructItem,
-            SyntaxKind::TypeAliasItem,
-            SyntaxKind::ResourceDeclarationItem,
-            SyntaxKind::CharacterDeclarationItem,
-            SyntaxKind::ViewDeclarationItem,
-            SyntaxKind::ActionDeclarationItem,
-            SyntaxKind::ActivityDeclarationItem,
-            SyntaxKind::SignalDeclarationItem,
-            SyntaxKind::MetricDeclarationItem,
-            SyntaxKind::LayerDeclarationItem,
-            SyntaxKind::EntryDeclarationItem,
-            SyntaxKind::ExternCapabilityItem,
-            SyntaxKind::TestItem,
-            SyntaxKind::BenchItem,
-            SyntaxKind::StyleItem,
-            SyntaxKind::ErrorItem,
-        ]
-    );
+    assert_eq!(kinds, cases.map(|(kind, _)| kind));
+    for kind in SyntaxKind::ALL.iter().filter(|kind| kind.is_item()) {
+        assert_eq!(
+            kinds.iter().filter(|actual| *actual == kind).count(),
+            1,
+            "expected one parsed fixture for {kind:?}"
+        );
+    }
     assert_eq!(
         built
             .diagnostics()
@@ -359,39 +338,11 @@ fn every_current_top_level_declaration_family_has_one_lossless_root() {
     );
     assert_eq!(built.green().to_string(), source);
 
-    for (expected, source) in cases {
-        let attached_document = Arc::new(document(source));
-        let snapshot = SourceSnapshotId::initial(attached_document.display_name().clone());
-        let mut database = SyntaxDatabase::try_new().unwrap();
-        let parsed = database
-            .parse_initial(
-                snapshot,
-                attached_document,
-                crate::parser::ParseOptions::default(),
-            )
-            .unwrap_or_else(|error| panic!("{expected:?} attachment failed: {error:?}"));
-        assert_eq!(
-            parsed
-                .items()
-                .unwrap()
-                .into_iter()
-                .map(|item| item.kind())
-                .collect::<Vec<_>>(),
-            [expected]
-        );
+    let items = attached_items(&source);
+    for (expected, input) in cases {
+        assert_eq!(attached_single_item(input).kind(), expected);
     }
-
-    let attached_document = Arc::new(document(&source));
-    let snapshot = SourceSnapshotId::initial(attached_document.display_name().clone());
-    let mut database = SyntaxDatabase::try_new().unwrap();
-    let parsed = database
-        .parse_initial(
-            snapshot,
-            attached_document,
-            crate::parser::ParseOptions::default(),
-        )
-        .unwrap();
-    let items = parsed.items().unwrap();
+    assert!(items.iter().map(TypedItemNode::kind).eq(kinds));
     assert!(matches!(
         items.as_slice(),
         [

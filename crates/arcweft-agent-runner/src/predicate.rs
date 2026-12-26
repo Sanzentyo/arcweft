@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 
 use arcweft_agent_protocol::{
-    predicate::{CompareOp, Predicate, Probe},
+    predicate::{Predicate, Probe},
     protocol::ObservationEnvelope,
     value::AgentValue,
 };
 
 pub(crate) fn predicate_matches(predicate: &Predicate, observation: &ObservationEnvelope) -> bool {
     match predicate {
-        Predicate::Compare { probe, op, value } => observation_value(probe, observation)
-            .is_some_and(|actual| compare_values(&actual, *op, value)),
+        Predicate::Compare { probe, op, value } => {
+            observation_value(probe, observation).is_some_and(|actual| op.matches(&actual, value))
+        }
         Predicate::Exists { probe } => observation_value(probe, observation).is_some(),
         Predicate::ActionEnabled { target } => observation
             .actions
@@ -105,52 +106,4 @@ fn agent_value_from_json(value: &serde_json::Value) -> Option<AgentValue> {
                 .collect::<Option<BTreeMap<_, _>>>()?,
         ),
     })
-}
-
-fn compare_values(actual: &AgentValue, op: CompareOp, expected: &AgentValue) -> bool {
-    match op {
-        CompareOp::Eq => actual == expected,
-        CompareOp::NotEq => actual != expected,
-        CompareOp::Greater => {
-            compare_numeric_values(actual, expected).is_some_and(i32::is_positive)
-        }
-        CompareOp::GreaterOrEqual => {
-            compare_numeric_values(actual, expected).is_some_and(|order| order >= 0)
-        }
-        CompareOp::Less => compare_numeric_values(actual, expected).is_some_and(i32::is_negative),
-        CompareOp::LessOrEqual => {
-            compare_numeric_values(actual, expected).is_some_and(|order| order <= 0)
-        }
-    }
-}
-
-fn compare_numeric_values(left: &AgentValue, right: &AgentValue) -> Option<i32> {
-    Some(match (left, right) {
-        (AgentValue::I64(left), AgentValue::I64(right)) => compare_order(left.cmp(right)),
-        (AgentValue::U64(left), AgentValue::U64(right)) => compare_order(left.cmp(right)),
-        (AgentValue::I64(left), AgentValue::U64(right)) => {
-            if *left < 0 {
-                -1
-            } else {
-                compare_order(u64::try_from(*left).ok()?.cmp(right))
-            }
-        }
-        (AgentValue::U64(left), AgentValue::I64(right)) => {
-            if *right < 0 {
-                1
-            } else {
-                compare_order(left.cmp(&u64::try_from(*right).ok()?))
-            }
-        }
-        (AgentValue::F64(left), AgentValue::F64(right)) => compare_order(left.partial_cmp(right)?),
-        _ => return None,
-    })
-}
-
-fn compare_order(order: std::cmp::Ordering) -> i32 {
-    match order {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
-    }
 }

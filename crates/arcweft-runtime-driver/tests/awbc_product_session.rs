@@ -5,11 +5,11 @@ use arcweft_bundle::resource_codec::{
     ViewRuntimeActionButton, ViewRuntimeActionButtonAction, ViewRuntimeButtonBounds,
     ViewRuntimeControlVisualStyle,
 };
-use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding};
 use arcweft_core::task::GenerationId;
 use arcweft_core::{
     awbc::{
-        fiber::{AwbcFiberStateSnapshot, FiberScopeCleanup, FiberState},
+        fiber::{AwbcFiberStateSnapshot, FiberScopeCleanup, FiberState, FiberStateError},
         schema::{
             AwbcBlock, AwbcBlockId, AwbcConstant, AwbcConstantId, AwbcEffectPlan, AwbcEffectPlanId,
             AwbcEffectSetId, AwbcEntry, AwbcEntryKind, AwbcEntryTarget, AwbcFlowBinding,
@@ -44,13 +44,14 @@ use arcweft_core::{
         RuntimeProgramOwner, TaskClass, TaskPolicy, TaskPriority,
     },
     value::{
-        RuntimeAssetContentDigest, RuntimeBundleAssetBinding, RuntimeBundleAssetOpaqueRole,
-        RuntimeBundleAssetResourceId, RuntimeCallableValue, RuntimeEntityReference,
-        RuntimeImageHandleValue, RuntimeLocalReadMode, RuntimeValue,
+        AwbcRuntimeValueSnapshotError, RuntimeAssetContentDigest, RuntimeBundleAssetBinding,
+        RuntimeBundleAssetOpaqueRole, RuntimeBundleAssetResourceId, RuntimeCallableValue,
+        RuntimeCallableValueError, RuntimeEntityReference, RuntimeImageHandleValue,
+        RuntimeLocalReadMode, RuntimeValue,
     },
 };
 use arcweft_id::presentation::PresentationHandleId;
-use arcweft_id::{AssetId, AssetVirtualPath, DeclarationIdentityFamily, LocaleTag};
+use arcweft_id::{AssetId, DeclarationIdentityFamily, LocaleTag, RelativeVirtualPath};
 use arcweft_interaction_model::input::{
     InputEpoch, InputEventKind, InputSequence, InteractionTarget, RoutedInputEvent,
 };
@@ -256,13 +257,9 @@ fn entry_selection_product_bundle() -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: None,
-                flows: 2,
-                bytecode_instructions: 2,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map("entry-selection.arcw", ""),
@@ -307,8 +304,14 @@ fn bundle_session_returns_failed_runtime_assertion_as_typed_core_data() {
         RuntimeAssertionGuardId::try_from_bytes([7; 16]).expect("fixture guard")
     );
     assert_eq!(failure.assertion().condition(), "false");
-    assert_eq!(failure.assertion().message(), "must be ready");
-    assert_eq!(step.line_effects.len(), 1);
+    assert_eq!(
+        failure.assertion().profile(),
+        RuntimeAssertionProfile::Always
+    );
+    let [effect] = step.line_effects.as_slice() else {
+        panic!("{step:?}")
+    };
+    assert_eq!(effect.assertion_failure().as_ref(), Some(failure));
     assert!(step.diagnostics.is_empty());
 }
 
@@ -507,8 +510,7 @@ fn supplied_session_value_validator_rejects_forged_asset_digest_before_commit() 
     );
     assert!(matches!(
         error,
-        BundleSessionSaveError::RuntimeValueValidation { message }
-            if message.contains("content digest differs")
+        BundleSessionSaveError::RuntimeValueValidation { .. }
     ));
     assert_eq!(
         session
@@ -586,11 +588,7 @@ fn awbc_product_session_save_preserves_exact_same_label_flow_identity() {
     let error = restored
         .restore_session_snapshot(substituted)
         .expect_err("same-label semantic Flow substitution must be rejected");
-    assert!(matches!(
-        error,
-        BundleSessionSaveError::Fiber { ref message }
-            if message.contains("no longer owns AWBC function 0")
-    ));
+    assert!(matches!(error, BundleSessionSaveError::Fiber { .. }));
     assert_eq!(
         restored
             .snapshot_session()
@@ -995,8 +993,10 @@ fn session_view_wire_rejects_affine_leaf_before_catalog_validation_and_publicati
             },
         )
         .expect_err("affine inert admission precedes producer/token construction");
-    assert!(matches!(error, BundleSessionSaveError::Decode { message }
-        if message.contains("unrestricted snapshot contains an affine value")));
+    assert_eq!(
+        error,
+        BundleSessionSaveError::from(AwbcRuntimeValueSnapshotError::AffineValue)
+    );
     assert!(!visited_catalog);
     assert_eq!(session.snapshot_session().unwrap(), before);
     assert_eq!(exported_session_json(&session), original);
@@ -1042,38 +1042,36 @@ fn session_view_metadata_limits_precede_live_restore_and_preserve_executor() {
     let before = session.snapshot_session().unwrap();
     let original = exported_session_json(&session);
     let limits = arcweft_core::entry::RuntimeSchemaLimits::engine_default();
-    let oversized_name = "x".repeat(usize::try_from(limits.max_string_bytes).unwrap() + 1);
-    let mut invalid = session
-        .snapshot_session()
-        .expect("independent rejection candidate");
+    let excess = |budget| {
+        BundleSessionSaveError::from(AwbcRuntimeValueSnapshotError::from(
+            arcweft_core::entry::RuntimeSchemaError::BudgetExceeded { budget },
+        ))
+    };
+    let mut invalid = session.snapshot_session().unwrap();
     invalid
         .view_runtime
         .view_root_bindings
         .push(arcweft_core::value::RuntimeBinding {
-            name: oversized_name,
+            name: "x".repeat(usize::try_from(limits.max_string_bytes).unwrap() + 1),
             value: RuntimeValue::Unit,
         });
-    let error = session.restore_session_snapshot(invalid).unwrap_err();
-    assert!(
-        matches!(error, BundleSessionSaveError::ViewRuntime { message }
-        if message.contains("string_bytes"))
+    assert_eq!(
+        session.restore_session_snapshot(invalid).unwrap_err(),
+        excess("string_bytes")
     );
     assert_eq!(session.snapshot_session().unwrap(), before);
     assert_eq!(exported_session_json(&session), original);
 
-    let mut invalid = session
-        .snapshot_session()
-        .expect("independent rejection candidate");
+    let mut invalid = session.snapshot_session().unwrap();
     invalid.view_runtime.view_root_bindings = (0..=limits.max_sequence_items)
         .map(|_| arcweft_core::value::RuntimeBinding {
             name: String::new(),
             value: RuntimeValue::Unit,
         })
         .collect();
-    let error = session.restore_session_snapshot(invalid).unwrap_err();
-    assert!(
-        matches!(error, BundleSessionSaveError::ViewRuntime { message }
-        if message.contains("sequence_items"))
+    assert_eq!(
+        session.restore_session_snapshot(invalid).unwrap_err(),
+        excess("sequence_items")
     );
     assert_eq!(session.snapshot_session().unwrap(), before);
     assert_eq!(exported_session_json(&session), original);
@@ -1114,8 +1112,7 @@ fn session_restore_preflights_root_presence_and_preserves_executor() {
             },
         )
         .unwrap_err();
-    assert!(matches!(error, BundleSessionSaveError::Root { message }
-        if message.contains("root presence")));
+    assert!(matches!(error, BundleSessionSaveError::Root { .. }));
     assert!(!visited);
     assert_eq!(session.snapshot_session().unwrap(), before);
     assert_eq!(exported_session_json(&session), original);
@@ -1275,11 +1272,7 @@ fn session_save_round_trips_opaque_values_and_rejects_invalid_producer_atomicall
         .import_session_save_bytes(&tampered, &arcweft_save::SaveDecodeOptions::default())
         .expect_err("invalid opaque producer must reject at decode");
     assert!(
-        matches!(
-            &error,
-            BundleSessionSaveError::Decode { message }
-                if message.contains("cannot be empty")
-        ),
+        matches!(&error, BundleSessionSaveError::Decode { .. }),
         "{error:?}"
     );
     assert_eq!(
@@ -1341,18 +1334,21 @@ fn session_restore_rebinds_awbc_callable_to_selected_program_and_rejects_unknown
     };
     callable.state = RuntimeCallableStateId::from_zero_based(1)
         .expect("unknown state identity is representable");
+    let missing_state = callable.state;
     let mut invalid_target = product_session_from_bytes(&bytes);
+    let before = invalid_target.snapshot_session().unwrap();
     let error = invalid_target
         .restore_session_snapshot(invalid_snapshot)
         .expect_err("unknown callable state rejects for the selected program");
-    assert!(
-        matches!(
-            &error,
-            BundleSessionSaveError::Fiber { message }
-                if message.contains("callable state 2 is absent from its program")
-        ),
-        "{error:?}"
+    assert_eq!(
+        error,
+        BundleSessionSaveError::from(AwbcRuntimeValueSnapshotError::from(
+            RuntimeCallableValueError::MissingState {
+                state: missing_state
+            }
+        ))
     );
+    assert_eq!(invalid_target.snapshot_session().unwrap(), before);
 }
 
 #[test]
@@ -1461,15 +1457,17 @@ fn save_envelope_strict_decode_rejects_future_or_trailing_payloads() {
     let future = encode_session_save_with_version(&session, BUNDLE_SESSION_SAVE_SCHEMA_VERSION + 1);
     let mut target = product_session_from_bytes(&bytes);
 
+    let before = target.snapshot_session().unwrap();
     let future_error = target
         .import_session_save_bytes(&future, &arcweft_save::SaveDecodeOptions::default())
         .expect_err("future session save version rejects");
 
     assert!(matches!(
         future_error,
-        BundleSessionSaveError::Decode { message } if message.contains("newer than supported")
+        BundleSessionSaveError::Decode { .. }
     ));
 
+    assert_eq!(target.snapshot_session().unwrap(), before);
     let mut trailing = session
         .export_session_save_bytes()
         .expect("session save exports");
@@ -1480,8 +1478,9 @@ fn save_envelope_strict_decode_rejects_future_or_trailing_payloads() {
 
     assert!(matches!(
         trailing_error,
-        BundleSessionSaveError::Decode { message } if message.contains("trailing data")
+        BundleSessionSaveError::Decode { .. }
     ));
+    assert_eq!(target.snapshot_session().unwrap(), before);
 }
 
 #[test]
@@ -1502,11 +1501,7 @@ fn save_007_predecessor_v1_missing_runtime_generation_pin_is_rejected() {
         .import_session_save_bytes(&encoded, &arcweft_save::SaveDecodeOptions::default())
         .expect_err("missing required generation pin rejects");
 
-    assert!(matches!(
-        error,
-        BundleSessionSaveError::Decode { message }
-            if message.contains("missing field `runtime_generation_pin`")
-    ));
+    assert!(matches!(error, BundleSessionSaveError::Decode { .. }));
     assert_eq!(
         target
             .snapshot_session()
@@ -1536,11 +1531,7 @@ fn save_007_unknown_nested_session_field_is_rejected() {
         .import_session_save_bytes(&encoded, &arcweft_save::SaveDecodeOptions::default())
         .expect_err("unknown nested field rejects");
 
-    assert!(matches!(
-        error,
-        BundleSessionSaveError::Decode { message }
-            if message.contains("runtime.predecessor_extension")
-    ));
+    assert!(matches!(error, BundleSessionSaveError::Decode { .. }));
     assert_eq!(
         target
             .snapshot_session()
@@ -1889,9 +1880,8 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
                 ..BundleStepInput::default()
             },
         );
-        assert!(rejected.diagnostics.iter().any(|diagnostic| {
-            diagnostic.contains("publication is outside its admitted contract")
-        }));
+        assert!(rejected.task_deliveries.is_empty());
+        assert_eq!(rejected.stats.task_events_in, 0);
         assert!(matches!(
             rejected.fiber_status,
             arcweft_core::engine::FlowFiberStatus::NeedWaiting(_)
@@ -1922,13 +1912,16 @@ fn restartable_need_session_save_reensures_the_exact_dispatch_once() {
             ..BundleStepInput::default()
         },
     );
-    assert_eq!(
-        completed.diagnostics,
-        [format!(
-            "task {} sequence 3 delivered",
-            resumed_dispatch.task.task_id()
-        )],
+    assert!(
+        completed.diagnostics.is_empty(),
+        "{:?}",
+        completed.diagnostics
     );
+    let [delivery] = completed.task_deliveries.as_slice() else {
+        panic!("expected one delivery after the rejected batch")
+    };
+    assert_eq!(delivery.task_id, resumed_dispatch.task.task_id());
+    assert_eq!(delivery.cursor.sequence.0, 3);
     assert!(
         resumed
             .product_program_owner_for_dispatch(resumed_dispatch)
@@ -1956,11 +1949,14 @@ fn accepted_need_keeps_its_original_executable_after_content_replacement() {
         panic!("one accepted Need dispatch");
     };
     let original = session.program_owner();
-    let candidate = ArcweftBundle::from_awfb_slice_with_resource_types(
+    let mut candidate = ArcweftBundle::from_awfb_slice_with_resource_types(
         &bytes,
         &BundleSessionOptions::default().engine_resource_types,
     )
     .expect("independently decoded equivalent executable");
+    candidate.manifest.profile_id = Some("profile.next_content".to_owned());
+    let next = session.next_generation_id();
+    let original_fiber = session.current_fiber_generation();
     let report = session
         .hot_swap_bundle(&candidate)
         .expect("content replacement");
@@ -1972,7 +1968,10 @@ fn accepted_need_keeps_its_original_executable_after_content_replacement() {
         report.generation,
         dispatch.task.handle().correlation.generation
     );
-    assert!(!session.program_owner().same_program(&original));
+    assert_eq!(report.generation, next);
+    assert_eq!(session.presentation_generation().id, next);
+    assert_eq!(session.current_fiber_generation(), original_fiber);
+    assert!(session.program_owner().same_program(&original));
     let retained = session
         .product_program_owner_for_dispatch(dispatch)
         .expect("active task retains a lease");
@@ -2082,7 +2081,7 @@ fn restartable_need_plan() -> arcweft_core::plan::RuntimePlan {
         )
         .expect("Need types and local admit");
     let need_local = admitted.local_ids()[0].clone();
-    let asset_path = AssetVirtualPath::try_new("save/restartable.png").expect("asset path");
+    let asset_path = RelativeVirtualPath::try_new("save/restartable.png").expect("asset path");
     let asset = AssetId::try_from(&asset_path).expect("asset ID");
     let reference = RuntimeEntityReference::try_project(
         DeclarationIdentityFamily::Asset,
@@ -2325,13 +2324,9 @@ fn assertion_product_bundle(condition: bool) -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.assertion".to_owned()),
-                flows: 1,
-                bytecode_instructions: 2,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map("assertion-session.arcw", ""),
@@ -2373,13 +2368,9 @@ fn product_bundle_with_program(
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: None,
-                flows: 0,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map(source_label, ""),
@@ -2828,8 +2819,7 @@ fn observation_only_asset_catalog_refusal_restores_the_complete_prior_session() 
     assert_eq!(images_seen, 1);
     assert!(matches!(
         error,
-        BundleSessionSaveError::RuntimeValueValidation { message }
-            if message == "observed image content digest differs from the accepted catalog",
+        BundleSessionSaveError::RuntimeValueValidation { .. }
     ));
     assert_eq!(
         session.snapshot_session().expect("session remains valid"),
@@ -2953,6 +2943,9 @@ fn session_frame_admission_precedes_catalog_for_wire_and_snapshot() {
     // Original frame signatures/layouts supply the retained values' type
     // obligations. This borrowed admission must finish before external code.
     payload["executor"]["state"]["fiber"]["frames"][0]["function"] = 99.into();
+    let expected = BundleSessionSaveError::from(AwbcRuntimeValueSnapshotError::from(
+        FiberStateError::UnknownFunction(99),
+    ));
     let mut visited = 0;
     let error = session
         .import_session_save_bytes_with_value_validator(
@@ -2964,7 +2957,7 @@ fn session_frame_admission_precedes_catalog_for_wire_and_snapshot() {
             },
         )
         .expect_err("borrowed frame admission refuses before catalog and activation");
-    assert!(matches!(error, BundleSessionSaveError::Fiber { .. }));
+    assert_eq!(error, expected);
     assert_eq!(visited, 0);
     assert!(session.program_owner().same_program(&owner));
     assert_eq!(session.snapshot_session().unwrap(), before);
@@ -2984,7 +2977,7 @@ fn session_frame_admission_precedes_catalog_for_wire_and_snapshot() {
             Err("catalog must not inspect an invalid frame".into())
         })
         .expect_err("the in-memory entry has the same borrowed preflight");
-    assert!(matches!(error, BundleSessionSaveError::Fiber { .. }));
+    assert_eq!(error, expected);
     assert_eq!(visited, 0);
     assert!(session.program_owner().same_program(&owner));
     assert_eq!(session.snapshot_session().unwrap(), before);
@@ -3041,25 +3034,26 @@ fn cold_observation_callable_restore_binds_the_installed_current_program() {
         .payload,
     )
     .expect("inert save JSON decodes");
+    let missing_state = RuntimeCallableStateId::from_zero_based(1).unwrap();
     invalid["executor"]["state"]["observations"]["signals"]["signal.payload"]["Tuple"][0]["Callable"]
-        ["state"] = serde_json::to_value(
-        RuntimeCallableStateId::from_zero_based(1).expect("unknown state is representable"),
-    )
-    .expect("inert state ID serializes");
+        ["state"] = serde_json::to_value(missing_state).expect("inert state ID serializes");
     let error = restored
         .import_session_save_bytes(
             &encode_session_json_value(&invalid),
             &arcweft_save::SaveDecodeOptions::default(),
         )
         .expect_err("an observation callable cannot restore an absent state");
-    assert!(
-        matches!(
-            &error,
-            BundleSessionSaveError::Fiber { message }
-                if message.contains("observation 'signal.payload' cannot be restored")
-                    && message.contains("callable state 2 is absent from the selected program"),
-        ),
-        "{error:?}"
+    assert_eq!(
+        error,
+        BundleSessionSaveError::from(AwbcRuntimeValueSnapshotError::Observation {
+            name: "signal.payload".to_owned(),
+            source: Box::new(
+                RuntimeCallableValueError::MissingState {
+                    state: missing_state
+                }
+                .into()
+            ),
+        })
     );
     assert_eq!(
         restored

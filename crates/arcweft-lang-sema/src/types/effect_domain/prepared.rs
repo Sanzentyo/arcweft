@@ -284,6 +284,7 @@ impl TypeKind<PreparedEffects> {
     /// Projects free effect parameters under each exact nested binder. One edit
     /// spans the whole structural fold: a later failure invalidates every term
     /// built by this projection, while its input types and graph remain intact.
+    #[cfg(test)]
     pub(crate) fn project_effect_parameters<C, P>(
         &self,
         scope: &GenericScope,

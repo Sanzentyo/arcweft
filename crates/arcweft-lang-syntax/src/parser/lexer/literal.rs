@@ -2,11 +2,11 @@
 
 use crate::grammar::kinds::SyntaxKind;
 use crate::literal::{
-    DurationUnit, FloatSuffix, IntRadix, IntSuffix, SyntaxCharacterIssue,
-    SyntaxDecimalComponentIssue, SyntaxDecimalExponent, SyntaxDecimalIssue, SyntaxDecimalLiteral,
-    SyntaxDurationIssue, SyntaxIntegerIssue, SyntaxIntegerLiteral, SyntaxLiteralIssue,
-    SyntaxLiteralShape, SyntaxLiteralSyntax, SyntaxLiteralValue, SyntaxStringIssue,
-    SyntaxStringKind, SyntaxUnitNumberIssue, UnitNumberSuffix,
+    FloatSuffix, IntRadix, NumericSuffix, SyntaxCharacterIssue, SyntaxDecimalComponentIssue,
+    SyntaxDecimalExponent, SyntaxDecimalIssue, SyntaxDecimalLiteral, SyntaxDurationIssue,
+    SyntaxIntegerIssue, SyntaxIntegerLiteral, SyntaxLiteralIssue, SyntaxLiteralShape,
+    SyntaxLiteralSyntax, SyntaxLiteralValue, SyntaxStringIssue, SyntaxStringKind,
+    SyntaxUnitNumberIssue,
 };
 
 use super::{
@@ -35,6 +35,9 @@ impl LiteralLexemeProjection {
 
 /// Projects one already-recognized literal token exactly once.
 pub(in crate::parser) fn typed_literal(token: LexToken, spelling: &str) -> LiteralLexemeProjection {
+    if token.kind() == SyntaxKind::NumberToken {
+        return number_projection(token, spelling);
+    }
     let components = literal_lexeme_components(token, spelling);
     let syntax = SyntaxLiteralSyntax::new(
         typed_literal_value(token, spelling, &components),
@@ -43,7 +46,7 @@ pub(in crate::parser) fn typed_literal(token: LexToken, spelling: &str) -> Liter
             literal_component(&components, LiteralLexemePart::Suffix).is_some(),
             literal_component(&components, LiteralLexemePart::Unit).is_some(),
         ),
-        numeric_literal_digit_count(token, spelling, &components),
+        None,
     );
     LiteralLexemeProjection { syntax, components }
 }
@@ -56,7 +59,6 @@ fn literal_lexeme_components(token: LexToken, spelling: &str) -> Vec<LiteralLexe
 
     let mut output = Vec::new();
     match token.kind() {
-        SyntaxKind::NumberToken => number_components(token, spelling, &mut output),
         SyntaxKind::RawStringToken => raw_string_components(token, spelling, &mut output),
         SyntaxKind::StringToken | SyntaxKind::CharacterToken => {
             quoted_components(token, spelling, &mut output);
@@ -78,24 +80,52 @@ fn literal_lexeme_components(token: LexToken, spelling: &str) -> Vec<LiteralLexe
     output
 }
 
-fn number_components(token: LexToken, spelling: &str, output: &mut Vec<LiteralLexemeComponent>) {
-    let (prefix_end, body_end) = number_body_bounds(spelling);
-    if prefix_end > 0 {
-        push_component(output, token, LiteralLexemePart::Prefix, 0, prefix_end);
+/// One partition drives the source ranges, digit limit, and typed value
+/// for both patterns and expressions. Count digits in the numeric body only.
+fn number_projection(token: LexToken, spelling: &str) -> LiteralLexemeProjection {
+    let (radix, body_end) = number_body_bounds(spelling);
+    let prefix_end = radix.prefix_len();
+    let body = &spelling[prefix_end..body_end];
+    let suffix = NumericSuffix::parse(&spelling[body_end..]);
+    let mut components = Vec::with_capacity(
+        1 + usize::from(prefix_end != 0) + usize::from(body_end < spelling.len()),
+    );
+    if prefix_end != 0 {
+        push_component(
+            &mut components,
+            token,
+            LiteralLexemePart::Prefix,
+            0,
+            prefix_end,
+        );
     }
-    push_component(output, token, LiteralLexemePart::Body, prefix_end, body_end);
-    if body_end >= spelling.len() {
-        return;
+    push_component(
+        &mut components,
+        token,
+        LiteralLexemePart::Body,
+        prefix_end,
+        body_end,
+    );
+    let unit = matches!(suffix, NumericSuffix::Unit(_) | NumericSuffix::Duration(_));
+    let has_suffix = !matches!(suffix, NumericSuffix::Absent) && !unit;
+    if unit || has_suffix {
+        let part = if unit {
+            LiteralLexemePart::Unit
+        } else {
+            LiteralLexemePart::Suffix
+        };
+        push_component(&mut components, token, part, body_end, spelling.len());
     }
-    let suffix = &spelling[body_end..];
-    let part = if UnitNumberSuffix::parse(suffix).is_some()
-        || matches!(suffix, "ns" | "us" | "ms" | "s" | "min" | "h")
-    {
-        LiteralLexemePart::Unit
-    } else {
-        LiteralLexemePart::Suffix
-    };
-    push_component(output, token, part, body_end, spelling.len());
+    let digits = body
+        .bytes()
+        .filter(|&byte| char::from(byte).is_digit(radix.base()))
+        .count();
+    let syntax = SyntaxLiteralSyntax::new(
+        numeric_literal_value(spelling, radix, body, suffix),
+        SyntaxLiteralShape::new(prefix_end != 0, has_suffix, unit),
+        Some(digits),
+    );
+    LiteralLexemeProjection { syntax, components }
 }
 
 fn raw_string_components(
@@ -249,142 +279,76 @@ fn typed_literal_value(
                 }
             }
         }
-        SyntaxKind::NumberToken => numeric_literal_value(token, spelling, components),
         _ => unreachable!("typed literal projection receives only literal token families"),
     }
 }
 
-/// Counts radix-valid numeric digits from lexer-owned literal components.
-///
-/// The body component has already excluded the radix prefix and suffix/unit;
-/// separators and decimal punctuation are ignored here. This is the sole
-/// syntax-side accounting input for downstream numeric hard-limit preflight.
-fn numeric_literal_digit_count(
-    token: LexToken,
-    spelling: &str,
-    components: &[LiteralLexemeComponent],
-) -> Option<usize> {
-    (token.kind() == SyntaxKind::NumberToken).then(|| {
-        let prefix = literal_component(components, LiteralLexemePart::Prefix)
-            .map(|component| literal_component_source(token, spelling, component));
-        let body = literal_component_text(token, spelling, components, LiteralLexemePart::Body);
-        let radix = match prefix {
-            Some("0b" | "0B") => 2,
-            Some("0o" | "0O") => 8,
-            Some("0x" | "0X") => 16,
-            Some(_) | None => 10,
-        };
-        body.bytes()
-            .filter(|byte| char::from(*byte).is_digit(radix))
-            .count()
-    })
-}
-
 fn numeric_literal_value(
-    token: LexToken,
     spelling: &str,
-    components: &[LiteralLexemeComponent],
-) -> SyntaxLiteralValue {
-    let prefix = literal_component(components, LiteralLexemePart::Prefix)
-        .map(|component| literal_component_source(token, spelling, component));
-    let body = literal_component_text(token, spelling, components, LiteralLexemePart::Body);
-    let suffix = literal_component(components, LiteralLexemePart::Suffix)
-        .map(|component| literal_component_source(token, spelling, component));
-    let unit = literal_component(components, LiteralLexemePart::Unit)
-        .map(|component| literal_component_source(token, spelling, component));
-
-    if prefix.is_some() {
-        return integer_literal_value(spelling, prefix, body, suffix, unit);
-    }
-
-    if let Some(unit) = unit {
-        if let Some(unit) = duration_unit(unit) {
-            return decimal_literal_value(body, None).map_or_else(
-                |issue| {
-                    invalid(SyntaxLiteralIssue::Duration(SyntaxDurationIssue::Decimal(
-                        issue,
-                    )))
-                },
-                |value| SyntaxLiteralValue::Duration { value, unit },
-            );
-        }
-        if let Some(unit) = UnitNumberSuffix::parse(unit) {
-            return decimal_literal_value(body, None).map_or_else(
-                |issue| {
-                    invalid(SyntaxLiteralIssue::UnitNumber(
-                        SyntaxUnitNumberIssue::Decimal(issue),
-                    ))
-                },
-                |value| SyntaxLiteralValue::Unit { value, unit },
-            );
-        }
-        unreachable!("the lexer emits Unit components only for exact typed units");
-    }
-
-    let float_suffix = suffix.and_then(FloatSuffix::parse);
-    if body.contains(['.', 'e', 'E']) || float_suffix.is_some() {
-        let value = match decimal_literal_value(body, float_suffix) {
-            Ok(value) => value,
-            Err(issue) => {
-                return invalid(SyntaxLiteralIssue::Decimal(SyntaxDecimalIssue::Decimal(
-                    issue,
-                )));
-            }
-        };
-        if let Some(suffix) = suffix
-            && float_suffix.is_none()
-        {
-            return invalid(SyntaxLiteralIssue::Decimal(
-                SyntaxDecimalIssue::InvalidSuffix {
-                    suffix: suffix.into(),
-                },
-            ));
-        }
-        return SyntaxLiteralValue::Decimal(value);
-    }
-
-    integer_literal_value(spelling, prefix, body, suffix, unit)
-}
-
-fn integer_literal_value(
-    spelling: &str,
-    prefix: Option<&str>,
+    radix: IntRadix,
     body: &str,
-    suffix: Option<&str>,
-    unit: Option<&str>,
+    suffix: NumericSuffix<'_>,
 ) -> SyntaxLiteralValue {
-    let radix = match prefix {
-        Some("0b" | "0B") => IntRadix::Binary,
-        Some("0o" | "0O") => IntRadix::Octal,
-        Some("0x" | "0X") => IntRadix::Hexadecimal,
-        Some(other) => {
-            return invalid(SyntaxLiteralIssue::Integer(
-                SyntaxIntegerIssue::InvalidDigits {
-                    attempted: other.into(),
-                },
-            ));
-        }
-        None => IntRadix::Decimal,
-    };
-    if unit.is_some() {
-        return invalid(SyntaxLiteralIssue::Integer(
-            SyntaxIntegerIssue::InvalidDigits {
-                attempted: spelling.into(),
-            },
-        ));
-    }
-    let int_suffix = match suffix {
-        Some(suffix) => match IntSuffix::parse(suffix) {
-            Some(suffix) => Some(suffix),
-            None => {
-                return invalid(SyntaxLiteralIssue::Integer(
-                    SyntaxIntegerIssue::InvalidDigits {
-                        attempted: suffix.into(),
+    use NumericSuffix as S;
+    if radix == IntRadix::Decimal {
+        let float_suffix = match suffix {
+            S::Duration(unit) => {
+                return decimal_literal_value(body, None).map_or_else(
+                    |issue| {
+                        invalid(SyntaxLiteralIssue::Duration(SyntaxDurationIssue::Decimal(
+                            issue,
+                        )))
+                    },
+                    |value| SyntaxLiteralValue::Duration { value, unit },
+                );
+            }
+            S::Unit(unit) => {
+                return decimal_literal_value(body, None).map_or_else(
+                    |issue| {
+                        invalid(SyntaxLiteralIssue::UnitNumber(
+                            SyntaxUnitNumberIssue::Decimal(issue),
+                        ))
+                    },
+                    |value| SyntaxLiteralValue::Unit { value, unit },
+                );
+            }
+            S::Float(format) => Some(format),
+            S::Absent | S::Integer(_) | S::Unknown(_) => None,
+        };
+        if float_suffix.is_some() || body.contains(['.', 'e', 'E']) {
+            let value = match decimal_literal_value(body, float_suffix) {
+                Ok(value) => value,
+                Err(issue) => {
+                    return invalid(SyntaxLiteralIssue::Decimal(SyntaxDecimalIssue::Decimal(
+                        issue,
+                    )));
+                }
+            };
+            if matches!(suffix, S::Integer(_) | S::Unknown(_)) {
+                return invalid(SyntaxLiteralIssue::Decimal(
+                    SyntaxDecimalIssue::InvalidSuffix {
+                        suffix: suffix.as_str().into(),
                     },
                 ));
             }
-        },
-        None => None,
+            return SyntaxLiteralValue::Decimal(value);
+        }
+    }
+    let int_suffix = match suffix {
+        S::Absent => None,
+        S::Integer(value) => Some(value),
+        S::Float(_) | S::Unknown(_) | S::Unit(_) | S::Duration(_) => {
+            let attempted = if matches!(suffix, S::Unit(_) | S::Duration(_)) {
+                spelling
+            } else {
+                suffix.as_str()
+            };
+            return invalid(SyntaxLiteralIssue::Integer(
+                SyntaxIntegerIssue::InvalidDigits {
+                    attempted: attempted.into(),
+                },
+            ));
+        }
     };
     let body = if int_suffix.is_some() {
         body.strip_suffix('_').unwrap_or(body)
@@ -561,18 +525,6 @@ fn decode_unicode_literal_escape(
         })?;
     decoded.push(scalar);
     Ok(())
-}
-
-fn duration_unit(source: &str) -> Option<DurationUnit> {
-    Some(match source {
-        "ns" => DurationUnit::Nanos,
-        "us" => DurationUnit::Micros,
-        "ms" => DurationUnit::Millis,
-        "s" => DurationUnit::Seconds,
-        "min" => DurationUnit::Minutes,
-        "h" => DurationUnit::Hours,
-        _ => return None,
-    })
 }
 
 fn literal_component(

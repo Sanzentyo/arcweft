@@ -18,7 +18,7 @@ use crate::value::{
     )
 )]
 pub struct PresentationBanks<V, L = PresentationLedger<V>> {
-    #[serde(with = "super::bank_rows")]
+    #[serde(with = "crate::ordered_rows")]
     ledgers: BTreeMap<RuntimePresentationBankId, L>,
     pub(super) retirements: Vec<PresentationRetirement<V>>,
 }
@@ -201,16 +201,16 @@ impl<V> PresentationBanks<V> {
             .get(&token.issuance())
             .ok_or(RuntimePresentationError::UnknownHandle)?;
         ledger.validate_handle(program, token, lease.owner)?;
-        if let Some(owner) = lease.owner {
-            if !bindings.into_iter().any(|binding| {
+        if let Some(owner) = lease.owner
+            && !bindings.into_iter().any(|binding| {
                 binding.program.same_program(program)
                     && binding
                         .grants
                         .get(&token.bank())
                         .is_some_and(|grant| grant.owner == owner)
-            }) {
-                return Err(RuntimePresentationError::Owner);
-            }
+            })
+        {
+            return Err(RuntimePresentationError::Owner);
         }
         Ok(lease.owner)
     }
@@ -481,7 +481,7 @@ impl<V> PresentationBanks<V> {
     }
 }
 
-impl<V: RuntimeStoredValue> PresentationBanks<PresentationBody<V>> {
+impl<V> PresentationBanks<PresentationBody<V>> {
     /// All headers across all banks precede every retained body, under the same
     /// original-program allowance. Equal local cursors never share custody.
     pub(crate) fn admit_retained(
@@ -489,7 +489,10 @@ impl<V: RuntimeStoredValue> PresentationBanks<PresentationBody<V>> {
         program: &RuntimeProgramOwner,
         artifact: RuntimeArtifactFingerprint,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        V: RuntimeStoredValue,
+    {
         self.admit_retained_for_slot_removal(program, artifact, admission, None)
     }
 
@@ -499,7 +502,10 @@ impl<V: RuntimeStoredValue> PresentationBanks<PresentationBody<V>> {
         artifact: RuntimeArtifactFingerprint,
         admission: &mut RuntimeRetainedValueAdmission,
         removal: Option<PresentationSlotRemovalAdmission<'_>>,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        V: RuntimeStoredValue,
+    {
         let result = (|| {
             if let Some(removal) = removal {
                 self.validate_slot_bank(program, removal.bank)?;
@@ -586,13 +592,14 @@ impl<L: Clone> Clone for PresentationBanks<PresentationBody<AwbcRuntimeValueSnap
     }
 }
 
-impl<V, L: AsRef<PresentationLedgerState<PresentationBody<V>>>>
-    PresentationBanks<PresentationBody<V>, L>
-{
+impl<V, L> PresentationBanks<PresentationBody<V>, L> {
     pub(crate) fn visit_value_roots<E>(
         &self,
         visit: &mut impl FnMut(&V) -> Result<(), E>,
-    ) -> Result<(), E> {
+    ) -> Result<(), E>
+    where
+        L: AsRef<PresentationLedgerState<PresentationBody<V>>>,
+    {
         for ledger in self.ledgers.values() {
             for body in ledger
                 .as_ref()

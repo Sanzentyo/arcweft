@@ -594,11 +594,6 @@ fn stable_text_session(public_id: &str) -> u64 {
 }
 
 fn clamp_text_byte_offset(value: &str, offset: u32) -> u32 {
-    let mut index = usize::try_from(offset)
-        .unwrap_or(usize::MAX)
-        .min(value.len());
-    while index > 0 && !value.is_char_boundary(index) {
-        index = index.saturating_sub(1);
-    }
+    let index = value.floor_char_boundary(usize::try_from(offset).unwrap_or(usize::MAX));
     u32::try_from(index).unwrap_or(u32::MAX)
 }

@@ -360,14 +360,14 @@ fn native_program_fanout_runs_original_workers_and_restores_every_owned_frontier
                 }
                 assert!(
                     finished,
-                    "fanout count={count}, limit={limit}, restore={restore}, decoded={decoded}, executed={executed}, main={}, children={:?}",
-                    engine.fiber.frame.status.runtime_status_label(),
+                    "fanout count={count}, limit={limit}, restore={restore}, decoded={decoded}, executed={executed}, main={:?}, children={:?}",
+                    crate::engine::FlowStepState::from(&engine.fiber.frame.status),
                     engine
                         .child_fibers
                         .iter()
                         .map(|fiber| (
                             fiber.id,
-                            fiber.frame.status.runtime_status_label(),
+                            crate::engine::FlowStepState::from(&fiber.frame.status),
                             fiber.frame.pending_ops.len()
                         ))
                         .collect::<Vec<_>>()
@@ -400,10 +400,9 @@ fn native_program_fanout_rejects_zero_limit_before_moving_parent_inputs_or_publi
         crate::step::RuntimeStepOptions::default(),
     );
     assert!(
-        step.output
-            .diagnostics
-            .iter()
-            .any(|error| error.message.contains("positive u32")),
+        step.output.diagnostics.iter().any(
+            |error| error.trap_code() == Some(crate::step::RuntimeTrapCode::InvalidFanoutLimit)
+        ),
         "{:?}",
         step.output.diagnostics
     );
@@ -474,6 +473,7 @@ fn native_program_fanout_restore_rejects_changed_limit_and_consumed_item_frontie
 fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode() {
     use crate::engine::{
         FlowFiber, FlowFiberLaunch, NativeFlowExecutionFrameRollbackImage, NativeInvocationRoot,
+        NativeSnapshotError,
     };
     use crate::task::{TaskCorrelation, TaskLaunchOrdinal};
     use crate::value::AwbcRuntimeValueSnapshot;
@@ -553,10 +553,12 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
         .unwrap(),
     )
     .unwrap();
-    for (launch, message) in [
+    for (launch, expected) in [
         (
             original.child_fibers[controller].launch.clone(),
-            "repeats an executing Program receipt",
+            NativeSnapshotError::DuplicateLaunch {
+                task: controller_correlation,
+            },
         ),
         (
             FlowFiberLaunch::Program {
@@ -564,11 +566,14 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
                 origin: worker_origin.clone(),
                 cancellation: crate::task::ProgramTaskCancellation::NotRequested,
             },
-            "differs from its executing Program receipt",
+            NativeSnapshotError::MissingLaunch { task: unissued },
         ),
         (
             FlowFiberLaunch::Local,
-            "receipts differ from the Native fibers",
+            NativeSnapshotError::LaunchCount {
+                receipts: original.child_fibers.len(),
+                owners: original.child_fibers.len() - 1,
+            },
         ),
     ] {
         let mut altered = wire.clone();
@@ -582,7 +587,7 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
             })
             .unwrap();
         let error = Engine::from_rollback_image(candidate, &owner).unwrap_err();
-        assert!(error.contains(message), "{error}");
+        assert_eq!(error, expected.into());
     }
     let mut swapped = original.clone();
     for (index, replacement) in [
@@ -595,7 +600,17 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
         *task = replacement;
     }
     let error = Engine::from_rollback_image(swapped, &owner).unwrap_err();
-    assert!(error.contains("different original Program task"), "{error}");
+    assert_eq!(
+        error,
+        NativeSnapshotError::ForeignLaunch {
+            task: if controller < worker {
+                worker_correlation
+            } else {
+                controller_correlation
+            },
+        }
+        .into()
+    );
     let mut wrong_result = original.clone();
     wrong_result.child_fibers[controller]
         .frame
@@ -610,8 +625,12 @@ fn native_program_fibers_require_distinct_executing_receipts_after_frame_decode(
         AwbcRuntimeValueSnapshot::Bool(true),
     ));
     let error = Engine::from_rollback_image(swapped_result, &owner).unwrap_err();
-    assert!(
-        error.contains("result differs from its owning accepted launch"),
-        "{error}"
+    assert_eq!(
+        error,
+        NativeSnapshotError::TaskResult {
+            expected: Some(worker_correlation),
+            actual: Some(controller_correlation),
+        }
+        .into()
     );
 }

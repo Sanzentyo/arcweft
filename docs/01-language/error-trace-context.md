@@ -2,7 +2,7 @@
 
 Arcweft uses `Result<T, E>` and `Option<T>` for recoverable failure and absence. For application-level failures, the default error type is `ArcError`.
 
-```arcw
+```arcw module
 type ArcResult<T> = Result<T, ArcError>
 ```
 
@@ -10,7 +10,7 @@ type ArcResult<T> = Result<T, ArcError>
 
 ## Error structure
 
-```arcw
+```arcw design
 pub struct ArcError {
     kind: ErrorKind
     message: Content
@@ -65,7 +65,7 @@ When an error is created in `.arcw` code, Arcweft captures:
 
 When an error is propagated with `try`, Arcweft appends a lightweight propagation frame at the call site.
 
-```arcw
+```arcw design
 let bg = try await asset.image(@asset:.bg.room)  // Err gets a propagation frame here
 ```
 
@@ -98,7 +98,7 @@ trace:
      await asset.image(@asset:.bg.room)
 
   1: game/routes/opening.arcw:9:5
-     say.opening.narration.001 / text.opening.narration.001
+     say.flow.opening.001 / text.flow.opening.001
      地の文: 扉の向こうから、雨の音がした。[p]
 
 ids:
@@ -112,13 +112,13 @@ ids:
 
 For `Result<T, E>`:
 
-```arcw
+```arcw design
 let image = try load_image()
 ```
 
 means:
 
-```arcw
+```arcw design
 let image = match load_image() {
     .Ok(v) => v
     .Err(e) => return Err(IntoError.into_error(e).at_current_site())
@@ -129,28 +129,28 @@ The error branch has type `!`, so the expression has type `Image`.
 
 For `Option<T>` in an `ArcResult` context, `None` becomes `ArcError.missing_value()` with a trace frame. Use `.context(...)` for better messages.
 
-```arcw
+```arcw design
 let route = try state.route_override
     .context("route override is missing")
 ```
 
 ## Context helpers
 
-```arcw
+```arcw design
 let save = try save_slot.load()
     .context("failed to load save slot")
 ```
 
 Lazy context:
 
-```arcw
+```arcw design
 let bg = try (await asset.image(id))
     .with_context(|| "failed to load background " + fmt(id))
 ```
 
 Typed context:
 
-```arcw
+```arcw design
 let voice_audio = try (await voice.load(@voice.alice.001) with:
     pending p:
         log.info("loading voice", progress = p.ratio)
@@ -164,7 +164,7 @@ On success, `voice_audio` is the loaded audio resource handle. See
 
 On `Option<T>`:
 
-```arcw
+```arcw design
 let route = try state.route_override
     .context("route override missing")
 ```
@@ -175,7 +175,7 @@ This converts `None` to `Err(ArcError)` and attaches the context.
 
 Context can be attached to the `Need` before awaiting.
 
-```arcw
+```arcw design
 let bg = try await asset.image(@asset:.bg.room)
     .context("while loading opening background")
 with:
@@ -188,7 +188,7 @@ This is preferred.
 
 The explicit composition is equivalent:
 
-```arcw
+```arcw design
 let bg = try (await asset.image(@asset:.bg.room) with:
     pending p:
         scene.show(@scene.loading)
@@ -268,8 +268,8 @@ crash/
       },
       {
         "kind": "DialogueLine",
-        "line": "say.opening.narration.001",
-        "text_key": "text.opening.narration.001",
+        "line": "say.flow.opening.001",
+        "text_key": "text.flow.opening.001",
         "speaker": "character.narrator"
       }
     ]

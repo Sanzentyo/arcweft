@@ -34,7 +34,7 @@ use arcweft_core::value::{
 use arcweft_lang_hir::database::HirDatabase;
 use arcweft_lang_hir::dialogue_application::HirPostfixBracketCandidates;
 use arcweft_lang_hir::expr::{HirExprKind, HirSelectedMember};
-use arcweft_lang_hir::item::{HirImplMember, HirItemKind};
+use arcweft_lang_hir::item::HirItemKind;
 use arcweft_lang_hir::leaf::HirLiteral;
 use arcweft_lang_hir::lowering::{HirModuleKey, LoweringRequest};
 use arcweft_lang_hir::project::{
@@ -47,6 +47,7 @@ use arcweft_lang_hir::project::{
     HirSelectedCallExpressionDisposition, HirSelectedCallExpressionInventory,
 };
 use arcweft_lang_hir::proof_return::HirProofReturnSemanticFactSet;
+use arcweft_lang_hir::source_index::HirCallableSourceOwner;
 use arcweft_lang_hir::stmt::HirStmtKind;
 use arcweft_lang_hir::symbol::{
     CallableDeclarationId, CallableDeclarationKey, CallableDeclarationOwner, CallablePackageId,
@@ -224,6 +225,35 @@ fn call_operands_retain_source_order_and_derive_abi_order() {
         ]
     );
 
+    for destinations in [vec![], vec![0], vec![0, 1, 2, 3], vec![2, 0, 3, 1]] {
+        let operands = destinations
+            .iter()
+            .enumerate()
+            .map(|(argument, &position)| {
+                operand(
+                    u32::try_from(argument).unwrap(),
+                    position,
+                    RuntimeResolvedCallOperandBinding::Positional,
+                    RuntimeResolvedCallOperandProjection::Scalar,
+                )
+            })
+            .collect();
+        let ordered = RuntimeResolvedCall::try_new(
+            RuntimeResolvedCallDispatch::Value { callee: source },
+            arcweft_lang_sema::callable::CallableGroupIndex::try_from_usize(0).unwrap(),
+            operands,
+            None,
+            None,
+            RuntimeCallResultShape::Value,
+        )
+        .unwrap();
+        let indices = ordered.abi_source_indices().collect::<Vec<_>>();
+        assert_eq!(indices.len(), destinations.len());
+        for (position, source_index) in indices.into_iter().enumerate() {
+            assert_eq!(destinations[source_index], u32::try_from(position).unwrap());
+        }
+    }
+
     let mut reversed_source = source_row.clone();
     reversed_source.reverse();
     assert_eq!(
@@ -330,7 +360,7 @@ fn project_callable_attached_interface_is_consumed_only_by_its_terminal_group() 
             .accepted_declaration_identity(&declaration)
             .expect("accepted definition identity"),
         item.id(),
-        arcweft_lang_hir::source_index::HirCallableSourceOwner::Item,
+        HirCallableSourceOwner::Item,
         RuntimeCallableId::try_new("content").expect("runtime callable"),
         Some(interface),
     )
@@ -500,7 +530,7 @@ fn project_callable_keeps_stable_definition_metadata_across_body_and_source_revi
             declaration,
             definition,
             item.id(),
-            arcweft_lang_hir::source_index::HirCallableSourceOwner::Item,
+            HirCallableSourceOwner::Item,
             RuntimeCallableId::from_checked_digest(checked.id().semantic_digest().into_bytes()),
             None,
         )
@@ -544,7 +574,7 @@ fn project_callable_rejects_an_accepted_identity_from_another_declaration() {
             first,
             wrong,
             owner,
-            arcweft_lang_hir::source_index::HirCallableSourceOwner::Item,
+            HirCallableSourceOwner::Item,
             RuntimeCallableId::try_new("fixture").unwrap(),
             None,
         ),
@@ -2576,8 +2606,9 @@ fn every_direct_operational_shape_selects_its_closed_plan_family() {
         assert_eq!(
             normalized
                 .runtime_plan_type_seed()
-                .map(|seed| seed.projection().operational_type()),
-            Ok(Some(operational))
+                .projection()
+                .operational_type(),
+            Some(operational)
         );
     }
 
@@ -2599,9 +2630,8 @@ fn every_direct_operational_shape_selects_its_closed_plan_family() {
         })
     );
     assert_eq!(
-        map.runtime_plan_type_seed()
-            .map(|seed| seed.projection().operational_type()),
-        Ok(Some(RuntimeOperationalType::Map))
+        map.runtime_plan_type_seed().projection().operational_type(),
+        Some(RuntimeOperationalType::Map)
     );
 }
 
@@ -2757,10 +2787,41 @@ fn every_agent_shape_selects_its_closed_operational_family() {
         assert_eq!(
             normalized
                 .runtime_plan_type_seed()
-                .map(|seed| seed.projection().operational_type()),
-            Ok(Some(RuntimeOperationalType::Agent(operational)))
+                .projection()
+                .operational_type(),
+            Some(RuntimeOperationalType::Agent(operational))
         );
     }
+}
+
+#[test]
+fn agent_type_seeds_include_nested_data_shape_and_probe_payloads_in_order() {
+    let half = normalized_type(
+        0x42,
+        RuntimeTypeShape::Float(arcweft_core::value::FloatFormat::F16),
+    );
+    let data = normalized_type(
+        0x41,
+        RuntimeTypeShape::Agent(RuntimeAgentTypeShape::DataShape(Box::new(half))),
+    );
+    let probe = normalized_type(
+        0x40,
+        RuntimeTypeShape::Agent(RuntimeAgentTypeShape::Probe(Box::new(data))),
+    );
+    let root = normalized_type(
+        0x39,
+        RuntimeTypeShape::Tuple(vec![probe, normalized_type(0x43, RuntimeTypeShape::Bool)].into()),
+    );
+    let mut seeds = Vec::new();
+    root.append_runtime_plan_type_seeds(&mut seeds);
+    let expected =
+        [0x39, 0x40, 0x41, 0x42, 0x43].map(|id| RuntimeSemanticTypeId::from_bytes([id; 32]));
+    assert!(
+        seeds
+            .iter()
+            .map(arcweft_core::plan::RuntimePlanTypeSeed::semantic_identity)
+            .eq(expected)
+    );
 }
 
 #[test]
@@ -2843,8 +2904,9 @@ fn nested_operational_descendants_select_their_outer_composite_family() {
         assert_eq!(
             normalized
                 .runtime_plan_type_seed()
-                .map(|seed| seed.projection().operational_type()),
-            Ok(Some(operational))
+                .projection()
+                .operational_type(),
+            Some(operational)
         );
     }
 }
@@ -2880,15 +2942,13 @@ fn complete_checked_composites_retain_their_exact_checked_predicate() {
     );
 
     assert_eq!(
-        normalized
-            .runtime_plan_type_seed()
-            .map(|seed| seed.projection().clone()),
-        Ok(RuntimePlanTypeProjection::Result {
+        normalized.runtime_plan_type_seed().projection(),
+        &RuntimePlanTypeProjection::Result {
             value: RuntimeSemanticTypeId::from_bytes([0x91; 32]),
             error: RuntimeSemanticTypeId::from_bytes([0x92; 32]),
             value_payload: RuntimeSemanticTypeId::from_bytes([0x95; 32]),
             error_payload: RuntimeSemanticTypeId::from_bytes([0x96; 32]),
-        })
+        }
     );
 }
 
@@ -2907,7 +2967,7 @@ fn normalized_array_projection_retains_its_exact_length() {
     };
     assert_eq!(normalized.checked_type().unwrap(), expected);
     assert!(matches!(
-        normalized.runtime_plan_type_seed().unwrap().projection(),
+        normalized.runtime_plan_type_seed().projection(),
         RuntimePlanTypeProjection::Array {
             length: arcweft_core::plan::RuntimeArrayLength::Constant(2),
             ..
@@ -2931,10 +2991,7 @@ fn normalized_map_projection_retains_its_exact_ordering_kind() {
             },
         );
         assert_eq!(
-            normalized
-                .runtime_plan_type_seed()
-                .expect("map type projects into RuntimePlan")
-                .projection(),
+            normalized.runtime_plan_type_seed().projection(),
             &RuntimePlanTypeProjection::Map {
                 kind,
                 key: RuntimeSemanticTypeId::from_bytes([0x11; 32]),
@@ -2960,16 +3017,14 @@ fn opaque_and_nominal_checked_results_remain_atomic_checked_types() {
         },
     );
     assert_eq!(
-        opaque
-            .runtime_plan_type_seed()
-            .map(|seed| seed.projection().clone()),
-        Ok(RuntimePlanTypeProjection::Opaque {
+        opaque.runtime_plan_type_seed().projection(),
+        &RuntimePlanTypeProjection::Opaque {
             producer,
             admission: RuntimeOpaqueTypeAdmission::ExactIdentity,
             value_class: RuntimeOpaqueValueClass::Plain,
             persistence: RuntimeOpaquePersistence::ConstantAndSnapshot,
             arguments: Box::new([]),
-        })
+        }
     );
 }
 
@@ -2990,16 +3045,14 @@ fn affine_snapshot_only_opaque_shape_preserves_owner_through_plan_projection() {
         },
     );
     assert_eq!(
-        normalized
-            .runtime_plan_type_seed()
-            .map(|seed| seed.projection().clone()),
-        Ok(RuntimePlanTypeProjection::Opaque {
+        normalized.runtime_plan_type_seed().projection(),
+        &RuntimePlanTypeProjection::Opaque {
             producer,
             admission: RuntimeOpaqueTypeAdmission::ExactIdentity,
             value_class: RuntimeOpaqueValueClass::AffineHandle(RuntimeHandleKind::Cue),
             persistence: RuntimeOpaquePersistence::SnapshotOnly,
             arguments: Box::new([]),
-        })
+        }
     );
     let RuntimeCheckedType::Opaque { owner } = normalized
         .checked_type()
@@ -3687,52 +3740,27 @@ fn iterator_fixture_symbols(project: &HirProject) -> ProjectSymbolTable {
 
 fn iterator_method_fixture(
     project: &HirProject,
-    implementation_ordinal: usize,
+    implementation_ordinal: u32,
     method_name: &str,
 ) -> IteratorMethodFixture {
-    let executable = project.analysis_view().expect("iterator edge fixture");
-    let (_, module) = executable.modules().next().expect("root fixture module");
-    let (implementation, declaration) = module
-        .items()
-        .filter_map(|(owner, item)| match item.kind() {
-            HirItemKind::Impl(declaration) => Some((owner, declaration)),
-            _ => None,
-        })
-        .nth(implementation_ordinal)
-        .expect("fixture Impl declaration");
-    let member = declaration
-        .members()
-        .iter()
-        .position(|member| {
-            matches!(
-                member,
-                HirImplMember::Function(function)
-                    if function
-                        .name()
-                        .resolved()
-                        .is_some_and(|name| name.as_str() == method_name)
-            )
-        })
-        .and_then(|member| u16::try_from(member).ok())
-        .expect("fixture method member");
-    let symbols = iterator_fixture_symbols(project);
-    let declaration = symbols
+    iterator_fixture_symbols(project)
         .callable_symbols()
         .find_map(|symbol| {
-            if symbol.source_item() != implementation {
-                return None;
-            }
             let CallableDeclarationKey::ImplMethod(method) = symbol.declaration() else {
                 return None;
             };
-            (method.method().as_str() == method_name).then(|| method.clone())
+            let HirCallableSourceOwner::ImplFunction { member } = symbol.source_owner() else {
+                return None;
+            };
+            (method.implementation().source_ordinal() == implementation_ordinal
+                && method.method().as_str() == method_name)
+                .then(|| IteratorMethodFixture {
+                    implementation: symbol.source_item(),
+                    member,
+                    declaration: method.clone(),
+                })
         })
-        .expect("linked fixture method identity");
-    IteratorMethodFixture {
-        implementation,
-        member,
-        declaration,
-    }
+        .expect("linked fixture method identity")
 }
 
 fn iterator_method_edge(
@@ -3919,6 +3947,12 @@ fn iterator_witness_method_edges_are_exact_and_fail_closed() {
         RuntimeTraitIdentity::StandardIntoIterator,
     );
     let next_fact = iterator_method_fact(&project, &next, RuntimeTraitIdentity::StandardIterator);
+    let modules = project
+        .view()
+        .modules()
+        .map(|(_, module)| (module.module_id(), module.as_ref()))
+        .collect::<BTreeMap<_, _>>();
+    super::validate_trait_method(&modules, &next_fact).unwrap();
     let methods = BTreeMap::from([
         (into_fact.key().clone(), into_fact),
         (next_fact.key().clone(), next_fact),
@@ -4026,6 +4060,10 @@ fn iterator_witness_method_edges_are_exact_and_fail_closed() {
         iterator_method_definition(&project, &next),
     )
     .unwrap();
+    assert_eq!(
+        super::validate_trait_method(&modules, &wrong),
+        Err(RuntimeSemanticFactsError::InvalidTraitMethodIdentity)
+    );
     wrong_implementation.insert(wrong.key().clone(), wrong);
     assert_eq!(
         iterator_edge_error(

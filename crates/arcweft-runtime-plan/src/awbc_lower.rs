@@ -133,6 +133,13 @@ impl<'a> AwbcLowerer<'a> {
 
     /// Lowers the configured runtime plan to canonical AWBC tables.
     pub fn lower(self) -> Result<AwbcLowerReport, AwbcLowerError> {
+        self.lower_with_function(None)
+    }
+
+    pub(crate) fn lower_with_function(
+        self,
+        root: Option<arcweft_core::runtime_id::RuntimeFunctionSiteId>,
+    ) -> Result<AwbcLowerReport, AwbcLowerError> {
         let Self {
             plan,
             dialogue_content,
@@ -161,6 +168,9 @@ impl<'a> AwbcLowerer<'a> {
             }
             flow_lowerer.into_diagnostics()
         };
+        if let Some(site) = root {
+            expr::ensure_function_site(&mut inventory, plan, site, "const root");
+        }
         expr::lower_pending_closures(&mut inventory, plan);
         inventory.lower_callable_states(plan);
         inventory.lower_pure_program_bindings(plan);

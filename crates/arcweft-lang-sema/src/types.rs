@@ -563,7 +563,7 @@ impl ProgressField {
 
     fn value_type<D: TypeEffectDomain>(self) -> TypeKind<D> {
         match self {
-            Self::Ratio => TypeKind::F32,
+            Self::Ratio => TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
             Self::Label => TypeKind::Option(Box::new(TypeKind::String)),
         }
     }
@@ -576,22 +576,8 @@ pub enum StageActorHandleType {
     Any,
 }
 
-/// Closed receiver/result constructor family of the standard `map` callable.
-///
-/// This type-level owner is shared by generic issuance, callable schemas and
-/// runtime projection so those layers cannot maintain parallel family tables.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum StandardMapFamily {
-    Vec,
-    Seq,
-    Array,
-    Slice,
-    Option,
-    Result,
-    Need,
-    Parser,
-    Stream,
-}
+mod standard_transform;
+pub use standard_transform::{StandardTransform, TransformOperation};
 
 /// Closed semantic identity of one compile-time View callable.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -986,81 +972,6 @@ impl CompileTimeScalarType {
     }
 }
 
-impl StandardMapFamily {
-    /// Collection and variant Map applications invoke their callback in this
-    /// frame. Producer/parser transforms retain a latent callback instead.
-    pub(crate) const fn callback_is_immediate(self) -> bool {
-        matches!(
-            self,
-            Self::Vec | Self::Seq | Self::Array | Self::Slice | Self::Option | Self::Result
-        )
-    }
-
-    pub const ALL: [Self; 9] = [
-        Self::Vec,
-        Self::Seq,
-        Self::Array,
-        Self::Slice,
-        Self::Option,
-        Self::Result,
-        Self::Need,
-        Self::Parser,
-        Self::Stream,
-    ];
-
-    /// Families whose current runtime value algebra can execute a pure map.
-    /// Temporal/producer and parser families remain typed schema authorities,
-    /// but are not published until their owning transform substrate exists.
-    pub(crate) const PUBLISHED: [Self; 6] = [
-        Self::Vec,
-        Self::Seq,
-        Self::Array,
-        Self::Slice,
-        Self::Option,
-        Self::Result,
-    ];
-
-    pub(crate) const fn generic_arity(self) -> (u16, u16) {
-        match self {
-            Self::Vec | Self::Seq | Self::Slice | Self::Option | Self::Need => (2, 0),
-            Self::Array => (2, 1),
-            Self::Result | Self::Parser | Self::Stream => (3, 0),
-        }
-    }
-
-    pub(crate) const fn ordinal(self) -> u8 {
-        match self {
-            Self::Vec => 0,
-            Self::Seq => 1,
-            Self::Array => 2,
-            Self::Slice => 3,
-            Self::Option => 4,
-            Self::Result => 5,
-            Self::Need => 6,
-            Self::Parser => 7,
-            Self::Stream => 8,
-        }
-    }
-
-    pub(crate) const fn intrinsic_owner_tag(self) -> u8 {
-        self.ordinal() + 2
-    }
-
-    pub(crate) const fn intrinsic_owner_label(self) -> &'static str {
-        match self {
-            Self::Vec => "language.standard-map.vec",
-            Self::Seq => "language.standard-map.seq",
-            Self::Array => "language.standard-map.array",
-            Self::Slice => "language.standard-map.slice",
-            Self::Option => "language.standard-map.option",
-            Self::Result => "language.standard-map.result",
-            Self::Need => "language.standard-map.need",
-            Self::Parser => "language.standard-map.parser",
-            Self::Stream => "language.standard-map.stream",
-        }
-    }
-}
-
 /// One semantic type grammar with phase-specific effect evidence.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum TypeKind<E: TypeEffectDomain = CanonicalEffects> {
@@ -1077,8 +988,7 @@ pub enum TypeKind<E: TypeEffectDomain = CanonicalEffects> {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Char,
     Bytes,
@@ -1337,6 +1247,57 @@ impl<E: TypeEffectDomain> EntityType<E> {
 }
 
 impl<E: TypeEffectDomain> TypeKind<E> {
+    #[must_use]
+    pub const fn is_integer(&self) -> bool {
+        matches!(
+            self,
+            Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::I128
+                | Self::ISize
+                | Self::U8
+                | Self::U16
+                | Self::U32
+                | Self::U64
+                | Self::U128
+                | Self::USize
+        )
+    }
+
+    #[must_use]
+    pub const fn is_signed_integer(&self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128 | Self::ISize
+        )
+    }
+
+    #[must_use]
+    pub const fn is_float(&self) -> bool {
+        self.float_format().is_some()
+    }
+
+    pub const fn float_format(&self) -> Option<arcweft_primitives::float::FloatFormat> {
+        match self {
+            Self::Float(format) => Some(*format),
+            _ => None,
+        }
+    }
+
+    pub const fn float_operand(operand: arcweft_primitives::float::FloatOperand) -> Self {
+        use arcweft_primitives::float::{FloatFormat, FloatOperand};
+        match operand {
+            FloatOperand::Number(width) => Self::Float(width),
+            FloatOperand::Bits(FloatFormat::F16 | FloatFormat::BF16) => Self::U16,
+            FloatOperand::Bits(FloatFormat::F128) => Self::U128,
+            FloatOperand::Bits(FloatFormat::F32) => Self::U32,
+            FloatOperand::Bits(FloatFormat::F64) => Self::U64,
+            FloatOperand::Bool => Self::Bool,
+        }
+    }
+
     /// Rebuild the shared function grammar using evidence from one phase.
     pub(crate) fn function_with_contract(
         binder: GenericBinder,
@@ -1545,8 +1506,7 @@ impl TypeKind {
             Self::U64 => "u64",
             Self::U128 => "u128",
             Self::USize => "usize",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
+            Self::Float(format) => format.as_str(),
             Self::String => "String",
             Self::Char => "char",
             Self::Bytes => "Bytes",
@@ -1726,38 +1686,6 @@ impl TypeKind {
         matches!(self, Self::Ref(entity) if entity.kind() == kind)
     }
 
-    #[must_use]
-    pub const fn is_integer(&self) -> bool {
-        matches!(
-            self,
-            Self::I8
-                | Self::I16
-                | Self::I32
-                | Self::I64
-                | Self::I128
-                | Self::ISize
-                | Self::U8
-                | Self::U16
-                | Self::U32
-                | Self::U64
-                | Self::U128
-                | Self::USize
-        )
-    }
-
-    #[must_use]
-    pub const fn is_signed_integer(&self) -> bool {
-        matches!(
-            self,
-            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128 | Self::ISize
-        )
-    }
-
-    #[must_use]
-    pub const fn is_float(&self) -> bool {
-        matches!(self, Self::F32 | Self::F64)
-    }
-
     /// Joins two control-flow branch result types using Arcweft expression
     /// branch rules.
     #[must_use]
@@ -1818,6 +1746,9 @@ impl TypeKind {
 
     #[must_use]
     pub fn primitive_name(name: &str) -> Option<Self> {
+        if let Some(width) = arcweft_primitives::float::FloatFormat::parse(name) {
+            return Some(Self::Float(width));
+        }
         if let Some(dense) = arcweft_core::math::RuntimeDenseNumericType::from_source_label(name) {
             return Some(Self::DenseNumeric(dense));
         }
@@ -1838,8 +1769,6 @@ impl TypeKind {
             "u64" => Self::U64,
             "u128" => Self::U128,
             "usize" => Self::USize,
-            "f32" => Self::F32,
-            "f64" => Self::F64,
             "String" => Self::String,
             "char" => Self::Char,
             "Bytes" => Self::Bytes,
@@ -1997,15 +1926,38 @@ impl EntityType {
     }
 }
 
-/// Standard iterator state family used by semantic trait witnesses.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// Source family and checked state for a built-in iterator. The explicit
+/// order also determines the semantic digest and transcript tag.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
 pub enum IteratorStateKind {
-    Range,
-    Seq,
-    Stream,
-    Vec,
-    Array,
-    Slice,
+    Range = 0,
+    Seq = 1,
+    Stream = 2,
+    Vec = 3,
+    Array = 4,
+    Slice = 5,
+}
+
+impl IteratorStateKind {
+    pub(crate) const fn semantic_tag(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn source_item<D: TypeEffectDomain>(
+        source: &TypeKind<D>,
+    ) -> Option<(Self, &TypeKind<D>)> {
+        let (family, item) = match source {
+            TypeKind::Range(item) => (Self::Range, item),
+            TypeKind::Seq(item) => (Self::Seq, item),
+            TypeKind::Stream { item, .. } => (Self::Stream, item),
+            TypeKind::Vec(item) => (Self::Vec, item),
+            TypeKind::Array { item, .. } => (Self::Array, item),
+            TypeKind::Slice(item) => (Self::Slice, item),
+            _ => return None,
+        };
+        Some((family, item))
+    }
 }
 
 /// Deterministic map family preserved by semantic type checking.

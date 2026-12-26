@@ -1,4 +1,4 @@
-use self::environment::WebEnvironmentError;
+use self::failure::WebPlayerError;
 use self::registry::WebPlayerControl;
 use crate::clock::LogicalClockQuantizer;
 use crate::host::BrowserTaskBroker;
@@ -8,19 +8,17 @@ use crate::runtime_text_input::{
 };
 use arcweft_player_scene::fonts::PlayerFontSet;
 use arcweft_player_scene::frame::{
-    FrameCpuProfile, PlayerFrameError, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
+    FrameCpuProfile, PlayerFrameFit, PlayerFramePlannerState, PlayerFrameRequest,
     PlayerPreparedFrame, PlayerPreparedFrameCandidate, ViewGeometryConsumer,
     ViewGeometryConversionError, ViewGeometryConversionField, ViewGeometryPlatform,
 };
 use arcweft_player_scene::images::{BundleImageCatalogError, BundleImageCatalogs};
-use arcweft_player_scene::input::wheel::{
-    WheelDelta, WheelNormalizationError, WheelNormalizationPolicy,
-};
+use arcweft_player_scene::input::wheel::{WheelDelta, WheelNormalizationPolicy};
 use arcweft_player_scene::input::{DialogueProgress, InputController, InputOutcome};
 use arcweft_presentation::clipboard::TextClipboardRequest;
 use arcweft_presentation::input::{KeyPhase, PointerId, ViewportPoint};
 use arcweft_presentation::text_input::TextInputKeyDisposition;
-use arcweft_profile::{Phase, Recorder};
+use arcweft_profile::{Clock, Phase, Recorder, measure};
 use arcweft_render_web::web::{
     WebGpuCanvasFrameCandidate, WebGpuCanvasHost, WebGpuCanvasHostError,
 };
@@ -32,7 +30,6 @@ use arcweft_runtime_driver::session::{BundleSession, BundleStepInput};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use thiserror::Error;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{CustomEvent, CustomEventInit, HtmlCanvasElement};
@@ -47,6 +44,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 mod audio;
 mod environment;
 mod event_loop;
+mod failure;
 mod handle;
 mod patch;
 mod registry;
@@ -57,61 +55,6 @@ pub use handle::{
     create_arcweft_player_with_options, start_arcweft_player, start_arcweft_player_with_options,
     stop_arcweft_player,
 };
-
-#[derive(Debug, Error)]
-enum WebPlayerError {
-    #[error(transparent)]
-    Environment(#[from] WebEnvironmentError),
-    #[error("browser window/document is unavailable")]
-    MissingDocument,
-    #[error("canvas `{0}` was not found")]
-    MissingCanvas(String),
-    #[error("element `{0}` is not a canvas")]
-    NotCanvas(String),
-    #[error("Arcweft bundle decode failed: {0}")]
-    BundleDecode(String),
-    #[error("invalid Arcweft entry selection `{entry}`: {message}")]
-    InvalidEntrySelection { entry: String, message: String },
-    #[error("Arcweft bundle session failed: {0}")]
-    Session(String),
-    #[error("browser task broker failed: {0}")]
-    TaskBroker(String),
-    #[error("winit event loop failed: {0}")]
-    EventLoop(String),
-    #[error("winit window failed: {0}")]
-    Window(String),
-    #[error("WebGPU initialization/rendering failed: {0}")]
-    WebGpu(String),
-    #[error("Web viewport geometry conversion failed: {0}")]
-    GeometryConversion(#[from] ViewGeometryConversionError),
-    #[error("font registration failed: {0}")]
-    Font(String),
-    #[error("image catalog failed: {0}")]
-    Image(String),
-    #[error("player frame failed after registering {registered_font_bytes} font bytes: {source}")]
-    PlayerFrame {
-        registered_font_bytes: usize,
-        #[source]
-        source: PlayerFrameError,
-    },
-    #[error("diagnostic serialization failed: {0}")]
-    Report(String),
-    #[error("Web runtime text-input bridge failed: {0}")]
-    TextInput(String),
-    #[error("player text editor failed: {0}")]
-    TextEditor(String),
-    #[error("platform wheel input normalization failed: {0}")]
-    WheelNormalization(#[from] WheelNormalizationError),
-}
-
-impl WebPlayerError {
-    fn into_js_value(self) -> JsValue {
-        match self {
-            Self::Environment(error) => error.into_js_value(),
-            error => JsValue::from_str(&error.to_string()),
-        }
-    }
-}
 
 struct ReadyGpu {
     host: WebGpuCanvasHost,
@@ -155,17 +98,17 @@ impl WebFramePublicationCandidate {
     }
 }
 
-enum GpuState {
+enum PlayerPhase {
     Uninitialized,
     Loading,
-    Ready(ReadyGpu),
+    Ready(Box<ReadyGpu>),
     Failed,
 }
 
 struct PlayerState {
     canvas: HtmlCanvasElement,
     window: Option<Arc<dyn Window>>,
-    gpu: GpuState,
+    phase: PlayerPhase,
     session: BundleSession,
     base_awfb_bytes: Vec<u8>,
     broker: BrowserTaskBroker,
@@ -184,7 +127,6 @@ struct PlayerState {
     clock: LogicalClockQuantizer,
     font_set: Option<PlayerFontSet>,
     prepared: Option<arcweft_render_wgpu::geometry::PreparedFrame>,
-    fatal: Option<String>,
 }
 
 struct BrowserViewport {
@@ -289,18 +231,18 @@ fn web_surface_extent(
 
 fn create_pending_player_surfaces(event_loop: &dyn ActiveEventLoop) {
     for control in registry::active_controls() {
-        create_player_surface(event_loop, control);
+        create_player_surface(event_loop, &control);
     }
 }
 
-fn create_player_surface(event_loop: &dyn ActiveEventLoop, control: Rc<WebPlayerControl>) {
+fn create_player_surface(event_loop: &dyn ActiveEventLoop, control: &Rc<WebPlayerControl>) {
     let Ok(mut player) = control.player.try_borrow_mut() else {
         return;
     };
     let Some(state) = player.as_mut() else {
         return;
     };
-    if state.window.is_some() {
+    if !matches!(state.phase, PlayerPhase::Uninitialized) {
         return;
     }
     let web_attributes = WindowAttributesWeb::default()
@@ -313,28 +255,31 @@ fn create_player_surface(event_loop: &dyn ActiveEventLoop, control: Rc<WebPlayer
     let window = match event_loop.create_window(attributes) {
         Ok(window) => window,
         Err(error) => {
-            set_fatal(state, WebPlayerError::Window(error.to_string()));
+            state.fail(WebPlayerError::Window(error.to_string()));
             return;
         }
     };
     let window = Arc::<dyn Window>::from(window);
     state.window = Some(Arc::clone(&window));
-    state.gpu = GpuState::Loading;
-    let weak_control = Rc::downgrade(&control);
+    state.phase = PlayerPhase::Loading;
+    let weak_control = Rc::downgrade(control);
     drop(player);
     spawn_local(async move {
-        let result = initialize_gpu(Arc::clone(&window), &weak_control).await;
-        if let Err(error) = result {
-            if let Some(control) = weak_control.upgrade()
-                && let Ok(mut player) = control.player.try_borrow_mut()
-                && let Some(state) = player.as_mut()
-            {
-                state.gpu = GpuState::Failed;
-                set_fatal(state, error);
+        match initialize_gpu(Arc::clone(&window), &weak_control).await {
+            Ok(canvas) => {
+                let detail = js_sys::Object::new();
+                set_property(&detail, "canvas", &JsValue::from_str(&canvas));
+                emit_event("arcweft-player-ready", detail);
+                window.request_redraw();
             }
-        } else {
-            emit_event("arcweft-player-ready", "{}".to_owned());
-            window.request_redraw();
+            Err(error) => {
+                if let Some(control) = weak_control.upgrade()
+                    && let Ok(mut player) = control.player.try_borrow_mut()
+                    && let Some(state) = player.as_mut()
+                {
+                    state.fail(error);
+                }
+            }
         }
     });
 }
@@ -378,21 +323,21 @@ impl ApplicationHandler for BrowserApp {
         let Some(window) = state.window.clone() else {
             return;
         };
-        if window.id() != window_id || state.fatal.is_some() {
+        if window.id() != window_id {
             return;
         }
         match event {
             WindowEvent::CloseRequested => {
                 drop(player);
                 let _ = registry::shutdown(&control);
-                return;
             }
+            _ if state.is_failed() => {}
             WindowEvent::SurfaceResized(size) => {
-                if let GpuState::Ready(gpu) = &mut state.gpu {
+                if let PlayerPhase::Ready(gpu) = &mut state.phase {
                     gpu.resize(size);
                 }
                 if let Err(error) = update_text_input_client_transform(state) {
-                    set_fatal(state, error);
+                    state.fail(error);
                     return;
                 }
                 window.request_redraw();
@@ -402,7 +347,7 @@ impl ApplicationHandler for BrowserApp {
                 let clipboard_requests = apply_outcome(state, outcome);
                 schedule_clipboard_requests(Rc::downgrade(&control), clipboard_requests);
                 if !focused && let Err(error) = state.text_input.blur_active() {
-                    set_fatal(state, WebPlayerError::TextInput(error.to_string()));
+                    state.fail(WebPlayerError::TextInput(error.to_string()));
                     return;
                 }
                 window.request_redraw();
@@ -411,7 +356,7 @@ impl ApplicationHandler for BrowserApp {
                 let logical = match logical_position(position, window.scale_factor()) {
                     Ok(logical) => logical,
                     Err(error) => {
-                        set_fatal(state, error);
+                        state.fail(error);
                         return;
                     }
                 };
@@ -439,7 +384,7 @@ impl ApplicationHandler for BrowserApp {
                     let position = match logical_position(position, window.scale_factor()) {
                         Ok(position) => position,
                         Err(error) => {
-                            set_fatal(state, error);
+                            state.fail(error);
                             return;
                         }
                     };
@@ -484,7 +429,7 @@ impl ApplicationHandler for BrowserApp {
                 let delta = match delta {
                     Ok(delta) => delta,
                     Err(error) => {
-                        set_fatal(state, error.into());
+                        state.fail(error.into());
                         return;
                     }
                 };
@@ -521,11 +466,11 @@ impl ApplicationHandler for BrowserApp {
                             changed
                         }
                         Err(error) => {
-                            set_fatal(state, error);
+                            state.fail(error);
                             return;
                         }
                     };
-                    if state.fatal.is_some() {
+                    if state.is_failed() {
                         return;
                     }
                     if phase == KeyPhase::Down && text_input_changed {
@@ -555,7 +500,7 @@ impl ApplicationHandler for BrowserApp {
                     schedule_clipboard_requests(Rc::downgrade(&control), clipboard_requests);
                 }
                 Err(error) => {
-                    set_fatal(state, error);
+                    state.fail(error);
                 }
             },
             _ => {}
@@ -567,7 +512,12 @@ impl ApplicationHandler for BrowserApp {
             let Ok(player) = control.player.try_borrow() else {
                 continue;
             };
-            if let Some(window) = player.as_ref().and_then(|state| state.window.as_ref()) {
+            if let Some(PlayerState {
+                phase: PlayerPhase::Ready(_),
+                window: Some(window),
+                ..
+            }) = player.as_ref()
+            {
                 window.request_redraw();
             }
         }
@@ -577,7 +527,7 @@ impl ApplicationHandler for BrowserApp {
 async fn initialize_gpu(
     window: Arc<dyn Window>,
     control: &Weak<WebPlayerControl>,
-) -> Result<(), WebPlayerError> {
+) -> Result<String, WebPlayerError> {
     let host = WebGpuCanvasHost::new(window)
         .await
         .map_err(|error| WebPlayerError::WebGpu(error.to_string()))?;
@@ -592,6 +542,11 @@ async fn initialize_gpu(
     let state = player
         .as_mut()
         .ok_or_else(|| WebPlayerError::EventLoop("player closed during GPU startup".to_owned()))?;
+    if !matches!(state.phase, PlayerPhase::Loading) {
+        return Err(WebPlayerError::EventLoop(
+            "player left GPU startup".to_owned(),
+        ));
+    }
     let font_set = state
         .font_set
         .take()
@@ -602,8 +557,8 @@ async fn initialize_gpu(
     if state.full_frame_reference {
         renderer.use_full_frame_reference();
     }
-    state.gpu = GpuState::Ready(ReadyGpu { host, renderer });
-    Ok(())
+    state.phase = PlayerPhase::Ready(Box::new(ReadyGpu { host, renderer }));
+    Ok(state.canvas.id())
 }
 
 fn redraw(
@@ -612,13 +567,18 @@ fn redraw(
     player_id: u32,
 ) -> Result<Vec<TextClipboardRequest>, WebPlayerError> {
     let mut clipboard_requests = Vec::new();
-    if !matches!(state.gpu, GpuState::Ready(_)) {
+    if !matches!(state.phase, PlayerPhase::Ready(_)) {
         return Ok(clipboard_requests);
     }
     let profile_clock = state
         .frame_profile
         .as_ref()
         .and_then(|_| web_sys::window()?.performance());
+    let wall_clock = || {
+        profile_clock
+            .as_ref()
+            .map_or(0.0, web_sys::Performance::now)
+    };
     let runtime_start = profile_clock.as_ref().map(web_sys::Performance::now);
     let host_millis = now_millis();
     let clocks = if state.input.dialogue_backlog_open() {
@@ -640,11 +600,6 @@ fn redraw(
         state
             .line_voice
             .observe(&audio_events, &mut state.line_voice_outcomes);
-        let wall_clock = || {
-            profile_clock
-                .as_ref()
-                .map_or(0.0, web_sys::Performance::now)
-        };
         let mut recorder = state
             .frame_profile
             .as_mut()
@@ -661,7 +616,9 @@ fn redraw(
             recorder.as_mut(),
         );
         let dispatch_start = profile_clock.as_ref().map(web_sys::Performance::now);
-        let mut report = WebObservationReport::from_step(&step, 0);
+        let mut report = measure(recorder.as_mut(), Phase::ObservationProjection, || {
+            WebObservationReport::from_step(&step, 0)
+        });
         state.line_voice.prepare(
             std::mem::take(&mut step.line_commands),
             |context| {
@@ -695,14 +652,13 @@ fn redraw(
             .broker
             .queue_program_completions(&mut step.program_task_completions)
             .map_err(|error| WebPlayerError::Session(error.to_string()))?;
-        if let Some((profile, start)) = state.frame_profile.as_mut().zip(dispatch_start) {
-            profile
-                .pipeline
-                .phases
-                .record(Phase::HostDispatch, wall_clock() - start);
+        if let Some((recorder, start)) = recorder.as_mut().zip(dispatch_start) {
+            recorder.record_since(Phase::HostDispatch, start);
         }
-        let json = serde_json::to_string(&report)
-            .map_err(|error| WebPlayerError::Report(error.to_string()))?;
+        let json = measure(recorder.as_mut(), Phase::ObservationSerialization, || {
+            serde_json::to_string(&report)
+        })
+        .map_err(|error| WebPlayerError::Report(error.to_string()))?;
         emit_event("arcweft-runtime-observation", json);
     }
     let audio_activation_required = state.audio.needs_activation();
@@ -733,7 +689,7 @@ fn redraw(
     let browser_viewport = state.browser_viewport(window)?;
     let viewport = browser_viewport.render;
     let host_millis_u64 = host_millis.max(0.0) as u64;
-    let mut candidate = prepare_web_player_frame(state, viewport, host_millis_u64)?;
+    let mut candidate = prepare_web_player_frame(state, viewport, host_millis_u64, &wall_clock)?;
     update_text_input_client_transform(state)?;
     state
         .text_input
@@ -745,7 +701,7 @@ fn redraw(
     let (changed, requests) = drain_text_input_edits(state, candidate.prepared())?;
     clipboard_requests.extend(requests);
     if changed {
-        candidate = prepare_web_player_frame(state, viewport, host_millis_u64)?;
+        candidate = prepare_web_player_frame(state, viewport, host_millis_u64, &wall_clock)?;
         state
             .text_input
             .sync_prepared_frame(
@@ -755,13 +711,21 @@ fn redraw(
             .map_err(|error| WebPlayerError::TextInput(error.to_string()))?;
     }
 
-    let frame_report = WebFrameObservationReport::from_prepared_frame(candidate.prepared())
-        .map_err(|error| WebPlayerError::Report(error.to_string()))?;
-    let frame_json = serde_json::to_string(&frame_report)
-        .map_err(|error| WebPlayerError::Report(error.to_string()))?;
+    let mut recorder = state
+        .frame_profile
+        .as_mut()
+        .map(|profile| Recorder::new(&wall_clock, &mut profile.pipeline));
+    let frame_report = measure(recorder.as_mut(), Phase::ObservationProjection, || {
+        WebFrameObservationReport::from_prepared_frame(candidate.prepared())
+    })
+    .map_err(|error| WebPlayerError::Report(error.to_string()))?;
+    let frame_json = measure(recorder.as_mut(), Phase::ObservationSerialization, || {
+        serde_json::to_string(&frame_report)
+    })
+    .map_err(|error| WebPlayerError::Report(error.to_string()))?;
     let registered_font_bytes = state.frame_planner.stats().registered_font_bytes;
 
-    if let GpuState::Ready(gpu) = &mut state.gpu {
+    if let PlayerPhase::Ready(gpu) = &mut state.phase {
         gpu.resize(browser_viewport.physical_size);
     }
     if browser_viewport.physical_size.width == 0 || browser_viewport.physical_size.height == 0 {
@@ -778,7 +742,7 @@ fn redraw(
         return Ok(clipboard_requests);
     }
 
-    let GpuState::Ready(gpu) = &mut state.gpu else {
+    let PlayerPhase::Ready(gpu) = &mut state.phase else {
         let (published, ()) = state
             .frame_planner
             .publication_guard()
@@ -858,10 +822,7 @@ fn redraw(
         })?;
     if let Some(profile) = &mut state.frame_profile {
         if let Some((clock, start)) = profile_clock.as_ref().zip(publish_start) {
-            profile
-                .pipeline
-                .phases
-                .record(Phase::PublishFrame, clock.now() - start);
+            profile.record_publication(&published.frame, clock.now() - start);
         }
         emit_render_observation(&state.canvas, &gpu.renderer, profile);
     }
@@ -896,14 +857,19 @@ fn prepare_web_player_frame(
     state: &mut PlayerState,
     viewport: RenderViewport,
     host_millis: u64,
+    clock: &dyn Clock,
 ) -> Result<PlayerPreparedFrameCandidate, WebPlayerError> {
     let presentation = state.session.presentation();
     let fx_definitions = state.session.fx_definitions();
     let style_environment = state.session.presentation_environment();
     let registered_font_bytes = state.frame_planner.stats().registered_font_bytes;
+    let mut recorder = state
+        .frame_profile
+        .as_mut()
+        .map(|profile| Recorder::new(clock, &mut profile.pipeline));
     state
         .frame_planner
-        .prepare_candidate(
+        .prepare_candidate_recording_profile(
             &state.input,
             PlayerFrameRequest {
                 presentation,
@@ -917,6 +883,7 @@ fn prepare_web_player_frame(
                 time: arcweft_player_scene::frame::PlayerFrameTime::runtime(host_millis),
                 preferences: RenderPreferences::default(),
             },
+            recorder.as_mut(),
         )
         .map_err(|source| WebPlayerError::PlayerFrame {
             registered_font_bytes,
@@ -961,19 +928,19 @@ fn apply_outcome(state: &mut PlayerState, mut outcome: InputOutcome) -> Vec<Text
             .session
             .queue_dialogue_input_action(input_action.observed, input_action.action)
         {
-            set_fatal(state, WebPlayerError::Session(error.to_string()));
+            state.fail(WebPlayerError::Session(error.to_string()));
             break;
         }
     }
     for action in actions {
         if let Err(error) = state.session.queue_semantic_action(&action) {
-            set_fatal(state, WebPlayerError::Session(error.to_string()));
+            state.fail(WebPlayerError::Session(error.to_string()));
             break;
         }
     }
     for invocation in view_handler_invocations {
         if let Err(error) = state.session.queue_view_handler_invocation(&invocation) {
-            set_fatal(state, WebPlayerError::Session(error.to_string()));
+            state.fail(WebPlayerError::Session(error.to_string()));
             break;
         }
     }
@@ -981,7 +948,7 @@ fn apply_outcome(state: &mut PlayerState, mut outcome: InputOutcome) -> Vec<Text
         .session
         .queue_text_control_write_backs(text_control_write_backs)
     {
-        set_fatal(state, WebPlayerError::Session(error.to_string()));
+        state.fail(WebPlayerError::Session(error.to_string()));
     }
     clipboard_requests
 }
@@ -1011,7 +978,7 @@ fn schedule_clipboard_requests(
                     match state.input.apply_clipboard_outcome(&frame, host_outcome) {
                         Ok(outcome) => apply_outcome(state, outcome),
                         Err(error) => {
-                            set_fatal(state, WebPlayerError::TextEditor(error.to_string()));
+                            state.fail(WebPlayerError::TextEditor(error.to_string()));
                             Vec::new()
                         }
                     }
@@ -1032,7 +999,7 @@ fn schedule_clipboard_requests(
             if let Some(window) = state.window.as_ref() {
                 window.request_redraw();
             }
-            if state.fatal.is_some() {
+            if state.is_failed() {
                 break;
             }
         }
@@ -1141,9 +1108,9 @@ fn now_millis() -> f64 {
         .map_or_else(js_sys::Date::now, |performance| performance.now())
 }
 
-fn emit_event(name: &str, detail: String) {
+fn emit_event(name: &str, detail: impl Into<JsValue>) {
     let init = CustomEventInit::new();
-    init.set_detail(&JsValue::from_str(&detail));
+    init.set_detail(&detail.into());
     if let Ok(event) = CustomEvent::new_with_event_init_dict(name, &init)
         && let Some(document) = web_sys::window().and_then(|window| window.document())
     {
@@ -1151,8 +1118,8 @@ fn emit_event(name: &str, detail: String) {
     }
 }
 
-fn set_fatal(state: &mut PlayerState, error: WebPlayerError) {
-    let message = error.to_string();
-    state.fatal = Some(message.clone());
-    emit_event("arcweft-player-fatal", message);
+fn set_property(object: &js_sys::Object, name: &str, value: &JsValue) {
+    let stored = js_sys::Reflect::set(object, &JsValue::from_str(name), value)
+        .expect("new plain object property assignment cannot throw");
+    debug_assert!(stored);
 }

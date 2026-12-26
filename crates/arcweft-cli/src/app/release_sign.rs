@@ -203,7 +203,7 @@ fn decode_hex_array<const N: usize>(value: &str) -> Result<[u8; N], String> {
         ));
     }
     let mut bytes = [0_u8; N];
-    for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let hex = std::str::from_utf8(chunk).map_err(|error| error.to_string())?;
         bytes[index] = u8::from_str_radix(hex, 16)
             .map_err(|_| format!("invalid hex byte `{hex}` at offset {}", index * 2))?;

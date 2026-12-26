@@ -185,6 +185,10 @@ pub enum ArcweftRustTypeRef {
     U64,
     U128,
     USize,
+    F16,
+    #[serde(rename = "bf16")]
+    BF16,
+    F128,
     F32,
     F64,
     String,
@@ -280,6 +284,10 @@ enum ArcweftRustTypeRefWire {
     U64 {},
     U128 {},
     USize {},
+    F16 {},
+    #[serde(rename = "bf16")]
+    BF16 {},
+    F128 {},
     F32 {},
     F64 {},
     String {},
@@ -332,6 +340,9 @@ impl<'de> Deserialize<'de> for ArcweftRustTypeRef {
             ArcweftRustTypeRefWire::U64 {} => Self::U64,
             ArcweftRustTypeRefWire::U128 {} => Self::U128,
             ArcweftRustTypeRefWire::USize {} => Self::USize,
+            ArcweftRustTypeRefWire::F16 {} => Self::F16,
+            ArcweftRustTypeRefWire::BF16 {} => Self::BF16,
+            ArcweftRustTypeRefWire::F128 {} => Self::F128,
             ArcweftRustTypeRefWire::F32 {} => Self::F32,
             ArcweftRustTypeRefWire::F64 {} => Self::F64,
             ArcweftRustTypeRefWire::String {} => Self::String,
@@ -392,6 +403,9 @@ impl_primitive_type!(u32, ArcweftRustTypeRef::U32);
 impl_primitive_type!(u64, ArcweftRustTypeRef::U64);
 impl_primitive_type!(u128, ArcweftRustTypeRef::U128);
 impl_primitive_type!(usize, ArcweftRustTypeRef::USize);
+impl_primitive_type!(arcweft_data::F16, ArcweftRustTypeRef::F16);
+impl_primitive_type!(arcweft_data::BF16, ArcweftRustTypeRef::BF16);
+impl_primitive_type!(arcweft_data::F128, ArcweftRustTypeRef::F128);
 impl_primitive_type!(f32, ArcweftRustTypeRef::F32);
 impl_primitive_type!(f64, ArcweftRustTypeRef::F64);
 impl_primitive_type!(char, ArcweftRustTypeRef::Char);

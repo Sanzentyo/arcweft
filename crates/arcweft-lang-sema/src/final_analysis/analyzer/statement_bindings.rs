@@ -269,7 +269,7 @@ impl Analyzer<'_, '_, '_> {
                 binding_type,
                 SourceTypeDecisionUse::AnnotatedBinding,
             )? {
-                return Err(AnalyzerExpressionError::rejected(initializer));
+                return self.reject_type_mismatch(context, initializer, expected, binding_type);
             }
             self.source_type_preparation(context.work())
                 .and_then(|source| {

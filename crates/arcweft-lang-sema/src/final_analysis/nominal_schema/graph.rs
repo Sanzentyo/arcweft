@@ -507,6 +507,16 @@ impl<'a> NominalGraphProjection<'a> {
                 | TypeKind::CompileTimeScalar(_)
         ) {
             let semantic = self.semantic_identity(ty)?;
+            // Rust layout (including wire names and discriminants) must still
+            // be issued by its accepted package, even for a closed source enum.
+            if let TypeKind::AcceptedNominal(nominal) = ty
+                && matches!(
+                    nominal.declaration().owner(),
+                    crate::env::nominal::AcceptedNominalOwnerId::RustPackage(_)
+                )
+            {
+                return self.nominal(walk, ty, nominal, depth);
+            }
             if let Some(owner) = self
                 .semantic_shapes
                 .and_then(|shapes| shapes.closed_variant(semantic))
@@ -530,8 +540,7 @@ impl<'a> NominalGraphProjection<'a> {
             TypeKind::U64 => Schema::U64,
             TypeKind::U128 => Schema::U128,
             TypeKind::USize => Schema::USize,
-            TypeKind::F32 => Schema::F32,
-            TypeKind::F64 => Schema::F64,
+            TypeKind::Float(format) => Schema::Float(*format),
             TypeKind::String => Schema::String,
             TypeKind::Char => Schema::Char,
             TypeKind::Bytes => Schema::Bytes {

@@ -1,10 +1,11 @@
 //! Bundle representation for typed `.awchar` character packages.
 
-use crate::{BundleCodecError, BundleVirtualFile, BundleVirtualFileRef, BundleVirtualFileSpace};
+use crate::{BundleCodecError, BundleVirtualFile, BundleVirtualFileRef};
 use arcweft_character::{
     manifest::{CharacterAssetPath, CharacterBlendMode, CharacterRect, CharacterSourceLayer},
     package::{CHARACTER_PACKAGE_MANIFEST_PATH, CharacterPackage},
 };
+use arcweft_id::VirtualPathSpace;
 use serde::{Deserialize, Serialize};
 
 /// One `.awchar` package carried by an Arcweft product bundle.
@@ -39,7 +40,7 @@ impl BundleCharacterPackage {
     ) -> Result<(Self, Vec<BundleVirtualFile>), BundleCodecError> {
         let root = normalize_resource_root(root.as_ref());
         let manifest_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: format!("{root}/{CHARACTER_PACKAGE_MANIFEST_PATH}"),
             bytes: package.manifest_bytes().to_vec(),
         };
@@ -56,7 +57,7 @@ impl BundleCharacterPackage {
                     });
                 };
                 let file = BundleVirtualFile {
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path: format!("{root}/{}", variant.asset().as_str()),
                     bytes: payload.bytes().to_vec(),
                 };
@@ -88,7 +89,7 @@ impl BundleCharacterPackage {
             Self {
                 character: package.manifest().character().to_string(),
                 manifest: BundleVirtualFileRef {
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path: manifest_file.path,
                 },
                 layers,

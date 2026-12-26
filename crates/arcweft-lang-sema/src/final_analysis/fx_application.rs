@@ -1554,8 +1554,7 @@ where
                 .map_err(|_| CheckedFxApplicationSealError::InvalidBinding)?,
             ),
             (CallableParameterPresence::Defaulted, None) => CheckedFxBindingDecision::Defaulted,
-            (CallableParameterPresence::Optional, None)
-            | (CallableParameterPresence::Required, None) => {
+            (CallableParameterPresence::Optional | CallableParameterPresence::Required, None) => {
                 return Err(CheckedFxApplicationSealError::InvalidShape);
             }
         };
@@ -2442,7 +2441,7 @@ pub(crate) fn checked_builtin_fx_binding(
             BuiltinFxParameterType::Duration,
             CheckedCompileTimeValue::Scalar(CheckedCompileTimeScalar::Duration(value)),
         ) => FxRuntimeValue::Seconds(
-            Seconds::try_milliseconds(value.millis.to_string().parse().map_err(|_| ())?)
+            Seconds::try_duration(std::time::Duration::from_millis(value.millis))
                 .map_err(|_| ())?,
         ),
         (
@@ -2503,7 +2502,7 @@ pub(crate) fn checked_project_fx_parameter_type(
         TypeKind::Bool => FxRuntimeType::Bool,
         TypeKind::I32 => FxRuntimeType::I32,
         TypeKind::U32 => FxRuntimeType::U32,
-        TypeKind::F32 => FxRuntimeType::F32,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F32) => FxRuntimeType::F32,
         TypeKind::Duration => FxRuntimeType::Seconds,
         TypeKind::CompileTimeScalar(value) => match value.kind() {
             CompileTimeScalarKind::Milli | CompileTimeScalarKind::Ratio => FxRuntimeType::F32,
@@ -2514,7 +2513,10 @@ pub(crate) fn checked_project_fx_parameter_type(
         },
         TypeKind::FixedVector(vector)
             if vector.dimensions() == crate::callable::VectorDimensions::Two
-                && matches!(vector.component(), TypeKind::F32) =>
+                && matches!(
+                    vector.component(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+                ) =>
         {
             FxRuntimeType::Vec2
         }

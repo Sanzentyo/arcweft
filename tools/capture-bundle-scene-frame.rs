@@ -175,7 +175,7 @@ fn prepare_frame(
         }
         if !selected && !step.presentation.choices.is_empty() {
             if let Some(choice) = &args.select_choice {
-                session.queue_choice_selection(choice.clone());
+                session.queue_choice_text(choice)?;
                 selected = true;
             }
             presentation = Some(step.presentation);

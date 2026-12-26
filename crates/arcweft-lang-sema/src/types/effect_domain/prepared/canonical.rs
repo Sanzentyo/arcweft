@@ -174,7 +174,7 @@ fn observe_type_roots<'a, C: TypeProjectionControl>(
             &mut EffectProjectionControl { control, depth: 1 },
         )
         .map(Some)
-        .map_err(|error| PreparedTypeEffectProjectionFailure::from_effect(error).into())
+        .map_err(PreparedTypeEffectProjectionFailure::from_effect)
 }
 
 impl TypeKind<PreparedEffects> {

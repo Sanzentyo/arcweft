@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 use arcweft_lang_syntax::attachment::{
     AttachedCallableContentParameter, AttachedCallableContractClause, AttachedCallableParameter,
     AttachedCallableReturn, AttachedFixedParameterGroup, AttachedImplMember,
-    AttachedMethodParameter, AttachedMethodParameterGroup, AttachedRetainedName,
-    AttachedTraitMember, TypedItemNode,
+    AttachedMethodParameter, AttachedMethodParameterGroup, AttachedTraitMember, TypedItemNode,
 };
 use arcweft_lang_syntax::incremental::ParsedSource;
 use arcweft_lang_syntax::patterns::PatternComponentRole;
@@ -251,25 +250,12 @@ pub(super) fn exact_manifest(
     let Ok(expected) = callable_manifest(parsed, owner, attached, retained) else {
         return false;
     };
-    let is_callable_query = |candidate: &&HirSourceQuery| {
-        matches!(
-            candidate,
-            HirSourceQuery::Item {
-                owner: actual,
-                role: HirItemSourceRole::Callable(_),
-            } if *actual == owner
-        )
-    };
-    index
-        .requirements
-        .iter()
-        .filter(|(candidate, _)| is_callable_query(candidate))
-        .eq(expected.requirements.iter())
-        && index
-            .components
-            .iter()
-            .filter(|(candidate, _)| is_callable_query(candidate))
-            .eq(expected.components.iter())
+    index.item_manifest_matches(
+        owner,
+        |role| matches!(role, HirItemSourceRole::Callable(_)),
+        &expected.requirements,
+        &expected.components,
+    )
 }
 
 #[allow(
@@ -368,7 +354,7 @@ fn callable_manifest(
                 parsed,
                 item,
                 HirCallableSourceOwner::ViewItem,
-                retained_name_source(attached.header().name()),
+                attached.header().name().source_span(),
                 std::slice::from_ref(attached.parameter_group()),
                 vec![retained.parameters()],
                 None,
@@ -605,19 +591,10 @@ fn stage_effect_clauses(
         manifest.required(
             parsed,
             query(HirCallableEffectSourcePart::Keyword),
-            attached.keyword_source_span(),
+            attached.keyword_source_span().clone(),
         )?;
     }
     Ok(())
-}
-
-fn retained_name_source(name: &AttachedRetainedName) -> SourceSpan {
-    match name {
-        AttachedRetainedName::Resolved { syntax, .. }
-        | AttachedRetainedName::Missing { syntax }
-        | AttachedRetainedName::Invalid { syntax } => syntax.source_span(),
-        AttachedRetainedName::Derived { public_id, .. } => public_id.source_span(),
-    }
 }
 
 #[allow(

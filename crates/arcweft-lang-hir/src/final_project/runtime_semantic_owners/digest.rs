@@ -269,6 +269,7 @@ const fn root_kind_tag(kind: HirRuntimeReachabilityRootKind) -> u8 {
         HirRuntimeReachabilityRootKind::CheckedEntry => 1,
         HirRuntimeReachabilityRootKind::SelectedEntry => 2,
         HirRuntimeReachabilityRootKind::CheckedProgram => 3,
+        HirRuntimeReachabilityRootKind::ConstEval => 4,
     }
 }
 

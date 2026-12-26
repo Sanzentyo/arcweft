@@ -69,43 +69,10 @@ pub(super) struct Binding {
     pub(super) function: u32,
     pub(super) inputs: usize,
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimePureCallableSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimePureCallableSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub(super) fn new(bytes: &'a [u8], limits: RuntimePureCallableSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    fn slice(&mut self, length: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(length).ok_or(Error::Arithmetic)?;
-        let result = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(result)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("source u32 width"),
-        ))
-    }
     fn index(&mut self) -> Result<usize, Error> {
-        usize::try_from(u64::from_le_bytes(
-            self.slice(8)?.try_into().expect("source u64 width"),
-        ))
-        .map_err(|_| Error::Arithmetic)
-    }
-    fn identity(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.slice(32)?.try_into().expect("source identity width"))
+        usize::try_from(u64::from_le_bytes(self.fixed::<8>()?)).map_err(|_| Error::Arithmetic)
     }
     fn flag(&mut self) -> Result<bool, Error> {
         match self.byte()? {
@@ -123,7 +90,7 @@ impl<'a> Cursor<'a> {
     }
     fn string(&mut self) -> Result<&'a str, Error> {
         let n = self.u32()? as usize;
-        Ok(std::str::from_utf8(self.slice(n)?)?)
+        Ok(std::str::from_utf8(self.raw(n)?)?)
     }
     fn optional_string(&mut self) -> Result<Option<&'a str>, Error> {
         if self.flag()? {
@@ -168,7 +135,8 @@ impl<'a> Cursor<'a> {
         Ok(&self.bytes[start..self.offset])
     }
     pub(super) fn input(&mut self) -> Result<Input, Error> {
-        let identity = RuntimeFunctionParameterIdentity::from_accepted_identity(self.identity()?);
+        let identity =
+            RuntimeFunctionParameterIdentity::from_accepted_identity(self.fixed::<32>()?);
         let actual = self.u32()?;
         reference("local", actual, self.limits.local_count)?;
         let local = RuntimeLocalDeclarationId::from_accepted_ordinal(
@@ -193,7 +161,7 @@ impl<'a> Cursor<'a> {
         })
     }
     pub(super) fn header(&mut self) -> Result<usize, Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -205,7 +173,7 @@ impl<'a> Cursor<'a> {
     pub(super) fn helper(&mut self, index: usize) -> Result<Helper<'a>, Error> {
         self.ordinal(index)?;
         let definition =
-            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.identity()?);
+            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.fixed::<32>()?);
         let result = self.result()?;
         let output = self.output()?;
         let name = self.string()?;
@@ -237,7 +205,7 @@ impl<'a> Cursor<'a> {
     pub(super) fn method(&mut self, index: usize) -> Result<Method<'a>, Error> {
         self.ordinal(index)?;
         let definition =
-            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.identity()?);
+            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.fixed::<32>()?);
         let result = self.result()?;
         let output = self.output()?;
         let receiver = match self.byte()? {
@@ -279,7 +247,7 @@ impl<'a> Cursor<'a> {
     }
     pub(super) fn binding(&mut self, index: usize) -> Result<Binding, Error> {
         self.ordinal(index)?;
-        let program = RuntimePureProgramId::from_checked_digest(self.identity()?);
+        let program = RuntimePureProgramId::from_checked_digest(self.fixed::<32>()?);
         let function = self.u32()?;
         reference("function", function, self.limits.function_count)?;
         let inputs = self.count("program inputs", self.limits.elements as usize)?;
@@ -288,11 +256,5 @@ impl<'a> Cursor<'a> {
             function,
             inputs,
         })
-    }
-    pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing);
-        }
-        Ok(())
     }
 }

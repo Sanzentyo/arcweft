@@ -12,6 +12,7 @@ use arcweft_agent_mcp::model::{
     McpCallToolResult, McpContentBlock, McpReadResourceResult, McpResourceContents,
     McpToolDescriptor,
 };
+use arcweft_agent_mcp::rpc::{InitializeRequest, InitializeResult};
 use arcweft_agent_protocol::{
     ids::AgentResourceUri,
     protocol::{
@@ -21,15 +22,13 @@ use arcweft_agent_protocol::{
     resource::{AgentResource, AgentResourceBody, AgentResourceKind},
 };
 use arcweft_agent_runner::session::AgentSession;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-pub const ARCWEFT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub trait McpClientTransport {
     type Error: std::error::Error + Send + Sync + 'static;
 
-    fn initialize(&mut self, request: InitializeRequest) -> Result<InitializeResult, Self::Error>;
+    fn initialize(&mut self, options: &ConnectOptions) -> Result<InitializeResult, Self::Error>;
+    fn initialized(&mut self) -> Result<(), Self::Error>;
     fn list_tools(&mut self) -> Result<Vec<McpToolDescriptor>, Self::Error>;
     fn call_tool(
         &mut self,
@@ -37,38 +36,12 @@ pub trait McpClientTransport {
         arguments: serde_json::Value,
     ) -> Result<McpCallToolResult, Self::Error>;
     fn read_resource(&mut self, uri: &str) -> Result<McpReadResourceResult, Self::Error>;
-    fn shutdown(&mut self) -> Result<(), Self::Error>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct InitializeRequest {
-    #[serde(rename = "protocolVersion")]
-    pub protocol_version: String,
-    #[serde(rename = "clientName")]
-    pub client_name: String,
-}
-
-impl Default for InitializeRequest {
-    fn default() -> Self {
-        Self {
-            protocol_version: ARCWEFT_MCP_PROTOCOL_VERSION.to_owned(),
-            client_name: "arcweft-agent-mcp-client".to_owned(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct InitializeResult {
-    #[serde(rename = "protocolVersion")]
-    pub protocol_version: String,
-    #[serde(rename = "serverName")]
-    #[serde(default)]
-    pub server_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectOptions {
     pub initialize: InitializeRequest,
+    /// Maximum response wait for each request, including initialization.
     pub timeout: Duration,
 }
 
@@ -76,7 +49,7 @@ impl Default for ConnectOptions {
     fn default() -> Self {
         Self {
             initialize: InitializeRequest::default(),
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(30),
         }
     }
 }
@@ -87,7 +60,6 @@ pub struct McpAgentSession<T> {
     info: AgentSessionInfo,
     tools: BTreeMap<String, McpToolDescriptor>,
     action_tool: &'static str,
-    timeout: Duration,
 }
 
 impl<T> McpAgentSession<T>
@@ -99,7 +71,7 @@ where
         options: ConnectOptions,
     ) -> Result<Self, McpAgentSessionError> {
         let initialized = transport
-            .initialize(options.initialize.clone())
+            .initialize(&options)
             .map_err(|error| McpAgentSessionError::transport("initialize", error))?;
         if initialized.protocol_version != options.initialize.protocol_version {
             return Err(McpAgentSessionError::ProtocolVersion {
@@ -107,14 +79,21 @@ where
                 found: initialized.protocol_version,
             });
         }
-        let tools = transport
+        transport
+            .initialized()
+            .map_err(|error| McpAgentSessionError::transport("notifications/initialized", error))?;
+        let mut tools = BTreeMap::new();
+        for tool in transport
             .list_tools()
             .map_err(|error| McpAgentSessionError::transport("tools/list", error))?
-            .into_iter()
-            .map(|tool| (tool.name.clone(), tool))
-            .collect::<BTreeMap<_, _>>();
-        validate_required_tools(&tools)?;
-        let action_tool = resolve_action_tool(&tools)?;
+        {
+            if let Some(duplicate) = tools.insert(tool.name.clone(), tool) {
+                return Err(McpAgentSessionError::DuplicateTool {
+                    name: duplicate.name,
+                });
+            }
+        }
+        let action_tool = validate_required_tools(&tools)?;
         let info_result = transport
             .call_tool("arcweft.session.info", serde_json::json!({}))
             .map_err(|error| McpAgentSessionError::transport("arcweft.session.info", error))?;
@@ -124,15 +103,10 @@ where
             info,
             tools,
             action_tool,
-            timeout: options.timeout,
         })
     }
 
-    #[must_use]
-    pub fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
+    /// Tool names advertised by the negotiated peer, in stable order.
     pub fn tool_names(&self) -> impl Iterator<Item = &str> {
         self.tools.keys().map(String::as_str)
     }
@@ -193,7 +167,7 @@ where
 
 fn validate_required_tools(
     tools: &BTreeMap<String, McpToolDescriptor>,
-) -> Result<(), McpAgentSessionError> {
+) -> Result<&'static str, McpAgentSessionError> {
     for required in [
         "arcweft.session.info",
         "arcweft.observe",
@@ -205,8 +179,7 @@ fn validate_required_tools(
             return Err(McpAgentSessionError::MissingTool { name: required });
         }
     }
-    let _ = resolve_action_tool(tools)?;
-    Ok(())
+    resolve_action_tool(tools)
 }
 
 fn resolve_action_tool(
@@ -230,26 +203,19 @@ fn decode_tool_result<T>(
 where
     T: serde::de::DeserializeOwned,
 {
-    if result.is_error {
-        let message = result
-            .content
-            .iter()
-            .find_map(|block| match block {
-                McpContentBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .unwrap_or("remote MCP tool returned an error")
-            .to_owned();
-        return Err(McpAgentSessionError::RemoteTool {
-            name: operation.to_owned(),
-            code: None,
-            message,
-        });
-    }
-    let Some(text) = result.content.iter().find_map(|block| match block {
+    let text = result.content.iter().find_map(|block| match block {
         McpContentBlock::Text { text } => Some(text),
         _ => None,
-    }) else {
+    });
+    if result.is_error {
+        return Err(McpAgentSessionError::RemoteTool {
+            name: operation.to_owned(),
+            message: text
+                .cloned()
+                .unwrap_or_else(|| "remote MCP tool returned an error".to_owned()),
+        });
+    }
+    let Some(text) = text else {
         return Err(McpAgentSessionError::Decode {
             operation,
             message: "tool result did not contain a text JSON block".to_owned(),
@@ -319,21 +285,20 @@ fn decode_agent_resource(
 
 #[derive(Debug, Error)]
 pub enum McpAgentSessionError {
-    #[error("MCP transport error during {operation}: {message}")]
+    #[error("MCP transport error during {operation}: {source}")]
     Transport {
         operation: &'static str,
-        message: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
+    #[error("duplicate MCP tool descriptor for {name}")]
+    DuplicateTool { name: String },
     #[error("MCP protocol version mismatch: expected {expected}, found {found}")]
     ProtocolVersion { expected: String, found: String },
     #[error("MCP server is missing required tool `{name}`")]
     MissingTool { name: &'static str },
     #[error("MCP remote tool `{name}` failed: {message}")]
-    RemoteTool {
-        name: String,
-        code: Option<i64>,
-        message: String,
-    },
+    RemoteTool { name: String, message: String },
     #[error("MCP decode error during {operation}: {message}")]
     Decode {
         operation: &'static str,
@@ -344,10 +309,13 @@ pub enum McpAgentSessionError {
 }
 
 impl McpAgentSessionError {
-    fn transport(operation: &'static str, error: impl std::error::Error) -> McpAgentSessionError {
+    fn transport(
+        operation: &'static str,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
         Self::Transport {
             operation,
-            message: error.to_string(),
+            source: Box::new(error),
         }
     }
 }
@@ -355,6 +323,7 @@ impl McpAgentSessionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Serialize;
     use std::collections::VecDeque;
     use std::fmt::{self, Display, Formatter};
 
@@ -364,7 +333,7 @@ mod tests {
     struct FakeTransport {
         tools: Vec<McpToolDescriptor>,
         calls: VecDeque<(&'static str, McpCallToolResult)>,
-        shutdown: bool,
+        ready: bool,
     }
 
     #[derive(Debug)]
@@ -383,15 +352,20 @@ mod tests {
 
         fn initialize(
             &mut self,
-            request: InitializeRequest,
+            _options: &ConnectOptions,
         ) -> Result<InitializeResult, Self::Error> {
-            Ok(InitializeResult {
-                protocol_version: request.protocol_version,
-                server_name: Some("fake".to_owned()),
-            })
+            assert!(!self.ready);
+            Ok(InitializeResult::arcweft())
+        }
+
+        fn initialized(&mut self) -> Result<(), Self::Error> {
+            assert!(!self.ready);
+            self.ready = true;
+            Ok(())
         }
 
         fn list_tools(&mut self) -> Result<Vec<McpToolDescriptor>, Self::Error> {
+            assert!(self.ready);
             Ok(self.tools.clone())
         }
 
@@ -416,11 +390,6 @@ mod tests {
                     },
                 )],
             })
-        }
-
-        fn shutdown(&mut self) -> Result<(), Self::Error> {
-            self.shutdown = true;
-            Ok(())
         }
     }
 
@@ -449,13 +418,34 @@ mod tests {
                 ("arcweft.session.info", text_result(&info)),
                 ("arcweft.session.step_frames", text_result(&observe)),
             ]),
-            shutdown: false,
+            ready: false,
         };
         let mut session =
             McpAgentSession::connect(transport, ConnectOptions::default()).expect("connect");
 
         assert_eq!(session.info().expect("info"), info);
         assert_eq!(session.step_frames(2).expect("step"), observe);
+    }
+
+    #[test]
+    fn handshake_rejects_unsupported_versions_and_ambiguous_tool_names() {
+        let transport = || FakeTransport {
+            tools: required_tools(),
+            calls: VecDeque::new(),
+            ready: false,
+        };
+        let mut options = ConnectOptions::default();
+        options.initialize.protocol_version = "unsupported".into();
+        assert!(matches!(
+            McpAgentSession::connect(transport(), options),
+            Err(McpAgentSessionError::ProtocolVersion { .. })
+        ));
+        let mut duplicate = transport();
+        duplicate.tools.push(tool("arcweft.action"));
+        assert!(matches!(
+            McpAgentSession::connect(duplicate, ConnectOptions::default()),
+            Err(McpAgentSessionError::DuplicateTool { name }) if name == "arcweft.action"
+        ));
     }
 
     #[test]
@@ -484,7 +474,7 @@ mod tests {
                 ("arcweft.session.info", text_result(&info)),
                 ("arcweft.act", text_result(&result)),
             ]),
-            shutdown: false,
+            ready: false,
         };
         let mut session =
             McpAgentSession::connect(transport, ConnectOptions::default()).expect("connect");

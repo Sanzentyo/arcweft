@@ -2,12 +2,13 @@ use crate::app::project::CheckedModule;
 use arcweft_core::aot::AotProgramStats;
 use arcweft_core::awbc::schema::AwbcProgram;
 use arcweft_core::effect::{LineEffectRequest, RuntimeAssertionFailure};
-use arcweft_core::engine::{FlowFiber, FlowFiberStatus, FlowStatusLabelStyle};
+use arcweft_core::engine::{FlowFiber, FlowFiberStatus, FlowStepState};
 use arcweft_core::line_task::{LineTaskGroup, LineTaskNode, LineTaskTrigger, ScopeExit};
-use arcweft_core::plan::FlowEvent;
+mod flow_event;
+pub(crate) mod script_diagnostic;
 use arcweft_core::step::{RuntimePureCallStats, RuntimeStepResult, RuntimeStepStats};
 use arcweft_core::stream::{RuntimeStreamEvent, StreamEventKind, StreamOp};
-use arcweft_core::task::TaskSubmission;
+use arcweft_core::task::{TaskRequestReport, TaskSubmission};
 use arcweft_core::value::RuntimePayload;
 use arcweft_lang_sema::final_analysis::FinalSemanticAnalysis;
 use arcweft_lang_syntax::incremental::SyntaxParseStats;
@@ -19,161 +20,10 @@ use arcweft_runtime_plan::flow::{RuntimePlanLowerReport, RuntimePlanLowerStats};
 use arcweft_test::{ScriptBench, ScriptTest};
 use arcweft_text_model::DialogueContentCatalog;
 use arcweft_tooling::runtime_diagnostic::{
-    RuntimeAssertionDiagnosticIdentity, project_runtime_assertion_fault,
+    RuntimeAssertionDiagnostic, project_runtime_assertion_fault,
 };
-
-/// Compiler rejection published before any executable project exists.
-///
-/// Diagnostics borrow the compiler's canonical source-backed rejection. The
-/// optional obligation family comes from its original typed semantic error;
-/// neither a verifier report nor an executable plan is fabricated.
-#[derive(serde::Serialize)]
-pub(crate) struct ProjectCompileFailureReport<'a> {
-    version: u32,
-    status: &'static str,
-    stage: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rejected_obligation_kind: Option<arcweft_verify::ProofObligationKind>,
-    diagnostics: Vec<ProjectCompileDiagnosticReport<'a>>,
-}
-
-impl<'a> ProjectCompileFailureReport<'a> {
-    pub(crate) fn from_error(error: &'a arcweft_compiler::project::ProjectCompileError) -> Self {
-        use arcweft_lang_sema::final_analysis::FinalSemanticAnalysisError;
-
-        let rejected_obligation_kind = match error.semantic_error() {
-            Some(
-                FinalSemanticAnalysisError::EffectUpperBoundExceeded { .. }
-                | FinalSemanticAnalysisError::TargetCapabilityUnavailable { .. }
-                | FinalSemanticAnalysisError::TargetHostCallUnavailable { .. },
-            ) => Some(arcweft_verify::ProofObligationKind::EffectCapability),
-            Some(_) | None => None,
-        };
-        Self {
-            version: 1,
-            status: "denied",
-            stage: error.stage(),
-            rejected_obligation_kind,
-            diagnostics: error
-                .diagnostics()
-                .iter()
-                .map(|diagnostic| ProjectCompileDiagnosticReport {
-                    module: diagnostic.module().map(ToString::to_string),
-                    stage: diagnostic.stage().as_str(),
-                    diagnostic: SourceDiagnosticReport::from(diagnostic.diagnostic()),
-                })
-                .collect(),
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-struct ProjectCompileDiagnosticReport<'a> {
-    module: Option<String>,
-    stage: &'static str,
-    diagnostic: SourceDiagnosticReport<'a>,
-}
-
-/// Faithful wire projection of the shared diagnostic graph. Exact spans use
-/// the verifier's existing transport type and retain source revision identity.
-#[derive(serde::Serialize)]
-struct SourceDiagnosticReport<'a> {
-    severity: &'static str,
-    code: Option<&'a str>,
-    message: &'a str,
-    span: Option<arcweft_verify::SourceSpan>,
-    labels: Vec<SourceDiagnosticLabelReport<'a>>,
-    notes: &'a [String],
-    suggestions: Vec<SourceDiagnosticSuggestionReport<'a>>,
-    commands: Vec<SourceDiagnosticCommandReport<'a>>,
-}
-
-impl<'a> From<&'a arcweft_source::Diagnostic> for SourceDiagnosticReport<'a> {
-    fn from(diagnostic: &'a arcweft_source::Diagnostic) -> Self {
-        use arcweft_source::{DiagnosticLabelStyle, DiagnosticSeverity};
-
-        Self {
-            severity: match diagnostic.severity() {
-                DiagnosticSeverity::Error => "error",
-                DiagnosticSeverity::Warning => "warning",
-                DiagnosticSeverity::Info => "info",
-                DiagnosticSeverity::Hint => "hint",
-            },
-            code: diagnostic
-                .code()
-                .map(arcweft_source::DiagnosticCode::as_str),
-            message: diagnostic.message(),
-            span: diagnostic
-                .span()
-                .map(arcweft_verify::SourceSpan::from_exact),
-            labels: diagnostic
-                .labels()
-                .iter()
-                .map(|label| SourceDiagnosticLabelReport {
-                    style: match label.style() {
-                        DiagnosticLabelStyle::Primary => "primary",
-                        DiagnosticLabelStyle::Secondary => "secondary",
-                    },
-                    span: arcweft_verify::SourceSpan::from_exact(label.span()),
-                    message: label.message(),
-                })
-                .collect(),
-            notes: diagnostic.notes(),
-            suggestions: diagnostic
-                .suggestions()
-                .iter()
-                .map(|suggestion| SourceDiagnosticSuggestionReport {
-                    message: suggestion.message(),
-                    applicability: suggestion.applicability().as_str(),
-                    edits: suggestion
-                        .edits()
-                        .iter()
-                        .map(|edit| SourceDiagnosticEditReport {
-                            span: arcweft_verify::SourceSpan::from_exact(edit.span()),
-                            replacement: edit.replacement(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-            commands: diagnostic
-                .commands()
-                .iter()
-                .map(|command| SourceDiagnosticCommandReport {
-                    id: command.id(),
-                    title: command.title(),
-                    arguments: command.arguments(),
-                })
-                .collect(),
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-struct SourceDiagnosticLabelReport<'a> {
-    style: &'static str,
-    span: arcweft_verify::SourceSpan,
-    message: Option<&'a str>,
-}
-
-#[derive(serde::Serialize)]
-struct SourceDiagnosticSuggestionReport<'a> {
-    message: &'a str,
-    applicability: &'static str,
-    edits: Vec<SourceDiagnosticEditReport<'a>>,
-}
-
-#[derive(serde::Serialize)]
-struct SourceDiagnosticEditReport<'a> {
-    span: arcweft_verify::SourceSpan,
-    replacement: &'a str,
-}
-
-#[derive(serde::Serialize)]
-struct SourceDiagnosticCommandReport<'a> {
-    id: &'a str,
-    title: &'a str,
-    arguments: &'a [String],
-}
+use flow_event::FlowEventReport;
+use script_diagnostic::{ScriptDiagnostic, ScriptIssue};
 
 #[derive(serde::Serialize)]
 pub(crate) struct RuntimePlanReport<'a> {
@@ -378,42 +228,11 @@ fn trigger_label(trigger: &LineTaskTrigger) -> String {
     }
 }
 
-fn effect_label(effect: &LineEffectRequest) -> String {
-    match effect {
-        LineEffectRequest::Wait(target) => wait_target_label(target),
-        LineEffectRequest::Call(call) => format!("call {}", call.callee),
-        LineEffectRequest::Log(log) => format!("log.{}", log.level),
-        LineEffectRequest::SignalWrite(write) => format!("signal.set {}", write.target),
-        LineEffectRequest::MetricWrite(write) => format!("metric.set {}", write.target),
-        LineEffectRequest::EmitEvent(event) => format!("event.emit {}", event.event),
-        LineEffectRequest::Out(_) => "out".to_owned(),
-        LineEffectRequest::Return(_) => "return".to_owned(),
-        LineEffectRequest::Panic(_) => "panic".to_owned(),
-        LineEffectRequest::Fail(_) => "fail".to_owned(),
-        LineEffectRequest::Bail(_) => "bail".to_owned(),
-        LineEffectRequest::Ensure { .. } => "ensure".to_owned(),
-        LineEffectRequest::Assert(assertion) => match assertion.profile() {
-            arcweft_core::effect::RuntimeAssertionProfile::Always => "assert".to_owned(),
-            arcweft_core::effect::RuntimeAssertionProfile::DebugOnly => "debug_assert".to_owned(),
-        },
-        LineEffectRequest::Close(_) => "close".to_owned(),
-        LineEffectRequest::Select(_) => "select".to_owned(),
-        LineEffectRequest::Break { .. } => "break".to_owned(),
-        LineEffectRequest::Continue { .. } => "continue".to_owned(),
-        LineEffectRequest::Audio(command) => format!("audio.{}", command.operation_name()),
-    }
-}
-
-fn wait_target_label(target: &arcweft_core::effect::RuntimeWaitTarget) -> String {
-    match target {
-        arcweft_core::effect::RuntimeWaitTarget::Duration(duration) => {
-            format!("wait({}ns)", duration.as_nanos())
-        }
-    }
-}
-
 #[derive(serde::Serialize)]
 pub(crate) struct RuntimeRunReport {
+    pub(crate) outcome: arcweft_core::engine::FlowRunOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) return_value: Option<String>,
     pub(crate) host_system: HostSystemInfo,
     pub(crate) executor: RuntimeExecutorTier,
     pub(crate) executor_stats: RuntimeExecutorStats,
@@ -429,7 +248,7 @@ pub(crate) struct RuntimeProfileReport {
     pub(crate) line_task_groups: usize,
     pub(crate) compiler: RuntimeProfileCompiler,
     pub(crate) phases: Vec<RuntimeProfilePhase>,
-    pub(crate) runtime: RuntimeProfileRuntime,
+    pub(crate) runtime: RuntimeRunReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) profile: Option<arcweft_profile::Profile>,
 }
@@ -652,16 +471,6 @@ pub(crate) struct RuntimeProfilePhase {
     pub(crate) elapsed_ns: u128,
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct RuntimeProfileRuntime {
-    pub(crate) host_system: HostSystemInfo,
-    pub(crate) executor: RuntimeExecutorTier,
-    pub(crate) executor_stats: RuntimeExecutorStats,
-    pub(crate) native_io: NativeTaskStats,
-    pub(crate) steps: Vec<RuntimeStepRunSummary>,
-    pub(crate) final_status: String,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuntimeExecutorTier {
@@ -682,7 +491,7 @@ pub(crate) struct ScriptTestRunSummary {
     pub(crate) status: ScriptTestStatus,
     pub(crate) steps_run: usize,
     pub(crate) final_status: Option<ScriptTestFinalStatus>,
-    pub(crate) diagnostics: Vec<String>,
+    pub(crate) diagnostics: Vec<ScriptDiagnostic>,
     pub(crate) steps: Vec<RuntimeStepRunSummary>,
 }
 
@@ -707,14 +516,14 @@ pub(crate) struct ScriptBenchRunSummary {
     pub(crate) target: arcweft_lang_hir::item::HirBenchExecutionTarget,
     pub(crate) status: ScriptBenchStatus,
     pub(crate) sections: Vec<ScriptBenchSectionRunSummary>,
-    pub(crate) diagnostics: Vec<String>,
+    pub(crate) diagnostics: Vec<ScriptDiagnostic>,
 }
 
 #[derive(serde::Serialize)]
 pub(crate) struct ScriptBenchSectionRunSummary {
     pub(crate) name: String,
     pub(crate) status: ScriptBenchSectionStatus,
-    pub(crate) diagnostics: Vec<String>,
+    pub(crate) diagnostics: Vec<ScriptDiagnostic>,
     pub(crate) measurement: Option<ScriptBenchMeasurementSummary>,
     pub(crate) pure_helper: Option<ScriptBenchPureHelperMeasurementSummary>,
 }
@@ -902,7 +711,7 @@ impl ScriptBenchRunSummary {
         bench: &ScriptBench,
         status: ScriptBenchStatus,
         sections: Vec<ScriptBenchSectionRunSummary>,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<ScriptDiagnostic>,
     ) -> Self {
         Self {
             id: bench.id.clone(),
@@ -915,9 +724,17 @@ impl ScriptBenchRunSummary {
 }
 
 impl ScriptBenchSectionRunSummary {
+    pub(crate) fn failed(mut self, diagnostic: ScriptDiagnostic) -> Self {
+        self.status = ScriptBenchSectionStatus::Failed;
+        self.diagnostics.push(diagnostic);
+        self.measurement = None;
+        self.pure_helper = None;
+        self
+    }
+
     pub(crate) fn measured_pure(
         name: impl Into<String>,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<ScriptDiagnostic>,
         pure_helper: ScriptBenchPureHelperMeasurementSummary,
     ) -> Self {
         Self {
@@ -932,7 +749,7 @@ impl ScriptBenchSectionRunSummary {
     pub(crate) fn new(
         name: impl Into<String>,
         status: ScriptBenchSectionStatus,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<ScriptDiagnostic>,
     ) -> Self {
         Self {
             name: name.into(),
@@ -945,7 +762,7 @@ impl ScriptBenchSectionRunSummary {
 
     pub(crate) fn measured(
         name: impl Into<String>,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<ScriptDiagnostic>,
         measurement: ScriptBenchMeasurementSummary,
     ) -> Self {
         Self {
@@ -966,22 +783,21 @@ impl ScriptTestRunSummary {
             status: ScriptTestStatus::Skipped,
             steps_run: 0,
             final_status: None,
-            diagnostics: vec![reason.into()],
+            diagnostics: vec![ScriptIssue::UnsupportedTestKind.report(reason)],
             steps: Vec::new(),
         }
     }
 
     pub(crate) fn completed(
         test: &ScriptTest,
-        passed: bool,
         final_status: ScriptTestFinalStatus,
-        diagnostics: Vec<String>,
+        diagnostics: Vec<ScriptDiagnostic>,
         steps: Vec<RuntimeStepRunSummary>,
     ) -> Self {
         Self {
             id: test.id.clone(),
             kind: test.kind.clone(),
-            status: if passed {
+            status: if diagnostics.is_empty() {
                 ScriptTestStatus::Passed
             } else {
                 ScriptTestStatus::Failed
@@ -1027,56 +843,25 @@ impl serde::Serialize for ScriptTestFinalStatus {
 #[derive(serde::Serialize)]
 pub(crate) struct RuntimeStepRunSummary {
     pub(crate) index: usize,
-    pub(crate) stop_reason: String,
-    pub(crate) fiber_status: String,
+    pub(crate) stop_reason: arcweft_core::step::RuntimeStepStopReason,
+    pub(crate) fiber_status: FlowStepState,
     pub(crate) stats: RuntimeStepStatsSummary,
-    pub(crate) diagnostics: Vec<String>,
+    /// Accepted task deliveries in the order received by Core.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) task_deliveries: Vec<arcweft_core::task::TaskDelivery>,
+    pub(crate) diagnostics: Vec<arcweft_core::step::RuntimeDiagnostic>,
     /// Typed runtime assertion failures are the sole assertion-presence
     /// authority for CLI expectations and higher-level consumers.
     pub(crate) assertion_failures: Vec<RuntimeAssertionFailure>,
     /// Fresh-session presentation derived from the exact accepted runtime-plan
     /// artifact and its retained assertion inventory.
-    pub(crate) assertion_diagnostics: Vec<RuntimeAssertionRunDiagnostic>,
-    pub(crate) flow_events: Vec<String>,
+    pub(crate) assertion_diagnostics: Vec<RuntimeAssertionDiagnostic>,
+    pub(crate) flow_events: Vec<FlowEventReport>,
     pub(crate) line_effects: Vec<String>,
-    pub(crate) task_requests: Vec<String>,
+    pub(crate) task_requests: Vec<TaskRequestReport>,
     pub(crate) observations: RuntimeObservationSummary,
     pub(crate) stream_events: Vec<String>,
     pub(crate) stream_states: Vec<RuntimeQueueStateSummary>,
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct RuntimeAssertionRunDiagnostic {
-    pub(crate) code: &'static str,
-    pub(crate) message: String,
-    pub(crate) identity: &'static str,
-    pub(crate) mode: &'static str,
-    pub(crate) condition_index: u8,
-}
-
-impl RuntimeAssertionRunDiagnostic {
-    fn from_session_failure(
-        context: &arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext,
-        failure: RuntimeAssertionFailure,
-    ) -> Result<Self, arcweft_runtime_plan::assertion_identity::RuntimeAssertionProjectionError>
-    {
-        let fault = context.project_assertion_failure(failure)?;
-        let diagnostic = project_runtime_assertion_fault(&fault);
-        let RuntimeAssertionDiagnosticIdentity::Session {
-            mode,
-            condition_index,
-        } = *diagnostic.identity()
-        else {
-            unreachable!("fresh assertion fault projection always has session identity")
-        };
-        Ok(Self {
-            code: diagnostic.code(),
-            message: diagnostic.message().to_owned(),
-            identity: "session",
-            mode: mode.as_str(),
-            condition_index,
-        })
-    }
 }
 
 #[derive(serde::Serialize)]
@@ -1182,35 +967,38 @@ impl RuntimeStepRunSummary {
             .effects
             .line
             .iter()
-            .filter_map(|effect| match effect {
-                LineEffectRequest::Assert(assertion) => {
-                    Some(RuntimeAssertionFailure::new(assertion.clone()))
-                }
-                _ => None,
-            })
+            .filter_map(LineEffectRequest::assertion_failure)
             .collect::<Vec<_>>();
         let assertion_diagnostics = assertion_failures
             .iter()
             .cloned()
             .map(|failure| {
-                RuntimeAssertionRunDiagnostic::from_session_failure(execution_diagnostics, failure)
+                execution_diagnostics
+                    .project_assertion_failure(failure)
+                    .map(|fault| project_runtime_assertion_fault(&fault))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let summary = Self {
             index,
-            stop_reason: format!("{stop_reason:?}"),
-            fiber_status: fiber_status.status_label(FlowStatusLabelStyle::Debug),
+            stop_reason,
+            fiber_status: (&fiber_status).into(),
             stats: RuntimeStepStatsSummary::from(stats),
-            diagnostics: output
-                .diagnostics
-                .into_iter()
-                .map(|diagnostic| diagnostic.message)
-                .collect(),
+            diagnostics: output.diagnostics,
             assertion_failures,
             assertion_diagnostics,
-            flow_events: output.flow_events.iter().map(flow_event_label).collect(),
-            line_effects: output.effects.line.iter().map(effect_label).collect(),
-            task_requests: task_requests.iter().map(task_request_label).collect(),
+            flow_events: output
+                .flow_events
+                .into_iter()
+                .map(FlowEventReport::from)
+                .collect(),
+            line_effects: output
+                .effects
+                .line
+                .iter()
+                .map(LineEffectRequest::summary_label)
+                .collect(),
+            task_deliveries: output.task_deliveries,
+            task_requests: task_requests.iter().map(TaskRequestReport::from).collect(),
             observations: RuntimeObservationSummary {
                 signals: fiber
                     .frame
@@ -1323,58 +1111,6 @@ impl From<RuntimePureCallStats> for RuntimePureCallStatsSummary {
     }
 }
 
-fn flow_event_label(event: &FlowEvent) -> String {
-    match event {
-        FlowEvent::DialogueLine { line, .. } => format!("dialogue {}", line.public_label()),
-        FlowEvent::DialogueAbandoned { .. } => "dialogue_abandoned".to_owned(),
-        FlowEvent::LineCancelled { trigger } => format!("line_cancelled {trigger}"),
-        FlowEvent::ChoicePresented { id, .. } => {
-            format!("choice_presented {}", id.as_deref().unwrap_or("-"))
-        }
-        FlowEvent::ChoiceSelected { id, option } => {
-            format!("choice_selected {} {option}", id.as_deref().unwrap_or("-"))
-        }
-        FlowEvent::AwaitStarted { need, task } => format!(
-            "await_started {} {}",
-            need,
-            task.as_ref()
-                .map_or_else(|| "-".to_owned(), ToString::to_string)
-        ),
-        FlowEvent::AwaitReady { need, value } => {
-            format!(
-                "await_ready {} {}",
-                need,
-                value
-                    .as_ref()
-                    .map_or_else(|| "-".to_owned(), |value| value.label())
-            )
-        }
-        FlowEvent::AwaitProgress { need, progress } => {
-            format!(
-                "await_progress {} {}",
-                need,
-                progress
-                    .label()
-                    .map_or_else(|| progress.ratio().to_string(), str::to_owned)
-            )
-        }
-        FlowEvent::Goto { target } => format!("goto {}", target.public_label()),
-        FlowEvent::Return { value } => format!("return {value}"),
-        FlowEvent::Done => "done".to_owned(),
-    }
-}
-
-fn task_request_label(task: &TaskSubmission) -> String {
-    format!(
-        "{} key={} class={:?} execution={:?} request={}",
-        task.task_id(),
-        task.task_key(),
-        task.spec().class,
-        task.spec().request.kind(),
-        task.spec().debug_label
-    )
-}
-
 fn stream_event_label(event: &RuntimeStreamEvent) -> String {
     format!(
         "{} {}",
@@ -1421,81 +1157,4 @@ fn count_effects(group: &LineTaskGroup) -> usize {
         .into_iter()
         .map(|exit| group.cleanup().actions(exit).len())
         .sum::<usize>()
-}
-
-#[cfg(test)]
-mod denied_analysis_tests {
-    use super::SourceDiagnosticReport;
-    use arcweft_source::{
-        Diagnostic, DiagnosticApplicability, DiagnosticCommand, DiagnosticLabel,
-        DiagnosticSeverity, DiagnosticSuggestion, SourceDocument, SourceDocumentId, SourceEdit,
-        SourceName, SourceRange,
-    };
-
-    #[test]
-    fn diagnostic_json_preserves_complete_graph_and_exact_source_revision() {
-        let id = SourceDocumentId::try_new("arcweft-project://diagnostic/main.arcw").unwrap();
-        let document =
-            SourceDocument::try_new(id.clone(), SourceName::path("main.arcw"), "αbeta").unwrap();
-        let primary = document.span(SourceRange::new(0, 2)).unwrap();
-        let secondary = document.span(SourceRange::new(2, 6)).unwrap();
-        let diagnostic = Diagnostic::new(DiagnosticSeverity::Hint, "complete typed diagnostic")
-            .with_code("test.exact_source")
-            .with_label(DiagnosticLabel::primary(
-                primary.clone(),
-                Some("primary label".to_owned()),
-            ))
-            .with_label(DiagnosticLabel::secondary(
-                secondary.clone(),
-                Some("related label".to_owned()),
-            ))
-            .with_note("first witness")
-            .with_note("second witness")
-            .with_suggestion(
-                DiagnosticSuggestion::new(
-                    "edit both spans",
-                    DiagnosticApplicability::HasPlaceholders,
-                )
-                .with_edit(SourceEdit::new(primary, "λ"))
-                .with_edit(SourceEdit::new(secondary, "next")),
-            )
-            .with_command(
-                DiagnosticCommand::new("test.exact", "Inspect exact source").with_argument("owner"),
-            );
-        let json = serde_json::to_value(SourceDiagnosticReport::from(&diagnostic)).unwrap();
-        assert_eq!(json["severity"], "hint");
-        assert_eq!(json["code"], "test.exact_source");
-        assert_eq!(json["message"], "complete typed diagnostic");
-        assert_eq!(
-            json["notes"],
-            serde_json::json!(["first witness", "second witness"])
-        );
-        assert_eq!(json["labels"][0]["style"], "primary");
-        assert_eq!(json["labels"][0]["message"], "primary label");
-        assert_eq!(json["labels"][1]["style"], "secondary");
-        assert_eq!(json["labels"][1]["message"], "related label");
-        assert_eq!(json["suggestions"][0]["applicability"], "has_placeholders");
-        assert_eq!(json["suggestions"][0]["edits"][0]["replacement"], "λ");
-        assert_eq!(json["suggestions"][0]["edits"][1]["replacement"], "next");
-        assert_eq!(json["commands"][0]["id"], "test.exact");
-        assert_eq!(
-            json["commands"][0]["arguments"],
-            serde_json::json!(["owner"])
-        );
-        let other = SourceDocument::try_new(id, SourceName::path("main.arcw"), "γbeta").unwrap();
-        for value in [
-            &json["span"],
-            &json["labels"][0]["span"],
-            &json["labels"][1]["span"],
-            &json["suggestions"][0]["edits"][0]["span"],
-            &json["suggestions"][0]["edits"][1]["span"],
-        ] {
-            let span: arcweft_verify::SourceSpan = serde_json::from_value(value.clone()).unwrap();
-            assert!(span.validate_for(&document));
-            assert!(
-                !span.validate_for(&other),
-                "same document ID cannot replace its source revision"
-            );
-        }
-    }
 }

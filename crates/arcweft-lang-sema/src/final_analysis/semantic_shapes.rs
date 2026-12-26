@@ -28,7 +28,10 @@ impl AcceptedSemanticShapeCatalog {
             let canonical_ty = environment
                 .typecheck_env()
                 .canonical_accepted_type(ty.clone());
-            let owner = CheckedVariantOwner::try_environment(schema, &canonical_ty)?;
+            let owner = CheckedVariantOwner::try_environment(
+                &crate::env::RegisteredEnumSchema::Base(schema),
+                &canonical_ty,
+            )?;
             catalog.insert_variant(&canonical_ty, owner)?;
         }
         for (nominal, variants) in environment.character_enum_variant_sets() {
@@ -40,6 +43,18 @@ impl AcceptedSemanticShapeCatalog {
             catalog.insert_variant(&ty, owner)?;
         }
         for accepted in environment.nominal_catalog().exact_records() {
+            if accepted.arity() == 0
+                && matches!(
+                    accepted.semantics(),
+                    crate::env::nominal::AcceptedNominalSemantics::RustAdt
+                )
+                && let Ok(ty) = accepted.try_instantiate([])
+                && let Some(schema) = environment.closed_enum(&ty)
+            {
+                let owner = CheckedVariantOwner::try_environment(&schema, &ty)?;
+                catalog.insert_variant(&ty, owner)?;
+                continue;
+            }
             let Some(record) = accepted.environment_record() else {
                 continue;
             };

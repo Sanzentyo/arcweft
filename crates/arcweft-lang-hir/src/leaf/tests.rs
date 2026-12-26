@@ -485,12 +485,12 @@ fn floats_and_units_retain_exact_typed_values_without_narrowing() {
     let decimal = HirDecimal::try_new(digits, 1, 0).expect("canonical decimal");
     let float = HirFloatLiteral::Value {
         decimal: decimal.clone(),
-        explicit_width: Some(HirFloatWidth::F32),
+        explicit_format: Some(FloatFormat::F32),
     };
     assert!(matches!(
         float,
         HirFloatLiteral::Value {
-            explicit_width: Some(HirFloatWidth::F32),
+            explicit_format: Some(FloatFormat::F32),
             ..
         }
     ));
@@ -629,206 +629,83 @@ fn compact_numeric_sequence_keeps_idless_order_and_typed_recovery() {
 }
 
 #[test]
-fn literal_poison_families_do_not_fabricate_values() {
-    let string = HirLiteral::String(HirStringLiteral::Invalid(HirStringIssue::Unterminated));
-    let character = HirLiteral::Character(HirCharacterLiteral::Invalid(
-        HirCharacterIssue::MultipleScalars,
-    ));
-    let integer = HirLiteral::Integer(HirIntegerLiteral::Invalid(HirIntegerIssue::MissingDigits));
-    let float = HirLiteral::Float(HirFloatLiteral::Invalid(HirFloatIssue::Decimal(
-        HirDecimalIssue::InvalidDigit,
-    )));
-    let unit = HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(
-        HirUnitNumberIssue::InvalidUnit,
-    ));
-    let duration = HirLiteral::Duration(HirDurationLiteral::Invalid(
-        HirDurationIssue::FractionalNanosecond,
-    ));
-    let boolean = HirLiteral::Boolean(true);
+fn literal_recovery_preserves_the_checked_issue_and_accepts_valid_values() {
+    use crate::expr::literal_recovery_issue;
 
-    assert!(matches!(
-        string,
-        HirLiteral::String(HirStringLiteral::Invalid(_))
-    ));
-    assert!(matches!(
-        character,
-        HirLiteral::Character(HirCharacterLiteral::Invalid(_))
-    ));
-    assert!(matches!(
-        integer,
-        HirLiteral::Integer(HirIntegerLiteral::Invalid(_))
-    ));
-    assert!(matches!(
-        float,
-        HirLiteral::Float(HirFloatLiteral::Invalid(_))
-    ));
-    assert!(matches!(
-        unit,
-        HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(_))
-    ));
-    assert!(matches!(
-        duration,
-        HirLiteral::Duration(HirDurationLiteral::Invalid(_))
-    ));
-    assert_eq!(boolean, HirLiteral::Boolean(true));
+    for (literal, issue) in [
+        (
+            HirLiteral::String(HirStringLiteral::Invalid(HirStringIssue::Unterminated)),
+            HirLiteralIssue::String(HirStringIssue::Unterminated),
+        ),
+        (
+            HirLiteral::Character(HirCharacterLiteral::Invalid(
+                HirCharacterIssue::MultipleScalars,
+            )),
+            HirLiteralIssue::Character(HirCharacterIssue::MultipleScalars),
+        ),
+        (
+            HirLiteral::Integer(HirIntegerLiteral::Invalid(HirIntegerIssue::MissingDigits)),
+            HirLiteralIssue::Integer(HirIntegerIssue::MissingDigits),
+        ),
+        (
+            HirLiteral::Float(HirFloatLiteral::Invalid(HirFloatIssue::InvalidSuffix)),
+            HirLiteralIssue::Float(HirFloatIssue::InvalidSuffix),
+        ),
+        (
+            HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(
+                HirUnitNumberIssue::InvalidUnit,
+            )),
+            HirLiteralIssue::UnitNumber(HirUnitNumberIssue::InvalidUnit),
+        ),
+        (
+            HirLiteral::Duration(HirDurationLiteral::Invalid(
+                HirDurationIssue::FractionalNanosecond,
+            )),
+            HirLiteralIssue::Duration(HirDurationIssue::FractionalNanosecond),
+        ),
+    ] {
+        assert_eq!(literal_recovery_issue(&literal), Some(issue));
+    }
 
-    assert_eq!(
-        HirLiteralIssue::Float(HirFloatIssue::InvalidSuffix).to_string(),
-        "float literal has an invalid suffix"
-    );
-    assert_eq!(
-        HirLiteralIssue::Duration(HirDurationIssue::FractionalNanosecond).to_string(),
-        "Duration literal has a fractional nanosecond"
-    );
+    for valid in [
+        HirLiteral::Boolean(true),
+        HirLiteral::Character(HirCharacterLiteral::Value('語')),
+        HirLiteral::String(HirStringLiteral::Value("decoded".into())),
+    ] {
+        assert_eq!(literal_recovery_issue(&valid), None);
+    }
 }
 
 #[test]
-fn closed_path_and_region_issue_inventories_remain_exhaustive() {
-    let segment = HirProjectSymbolSegment::try_new(Box::<str>::from("external-project"))
-        .expect("valid project segment");
-    let path_roots = [
-        HirPathRoot::ImplicitCrate,
-        HirPathRoot::Crate,
-        HirPathRoot::SelfModule,
-        HirPathRoot::Super { depth: 1 },
-    ];
-    assert_eq!(path_roots.len(), 4);
-
-    let path_issues = [
-        HirPathIssue::Empty,
-        HirPathIssue::InvalidSegment { ordinal: 0 },
-        HirPathIssue::SuperEscapesCrate {
-            depth: 2,
-            available: 1,
-        },
-        HirPathIssue::UnknownAlias {
-            segment: segment.clone(),
-        },
-        HirPathIssue::AmbiguousAlias {
-            segment: segment.clone(),
-        },
-        HirPathIssue::UnknownExternalProject { segment },
-        HirPathIssue::UnpublishedTarget,
-        HirPathIssue::StaleSnapshot,
-        HirPathIssue::ForeignScope,
-    ];
-    assert_eq!(path_issues.len(), 9);
-
-    let region_issues = [
-        HirTypeRegionIssue::InvalidNamedRegion,
-        HirTypeRegionIssue::InvalidElisionOwner,
-    ];
-    assert_eq!(region_issues.len(), 2);
-    let registry_issues = [
-        HirLifetimeRegistryIssue::InvalidNamedScope,
-        HirLifetimeRegistryIssue::InvalidKeySegment { ordinal: 0 },
-        HirLifetimeRegistryIssue::OptionalNonReadAccess,
-        HirLifetimeRegistryIssue::MissingScope,
-    ];
-    assert_eq!(registry_issues.len(), 4);
-}
-
-#[test]
-fn closed_literal_scalar_inventories_remain_exhaustive() {
-    assert!(matches!(
-        HirStringLiteral::Value(Box::<str>::from("decoded")),
-        HirStringLiteral::Value(_)
-    ));
+fn semantic_decimal_binary16_retains_midpoints_subnormals_and_finite_boundaries() {
+    let bits = |coefficient: &str, scale, exponent| {
+        let digits = coefficient
+            .bytes()
+            .map(|byte| byte - b'0')
+            .collect::<Box<[_]>>();
+        HirDecimal::try_new(HirDecimalDigits::try_new(digits).unwrap(), scale, exponent)
+            .unwrap()
+            .to_finite_f16()
+            .map(arcweft_primitives::float::F16::to_bits)
+    };
+    assert_eq!(bits("0", 0, 0), Some(0));
+    assert_eq!(bits("1", 0, 0), Some(0x3c00));
+    assert_eq!(bits("100048828125", 11, 0), Some(0x3c00));
     assert_eq!(
-        HirCharacterLiteral::Value('語'),
-        HirCharacterLiteral::Value('語')
+        bits("1000488281250000000000000000000001", 33, 0),
+        Some(0x3c01)
     );
-
-    let radices = [
-        HirIntegerRadix::Binary,
-        HirIntegerRadix::Octal,
-        HirIntegerRadix::Decimal,
-        HirIntegerRadix::Hexadecimal,
-    ];
-    assert_eq!(radices.len(), 4);
-    let suffixes = [
-        HirIntegerSuffix::I8,
-        HirIntegerSuffix::I16,
-        HirIntegerSuffix::I32,
-        HirIntegerSuffix::I64,
-        HirIntegerSuffix::I128,
-        HirIntegerSuffix::ISize,
-        HirIntegerSuffix::U8,
-        HirIntegerSuffix::U16,
-        HirIntegerSuffix::U32,
-        HirIntegerSuffix::U64,
-        HirIntegerSuffix::U128,
-        HirIntegerSuffix::USize,
-    ];
-    assert_eq!(suffixes.len(), 12);
-    assert_ne!(HirFloatWidth::F32, HirFloatWidth::F64);
-
-    let duration_units = [
-        HirDurationUnit::Nanos,
-        HirDurationUnit::Micros,
-        HirDurationUnit::Millis,
-        HirDurationUnit::Seconds,
-        HirDurationUnit::Minutes,
-        HirDurationUnit::Hours,
-    ];
-    assert_eq!(duration_units.len(), 6);
-    let duration = HirDurationValue::new(
-        HirDurationSemanticValue::try_new(big_uint(&[])),
-        HirDurationUnit::Nanos,
+    assert_eq!(bits("100146484375", 11, 0), Some(0x3c02));
+    assert_eq!(bits("298023223876953125", 25, 0), Some(0));
+    assert_eq!(bits("2980232238769531251", 26, 0), Some(1));
+    assert_eq!(bits("59604644775390625", 24, 0), Some(1));
+    assert_eq!(bits("6103515625", 14, 0), Some(0x0400));
+    assert_eq!(bits("65504", 0, 0), Some(0x7bff));
+    assert_eq!(
+        bits("655199999999999999999999999999999", 28, 0),
+        Some(0x7bff)
     );
-    assert!(matches!(
-        HirDurationLiteral::Value(duration),
-        HirDurationLiteral::Value(_)
-    ));
-}
-
-#[test]
-fn closed_literal_issue_inventories_remain_exhaustive() {
-    let string_issues = [HirStringIssue::InvalidEscape, HirStringIssue::Unterminated];
-    let character_issues = [
-        HirCharacterIssue::InvalidEscape,
-        HirCharacterIssue::Unterminated,
-        HirCharacterIssue::Empty,
-        HirCharacterIssue::MultipleScalars,
-    ];
-    let integer_issues = [
-        HirIntegerIssue::MissingDigits,
-        HirIntegerIssue::InvalidDigit,
-    ];
-    let decimal_issues = [
-        HirDecimalIssue::MissingCoefficient,
-        HirDecimalIssue::InvalidDigit,
-    ];
-    assert_eq!(string_issues.len(), 2);
-    assert_eq!(character_issues.len(), 4);
-    assert_eq!(integer_issues.len(), 2);
-    assert_eq!(decimal_issues.len(), 2);
-
-    let float_issues = [
-        HirFloatIssue::Decimal(HirDecimalIssue::InvalidDigit),
-        HirFloatIssue::NonFinite,
-        HirFloatIssue::InvalidSuffix,
-    ];
-    let unit_issues = [
-        HirUnitNumberIssue::Decimal(HirDecimalIssue::InvalidDigit),
-        HirUnitNumberIssue::InvalidUnit,
-    ];
-    let duration_issues = [
-        HirDurationIssue::Decimal(HirDecimalIssue::InvalidDigit),
-        HirDurationIssue::InvalidUnit,
-        HirDurationIssue::FractionalNanosecond,
-    ];
-    assert_eq!(float_issues.len(), 3);
-    assert_eq!(unit_issues.len(), 2);
-    assert_eq!(duration_issues.len(), 3);
-
-    let aggregate = [
-        HirLiteralIssue::String(HirStringIssue::InvalidEscape),
-        HirLiteralIssue::Character(HirCharacterIssue::Empty),
-        HirLiteralIssue::Integer(HirIntegerIssue::InvalidDigit),
-        HirLiteralIssue::Float(HirFloatIssue::NonFinite),
-        HirLiteralIssue::UnitNumber(HirUnitNumberIssue::InvalidUnit),
-        HirLiteralIssue::Duration(HirDurationIssue::InvalidUnit),
-    ];
-    assert_eq!(aggregate.len(), 6);
+    assert_eq!(bits("6552", 0, 1), None);
+    assert_eq!(bits("1", 0, 1_000_000), None);
+    assert_eq!(bits("1", 0, -1_000_000), Some(0));
 }

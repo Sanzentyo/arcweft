@@ -1,2 +1,7 @@
 crates/arcweft-text-layout/src/jlreq_punctuation_data.rs linguist-generated=true
 crates/arcweft-text-layout/src/vertical_orientation.rs linguist-generated=true
+
+
+# The patch fixture builder embeds its inputs and emits byte-exact JSON.
+crates/arcweft-player-native/tests/fixtures/windowed_live_patch/src/*.arcw text eol=lf
+crates/arcweft-player-native/tests/fixtures/windowed_live_patch/generated/reports/*.json text eol=lf

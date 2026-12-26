@@ -32,6 +32,20 @@ pub(crate) enum CompileTimeScalarSourceMode {
     Typed,
 }
 
+impl From<CompileTimeScalarKind> for CheckedCompileTimeScalarKind {
+    fn from(value: CompileTimeScalarKind) -> Self {
+        match value {
+            CompileTimeScalarKind::Milli => Self::Milli,
+            CompileTimeScalarKind::Ratio => Self::Ratio,
+            CompileTimeScalarKind::Length => Self::Length,
+            CompileTimeScalarKind::Angle => Self::Angle,
+            CompileTimeScalarKind::PublicId => Self::PublicId,
+            CompileTimeScalarKind::Color => Self::Color,
+            CompileTimeScalarKind::FontFamily => Self::FontFamily,
+        }
+    }
+}
+
 impl CheckedCompileTimeScalarKind {
     pub(crate) const fn from_registered_role(role: CompileTimeScalarTypeRoleId) -> Self {
         use CompileTimeScalarTypeRoleId as Role;
@@ -122,15 +136,7 @@ impl PreparedCompileTimeScalarAdmission {
         let TypeKind::CompileTimeScalar(scalar) = value_type else {
             return None;
         };
-        let kind = match scalar.kind() {
-            CompileTimeScalarKind::Milli => CheckedCompileTimeScalarKind::Milli,
-            CompileTimeScalarKind::Ratio => CheckedCompileTimeScalarKind::Ratio,
-            CompileTimeScalarKind::Length => CheckedCompileTimeScalarKind::Length,
-            CompileTimeScalarKind::Angle => CheckedCompileTimeScalarKind::Angle,
-            CompileTimeScalarKind::PublicId => CheckedCompileTimeScalarKind::PublicId,
-            CompileTimeScalarKind::Color => CheckedCompileTimeScalarKind::Color,
-            CompileTimeScalarKind::FontFamily => CheckedCompileTimeScalarKind::FontFamily,
-        };
+        let kind = scalar.kind().into();
         let admission = Self::for_kind(kind, registry);
         (admission.value_type() == value_type).then_some(admission)
     }

@@ -3,7 +3,7 @@ fn visual_smoke_viewport_layer_and_object_captures_expose_selected_metadata() {
     let path = visual_smoke_source("agent-visual-smoke-selected-metadata");
     let dir = temp_dir("agent-visual-smoke-selected-metadata");
 
-    let viewport_path = dir.join("visual-smoke-viewport.png");
+    let viewport_path = dir.path().join("visual-smoke-viewport.png");
     let viewport = visual_smoke_capture(&path, &viewport_path, "png", None, &[], &[]);
     let viewport_image = visual_smoke_image(&viewport);
     assert_visual_smoke_png(&viewport_path);
@@ -32,7 +32,7 @@ fn visual_smoke_viewport_layer_and_object_captures_expose_selected_metadata() {
         .expect("observed dialogue_view id is a string")
         .to_owned();
 
-    let layer_path = dir.join("visual-smoke-dialogue-layer.png");
+    let layer_path = dir.path().join("visual-smoke-dialogue-layer.png");
     let layer = visual_smoke_capture(
         &path,
         &layer_path,
@@ -66,7 +66,7 @@ fn visual_smoke_viewport_layer_and_object_captures_expose_selected_metadata() {
     );
     assert_visual_smoke_selected_crop_matches_image(layer_image);
 
-    let object_path = dir.join("visual-smoke-dialogue-object.png");
+    let object_path = dir.path().join("visual-smoke-dialogue-object.png");
     let object = visual_smoke_capture(
         &path,
         &object_path,
@@ -96,9 +96,6 @@ fn visual_smoke_viewport_layer_and_object_captures_expose_selected_metadata() {
     assert_eq!(object_selected["source"]["id"], dialogue_view_id);
     assert_eq!(object_selected["source"]["role"], "dialogue_view");
     assert_visual_smoke_selected_crop_matches_image(object_image);
-
-    fs::remove_file(&path).expect("remove temp visual smoke source");
-    fs::remove_dir_all(&dir).expect("remove temp visual smoke dir");
 }
 
 #[test]
@@ -106,7 +103,9 @@ fn visual_smoke_object_id_and_mask_captures_have_debug_pixels_and_metadata() {
     let path = visual_smoke_source("agent-visual-smoke-debug-attachments");
     let dir = temp_dir("agent-visual-smoke-debug-attachments");
 
-    let object_id_path = dir.join("visual-smoke-dialogue-layer-object-id.rgba");
+    let object_id_path = dir
+        .path()
+        .join("visual-smoke-dialogue-layer-object-id.rgba");
     let object_id = visual_smoke_capture(
         &path,
         &object_id_path,
@@ -147,7 +146,7 @@ fn visual_smoke_object_id_and_mask_captures_have_debug_pixels_and_metadata() {
         .expect("observed dialogue_view id is a string")
         .to_owned();
 
-    let mask_path = dir.join("visual-smoke-dialogue-object-mask.rgba");
+    let mask_path = dir.path().join("visual-smoke-dialogue-object-mask.rgba");
     let mask = visual_smoke_capture(
         &path,
         &mask_path,
@@ -168,7 +167,9 @@ fn visual_smoke_object_id_and_mask_captures_have_debug_pixels_and_metadata() {
     assert_visual_smoke_raw_len_matches_image(&mask_path, mask_image);
     let mask_bytes = fs::read(&mask_path).expect("read visual smoke mask RGBA");
     let opaque_pixels = mask_bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[3] > 0)
         .count();
     assert!(
@@ -198,9 +199,6 @@ fn visual_smoke_object_id_and_mask_captures_have_debug_pixels_and_metadata() {
         serde_json::json!([dialogue_view_id])
     );
     assert_visual_smoke_selected_crop_matches_image(mask_image);
-
-    fs::remove_file(&path).expect("remove temp visual smoke debug source");
-    fs::remove_dir_all(&dir).expect("remove temp visual smoke debug dir");
 }
 
 fn visual_smoke_source(label: &str) -> NativeCliFixture {
@@ -354,7 +352,7 @@ fn visual_smoke_json_number(value: &serde_json::Value) -> Option<String> {
 
 fn visual_smoke_non_transparent_color_count(rgba: &[u8]) -> usize {
     let mut colors = std::collections::BTreeSet::new();
-    for pixel in rgba.chunks_exact(4).filter(|pixel| pixel[3] > 0) {
+    for pixel in rgba.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 0) {
         colors.insert([pixel[0], pixel[1], pixel[2], pixel[3]]);
     }
     colors.len()

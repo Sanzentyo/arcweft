@@ -1,5 +1,5 @@
 use super::{
-    ActiveChoice, ActiveDialogue, AwbcProductExecutorSaveSnapshot, AwbcProductStepBuildError,
+    ActiveDialogue, AwbcProductExecutorSaveSnapshot, AwbcProductStepBuildError,
     AwbcProductStepExecutor, ProductChildFiber, ProductChildFiberOwner, ProductDialoguePhase,
     ProductLineTaskFiberPhase, ProductStepError,
 };
@@ -28,8 +28,7 @@ use crate::step::{
     RuntimeStepInput, RuntimeStepOptions, RuntimeStepStopReason,
 };
 use crate::task::{
-    GenerationId, LogicalEpoch, NeedId, RuntimeNeedState, TaskEvent, TaskEventKind, TaskId,
-    TaskPublicationRevision, TaskSequence,
+    GenerationId, LogicalEpoch, NeedId, RuntimeNeedState, TaskEvent, TaskEventKind, TaskSequence,
 };
 use crate::value::{RuntimeFlowParameterBinding, RuntimePayload, RuntimeValue};
 use arcweft_need::{Need, Progress};
@@ -112,7 +111,7 @@ fn dialogue_parent_program(
         let intrinsic =
             crate::awbc::schema::AwbcIntrinsicId(program.intrinsics.len().try_into().unwrap());
         program.intrinsics.push(crate::awbc::schema::AwbcIntrinsic {
-            identity: crate::value::RuntimeCallTarget::try_from_label(&format!(
+            identity: crate::value::RuntimeCallTarget::try_from_label(format!(
                 "fixture.dialogue.input{index}"
             ))
             .unwrap(),
@@ -954,7 +953,7 @@ fn only_explicit_selector_terminal_selects_dialogue_result_for_its_owner() {
         let view = executor
             .line_task_view(content_id)
             .expect("line-task group view");
-        let mut reducer = crate::line_task::LineTaskLiveState::new(&view, activation.clone());
+        let mut reducer = crate::line_task::LineTaskLiveState::new(&view, activation);
         let no_marks = std::collections::BTreeSet::new();
         crate::line_task::progress_live_line_task_group(
             &view,
@@ -989,7 +988,7 @@ fn only_explicit_selector_terminal_selects_dialogue_result_for_its_owner() {
             .dialogues
             .begin(ActiveDialogue {
                 presentation_root: None,
-                activation: activation.clone(),
+                activation,
                 content: content_id,
                 target: fixture_dialogue_target(),
                 target_type: AwbcTypeId(2),
@@ -1103,7 +1102,7 @@ fn mark_action_selection_restores_and_cancellation_can_override_it() {
     let view = executor
         .line_task_view(content)
         .expect("mark line-task view");
-    let mut reducer = crate::line_task::LineTaskLiveState::new(&view, activation.clone());
+    let mut reducer = crate::line_task::LineTaskLiveState::new(&view, activation);
     let no_marks = std::collections::BTreeSet::new();
     crate::line_task::progress_live_line_task_group(
         &view,
@@ -1865,7 +1864,7 @@ fn product_dialogue_failure_commits_abandoned_before_trapping_parent() {
         .dialogues
         .begin(ActiveDialogue {
             presentation_root: None,
-            activation: activation.clone(),
+            activation,
             content: AwbcContentUnitId(0),
             target: fixture_dialogue_target(),
             target_type: AwbcTypeId(0),
@@ -1906,13 +1905,15 @@ fn product_dialogue_failure_commits_abandoned_before_trapping_parent() {
 
     assert!(executor.dialogues.active_frame().is_none());
     assert_eq!(executor.fiber.status, FiberStatus::Trapped);
-    assert!(matches!(
-        executor.fiber.terminal,
-        Some(FiberTerminalValue::Trapped(ref trap))
-            if trap.message.as_deref() == Some("fixture activation failure")
-    ));
+    let Some(FiberTerminalValue::Trapped(trap)) = &executor.fiber.terminal else {
+        panic!("the activation must trap its parent");
+    };
+    assert_eq!(trap.code, AwbcTrapCode::InternalInvariant);
     assert!(output.requests.line_commands.is_empty());
-    assert_eq!(output.diagnostics.len(), 1);
+    let [diagnostic] = output.diagnostics.as_slice() else {
+        panic!("expected one terminal failure: {:?}", output.diagnostics);
+    };
+    assert_eq!(diagnostic.trap_code(), Some(trap.code));
 }
 
 #[test]
@@ -1965,7 +1966,7 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
         let view = executor
             .line_task_view(AwbcContentUnitId(0))
             .expect("line-task view");
-        let mut live = crate::line_task::LineTaskLiveState::new(&view, activation.clone());
+        let mut live = crate::line_task::LineTaskLiveState::new(&view, activation);
         let activation_batch = crate::line_task::progress_live_line_task_group(
             &view,
             crate::time::LogicalDuration::default(),
@@ -1984,7 +1985,7 @@ fn product_dialogue_failure_cancels_joined_child_before_abandoning() {
         .dialogues
         .begin(ActiveDialogue {
             presentation_root: None,
-            activation: activation.clone(),
+            activation,
             content: AwbcContentUnitId(0),
             target: fixture_dialogue_target(),
             target_type: AwbcTypeId(0),
@@ -2209,10 +2210,14 @@ fn inert_save_binding_defers_frame_admission_to_owned_restore() {
         .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
         .expect_err("the real restore must reject the untrusted executable frame");
     let (executor, error) = refused.into_parts();
-    assert!(matches!(
+    assert_eq!(
         error,
-        crate::executor::ArcweftRuntimeExecutorSnapshotError::ProductAwbc { .. }
-    ));
+        crate::executor::ArcweftRuntimeExecutorSnapshotError::RetainedValue(Box::new(
+            crate::value::AwbcRuntimeValueSnapshotError::Fiber(Box::new(
+                crate::awbc::fiber::FiberStateError::UnknownFunction(u32::MAX)
+            ))
+        ))
+    );
     assert!(executor.program_owner().same_program(&owner));
     assert_eq!(executor.snapshot().unwrap(), before);
 }
@@ -2236,8 +2241,7 @@ fn snapshot_restore_and_hot_swap_require_exact_semantic_flow_identity() {
         .expect_err("same-label declaration replacement must not preserve live state");
     assert!(matches!(
         error,
-        AwbcProductStepBuildError::RestoreSnapshot { ref message }
-            if message.contains("no longer owns AWBC function 0")
+        AwbcProductStepBuildError::RestoreSnapshot { .. }
     ));
     assert_eq!(executor.program.flow_bindings[0].flow, original);
 
@@ -2248,8 +2252,7 @@ fn snapshot_restore_and_hot_swap_require_exact_semantic_flow_identity() {
         .expect_err("snapshot identity must not be inferred from a matching public label");
     assert!(matches!(
         error,
-        AwbcProductStepBuildError::RestoreSnapshot { ref message }
-            if message.contains("no longer owns AWBC function 0")
+        AwbcProductStepBuildError::RestoreSnapshot { .. }
     ));
 }
 
@@ -2282,53 +2285,43 @@ fn snapshot_restore_rejects_same_label_choice_target_substitution() {
         options: AwbcTableRange::new(0, 1),
     });
     program.choice_options.push(AwbcChoiceOption {
-        public_id: None,
+        public_id: label,
         label,
-        condition: None,
+        conditions: crate::plan::ChoiceConditions::unrestricted(),
         target: Some(AwbcFunctionId(0)),
         out_effect: None,
         effects: Vec::new(),
     });
-    let mut executor = AwbcProductStepExecutor::for_entry(program, AwbcEntryId(0), 64)
+    let executor = AwbcProductStepExecutor::for_entry(program, AwbcEntryId(0), 64)
         .expect("choice snapshot executor starts");
-    let option = executor.choice_runtime_option(&executor.program.choice_options[0]);
-    executor.active_choice = Some(ActiveChoice {
-        choice: AwbcChoiceId(0),
-        public_id: None,
-        options: vec![option],
-        option_indices: vec![0],
-    });
     let mut snapshot = product_snapshot(&executor);
     snapshot
         .live_flow_bindings
         .push(executor.program.flow_bindings[1].clone());
-    snapshot
-        .active_choice
-        .as_mut()
-        .expect("active choice")
-        .option_indices[0] = 1;
+    let instance = snapshot
+        .next_choice_instance
+        .take_next(crate::runtime_id::RuntimeIdNamespace::ChoiceInstance)
+        .unwrap();
+    snapshot.active_choice = Some(super::snapshot::AwbcProductActiveChoiceSnapshot {
+        choice: AwbcChoiceId(0),
+        activation: crate::plan::ChoiceActivation {
+            instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(instance),
+            availability: vec![crate::plan::ChoiceAvailability::Enabled].into_boxed_slice(),
+        },
+    });
 
     let (executor, error) = executor
         .restore_snapshot_owned(snapshot)
         .expect_err("same-label target substitution must not restore");
     assert!(matches!(
         error,
-        AwbcProductStepBuildError::RestoreSnapshot { ref message }
-            if message.contains("does not match its exact typed source option")
+        AwbcProductStepBuildError::RestoreSnapshot { .. }
     ));
+    assert!(executor.active_choice.is_none());
     assert_eq!(
-        executor
-            .active_choice
-            .as_ref()
-            .and_then(|choice| choice.options[0].target.as_ref()),
+        executor.program.flow_identity(AwbcFunctionId(0)),
         Some(&first)
     );
-}
-
-fn return_program() -> AwbcProgram {
-    let mut program = trap_program(AwbcTrapCode::InternalInvariant, "unused");
-    program.blocks[0].terminator = AwbcTerminator::Return { value: None };
-    program
 }
 
 fn actor_look_program() -> AwbcProgram {
@@ -2932,13 +2925,7 @@ fn invalid_schedule_schema_preserves_admitted_captures_before_failure_close() {
 
     let (transaction, error) = staged_error.expect("duplicate schedule local is rejected");
     assert!(
-        matches!(
-            &error,
-            ProductStepError::DialogueRegistry(crate::line_task::RuntimeDialogueRegistrySnapshotError::Value(crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(source)))
-            if matches!(source.as_ref(), crate::awbc::verify::AwbcVerifyError::InvalidInvariant {
-                message, ..
-            } if message == "Schedule capture destination local is duplicated")
-        ),
+        matches!( &error, ProductStepError::DialogueRegistry(crate::line_task::RuntimeDialogueRegistrySnapshotError::Value(crate::value::AwbcRuntimeValueSnapshotError::ResumeOwnership(source))) if matches!(source.as_ref(), crate::awbc::verify::AwbcVerifyError::InvalidInvariant { .. })),
         "{error:?}"
     );
     let ProductDialoguePhase::Activating {
@@ -3209,12 +3196,18 @@ fn dialogue_frame_cannot_replace_the_original_registry_activation() {
     let before = serde_json::to_vec(&snapshot.dialogues).unwrap();
     let error = AwbcProductExecutorSaveSnapshot::from_live(&snapshot, executor.admitted_program())
         .unwrap_err();
-    assert!(
-        matches!(&error, super::snapshot::AwbcProductSaveError::InvalidSnapshot { message } if message.contains(&crate::awbc::fiber::FiberStateError::InvalidDialogueReceiver { activation }.to_string())),
-        "{error:?}"
+    let rejection = crate::value::AwbcRuntimeValueSnapshotError::Fiber(Box::new(
+        crate::awbc::fiber::FiberStateError::InvalidDialogueReceiver { activation },
+    ));
+    assert_eq!(
+        error,
+        super::AwbcProductSaveError::Value(Box::new(rejection.clone()))
     );
     assert_eq!(serde_json::to_vec(&snapshot.dialogues).unwrap(), before);
-    assert!(executor.validate_snapshot(&snapshot).is_err());
+    assert_eq!(
+        executor.validate_snapshot(&snapshot),
+        Err(AwbcProductStepBuildError::RestoreValue(Box::new(rejection)))
+    );
 }
 
 #[test]
@@ -3232,13 +3225,16 @@ fn dialogue_activation_rejects_an_independently_valid_foreign_root_before_copy()
         )
         .unwrap();
     let mut encoded = serde_json::to_value(&snapshot.dialogues).unwrap();
-    let dialogue_instance = executor
+    let original = executor
         .dialogues
         .active_frame()
         .unwrap()
         .activation_fiber()
-        .unwrap()
-        .instance;
+        .unwrap();
+    let dialogue_instance = original.instance;
+    let crate::awbc::fiber::AwbcFiberRoot::Function(expected) = original.root else {
+        panic!("activation starts at a function");
+    };
     let mut foreign_root = snapshot.fiber.clone();
     // Keep the issued physical coordinates valid so the original root-contract
     // rejection remains the invariant under test, independently of bank checks.
@@ -3262,11 +3258,19 @@ fn dialogue_activation_rejects_an_independently_valid_foreign_root_before_copy()
     let before = serde_json::to_vec(&snapshot.dialogues).unwrap();
     let error = AwbcProductExecutorSaveSnapshot::from_live(&snapshot, executor.admitted_program())
         .unwrap_err();
-    assert!(
-        matches!(error, super::snapshot::AwbcProductSaveError::InvalidSnapshot { message } if message.contains("activation fiber root differs"))
+    let rejection = crate::value::AwbcRuntimeValueSnapshotError::ActivationRoot {
+        expected,
+        actual: foreign_root.root,
+    };
+    assert_eq!(
+        error,
+        super::AwbcProductSaveError::Value(Box::new(rejection.clone()))
     );
     assert_eq!(serde_json::to_vec(&snapshot.dialogues).unwrap(), before);
-    assert!(executor.validate_snapshot(&snapshot).is_err());
+    assert_eq!(
+        executor.validate_snapshot(&snapshot).unwrap_err(),
+        AwbcProductStepBuildError::RestoreValue(Box::new(rejection.clone()))
+    );
 
     let entry = FiberState::for_function_in_context(
         &executor.program,
@@ -3297,7 +3301,10 @@ fn dialogue_activation_rejects_an_independently_valid_foreign_root_before_copy()
     *fiber = entry;
     commit_test_dialogue_transaction(&mut executor, transaction);
     let error = executor.snapshot().unwrap_err();
-    assert!(error.to_string().contains("activation fiber root differs"));
+    assert_eq!(
+        error,
+        super::AwbcProductSaveError::Value(Box::new(rejection))
+    );
 }
 
 fn initial_actor_dialogue_executor() -> (
@@ -4555,7 +4562,12 @@ fn host_suspension_admits_original_site_and_arguments_before_restore() {
     let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
     let (recovered, error) = executor.restore_inert_snapshot_owned(saved).unwrap_err();
     executor = recovered;
-    assert!(error.to_string().contains("issued receipt"), "{error}");
+    assert_eq!(
+        error,
+        AwbcProductStepBuildError::HostCallReceipt {
+            call: before.pending_host_call.expect("pending call").call
+        }
+    );
     assert_eq!(product_snapshot(&executor), before);
 
     for corruption in 0..4 {
@@ -4937,7 +4949,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
         .need_publications
         .keys()
         .find(|(_, observed)| observed.need == need)
-        .cloned()
+        .copied()
         .expect("local Await retains its observed Host cursor");
     wrong_source.need_publications.insert(
         source_key,
@@ -4948,16 +4960,16 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
     let (executor, error) = executor
         .restore_snapshot_owned(wrong_source)
         .expect_err("an inert Host observation cannot claim Program custody");
-    assert!(
-        matches!(error, AwbcProductStepBuildError::RestoreSnapshot { ref message }
-        if message.contains("exceeds its accepted producer publication"))
-    );
+    assert!(matches!(
+        error,
+        AwbcProductStepBuildError::RestoreSnapshot { .. }
+    ));
     let mut future_observation = live;
     let observation_key = future_observation
         .need_publications
         .keys()
         .find(|(_, observed)| observed.need == need)
-        .cloned()
+        .copied()
         .expect("local Await retains its observed Need cursor");
     let crate::task::RuntimeNeedPublicationCursor::Task(accepted) =
         future_observation.need_publications[&observation_key]
@@ -4976,8 +4988,7 @@ fn restartable_need_save_restore_reensures_exact_launch_and_accepts_next_revisio
         .expect_err("a waiter cannot claim a producer revision it has not accepted");
     assert!(matches!(
         error,
-        AwbcProductStepBuildError::RestoreSnapshot { ref message }
-            if message.contains("exceeds its accepted producer publication")
+        AwbcProductStepBuildError::RestoreSnapshot { .. }
     ));
     assert!(executor.recoverable_dispatches().iter().any(|dispatch| {
         dispatch.submission.task_id() == task_spec.task_id()
@@ -5066,13 +5077,12 @@ fn must_be_quiescent_need_save_returns_typed_defer() {
             ..RuntimeStepOptions::default()
         },
     );
-    let need = executor
+    let need = *executor
         .need_producers
         .launches()
         .next()
         .expect("Need producer was admitted")
-        .need()
-        .clone();
+        .need();
     assert_eq!(started.output.requests.tasks.len(), 1);
     assert_eq!(
         executor.snapshot_for_save(),
@@ -5163,22 +5173,28 @@ fn ready_need_producer_payload_is_checked_before_publication_and_on_restore() {
             ..RuntimeStepOptions::default()
         },
     );
-    let mut forged = product_snapshot(&accepted);
+    let original = product_snapshot(&accepted);
+    let mut forged = original.clone();
     forged.need_producers.launches[0].state = crate::task::RuntimeNeedProducerState::Ready(
         crate::value::AwbcRuntimeValueSnapshot::Bool(true),
     );
-    let (_accepted, error) = accepted
+    let (accepted, error) = accepted
         .restore_snapshot_owned(forged)
         .expect_err("restored Ready payload must match its selected Need<T>");
+    let AwbcProductStepBuildError::RestoreValue(error) = error else {
+        panic!("unexpected restore rejection: {error:?}");
+    };
+    let crate::value::AwbcRuntimeValueSnapshotError::ProgramType(source) = *error else {
+        panic!("expected a typed payload rejection: {error:?}");
+    };
     assert!(
-        matches!(
-            error,
-            AwbcProductStepBuildError::RestoreSnapshot { ref message }
-                if message.contains("invalid Need producer registry snapshot")
-                    && message.contains("has type `bool`, expected")
-        ),
-        "{error:?}"
+        matches!(*source, crate::program_types::RuntimeProgramTypeError::AwbcValue(ref cause)
+        if matches!(**cause, crate::awbc::value_admission::AwbcValueAdmissionError::Value {
+            ty: AwbcTypeId(1), source: crate::entry::RuntimeSchemaError::Type { actual: "bool", .. }
+        })),
+        "{source:?}"
     );
+    assert_eq!(product_snapshot(&accepted), original);
 }
 
 #[test]
@@ -5676,11 +5692,16 @@ fn await_many_partial_fanout_survives_restore_when_task_quota_is_exhausted() {
         },
     );
     assert_eq!(resumed.output.requests.tasks.len(), 2);
-    assert_eq!(resumed.output.diagnostics.len(), 1);
-    assert_eq!(
-        resumed.output.diagnostics[0].message,
-        format!("task {} sequence 1 delivered", first_task.task_id())
+    assert!(
+        resumed.output.diagnostics.is_empty(),
+        "{:?}",
+        resumed.output
     );
+    let [delivery] = resumed.output.task_deliveries.as_slice() else {
+        panic!("the first dispatch must be delivered once")
+    };
+    assert_eq!(delivery.task_id, first_task.task_id());
+    assert_eq!(delivery.cursor.sequence.0, 1);
     assert_ne!(resumed.stop_reason, RuntimeStepStopReason::Failed);
     assert!(
         resumed
@@ -5839,12 +5860,52 @@ fn trap_terminators_project_typed_runtime_diagnostics() {
             AwbcTrapCode::InternalInvariant,
             RuntimeDiagnosticCategory::Internal,
         ),
+        (
+            AwbcTrapCode::MissingRegistryValue,
+            RuntimeDiagnosticCategory::Runtime,
+        ),
+        (
+            AwbcTrapCode::RetainedSessionLimit,
+            RuntimeDiagnosticCategory::Budget,
+        ),
+        (
+            AwbcTrapCode::FunctionFallthrough,
+            RuntimeDiagnosticCategory::Internal,
+        ),
+        (AwbcTrapCode::ArgumentCount, RuntimeDiagnosticCategory::Type),
+        (
+            AwbcTrapCode::InvalidFanoutLimit,
+            RuntimeDiagnosticCategory::Type,
+        ),
+        (
+            AwbcTrapCode::CopyOfAffineValue,
+            RuntimeDiagnosticCategory::Type,
+        ),
+        (
+            AwbcTrapCode::NoSelectableOption,
+            RuntimeDiagnosticCategory::Type,
+        ),
+        (
+            AwbcTrapCode::IntegerSumOutOfRange,
+            RuntimeDiagnosticCategory::Runtime,
+        ),
+        (
+            AwbcTrapCode::FiberIdentityOverflow,
+            RuntimeDiagnosticCategory::Budget,
+        ),
     ];
+    assert_eq!(
+        cases
+            .map(|(code, _)| code)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        AwbcTrapCode::ALL.iter().copied().collect(),
+    );
 
     for (code, category) in cases {
-        let message = format!("typed trap {code:?}");
+        let message = "authored failure";
         let mut executor =
-            AwbcProductStepExecutor::for_entry(trap_program(code, &message), AwbcEntryId(0), 64)
+            AwbcProductStepExecutor::for_entry(trap_program(code, message), AwbcEntryId(0), 64)
                 .expect("trap product executor starts");
 
         let result = executor.step(RuntimeStepInput::default(), RuntimeStepOptions::default());
@@ -5852,11 +5913,19 @@ fn trap_terminators_project_typed_runtime_diagnostics() {
         assert_eq!(result.stop_reason, RuntimeStepStopReason::Failed);
         assert_eq!(result.stats.diagnostics, 1);
         assert_eq!(result.output.diagnostics.len(), 1);
-        assert_eq!(result.output.diagnostics[0].category, category);
-        assert_eq!(result.output.diagnostics[0].message, message);
+        let diagnostic = &result.output.diagnostics[0];
+        assert_eq!(diagnostic.trap_code(), Some(code));
+        let wire = serde_json::to_value(diagnostic).unwrap();
+        assert_eq!(wire["reason"]["trap"], code.as_str());
+        assert_eq!(
+            serde_json::from_value::<crate::step::RuntimeDiagnostic>(wire).unwrap(),
+            *diagnostic
+        );
+        assert_eq!(diagnostic.category, category);
+        assert_eq!(diagnostic.message, message);
         assert_eq!(
             result.fiber_status,
-            FlowFiberStatus::Failed(message.clone())
+            FlowFiberStatus::Failed(diagnostic.clone())
         );
     }
 }
@@ -5926,10 +5995,6 @@ fn wait_effect_mapping_accepts_only_a_typed_duration_target() {
         panic!("a non-Duration wait target must not become a runtime wait request");
     };
     assert_eq!(diagnostic.category, RuntimeDiagnosticCategory::Type);
-    assert_eq!(
-        diagnostic.message,
-        "AWBC wait target must evaluate to Duration"
-    );
 
     program.effect_plans[effect.index()].payload =
         crate::awbc::schema::AwbcEffectPayload::Wait(crate::awbc::schema::AwbcWaitDuration::Input);
@@ -5938,10 +6003,6 @@ fn wait_effect_mapping_accepts_only_a_typed_duration_target() {
         panic!("a missing wait target must not become an empty runtime expression");
     };
     assert_eq!(diagnostic.category, RuntimeDiagnosticCategory::Internal);
-    assert_eq!(
-        diagnostic.message,
-        "AWBC wait effect is missing its Duration target"
-    );
 
     assert!(matches!(program.map_product_effect(effect,
         &[RuntimeValue::Duration(crate::time::LogicalDuration::from_nanos(350_000_000))]),
@@ -6025,16 +6086,16 @@ fn assertion_effect_mapping_rejects_non_bool_condition() {
         panic!("non-Bool assertion conditions must be rejected before label materialization");
     };
     assert_eq!(diagnostic.category, RuntimeDiagnosticCategory::Type);
-    assert_eq!(
-        diagnostic.message,
-        "AWBC assertion condition must evaluate to Bool"
-    );
 }
 
 #[test]
 fn assertion_effect_mapping_rejects_unknown_profile_without_fallback() {
     let mut program = AwbcProgram::default();
     let effect = push_effect_plan(&mut program, AwbcEffectKind::Assert);
+    assert!(matches!(
+        program.map_product_effect(effect, &[]),
+        MappedEffect::Line(LineEffectRequest::Assert(_))
+    ));
     let invalid_profile = constant_string(&mut program, "unknown_profile");
     effect_test_arguments_mut(&mut program, effect)[3] = invalid_profile;
 
@@ -6044,7 +6105,6 @@ fn assertion_effect_mapping_rejects_unknown_profile_without_fallback() {
         panic!("unknown assertion profiles must not fall back to the always profile");
     };
     assert_eq!(diagnostic.category, RuntimeDiagnosticCategory::Internal);
-    assert_eq!(diagnostic.message, "malformed AWBC assertion profile");
 }
 
 #[test]
@@ -6099,7 +6159,19 @@ fn audio_effect_mapping_invalid_identifier_is_typed_type_diagnostic() {
 }
 
 fn trap_program(code: AwbcTrapCode, message: &str) -> AwbcProgram {
-    let strings = vec!["entry.main".to_owned(), message.to_owned()];
+    let mut program = return_program();
+    let id = AwbcStringId(u32::try_from(program.strings.len()).unwrap());
+    program.strings.push(message.to_owned());
+    program.blocks[0].terminator = AwbcTerminator::Trap {
+        code,
+        message: Some(id),
+    };
+    program.canonicalize_string_table();
+    program
+}
+
+fn return_program() -> AwbcProgram {
+    let strings = vec!["entry.main".to_owned()];
     let signature = AwbcSignature {
         params: Vec::new(),
         result: None,
@@ -6116,15 +6188,12 @@ fn trap_program(code: AwbcTrapCode, message: &str) -> AwbcProgram {
         blocks: vec![AwbcBlock {
             owner: AwbcFunctionId(0),
             instructions: AwbcTableRange::new(0, 0),
-            terminator: AwbcTerminator::Trap {
-                code,
-                message: Some(AwbcStringId(1)),
-            },
+            terminator: AwbcTerminator::Return { value: None },
             safe_point: AwbcSafePointKind::FlowEntry,
             source_map: None,
         }],
         functions: vec![AwbcFunction {
-            definition: crate::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity(*blake3::hash(b"crates.arcweft-core.src.awbc.product_step.tests.trap_program.definition.0.v1\0").as_bytes()),
+            definition: crate::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity(*blake3::hash(b"crates.arcweft-core.src.awbc.product_step.tests.return_program.definition.0.v1\0").as_bytes()),
             semantic_role: crate::plan::RuntimeFunctionSemanticRole::Ordinary,
             public_id: Some(AwbcStringId(0)),
             kind: AwbcFunctionKind::Flow,
@@ -6898,7 +6967,19 @@ impl ResultFanoutExecutor {
         input: RuntimeStepInput,
         restore: bool,
     ) -> (Self, crate::step::RuntimeStepResult) {
-        let delivered = input.task_events.len();
+        let mut events = input
+            .task_events
+            .iter()
+            .map(crate::task::RuntimeTaskIngress::event)
+            .collect::<Vec<_>>();
+        events.sort_by_key(|event| event.publication_order());
+        let expected = events
+            .into_iter()
+            .map(|event| crate::task::TaskDelivery {
+                task_id: event.correlation.task_id,
+                cursor: event.cursor,
+            })
+            .collect::<Vec<_>>();
         let output = match &mut self {
             Self::Native(engine) => engine.step(input, RuntimeStepOptions::default()),
             Self::Product(executor) => executor.step(input, RuntimeStepOptions::default()),
@@ -6909,20 +6990,11 @@ impl ResultFanoutExecutor {
             "{:?}",
             output.output.diagnostics
         );
-        // Both executors record one Runtime diagnostic per input publication.
-        // Exact counts retain rejection/error detection alongside typed status.
-        assert_eq!(
-            output.output.diagnostics.len(),
-            delivered,
+        assert_eq!(output.output.task_deliveries, expected);
+        assert!(
+            output.output.diagnostics.is_empty(),
             "{:?}",
             output.output.diagnostics
-        );
-        assert!(
-            output
-                .output
-                .diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.category == RuntimeDiagnosticCategory::Runtime)
         );
         match &self {
             Self::Native(engine) => {

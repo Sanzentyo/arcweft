@@ -84,6 +84,14 @@ impl DialogueActivationExecutionSlot {
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub(crate) enum DialogueExecutionError {
+    #[error("dialogue snapshot failed: {0}")]
+    Snapshot(#[from] crate::value::AwbcRuntimeValueSnapshotError),
+    #[error("{cause}; instruction rollback failed: {source}")]
+    Rollback {
+        cause: Box<Self>,
+        #[source]
+        source: Box<Self>,
+    },
     #[error(transparent)]
     Evaluation(#[from] RuntimeEvalError),
     #[error(transparent)]
@@ -92,16 +100,39 @@ pub(crate) enum DialogueExecutionError {
     Line(#[from] LineRuntimeError),
     #[error(transparent)]
     LineTaskCompletion(#[from] crate::line_task::LineTaskCompletionError),
-    #[error("line-task child failed: {message}")]
-    ChildFailed { message: String },
+    #[error("line-task child failed: {failure}")]
+    ChildFailed { failure: RuntimeDiagnostic },
     #[error("dialogue activation host call failed: {message}")]
     HostCallFailed { message: String },
     #[error(transparent)]
     EffectMaterialization(#[from] RuntimeEffectMaterializeError),
     #[error("dialogue activation effect failed: {message}")]
     ActivationEffectFailed { message: String },
-    #[error("dialogue activation execution failed: {message}")]
-    ActivationExecutionFailed { message: String },
+    #[error("dialogue activation execution failed: {failure}")]
+    ActivationExecutionFailed { failure: RuntimeDiagnostic },
+}
+
+impl From<DialogueExecutionError> for RuntimeDiagnostic {
+    fn from(error: DialogueExecutionError) -> Self {
+        match error {
+            DialogueExecutionError::Evaluation(error) => error.into(),
+            DialogueExecutionError::Snapshot(error) => error.into(),
+            DialogueExecutionError::ChildFailed { mut failure } => {
+                failure.message = format!("line-task child failed: {0}", failure.message);
+                failure
+            }
+            DialogueExecutionError::ActivationExecutionFailed { mut failure } => {
+                failure.message =
+                    format!("dialogue activation execution failed: {0}", failure.message);
+                failure
+            }
+            DialogueExecutionError::HostCallFailed { .. } => Self::categorized(
+                crate::step::RuntimeDiagnosticCategory::Host,
+                error.to_string(),
+            ),
+            _ => Self::new(error.to_string()),
+        }
+    }
 }
 
 pub(super) struct DialogueLineTaskStart {
@@ -186,9 +217,12 @@ impl<'a> InlineDialogueExecution<'a> {
         self,
         next_fiber_id: u64,
         limits: crate::entry::RuntimeSchemaLimits,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         if !self.stack.is_empty() && !limits.permits_depth(self.stack.len()) {
-            return Err("native inline dialogue stack exceeds the retained depth limit".into());
+            return Err(crate::engine::NativeSnapshotError::InlineDepth {
+                depth: self.stack.len(),
+            }
+            .into());
         }
         for (index, row) in self.stack.iter().enumerate() {
             row.validate_execution_parent(self.frame_at(index), next_fiber_id)?;
@@ -339,8 +373,8 @@ impl Engine {
                 self.fiber.frame.env.bind_all(bindings);
                 self.fiber.frame.status = super::FlowFiberStatus::Running;
             }
-            DialogueCommitDisposition::Failed { message } => {
-                self.fiber.frame.status = super::FlowFiberStatus::Failed(message);
+            DialogueCommitDisposition::Failed(diagnostic) => {
+                self.fiber.frame.status = super::FlowFiberStatus::Failed(diagnostic);
             }
             DialogueCommitDisposition::Cancelled => {
                 self.fiber.frame.status = super::FlowFiberStatus::Running;
@@ -354,7 +388,7 @@ impl Engine {
         output: &mut RuntimeStepOutput,
         step: DialogueActivationStep,
     ) {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let phase = transaction.frame().phase;
         let mut execution_output = None;
         let mut host_commit = None;
@@ -521,7 +555,7 @@ impl Engine {
         match committed {
             Ok(()) => {
                 self.fiber.frame.status = super::FlowFiberStatus::Dialogue(
-                    DialogueExecutionStatus::new(activation.clone(), phase),
+                    DialogueExecutionStatus::new(activation, phase),
                 );
             }
             Err(error) => {
@@ -558,11 +592,9 @@ impl Engine {
     ) {
         let state = transaction.frame_mut();
         if state.failure.is_none() {
-            let message = error.to_string();
-            output
-                .diagnostics
-                .push(RuntimeDiagnostic::new(message.clone()));
-            state.failure = Some(message);
+            let diagnostic = RuntimeDiagnostic::from(error);
+            output.diagnostics.push(diagnostic.clone());
+            state.failure = Some(diagnostic);
         }
         state.phase = DialogueRuntimePhase::Closing;
         self.request_line_task_cancellation(transaction.activation());
@@ -579,7 +611,7 @@ impl Engine {
         {
             return Ok(None);
         }
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         let fixed_exit = transaction.line().deferred_exit().unwrap_or(exit);
         transaction.line_mut().begin_deferred_unwind(fixed_exit)?;
         if transaction.line().deferred_inflight().is_some()
@@ -679,7 +711,7 @@ impl Engine {
         exit: ScopeExit,
         output: &mut RuntimeStepOutput,
     ) {
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         match self
             .dialogue_activations
             .prepare_result_abandonment(&mut transaction)
@@ -796,11 +828,11 @@ impl Engine {
             let disposition = if exit == ScopeExit::Cancelled {
                 DialogueCommitDisposition::Cancelled
             } else {
-                let Some(message) = state.failure.clone() else {
+                let Some(diagnostic) = state.failure.clone() else {
                     self.fail_eval(LineRuntimeError::InvalidResultTransition, output);
                     return;
                 };
-                DialogueCommitDisposition::Failed { message }
+                DialogueCommitDisposition::Failed(diagnostic)
             };
             if let Err(error) = transaction.stage_disposition(disposition) {
                 self.fail_eval(error, output);
@@ -843,7 +875,7 @@ impl Engine {
             }
             self.apply_dialogue_commit_disposition(disposition);
         } else {
-            let activation = transaction.activation().clone();
+            let activation = *transaction.activation();
             let phase = transaction.frame().phase;
             match self.commit_dialogue_activation_transaction(transaction, output) {
                 Ok(()) => {
@@ -861,7 +893,7 @@ impl Engine {
         mut transaction: DialogueActivationTransaction,
         output: &mut RuntimeStepOutput,
     ) {
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         transaction.frame_mut().phase = DialogueRuntimePhase::Closing;
         let mut staged_registry_release = false;
         if !self.has_joined_dialogue_work(&activation_id) {
@@ -918,7 +950,7 @@ impl Engine {
         if terminal {
             self.resume_dialogue_publication_with_transaction(transaction, output);
         } else {
-            let activation = transaction.activation().clone();
+            let activation = *transaction.activation();
             let phase = transaction.frame().phase;
             match self.commit_dialogue_activation_transaction(transaction, output) {
                 Ok(()) => {
@@ -952,7 +984,7 @@ impl Engine {
         transaction: &mut DialogueActivationTransaction,
         outcomes: &[RuntimeLineHostOutcome],
     ) -> Result<(), DialogueExecutionError> {
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         let (state, activation) = transaction.parts_mut();
         let mut ledger = activation.ledger().clone();
         let pending = pending_command_id(state).cloned();
@@ -1288,7 +1320,7 @@ impl Engine {
         pure_backend: &mut impl RuntimeCallBackend,
     ) -> Result<DialogueActivationStep, DialogueExecutionError> {
         let transaction = slot.transaction_mut();
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         let (frame, activation) = transaction.parts_mut();
         if !frame.execution.pending_ops.is_empty()
             || !frame.execution.control_stack.is_empty()
@@ -1575,9 +1607,6 @@ impl Engine {
                         self.inert_rollback_image_with_dialogue(
                             Some(slot.transaction()),
                             crate::entry::RuntimeSchemaLimits::engine_default(),
-                        )
-                        .map_err(
-                            |message| DialogueExecutionError::ActivationExecutionFailed { message },
                         )?
                         .0,
                     )
@@ -1620,14 +1649,11 @@ impl Engine {
                     pure_backend,
                 )?;
                 if let Some(request) = request {
-                    let request = match request {
-                        LineEffectRequest::Panic(message)
-                        | LineEffectRequest::Fail(message)
-                        | LineEffectRequest::Bail(message) => {
-                            return Err(DialogueExecutionError::ActivationEffectFailed { message });
-                        }
-                        request => request,
-                    };
+                    if let Some(message) = request.failure_message() {
+                        return Err(DialogueExecutionError::ActivationEffectFailed {
+                            message: message.to_owned(),
+                        });
+                    }
                     self.reconcile_activation_instruction(
                         slot.transaction_mut(),
                         &assignment_before,
@@ -1727,9 +1753,9 @@ impl Engine {
             .env
             .set_assignment_discard_boundary(drop_policy)?;
         match &frame.execution.status {
-            super::FlowFiberStatus::Failed(message) => {
+            super::FlowFiberStatus::Failed(failure) => {
                 Err(DialogueExecutionError::ActivationExecutionFailed {
-                    message: message.clone(),
+                    failure: failure.clone(),
                 })
             }
             super::FlowFiberStatus::Done(_) => {
@@ -1869,8 +1895,7 @@ impl Engine {
                 result,
             )?;
         let mut ledger = activation.ledger().clone();
-        let mut commands =
-            RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+        let mut commands = RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
         for (token, destination) in &after {
             if token.activation() != activation_id {
                 continue;
@@ -2013,8 +2038,7 @@ impl Engine {
             .map(|handle| handle.token().clone())
             .collect::<std::collections::BTreeSet<_>>();
         let mut ledger = activation.ledger().clone();
-        let mut commands =
-            RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+        let mut commands = RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
         let mut moved_sources = std::collections::BTreeSet::new();
         let mut discarded_received = Vec::new();
         for handle in handles {
@@ -2054,10 +2078,9 @@ impl Engine {
                             .owned_local_slot(self.fiber.execution, local)
                             == slot
                             && value_contains_token(value, handle.token())?
+                            && source_local.replace(local).is_some()
                         {
-                            if source_local.replace(local).is_some() {
-                                return Err(LineRuntimeError::DuplicateHandleOccurrence.into());
-                            }
+                            return Err(LineRuntimeError::DuplicateHandleOccurrence.into());
                         }
                     }
                     let local = source_local.ok_or(LineRuntimeError::WrongOwner)?;
@@ -2176,7 +2199,7 @@ impl Engine {
                 })
                 .map_err(|_| LineRuntimeError::InvalidHandlePayload)?;
                 let mut commands =
-                    RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                    RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                 let command = commands
                     .push_acquire_actor(token.clone(), character, scope)
                     .map_err(LineRuntimeError::from)?;
@@ -2300,7 +2323,7 @@ impl Engine {
                     )?;
                 }
                 let mut commands =
-                    RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                    RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                 let execution = match owner.work {
                     Some(_) => &mut self.fiber.frame,
                     None => &mut state.execution,
@@ -2381,7 +2404,7 @@ impl Engine {
                 )?);
                 let token = token_from_value(&value)?;
                 let mut commands =
-                    RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                    RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                 let command = commands
                     .push_set_character_look(token.clone(), actor_token, character, look, crossfade)
                     .map_err(LineRuntimeError::from)?;
@@ -2412,10 +2435,8 @@ impl Engine {
                             RuntimeHandleResource::Voice(lease),
                             RuntimeHandleOwnerSlot::LineScope,
                         )?);
-                        let mut commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let mut commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         let execution = match owner.work {
                             Some(_) => &mut self.fiber.frame,
                             None => &mut state.execution,
@@ -2445,10 +2466,8 @@ impl Engine {
                         execution.env.bind_all(bindings);
                     }
                     RuntimeVoiceLeaseAdmission::Start(ticket) => {
-                        let mut commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let mut commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         let command = commands
                             .push_start_voice(ticket)
                             .map_err(LineRuntimeError::from)?;
@@ -2658,14 +2677,12 @@ impl Engine {
                     RuntimeStageCommandOutcome::Acquired { actor, .. } if actor == token => {
                         let mut ledger = activation.ledger().clone();
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Allocating,
                             RuntimeHandleLeaseState::Active,
                         )?;
-                        let mut commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let mut commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         Self::inspect_operation_binding(
                             plan,
                             owner,
@@ -2673,7 +2690,7 @@ impl Engine {
                             &mut ledger,
                             &mut commands,
                             binding,
-                            &value,
+                            value,
                         )?;
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
@@ -2694,19 +2711,17 @@ impl Engine {
                     RuntimeStageCommandOutcome::Rejected { code, .. } => {
                         let mut ledger = activation.ledger().clone();
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Allocating,
                             RuntimeHandleLeaseState::Failed,
                         )?;
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Failed,
                             RuntimeHandleLeaseState::Released,
                         )?;
-                        let commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
                             &commands,
@@ -2737,14 +2752,12 @@ impl Engine {
                     RuntimeStageCommandOutcome::Accepted { cue, .. } if cue == token => {
                         let mut ledger = activation.ledger().clone();
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Pending,
                             RuntimeHandleLeaseState::Running,
                         )?;
-                        let mut commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let mut commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         Self::inspect_operation_binding(
                             plan,
                             owner,
@@ -2752,7 +2765,7 @@ impl Engine {
                             &mut ledger,
                             &mut commands,
                             binding,
-                            &value,
+                            value,
                         )?;
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
@@ -2773,19 +2786,17 @@ impl Engine {
                     RuntimeStageCommandOutcome::Rejected { code, .. } => {
                         let mut ledger = activation.ledger().clone();
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Pending,
                             RuntimeHandleLeaseState::Failed,
                         )?;
                         ledger.set_state(
-                            &token,
+                            token,
                             RuntimeHandleLeaseState::Failed,
                             RuntimeHandleLeaseState::Released,
                         )?;
-                        let commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
                             &commands,
@@ -2811,10 +2822,8 @@ impl Engine {
                 let session = match outcome {
                     RuntimeVoiceCommandOutcome::Started { session, .. } => session,
                     RuntimeVoiceCommandOutcome::Rejected { failure, .. } => {
-                        let commands = RuntimeCommandQueue::new(
-                            activation_id.clone(),
-                            activation.command_sequence(),
-                        );
+                        let commands =
+                            RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                         let ledger = activation.ledger().clone();
                         let prepared = activation.inspect_record_commands_with_ledger(
                             activation_id,
@@ -2856,7 +2865,7 @@ impl Engine {
                     RuntimeHandleOwnerSlot::LineScope,
                 )?);
                 let mut commands =
-                    RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                    RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
                 Self::inspect_operation_binding(
                     plan,
                     owner,
@@ -3024,7 +3033,7 @@ impl Engine {
             .get(state.task_group.index())
             .ok_or(LineRuntimeError::UnknownTaskGroup)?;
         let task_inputs = state.task_inputs_for_reveal(group.shared_inputs())?;
-        let mut live = LineTaskLiveState::new(group, activation_id.clone());
+        let mut live = LineTaskLiveState::new(group, *activation_id);
         activation.advance_schedules(state.elapsed, &mut live)?;
         let line_task_activation = progress_live_line_task_group(
             group,
@@ -3043,7 +3052,7 @@ impl Engine {
         state.phase = DialogueRuntimePhase::Ready;
         Ok(DialogueLineTaskStart {
             event: Some(FlowEvent::DialogueLine {
-                activation: activation_id.clone(),
+                activation: *activation_id,
                 line: state.line.clone(),
                 template,
                 target: state.target.take().expect("reveal target was preflighted"),
@@ -3070,11 +3079,11 @@ impl Engine {
         mut transaction: DialogueActivationTransaction,
         output: &mut RuntimeStepOutput,
     ) {
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         transaction.frame_mut().phase = DialogueRuntimePhase::Publishing;
         match self.try_publish_dialogue_result(&activation_id, &mut transaction) {
             Ok(DialoguePublicationOutcome::Pending) => {
-                let activation = transaction.activation().clone();
+                let activation = *transaction.activation();
                 let phase = transaction.frame().phase;
                 match self.commit_dialogue_activation_transaction(transaction, output) {
                     Ok(()) => {
@@ -3161,7 +3170,7 @@ impl Engine {
         if begin_publication {
             let mut ledger = activation.ledger().clone();
             let mut commands =
-                RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
             let mut remaining = ledger
                 .leases()
                 .values()
@@ -3186,8 +3195,7 @@ impl Engine {
             return Ok(DialoguePublicationOutcome::Pending);
         }
         let mut ledger = activation.ledger().clone();
-        let mut commands =
-            RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+        let mut commands = RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
         for (handle, destination) in local_destinations() {
             if destination.is_some() {
                 continue;
@@ -3315,12 +3323,10 @@ impl Engine {
         let binding = transaction.frame().execution.env.source_function_context();
         let before =
             self.activation_local_handle_owners(&id, transaction.frame(), transaction.line())?;
-        let (image, mut admission) = self
-            .inert_rollback_image_with_dialogue(
-                Some(transaction),
-                crate::entry::RuntimeSchemaLimits::engine_default(),
-            )
-            .map_err(failure)?;
+        let (image, mut admission) = self.inert_rollback_image_with_dialogue(
+            Some(transaction),
+            crate::entry::RuntimeSchemaLimits::engine_default(),
+        )?;
         let (target, rows) = match key.scope() {
             LifetimeScopeKind::Line => (
                 NativeDialogueRegistryTarget::Line,
@@ -3412,12 +3418,10 @@ impl Engine {
             transaction.frame(),
             transaction.line(),
         )?;
-        let (image, mut admission) = self
-            .inert_rollback_image_with_dialogue(
-                Some(transaction),
-                crate::entry::RuntimeSchemaLimits::engine_default(),
-            )
-            .map_err(failure)?;
+        let (image, mut admission) = self.inert_rollback_image_with_dialogue(
+            Some(transaction),
+            crate::entry::RuntimeSchemaLimits::engine_default(),
+        )?;
         let result = (|| {
             let mut pending = None;
             let staged = self.step_dialogue_execution(
@@ -3467,19 +3471,21 @@ impl Engine {
         owner: &crate::task::RuntimeProgramOwner,
         cause: DialogueExecutionError,
     ) -> DialogueExecutionError {
-        let result = Self::from_rollback_image(image, owner).and_then(|mut restored| {
-            let original = restored
-                .dialogue_activations
-                .begin_transaction(transaction.activation())
-                .map_err(|error| error.to_string())?;
-            *transaction = original;
-            *self = restored;
-            Ok(())
-        });
+        let result = Self::from_rollback_image(image, owner)
+            .map_err(DialogueExecutionError::from)
+            .and_then(|mut restored| {
+                let original = restored
+                    .dialogue_activations
+                    .begin_transaction(transaction.activation())?;
+                *transaction = original;
+                *self = restored;
+                Ok(())
+            });
         match result {
             Ok(()) => cause,
-            Err(message) => DialogueExecutionError::ActivationEffectFailed {
-                message: format!("{cause}; instruction rollback failed: {message}"),
+            Err(source) => DialogueExecutionError::Rollback {
+                cause: Box::new(cause),
+                source: Box::new(source),
             },
         }
     }
@@ -3553,7 +3559,7 @@ impl Engine {
             let handles = unique_affine_line_handles(&target)?;
             let mut ledger = activation.ledger().clone();
             let mut commands =
-                RuntimeCommandQueue::new(activation_id.clone(), activation.command_sequence());
+                RuntimeCommandQueue::new(*activation_id, activation.command_sequence());
             let mut drops_received_handle = false;
             for handle in handles {
                 if handle.token().activation() != activation_id {
@@ -3589,6 +3595,7 @@ impl Engine {
         }
         result.map(|()| None)
     }
+    #[cfg(test)]
     fn activation_slot(
         &self,
         activation: &DialogueActivationId,
@@ -3795,7 +3802,7 @@ mod tests {
         let local = RuntimeLocalDeclarationId::from_accepted_ordinal(NonZeroU32::MIN);
         engine
             .dialogue_activations
-            .begin(activation.clone(), activation_frame(&engine, local))
+            .begin(activation, activation_frame(&engine, local))
             .expect("activation");
         let mut transaction = engine
             .dialogue_activations
@@ -3979,6 +3986,13 @@ mod tests {
         }
     }
 
+    fn encoded_bytes_exceeded() -> crate::value::AwbcRuntimeValueSnapshotError {
+        crate::entry::RuntimeSchemaError::BudgetExceeded {
+            budget: "encoded_bytes",
+        }
+        .into()
+    }
+
     #[test]
     fn withdrawn_dialogue_frame_shares_the_parent_rollback_budget() {
         use crate::entry::RuntimeSchemaLimits;
@@ -4022,15 +4036,12 @@ mod tests {
             .inert_rollback_image_with_dialogue(Some(&transaction), low_limits)
             .err()
             .expect("two individually admissible roots exceed their shared session allowance");
-        assert!(live_failure.contains("encoded_bytes"), "{live_failure}");
+        assert_eq!(live_failure, encoded_bytes_exceeded());
         let (image, _) = engine
             .inert_rollback_image_with_dialogue(Some(&transaction), full_limits)
             .unwrap();
         let restore_failure = image.admit_rollback_values(&owner, low_limits).unwrap_err();
-        assert!(
-            restore_failure.contains("encoded_bytes"),
-            "{restore_failure}"
-        );
+        assert_eq!(restore_failure, live_failure);
         assert_eq!(transaction.frame().task_inputs[0].value, child_value);
         let mut restored = Engine::from_rollback_image(image, &owner).unwrap();
         assert_eq!(
@@ -4137,12 +4148,12 @@ mod tests {
                 if should_pass {
                     assert_eq!(result, Ok(RuntimeValue::Bool(expected)));
                 } else {
-                    let error = result.unwrap_err();
-                    assert!(matches!(
-                        error,
-                        super::RuntimeEvalError::RegistryReadAdmission(_)
-                    ));
-                    assert!(error.to_string().contains("encoded_bytes"), "{error}");
+                    assert_eq!(
+                        result.unwrap_err(),
+                        super::RuntimeEvalError::RegistryReadAdmission(Box::new(
+                            encoded_bytes_exceeded()
+                        ))
+                    );
                 }
             }
             let expression = RuntimeExpr::from_admitted_parts(
@@ -4213,7 +4224,7 @@ mod tests {
                 engine
                     .with_inline_dialogue(&mut nested_slot, |engine| {
                         let image = engine.inert_rollback_image().unwrap();
-                        assert!(
+                        assert_eq!(
                             image
                                 .admit_rollback_values(
                                     &owner,
@@ -4222,8 +4233,8 @@ mod tests {
                                         ..limits
                                     }
                                 )
-                                .unwrap_err()
-                                .contains("encoded_bytes"),
+                                .unwrap_err(),
+                            encoded_bytes_exceeded(),
                             "all three execution owners use one retained budget",
                         );
                         engine.dialogue_activations.inline_stack[0]
@@ -4250,8 +4261,12 @@ mod tests {
                                     ..RuntimeSchemaLimits::engine_default()
                                 },
                             );
-                            let error = result.unwrap_err();
-                            assert!(error.to_string().contains("encoded_bytes"), "{error}");
+                            assert_eq!(
+                                result.unwrap_err(),
+                                super::RuntimeEvalError::RegistryReadAdmission(Box::new(
+                                    encoded_bytes_exceeded()
+                                ))
+                            );
                             assert_eq!(
                                 engine.read_registry_value(
                                     key,
@@ -4324,7 +4339,7 @@ mod tests {
         );
         engine
             .dialogue_activations
-            .begin(activation.clone(), activation_frame(&engine, local))
+            .begin(activation, activation_frame(&engine, local))
             .expect("activation");
         let owner = engine
             .dialogue_activations
@@ -4464,7 +4479,7 @@ mod tests {
         frame.exiting_for_result = true;
         engine
             .dialogue_activations
-            .begin(id.clone(), frame)
+            .begin(id, frame)
             .expect("activation");
         let mut transaction = engine
             .dialogue_activations
@@ -4682,7 +4697,7 @@ mod tests {
         let owner = RuntimeProgramOwner::Plan(engine.program_plan());
         engine
             .dialogue_activations
-            .begin(id.clone(), frame)
+            .begin(id, frame)
             .expect("activation");
         let transaction = engine
             .dialogue_activations
@@ -4707,6 +4722,11 @@ mod tests {
         let call_id = request.id.clone();
         let mut transaction = engine.dialogue_activations.begin_transaction(&id).unwrap();
         let pending = &mut transaction.frame_mut().pending_host_call;
+        let issued = pending.as_ref().unwrap();
+        let invalid = crate::engine::NativeSnapshotError::HostCall {
+            task: issued.correlation,
+            sequence: issued.sequence,
+        };
         let mut host_wire = serde_json::to_value(pending.as_ref().unwrap()).unwrap();
         *pending = Some(serde_json::from_value(host_wire.clone()).unwrap());
         host_wire["binding"] = serde_json::Value::Null;
@@ -4720,7 +4740,7 @@ mod tests {
         let mut forged = image.clone();
         forged.next_host_call_sequence = 0;
         let error = Engine::from_rollback_image(forged, &owner).unwrap_err();
-        assert!(error.contains("issued task receipt or sequence"), "{error}");
+        assert_eq!(error, invalid.into());
         let mut engine = Engine::from_rollback_image(image, &owner).unwrap();
 
         let transaction = engine.dialogue_activations.begin_transaction(&id).unwrap();
@@ -4796,14 +4816,18 @@ mod tests {
         let wire = serde_json::to_vec(&image.dialogue_activations).unwrap();
         image.dialogue_activations = serde_json::from_slice(&wire).unwrap();
         let mut altered = engine.dialogue_activations.begin_transaction(&id).unwrap();
+        let wrong_command = forged.command().clone();
         altered.frame_mut().pending_line_operation = Some(forged.into_live(&owner).unwrap());
         engine
             .commit_dialogue_activation_transaction(altered, &mut RuntimeStepOutput::default())
             .unwrap();
         let error = engine.inert_rollback_image().unwrap_err();
-        assert!(
-            error.contains("differs from its issued activation command"),
-            "{error}"
+        assert_eq!(
+            error,
+            crate::engine::NativeSnapshotError::PendingCommand {
+                command: wrong_command
+            }
+            .into()
         );
         let mut engine = Engine::from_rollback_image(image, &owner).unwrap();
         let transaction = engine.dialogue_activations.begin_transaction(&id).unwrap();
@@ -4860,7 +4884,17 @@ mod tests {
         let mut forged = image.clone();
         forged.dialogue_activations = serde_json::from_value(tampered).unwrap();
         let error = Engine::from_rollback_image(forged, &owner).unwrap_err();
-        assert!(error.contains("node states"), "{error}");
+        assert_eq!(
+            error,
+            crate::value::AwbcRuntimeValueSnapshotError::from(
+                crate::line_task::RuntimeDialogueRegistrySnapshotError::from(
+                    crate::line_task::LineTaskSnapshotError::NodeStateCount {
+                        expected: group.nodes().len(),
+                        actual: 0,
+                    }
+                )
+            )
+        );
 
         image.dialogue_activations = serde_json::from_value(saved.clone()).unwrap();
         let restored = Engine::from_rollback_image(image, &owner).unwrap();
@@ -4884,7 +4918,7 @@ mod tests {
         let local = RuntimeLocalDeclarationId::from_accepted_ordinal(NonZeroU32::MIN);
         engine
             .dialogue_activations
-            .begin(id.clone(), activation_frame(&engine, local))
+            .begin(id, activation_frame(&engine, local))
             .expect("activation");
         let transaction = engine
             .dialogue_activations

@@ -344,11 +344,13 @@ fn vm_terminal_return_preserves_the_affine_result_until_scope_custody_is_availab
         },
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&crate::presentation::RuntimePresentationError::MissingLedger.to_string()),
-        "{error}"
+    assert_eq!(
+        error,
+        crate::awbc::vm::VmError::Fiber(crate::awbc::fiber::FiberStateError::Snapshot(
+            crate::value::AwbcRuntimeValueSnapshotError::Presentation(
+                crate::presentation::RuntimePresentationError::MissingLedger
+            )
+        ))
     );
     let retained = executor.fiber.active_frame().unwrap().registers[0]
         .as_ref()
@@ -412,11 +414,13 @@ fn vm_terminal_dialogue_selection_preserves_its_value_until_scope_custody_is_ava
         },
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&crate::presentation::RuntimePresentationError::MissingLedger.to_string()),
-        "{error}"
+    assert_eq!(
+        error,
+        crate::awbc::vm::VmError::Fiber(crate::awbc::fiber::FiberStateError::Snapshot(
+            crate::value::AwbcRuntimeValueSnapshotError::Presentation(
+                crate::presentation::RuntimePresentationError::MissingLedger
+            )
+        ))
     );
     assert_eq!(
         fiber.active_frame().unwrap().registers[0].as_ref(),
@@ -797,7 +801,16 @@ fn product_public_restore_rejects_missing_bank_without_losing_the_live_owner() {
     value["presentation"] = serde_json::Value::Null;
     let save = serde_json::from_value(value).unwrap();
     let (restored, error) = executor.restore_inert_snapshot_owned(save).unwrap_err();
-    assert!(error.to_string().contains("presentation"), "{error}");
+    assert!(
+        matches!(
+            error,
+            AwbcProductStepBuildError::RestoreValue(ref source) if matches!(
+                **source,
+                crate::value::AwbcRuntimeValueSnapshotError::PresentationScopeCustodyRequired { .. }
+            )
+        ),
+        "{error:?}"
+    );
     assert_eq!(restored.snapshot().unwrap(), before);
 }
 
@@ -881,12 +894,7 @@ fn public_restore_rejects_forged_bank_and_namespace_frontiers_atomically() {
             }
             5 => {
                 wire["dialogue_occurrences"] = serde_json::json!([row, row]);
-                let body = wire["presentation"]["ledgers"][0][1]["leases"]
-                    .as_object_mut()
-                    .unwrap()
-                    .values_mut()
-                    .next()
-                    .unwrap();
+                let body = &mut wire["presentation"]["ledgers"][0][1]["leases"][0][1];
                 body["body"]["expected"] = serde_json::to_value(
                     crate::pattern::RuntimeCheckedType::Unit.semantic_identity_digest(),
                 )
@@ -901,11 +909,13 @@ fn public_restore_rejects_forged_bank_and_namespace_frontiers_atomically() {
         };
         let (retained, error) = executor.restore_inert_snapshot_owned(save).unwrap_err();
         if mutation == 5 {
-            assert!(
-                error.to_string().contains(
-                    &crate::presentation::RuntimePresentationError::InvalidState.to_string()
-                ),
-                "metadata must reject before invalid body admission: {error}"
+            assert_eq!(
+                error,
+                AwbcProductStepBuildError::RestoreValue(Box::new(
+                    crate::value::AwbcRuntimeValueSnapshotError::Presentation(
+                        crate::presentation::RuntimePresentationError::InvalidState
+                    )
+                ))
             );
         }
         executor = retained;
@@ -947,11 +957,11 @@ fn dialogue_bank_roundtrips_and_duplicate_activation_fiber_rejection_keeps_the_o
     let (executor, error) = executor
         .restore_inert_snapshot_owned(serde_json::from_value(wire).unwrap())
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains(&crate::presentation::RuntimePresentationError::InvalidState.to_string()),
-        "{error}"
+    assert_eq!(
+        error,
+        AwbcProductStepBuildError::from(crate::value::AwbcRuntimeValueSnapshotError::Presentation(
+            crate::presentation::RuntimePresentationError::InvalidState
+        ))
     );
     assert_eq!(executor.snapshot().unwrap(), before);
 }

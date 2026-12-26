@@ -571,7 +571,9 @@ fn selected_producer_source_rejects_conflicting_contracts_and_source_ordered_arg
     let mut output = Vec::new();
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert!(output.is_empty());
 }

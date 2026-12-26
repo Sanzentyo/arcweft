@@ -240,18 +240,14 @@ impl<'a> ExternalCallableDefinitions<'a> {
     pub(super) fn append_type_seeds(
         &self,
         seeds: &mut Vec<arcweft_core::plan::RuntimePlanTypeSeed>,
-    ) -> Result<(), RuntimePlanLowerError> {
+    ) {
         for definition in self.definitions.values() {
             for parameter in &definition.parameters {
-                parameter
-                    .binding
-                    .ty()
-                    .append_runtime_plan_type_seeds(seeds)
-                    .map_err(|cause| RuntimePlanLowerError::new(cause.to_string()))?;
+                parameter.binding.ty().append_runtime_plan_type_seeds(seeds);
             }
         }
-        Ok(())
     }
+
     pub(super) fn prepare(
         facts: &'a RuntimePlanSemanticFacts,
     ) -> Result<Self, RuntimePlanLowerError> {

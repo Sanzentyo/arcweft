@@ -8,6 +8,7 @@ use super::{
     TensorBinaryShapeSignature, TensorBinaryValueSignature, VmPureFunctionScratch, fmt, math,
     runtime_sequence_dense_usize,
 };
+use arcweft_core::value::RuntimeDenseNumericValue as DenseValue;
 
 #[path = "external_data.rs"]
 mod external_data;
@@ -92,6 +93,7 @@ fn runtime_value_label_for_data(value: &RuntimeValue) -> String {
         RuntimeValue::Bool(value) => value.to_string(),
         RuntimeValue::Int(value) => value.to_string(),
         RuntimeValue::UInt(value) => value.to_string(),
+        RuntimeValue::F16(_) | RuntimeValue::BF16(_) | RuntimeValue::F128(_) => value.label(),
         RuntimeValue::F32(value) => value.to_string(),
         RuntimeValue::F64(value) => value.to_string(),
         RuntimeValue::String(value) => format!("string/{value}"),
@@ -120,10 +122,7 @@ fn runtime_value_label_for_data(value: &RuntimeValue) -> String {
         | RuntimeValue::Reduction(_)
         | RuntimeValue::Callable(_)
         | RuntimeValue::Iterator(_)
-        | RuntimeValue::MatrixF32(_)
-        | RuntimeValue::MatrixF64(_)
-        | RuntimeValue::TensorF32(_)
-        | RuntimeValue::TensorF64(_) => "non-data runtime value".to_owned(),
+        | RuntimeValue::DenseNumeric(_) => "non-data runtime value".to_owned(),
     }
 }
 
@@ -146,21 +145,27 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
         Some(match (call, args) {
             (
                 RuntimeAcceleratorExternalCall::InferMatmulF32,
-                [RuntimeValue::TensorF32(lhs), RuntimeValue::TensorF32(rhs)],
+                [
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(lhs)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(rhs)),
+                ],
             ) => self
                 .call_infer_matmul_f32(lhs, rhs)
                 .map(RuntimeValue::tensor_f32),
             (
                 RuntimeAcceleratorExternalCall::InferAddF32,
-                [RuntimeValue::TensorF32(lhs), RuntimeValue::TensorF32(rhs)],
+                [
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(lhs)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(rhs)),
+                ],
             ) => self
                 .call_infer_add_f32(lhs, rhs)
                 .map(RuntimeValue::tensor_f32),
             (
                 RuntimeAcceleratorExternalCall::InferBiasAddF32,
                 [
-                    RuntimeValue::TensorF32(tensor),
-                    RuntimeValue::TensorF32(bias),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(tensor)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(bias)),
                 ],
             ) => self
                 .call_infer_bias_add_f32(tensor, bias)
@@ -168,9 +173,9 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
             (
                 RuntimeAcceleratorExternalCall::InferMatmulBiasAddF32,
                 [
-                    RuntimeValue::TensorF32(lhs),
-                    RuntimeValue::TensorF32(rhs),
-                    RuntimeValue::TensorF32(bias),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(lhs)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(rhs)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(bias)),
                 ],
             ) => self
                 .call_infer_matmul_bias_add_f32(lhs, rhs, bias)
@@ -178,8 +183,8 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
             (
                 RuntimeAcceleratorExternalCall::Conv2dValidF32,
                 [
-                    RuntimeValue::TensorF32(input),
-                    RuntimeValue::TensorF32(kernel),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(input)),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(kernel)),
                     stride_y,
                     stride_x,
                 ],
@@ -189,14 +194,16 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
                         .map(RuntimeValue::tensor_f32)
                 })
             }),
-            (RuntimeAcceleratorExternalCall::InferReluF32, [RuntimeValue::TensorF32(input)]) => {
-                self.call_infer_relu_f32(input)
-                    .map(RuntimeValue::tensor_f32)
-            }
+            (
+                RuntimeAcceleratorExternalCall::InferReluF32,
+                [RuntimeValue::DenseNumeric(DenseValue::TensorF32(input))],
+            ) => self
+                .call_infer_relu_f32(input)
+                .map(RuntimeValue::tensor_f32),
             (
                 RuntimeAcceleratorExternalCall::InferMaxPool2dF32,
                 [
-                    RuntimeValue::TensorF32(input),
+                    RuntimeValue::DenseNumeric(DenseValue::TensorF32(input)),
                     kernel_y,
                     kernel_x,
                     stride_y,
@@ -216,19 +223,19 @@ impl RuntimeExternalCallBackend for RuntimePureAccelerator {
             }),
             (
                 RuntimeAcceleratorExternalCall::InferSoftmaxLastDimF32,
-                [RuntimeValue::TensorF32(input)],
+                [RuntimeValue::DenseNumeric(DenseValue::TensorF32(input))],
             ) => self
                 .call_infer_softmax_last_dim_f32(input)
                 .map(RuntimeValue::tensor_f32),
             (
                 RuntimeAcceleratorExternalCall::InferArgmaxLastDimF32,
-                [RuntimeValue::TensorF32(input)],
+                [RuntimeValue::DenseNumeric(DenseValue::TensorF32(input))],
             ) => Ok(runtime_class_indices_value(
                 self.call_infer_argmax_last_dim_f32(input),
             )),
             (
                 RuntimeAcceleratorExternalCall::InferFlattenOuterF32,
-                [RuntimeValue::TensorF32(input)],
+                [RuntimeValue::DenseNumeric(DenseValue::TensorF32(input))],
             ) => self
                 .call_infer_flatten_outer_f32(input)
                 .map(RuntimeValue::tensor_f32),
@@ -597,40 +604,6 @@ impl RuntimePureAccelerator {
                     })
             }
             value => Err(RuntimeEvalError::ExpectedInt(runtime_value_kind(&value))),
-        }
-    }
-
-    pub(super) fn call_vm_f32_slice(
-        helper: RuntimePureFunctionRef<'_>,
-        args: &[f32],
-        scratch: &mut VmPureFunctionScratch,
-    ) -> Result<f32, RuntimeEvalError> {
-        match scratch.evaluate_f32_slice(helper.plan(), helper.id(), args)? {
-            RuntimeValue::F32(value) => Ok(value),
-            value => Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure f32 result expected f32, got {}",
-                    runtime_value_kind(&value)
-                ),
-            }),
-        }
-    }
-
-    pub(super) fn call_vm_f64_slice(
-        helper: RuntimePureFunctionRef<'_>,
-        args: &[f64],
-        scratch: &mut VmPureFunctionScratch,
-    ) -> Result<f64, RuntimeEvalError> {
-        match scratch.evaluate_f64_slice(helper.plan(), helper.id(), args)? {
-            RuntimeValue::F64(value) => Ok(value),
-            value => Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure f64 result expected f64, got {}",
-                    runtime_value_kind(&value)
-                ),
-            }),
         }
     }
 }

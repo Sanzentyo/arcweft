@@ -134,7 +134,6 @@ define_ast_kinds!(STATEMENT_MARKERS, Statement;
     LetStatementKind => LetStatement,
     AssignmentStatementKind => AssignmentStatement,
     LetElseStatementKind => LetElseStatement,
-    LetChoiceStatementKind => LetChoiceStatement,
     LetScopeStatementKind => LetScopeStatement,
     ReturnStatementKind => ReturnStatement,
     OutStatementKind => OutStatement,
@@ -514,6 +513,10 @@ impl<K: AstKind> AstNode<K> {
 
     pub fn snapshot_id(&self) -> &SyntaxSnapshotId {
         self.syntax.snapshot_id()
+    }
+
+    pub(super) const fn syntax_handle(&self) -> &SyntaxNodeHandle {
+        &self.syntax
     }
 
     pub fn syntax(&self) -> SyntaxNodeHandle {

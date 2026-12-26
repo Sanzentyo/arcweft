@@ -40,7 +40,6 @@ const PASS_REFRACTION: u32 = 13u;
 const TEXT_CHANNEL_SCALE: u32 = 65535u;
 const TEXT_SAMPLE_SCALE: u32 = 256u;
 const OUTPUT_ENCODING_SRGB: u32 = 1u;
-const PI: f32 = 3.141592653589793;
 const TAU: f32 = 6.283185307179586;
 
 @vertex
@@ -281,9 +280,8 @@ fn generated_gradient_coverage(uv: vec2<f32>) -> f32 {
     if (tile_uv.x < 0.0 || tile_uv.y < 0.0) { return 0.0; }
     let kind = u32(uniform_data.params0.w + 0.5);
     if (kind == 1u) {
-        let angle = uniform_data.matrix[0].x * PI / 180.0;
-        let axis = vec2<f32>(cos(angle), sin(angle));
-        let t = dot(tile_uv - vec2<f32>(0.5), axis) + 0.5;
+        let position = (tile_uv - vec2<f32>(0.5)) * uniform_data.params1.zw;
+        let t = dot(position, uniform_data.matrix[0].xy) + 0.5;
         return gradient_stop_coverage(t);
     }
     let tile_px = tile_uv * uniform_data.params1.zw;
@@ -296,7 +294,7 @@ fn generated_gradient_coverage(uv: vec2<f32>) -> f32 {
         let center = uniform_data.matrix[0].yz;
         let start_turns = uniform_data.matrix[0].w / 360.0;
         let delta = tile_px - center;
-        let t = fract(atan2(delta.y, delta.x) / TAU - start_turns + 1.0);
+        let t = fract(atan2(delta.x, -delta.y) / TAU - start_turns + 1.0);
         return gradient_stop_coverage(t);
     }
     return 1.0;
@@ -746,12 +744,15 @@ fn fragment_color(in: VertexOut) -> vec4<f32> {
     }
     if (uniform_data.pass_kind == PASS_BLEND) {
         let backdrop = backdrop_color(in.uv);
-        let mode = u32(uniform_data.params0.y);
-        let opacity = clamp(uniform_data.params0.x, 0.0, 1.0);
-        let adjusted_source = vec4<f32>(source.rgb, source.a * opacity);
-        let blended_rgb = blend_rgb(mode, backdrop.rgb, adjusted_source.rgb);
-        let blended = vec4<f32>(blended_rgb, adjusted_source.a);
-        return composite_source_over(backdrop, blended);
+        let mode = u32(uniform_data.params0.x);
+        let filtered = uniform_data.params0.y > 0.5;
+        // A transparent parent contributes no blend color. The ordinary parent
+        // remains in place and receives this layer only after clip/mask/opacity.
+        let rgb = mix(source.rgb, blend_rgb(mode, backdrop.rgb, source.rgb), backdrop.a);
+        let layer = vec4<f32>(rgb, source.a);
+        if (!filtered) { return layer; }
+        if (clipped_rect_coverage(in.uv) == 0.0) { return source; }
+        return composite_source_over(backdrop, layer);
     }
     return vec4<f32>(source.rgb, source.a * clamp(uniform_data.params0.x, 0.0, 1.0));
 }

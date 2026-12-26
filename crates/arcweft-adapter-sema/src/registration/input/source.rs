@@ -601,27 +601,6 @@ impl Renderer {
     ) -> Result<(), AdapterRegistrationFactsError> {
         let start = self.text.len();
         match ty {
-            AdapterTypeKind::Unit => self.text.push_str("Unit"),
-            AdapterTypeKind::Never => self.text.push_str("Never"),
-            AdapterTypeKind::Bool => self.text.push_str("bool"),
-            AdapterTypeKind::I8 => self.text.push_str("i8"),
-            AdapterTypeKind::I16 => self.text.push_str("i16"),
-            AdapterTypeKind::I32 => self.text.push_str("i32"),
-            AdapterTypeKind::I64 => self.text.push_str("i64"),
-            AdapterTypeKind::I128 => self.text.push_str("i128"),
-            AdapterTypeKind::ISize => self.text.push_str("isize"),
-            AdapterTypeKind::U8 => self.text.push_str("u8"),
-            AdapterTypeKind::U16 => self.text.push_str("u16"),
-            AdapterTypeKind::U32 => self.text.push_str("u32"),
-            AdapterTypeKind::U64 => self.text.push_str("u64"),
-            AdapterTypeKind::U128 => self.text.push_str("u128"),
-            AdapterTypeKind::USize => self.text.push_str("usize"),
-            AdapterTypeKind::F32 => self.text.push_str("f32"),
-            AdapterTypeKind::F64 => self.text.push_str("f64"),
-            AdapterTypeKind::DenseNumeric { ty } => self.text.push_str(ty.source_label()),
-            AdapterTypeKind::String => self.text.push_str("String"),
-            AdapterTypeKind::Char => self.text.push_str("char"),
-            AdapterTypeKind::Bytes => self.text.push_str("Bytes"),
             AdapterTypeKind::Vec { item: child } => {
                 self.text.push_str("Vec<");
                 self.render_adapter_child(
@@ -683,6 +662,11 @@ impl Renderer {
             AdapterTypeKind::Nominal { nominal } => {
                 self.render_adapter_nominal(item, &root, steps, nominal)?;
             }
+            primitive => self.text.push_str(
+                primitive
+                    .primitive_label()
+                    .expect("structured adapter types handled above"),
+            ),
         }
         let end = self.text.len();
         self.map
@@ -742,17 +726,18 @@ impl Renderer {
         nominal: &AdapterNominalTypeRef,
     ) -> Result<(), AdapterRegistrationFactsError> {
         match nominal.owner() {
-            AdapterNominalOwner::Standard => self.text.push_str("standard"),
+            AdapterNominalOwner::Standard => self.text.push_str("standard::"),
             AdapterNominalOwner::Environment { owner } => {
                 self.text.push_str("environment[");
                 scalar(&mut self.text, owner.as_str());
+                self.text.push_str("]::");
             }
             AdapterNominalOwner::RustPackage { package } => {
                 self.text.push_str("rust[");
                 scalar(&mut self.text, package.as_str());
+                self.text.push_str("]::");
             }
         }
-        self.text.push_str("]::");
         adapter_path(&mut self.text, nominal.path());
         if !nominal.arguments().is_empty() {
             self.text.push('<');
@@ -963,25 +948,6 @@ impl Renderer {
     ) -> Result<(), AdapterRegistrationFactsError> {
         let start = self.text.len();
         match ty {
-            ArcweftRustTypeRef::Unit => self.text.push_str("Unit"),
-            ArcweftRustTypeRef::Bool => self.text.push_str("bool"),
-            ArcweftRustTypeRef::I8 => self.text.push_str("i8"),
-            ArcweftRustTypeRef::I16 => self.text.push_str("i16"),
-            ArcweftRustTypeRef::I32 => self.text.push_str("i32"),
-            ArcweftRustTypeRef::I64 => self.text.push_str("i64"),
-            ArcweftRustTypeRef::I128 => self.text.push_str("i128"),
-            ArcweftRustTypeRef::ISize => self.text.push_str("isize"),
-            ArcweftRustTypeRef::U8 => self.text.push_str("u8"),
-            ArcweftRustTypeRef::U16 => self.text.push_str("u16"),
-            ArcweftRustTypeRef::U32 => self.text.push_str("u32"),
-            ArcweftRustTypeRef::U64 => self.text.push_str("u64"),
-            ArcweftRustTypeRef::U128 => self.text.push_str("u128"),
-            ArcweftRustTypeRef::USize => self.text.push_str("usize"),
-            ArcweftRustTypeRef::F32 => self.text.push_str("f32"),
-            ArcweftRustTypeRef::F64 => self.text.push_str("f64"),
-            ArcweftRustTypeRef::String => self.text.push_str("String"),
-            ArcweftRustTypeRef::Char => self.text.push_str("char"),
-            ArcweftRustTypeRef::Bytes => self.text.push_str("Bytes"),
             ArcweftRustTypeRef::Vec { item: child }
             | ArcweftRustTypeRef::Seq { item: child }
             | ArcweftRustTypeRef::Option { item: child } => {
@@ -1025,9 +991,7 @@ impl Renderer {
                 path,
                 arguments,
             } => self.render_rust_nominal(item, &root, steps, package, path, arguments)?,
-            ArcweftRustTypeRef::TypeParameter { index } => {
-                write!(&mut self.text, "T{}", index.get()).expect("writing to String cannot fail");
-            }
+            leaf => write!(&mut self.text, "{leaf}").expect("writing to String cannot fail"),
         }
         let end = self.text.len();
         self.map

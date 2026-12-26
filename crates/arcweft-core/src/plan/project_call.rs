@@ -419,10 +419,10 @@ impl RuntimeProjectCallPlan {
             }
             if matches!(row, RuntimeProjectCallOrdinaryMaterialization::Fixed(_))
                 && (source_indices.len() != 1
-                    || !usize::try_from(source_indices[0])
+                    || usize::try_from(source_indices[0])
                         .ok()
                         .and_then(|index| operands.get(index))
-                        .is_some_and(|operand| operand.mode() == RuntimeCallArgumentMode::Value))
+                        .is_none_or(|operand| operand.mode() != RuntimeCallArgumentMode::Value))
             {
                 return Err(RuntimeProjectCallPlanError::FixedSourceShape {
                     parameter: row.parameter(),

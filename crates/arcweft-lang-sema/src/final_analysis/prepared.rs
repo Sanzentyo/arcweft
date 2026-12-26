@@ -32,8 +32,8 @@ use crate::{
 
 pub(crate) use super::model::{PreparedVariantCaseSeed, PreparedVariantOwnerSeed};
 use super::{
-    CheckedExpressionResolution, CheckedPattern, CheckedTryCarrier, CheckedTypeSelection,
-    FinalCallSealLocation, FinalSemanticAnalysisError, type_seal::PublicationSourceTypes,
+    CheckedExpressionResolution, CheckedTryCarrier, CheckedTypeSelection, FinalCallSealLocation,
+    FinalSemanticAnalysisError, type_seal::PublicationSourceTypes,
 };
 
 #[path = "prepared/evaluated_effect.rs"]
@@ -781,10 +781,6 @@ impl PreparedOwnerBoundExpression {
 
     pub(super) fn into_parts(self) -> (PreparedExpressionShell, PreparedOwnerBoundResolution) {
         (self.shell, self.resolution)
-    }
-
-    pub(crate) const fn value_type(&self) -> Option<&TypeKind<PreparedEffects>> {
-        self.shell.value_type()
     }
 
     pub(crate) const fn effects(&self) -> &EffectSet {
@@ -1690,14 +1686,6 @@ impl PreparedExpressionFact {
         self.result().type_selection()
     }
 
-    pub(crate) fn required_type_selection(
-        &self,
-        owner: ExprId,
-    ) -> Result<CheckedTypeSelection, super::FinalSemanticAnalysisError> {
-        self.type_selection()
-            .ok_or(super::FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner })
-    }
-
     pub(crate) const fn effects(&self) -> &EffectSet {
         match self {
             Self::Resolved(value) => value.effects(),
@@ -1860,11 +1848,18 @@ impl PreparedExpressionFact {
         }
     }
 
-    pub(crate) fn inspection_root(
+    /// An observation may pass through another registered read-only
+    /// projection. Writable places continue to follow only field sources.
+    pub(crate) fn inspection_root<'a>(
         &self,
-        source: impl Fn(ExprId) -> Option<super::CheckedFieldReceiver>,
+        expression: impl Fn(ExprId) -> Option<&'a Self>,
     ) -> Option<LocalId> {
-        self.inspection_receiver()?.local_root(source)
+        self.inspection_receiver()?.local_root(|owner| {
+            let receiver = expression(owner)?;
+            receiver
+                .inspection_receiver()
+                .or_else(|| receiver.local_place_source())
+        })
     }
 
     pub(crate) fn local_place_source(&self) -> Option<super::CheckedFieldReceiver> {
@@ -1886,14 +1881,6 @@ impl PreparedExpressionFact {
             Self::CompileTimeScalar(value) => value.original().field_root(source),
             _ => None,
         }
-    }
-
-    pub(crate) const fn is_variant_expression(&self) -> bool {
-        matches!(self, Self::Variant(_))
-            || matches!(
-                self.checked_resolution(),
-                Some(CheckedExpressionResolution::Variant(_))
-            )
     }
 
     pub(crate) const fn select_target_disposition(
@@ -2098,7 +2085,7 @@ impl PreparedRecordPatternField {
     ) -> Self {
         Self {
             source_ordinal,
-            coordinate: coordinate,
+            coordinate,
             field_type,
             source,
         }
@@ -2146,13 +2133,6 @@ pub(crate) enum PreparedRecordPatternOwner {
 }
 
 impl PreparedRecordPatternOwner {
-    pub(crate) const fn project_nominal(&self) -> Option<&PreparedProjectNominal> {
-        match self {
-            Self::Project(nominal) => Some(nominal),
-            Self::Environment { .. } | Self::VariantPayload { .. } => None,
-        }
-    }
-
     pub(crate) const fn field_count(&self) -> Option<u32> {
         match self {
             Self::Project(_) => None,
@@ -2252,13 +2232,6 @@ impl PreparedPatternFact {
             Self::TypedBinding(value) => value.ty(),
             Self::Variant(value) => value.ty(),
             Self::Record(value) => value.ty(),
-        }
-    }
-
-    pub(crate) fn into_resolved(self) -> Result<super::model::PreparedResolvedPattern, Self> {
-        match self {
-            Self::Resolved(value) => Ok(value),
-            other => Err(other),
         }
     }
 

@@ -27,15 +27,27 @@ mod support;
 use support::prepare;
 
 fn frame() -> arcweft_render_wgpu::geometry::PreparedFrame {
+    choice_frame(true)
+}
+
+fn choice_frame(first_enabled: bool) -> arcweft_render_wgpu::geometry::PreparedFrame {
     prepare(&RenderScene {
         content_avoidance_regions: Vec::new(),
         choices: vec![
             RenderChoiceItem {
-                id: Some("choice.first".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: first_enabled,
+                id: arcweft_id::PublicId::try_new("choice.first").unwrap(),
                 label: "First".to_owned(),
             },
             RenderChoiceItem {
-                id: Some("choice.second".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: true,
+                id: arcweft_id::PublicId::try_new("choice.second").unwrap(),
                 label: "Second".to_owned(),
             },
         ],
@@ -200,7 +212,9 @@ fn pointer_activation_emits_a_typed_semantic_choice_action() {
     assert_eq!(outcome.actions.len(), 1);
     assert_eq!(outcome.actions[0].kind().as_str(), "action.choice.select");
     assert_eq!(
-        outcome.actions[0].payload().map(String::as_str),
+        outcome.actions[0]
+            .choice_selection()
+            .map(|selection| selection.option.as_str()),
         Some("choice.first")
     );
 }
@@ -234,7 +248,9 @@ fn keyboard_focus_navigation_activates_the_focused_choice() {
 
     assert_eq!(outcome.actions.len(), 1);
     assert_eq!(
-        outcome.actions[0].payload().map(String::as_str),
+        outcome.actions[0]
+            .choice_selection()
+            .map(|selection| selection.option.as_str()),
         Some("choice.second")
     );
 }
@@ -464,4 +480,32 @@ fn stable_test_session(public_id: &str) -> u64 {
     public_id.as_bytes().iter().fold(7_u64, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(u64::from(*byte))
     })
+}
+
+#[test]
+fn disabled_choice_is_still_announced_but_skipped_by_pointer_and_keyboard() {
+    let frame = choice_frame(false);
+    let disabled = &frame.choices[0].target;
+    let node = frame
+        .semantics
+        .find(disabled)
+        .expect("disabled option has semantics");
+    assert!(!node.enabled());
+    let bounds = node.bounds();
+    let point = ViewportPoint::new(bounds.x + 2.0, bounds.y + 2.0);
+    let mut input = InputController::default();
+    input.pointer_down(&frame, PointerId(0), point, InputPointerModifiers::NONE);
+    assert!(
+        input
+            .pointer_up(&frame, PointerId(0), point, InputPointerModifiers::NONE)
+            .actions
+            .is_empty()
+    );
+    input.ensure_choice_focus(&frame);
+    let result = input.keyboard(&frame, "Enter", KeyPhase::Down);
+    assert_eq!(result.actions.len(), 1);
+    assert_eq!(
+        result.actions[0].choice_selection(),
+        frame.choices[1].option.selection().as_ref()
+    );
 }

@@ -286,8 +286,7 @@ fn collect_referenced_ids(shape: &TypeShape, ids: &mut Vec<ShapeId>) {
         | TypeShape::U64
         | TypeShape::U128
         | TypeShape::Usize
-        | TypeShape::F32
-        | TypeShape::F64
+        | TypeShape::Float(_)
         | TypeShape::String
         | TypeShape::Char
         | TypeShape::Bytes { .. } => {}

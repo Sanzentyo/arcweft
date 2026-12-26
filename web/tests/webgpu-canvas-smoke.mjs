@@ -1,27 +1,11 @@
-import { createReadStream } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { open } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { collectConsoleErrors, withPlayerBrowser } from "./player-server.mjs";
+import { readPlayerCanvas, waitForPlayerStartup } from "./player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
 
-const root = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const maxBlockedAdvances = 16;
-
-const contentTypes = new Map([
-  [".awfb", "application/octet-stream"],
-  [".css", "text/css; charset=utf-8"],
-  [".gif", "image/gif"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".json", "application/json; charset=utf-8"],
-  [".png", "image/png"],
-  [".ttf", "font/ttf"],
-  [".wasm", "application/wasm"],
-  [".webp", "image/webp"],
-]);
 
 function fail(message) {
   throw new Error(message);
@@ -31,82 +15,6 @@ function expect(condition, message) {
   if (!condition) {
     fail(message);
   }
-}
-
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  let pathname = decodeURIComponent(url.pathname);
-  if (pathname === "/") {
-    pathname = "/index.html";
-  }
-  if (pathname === "/favicon.ico") {
-    return "";
-  }
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(root, pathname));
-  return fullPath.startsWith(root) ? fullPath : null;
-}
-
-async function serveFile(request, response) {
-  const fullPath = staticPath(request.url);
-  if (fullPath === "") {
-    response.writeHead(204);
-    response.end();
-    return;
-  }
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ??
-      "application/octet-stream",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer() {
-  const server = createServer((request, response) => {
-    serveFile(request, response).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
-
-function collectConsoleErrors(page) {
-  const errors = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      errors.push(message.text());
-    }
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
 }
 
 async function openReady(browser, baseUrl, options = {}) {
@@ -152,11 +60,7 @@ async function openBooted(browser, baseUrl, options = {}) {
   await page.goto(`${baseUrl}/index.html`);
   expect(await page.evaluate(() => Boolean(navigator.gpu)), "navigator.gpu is unavailable");
   try {
-    await page.waitForFunction(
-      () => document.querySelector("#arcweft-canvas")?.dataset.arcweftReady === "true",
-      null,
-      { timeout: 10_000 },
-    );
+    await waitForPlayerStartup(page);
   } catch (error) {
     const state = await page.evaluate(() => ({
       fatal: document.querySelector("#arcweft-fatal")?.textContent ?? null,
@@ -271,16 +175,12 @@ async function assertFrameObservation(page, expected) {
     frame.viewport.scale_factor_milli === Math.round(expected.scaleFactor * 1_000),
     "scale factor mismatch",
   );
-  expect(
-    frame.images.map((image) => image.authored_id).join(",") ===
-      [
-        "image.generated.background",
-        "image.generated.character_stand",
-        "image.generated.gif_pulse",
-        "image.generated.webp_pulse",
-      ].join(","),
-    `unexpected image ids: ${JSON.stringify(frame.images)}`,
-  );
+  assert.deepEqual(frame.images.map((image) => image.authored_id), [
+    "image.generated.background",
+    "image.generated.character_stand",
+    "image.generated.gif_pulse",
+    "image.generated.webp_pulse",
+  ]);
   expect(new Set(frame.images.map((image) => image.id)).size === 4, "image occurrences collide");
   const expectedChoices = expectedChoiceGeometry(expected);
   expect(
@@ -351,78 +251,75 @@ async function playerShellAudioButton(page) {
   return button;
 }
 
-async function main() {
-  const { server, baseUrl } = await startServer();
-  const webGpuArgs = ["--enable-unsafe-webgpu"];
-  if (process.platform === "win32") {
-    webGpuArgs.push("--use-angle=d3d11");
-  }
-
-  const browser = await chromium.launch({
-    channel: process.env.ARW_PLAYWRIGHT_CHANNEL || "chrome",
-    headless: true,
-    args: webGpuArgs,
-  });
-
+async function observeHostSteps(browser, baseUrl, bundle) {
+  const page = await browser.newPage();
+  const errors = collectConsoleErrors(page);
   try {
+    await page.addInitScript(() => {
+      window.hostSteps = [];
+      document.addEventListener("arcweft-runtime-observation", (event) => {
+        window.hostSteps.push(JSON.parse(event.detail));
+      });
+    });
+    const url = new URL("/index.html", baseUrl);
+    url.searchParams.set("bundle", bundle);
+    await page.goto(url.href);
+    await page.waitForFunction(() =>
+      window.hostSteps.some((step) => step.finished) ||
+      (window.__arcweftLastObservation?.dialogue && window.__arcweftLastFrameObservation?.text?.length),
+    null, { timeout: 10_000 });
+    const result = await page.evaluate(() => ({
+      steps: window.hostSteps,
+      text: window.__arcweftLastFrameObservation?.text?.map((item) => item.text.trim()) ?? [],
+    }));
+    assert.deepEqual(errors, []);
+    return result;
+  } finally {
+    await page.close();
+  }
+}
+
+async function main() {
+  await withPlayerBrowser(async (browser, baseUrl) => {
     const systemInfoBundle = process.env.ARW_WEB_SYSTEM_INFO_BUNDLE;
     if (systemInfoBundle) {
       await runSmoke("manifest-selected SystemInfo completes all three typed requests", async () => {
-        const page = await browser.newPage();
-        const errors = collectConsoleErrors(page);
-        try {
-          await page.addInitScript(() => {
-            window.systemInfoObservations = [];
-            document.addEventListener("arcweft-runtime-observation", (event) => {
-              window.systemInfoObservations.push(JSON.parse(event.detail));
-            });
-          });
-          const url = new URL("/index.html", baseUrl);
-          url.searchParams.set("bundle", systemInfoBundle);
-          await page.goto(url.href);
-          await page.waitForFunction(() => {
-            const report = window.__arcweftLastObservation;
-            const text = window.__arcweftLastFrameObservation?.text ?? [];
-            return report?.finished || text.some((item) => item.text.trim() === "All system queries were ready.");
-          }, null, { timeout: 10_000 });
-          const result = await page.evaluate(() => ({
-            observations: window.systemInfoObservations,
-            report: window.__arcweftLastObservation,
-          }));
-          expect(result.report?.dialogue, `SystemInfo did not reach its success line: ${JSON.stringify(result.report)}`);
-          const issued = result.observations.reduce((count, step) => count + step.requested_tasks, 0);
-          const delivered = result.observations.flatMap((step) => step.diagnostics)
-            .filter((line) => /^task [0-9a-f]{64} sequence 1 delivered$/.test(line));
-          expect(issued === 3 && delivered.length === 3 && new Set(delivered).size === 3,
-            `expected three distinct task deliveries, issued ${issued}: ${JSON.stringify(delivered)}`);
-          expect(errors.length === 0, `SystemInfo browser errors: ${JSON.stringify(errors)}`);
-        } finally {
-          await page.close();
+        const { steps, text } = await observeHostSteps(browser, baseUrl, systemInfoBundle);
+        const requests = steps.flatMap((step) => step.task_requests ?? []);
+        assert.deepEqual(requests.map((request) => request.operation), [
+          "system.core_count",
+          "system.thread_count",
+          "system.available_parallelism",
+        ]);
+        const keys = requests.map((request) => JSON.stringify(request.task_id));
+        assert.equal(new Set(keys).size, requests.length);
+        const outstanding = new Set();
+        for (const step of steps) {
+          for (const delivery of step.task_deliveries ?? []) {
+            assert.equal(delivery.cursor.sequence, 1);
+            assert.ok(outstanding.delete(JSON.stringify(delivery.task_id)), "unmatched or duplicate delivery");
+          }
+          for (const request of step.task_requests ?? []) {
+            outstanding.add(JSON.stringify(request.task_id));
+          }
         }
+        assert.equal(outstanding.size, 0);
+        assert.ok(steps.some((step) => step.dialogue));
+        assert.ok(text.includes("All system queries were ready."));
       });
     }
 
     const unsupportedHostCallBundle = process.env.ARW_WEB_UNSUPPORTED_HOST_CALL_BUNDLE;
     if (unsupportedHostCallBundle) {
       await runSmoke("unsupported direct host calls finish with a refusal", async () => {
-        const page = await browser.newPage();
-        const errors = collectConsoleErrors(page);
-        try {
-          const url = new URL("/index.html", baseUrl);
-          url.searchParams.set("bundle", unsupportedHostCallBundle);
-          await page.goto(url.href);
-          await page.waitForFunction(() => {
-            const report = window.__arcweftLastObservation;
-            return report?.finished || report?.step_index >= 8;
-          }, null, { timeout: 10_000 });
-          const report = await page.evaluate(() => window.__arcweftLastObservation);
-          expect(report.finished && !report.dialogue &&
-            report.status.includes("browser MVP does not implement host call `path.save`"),
-          `expected the issued path.save call to finish with a refusal: ${JSON.stringify(report)}`);
-          expect(errors.length === 0, `browser errors: ${JSON.stringify(errors)}`);
-        } finally {
-          await page.close();
-        }
+        const { steps } = await observeHostSteps(browser, baseUrl, unsupportedHostCallBundle);
+        const calls = steps.flatMap((step) => step.host_calls ?? []);
+        assert.deepEqual(calls.map((call) => call.operation), ["path.save"]);
+        const refusal = steps.find((step) => step.finished);
+        assert.equal(refusal?.stop_reason, "Failed");
+        assert.equal(refusal.dialogue, null);
+        assert.ok(refusal.diagnostics.some((diagnostic) =>
+          diagnostic.reason?.trap === "capability_denied"));
       });
     }
 
@@ -537,33 +434,70 @@ async function main() {
       }
     });
 
-    await runSmoke("missing WebGPU produces a structured fatal bootstrap error", async () => {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-      await installManualLogicalClock(page);
-      try {
-        await page.addInitScript(() => {
-          Object.defineProperty(Navigator.prototype, "gpu", {
-            configurable: true,
-            get: () => undefined,
+    for (const [mode, code, kind = "startup_fatal"] of [
+      ["gpu", "web_player.webgpu_unavailable"],
+      ["secure", "web_player.insecure_context"],
+      ["bundle", "web_player.bundle_decode"],
+      ["adapter", "web_player.webgpu"],
+      ["runtime", "web_player.geometry", "runtime_fatal"],
+    ]) {
+      await runSmoke(`${mode} failure publishes ${kind} once for the affected canvas`, async () => {
+        const page = await browser.newPage({ viewport: { width: 960, height: 640 } });
+        try {
+          await page.addInitScript((mode) => {
+            const probe = { ready: [], failures: [] };
+            window.failureProbe = probe;
+            document.addEventListener("arcweft-player-ready", ({ detail }) => probe.ready.push(detail.canvas));
+            document.addEventListener("arcweft-player-fatal", ({ detail }) => probe.failures.push(detail));
+            if (mode === "gpu") {
+              Object.defineProperty(Navigator.prototype, "gpu", { configurable: true, get: () => undefined });
+            } else if (mode === "secure") {
+              Object.defineProperty(globalThis, "isSecureContext", { configurable: true, value: false });
+            } else if (mode === "adapter") {
+              Object.defineProperty(navigator.gpu, "requestAdapter", { configurable: true, value: async () => null });
+            }
+          }, mode);
+          const url = new URL(mode === "gpu" ? "/ime-sample.html" : "/index.html", baseUrl);
+          if (mode === "bundle") url.searchParams.set("bundle", "./index.html");
+          await page.goto(url.href);
+          if (mode === "runtime") {
+            await waitForPlayerStartup(page);
+            await page.waitForFunction(() => window.__arcweftLastFrameObservation);
+            await page.evaluate(() => {
+              const canvas = document.getElementById("arcweft-canvas");
+              Object.defineProperty(canvas, "clientWidth", { configurable: true, value: -1 });
+              window.dispatchEvent(new Event("resize"));
+            });
+            await page.setViewportSize({ width: 790, height: 560 });
+          }
+          await page.waitForSelector("#arcweft-fatal:not([hidden])");
+          const result = await page.evaluate(() => {
+            const { ready, failures } = window.failureProbe;
+            const { kind, code, canvas } = window.__arcweftFatal;
+            return {
+              ready, kind, code, canvas,
+              count: failures.length,
+              published: failures[0] === window.__arcweftFatal,
+              sample: window.__arcweftImeSample?.fatal === failures[0],
+              readyFlag: document.getElementById(canvas).dataset.arcweftReady,
+            };
           });
-        });
-        await page.goto(`${baseUrl}/index.html`);
-        await page.waitForSelector("#arcweft-fatal:not([hidden])");
-        const fatalText = await page.locator("#arcweft-fatal").textContent();
-        expect(
-          fatalText?.includes("WebGPU is unsupported"),
-          `unexpected fatal text: ${fatalText}`,
-        );
-        const audioButton = await playerShellAudioButton(page);
-        expect(await audioButton.isHidden(), "failed bootstrap exposed the audio activation control");
-      } finally {
-        await page.close();
-      }
-    });
-  } finally {
-    await browser.close();
-    await closeServer(server);
-  }
+          assert.deepEqual(result, {
+            ready: mode === "runtime" ? ["arcweft-canvas"] : [],
+            kind, code, canvas: "arcweft-canvas",
+            count: 1, published: true, sample: mode === "gpu", readyFlag: undefined,
+          });
+          assert.ok(await page.locator("#arcweft-loading").isHidden());
+          if (mode !== "gpu") {
+            const audio = await playerShellAudioButton(page);
+            assert.ok(await audio.isHidden());
+          }
+        } finally {
+          await page.close();
+        }
+      });
+    }
+  });
 }
 
 async function writeCanvasParityScreenshots(browser, baseUrl) {
@@ -587,10 +521,7 @@ async function writeCanvasParityScreenshots(browser, baseUrl) {
     try {
       await checkpoint.apply(page);
       expect(errors.length === 0, `console errors: ${errors.join("\n")}`);
-      await page.locator("#arcweft-canvas").screenshot({
-        path: join(directory, `web-${name}.png`),
-        scale: "device",
-      });
+      await writeFile(join(directory, `web-${name}.png`), await readPlayerCanvas(page));
     } finally {
       await page.close();
     }

@@ -3,7 +3,6 @@
 use super::*;
 use crate::effect_row::prepared::completion::residual::EffectResidualProgram;
 use crate::effect_row::prepared::completion::{ImportedEffectFunction, ImportedEffectRelation};
-use arcweft_core::effect_row::EffectDecisionReplacement;
 use component::CompiledObligations;
 use std::collections::btree_map;
 

@@ -18,6 +18,7 @@ arcweft-audio-core = { workspace = true }
 arcweft-audio-device-cpal = { workspace = true, features = ["native-microphone"] }
 arcweft-bundle = { workspace = true, default-features = true }
 arcweft-core = { workspace = true }
+arcweft-data.workspace = true
 arcweft-profile.workspace = true
 arcweft-desktop-contract = { workspace = true }
 arcweft-desktop-native = { workspace = true }
@@ -57,6 +58,7 @@ arboard.workspace = true
 windows = { workspace = true, features = ["Win32_Foundation"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 blake3.workspace = true
 arcweft-character = { workspace = true }
 arcweft-dialogue = { workspace = true }

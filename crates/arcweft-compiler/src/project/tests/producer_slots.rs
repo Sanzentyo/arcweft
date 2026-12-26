@@ -124,10 +124,16 @@ fn completed(task: &TaskSubmission) -> RuntimeStepInput {
 }
 
 fn assert_delivered(step: &RuntimeStepResult, task: &TaskSubmission) {
-    assert_eq!(step.output.diagnostics.len(), 1);
+    assert!(step.output.diagnostics.is_empty(), "{:?}", step.output);
     assert_eq!(
-        step.output.diagnostics[0].message,
-        format!("task {} sequence 1 delivered", task.task_id())
+        step.output.task_deliveries,
+        [arcweft_core::task::TaskDelivery {
+            task_id: task.task_id(),
+            cursor: TaskPublicationCursor {
+                logical_epoch: LogicalEpoch(0),
+                sequence: TaskSequence(1)
+            },
+        }]
     );
 }
 
@@ -195,15 +201,16 @@ fn assert_awbc_returns(program: &AwbcProgram) {
         product.snapshot_for_save(),
         Err(arcweft_core::awbc::product_step::AwbcProductSaveError::NeedsQuiescence {
             needs
-        }) if needs.len() == 1
+        }) if needs == [task.handle().correlation.need]
     ));
     let candidate = product.snapshot().unwrap();
     let (mut product, error) = product.restore_snapshot_owned(candidate).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("public producer resume requires quiescence"),
-        "{error}"
+        matches!(
+            error,
+            arcweft_core::awbc::product_step::AwbcProductStepBuildError::RestoreSnapshot { .. }
+        ),
+        "{error:?}"
     );
     assert_eq!(product.snapshot().unwrap(), image);
     let step = product.step(completed(&task), options);

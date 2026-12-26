@@ -59,8 +59,7 @@ pub(super) enum CanonicalAtomic {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Char,
     Bytes,
@@ -184,8 +183,7 @@ impl CanonicalAtomic {
             Self::U64 => "u64",
             Self::U128 => "u128",
             Self::USize => "usize",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
+            Self::Float(format) => format.as_str(),
             Self::String => "String",
             Self::Char => "char",
             Self::Bytes => "Bytes",
@@ -616,6 +614,9 @@ impl CanonicalBytes {
             CanonicalType::Atomic(atomic) => {
                 self.u8(1);
                 self.u8(canonical_atomic_tag(*atomic));
+                if let CanonicalAtomic::Float(format) = atomic {
+                    self.u8(format.semantic_tag());
+                }
             }
             CanonicalType::DenseNumeric(ty) => {
                 self.u8(10);
@@ -708,8 +709,7 @@ const fn canonical_atomic_tag(atomic: CanonicalAtomic) -> u8 {
         CanonicalAtomic::U64 => 11,
         CanonicalAtomic::U128 => 12,
         CanonicalAtomic::USize => 13,
-        CanonicalAtomic::F32 => 14,
-        CanonicalAtomic::F64 => 15,
+        CanonicalAtomic::Float(_) => 14,
         CanonicalAtomic::String => 16,
         CanonicalAtomic::Char => 17,
         CanonicalAtomic::Bytes => 18,
@@ -839,18 +839,28 @@ mod tests {
     }
 
     #[test]
-    fn dense_numeric_flow_contracts_encode_all_four_roles_without_source_spelling() {
+    fn dense_numeric_flow_contracts_encode_each_container_and_format_without_source_spelling() {
+        use arcweft_primitives::float::FloatFormat;
+
         let id = flow("flow.dense", "dense_flow_identity");
         let mut digests = std::collections::BTreeSet::new();
-        for (ty, parts) in
-            RuntimeDenseNumericType::ALL
-                .into_iter()
-                .zip([[0, 0], [0, 1], [1, 0], [1, 1]])
-        {
+        // The contract tags are independent of catalog iteration order.
+        for ty in RuntimeDenseNumericType::ALL {
+            let (container, format) = match ty {
+                RuntimeDenseNumericType::Matrix(format) => (0, format),
+                RuntimeDenseNumericType::Tensor(format) => (1, format),
+            };
+            let scalar = match format {
+                FloatFormat::F32 => 0,
+                FloatFormat::F64 => 1,
+                FloatFormat::F16 => 2,
+                FloatFormat::BF16 => 3,
+                FloatFormat::F128 => 4,
+            };
             let mut bytes = CanonicalBytes::domain(b"arcweft.flow-contract\0");
             bytes.canonical_type(&CanonicalType::DenseNumeric(ty));
             let mut expected = domain(b"arcweft.flow-contract\0");
-            expected.extend_from_slice(&[10, parts[0], parts[1]]);
+            expected.extend_from_slice(&[10, container, scalar]);
             assert_eq!(bytes.finish(), expected);
             let mut signature = empty_signature();
             signature.result = Some(CanonicalType::DenseNumeric(ty));

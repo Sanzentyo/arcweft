@@ -438,11 +438,11 @@ impl NativeLexicalExit<RuntimeValue> {
     pub(super) fn snapshot(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<NativeLexicalExit<AwbcRuntimeValueSnapshot>, String> {
-        let action = self.action.borrowed().try_map(|value| {
-            AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner)
-                .map_err(|error| error.to_string())
-        })?;
+    ) -> Result<NativeLexicalExit<AwbcRuntimeValueSnapshot>, AwbcRuntimeValueSnapshotError> {
+        let action = self
+            .action
+            .borrowed()
+            .try_map(|value| AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner))?;
         Ok(NativeLexicalExit {
             target: self.target,
             action,
@@ -454,12 +454,10 @@ impl NativeLexicalExit<AwbcRuntimeValueSnapshot> {
     pub(super) fn into_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<NativeLexicalExit<RuntimeValue>, String> {
-        let action = self.action.try_map(|value| {
-            value
-                .into_admitted_runtime_value(owner)
-                .map_err(|error| error.to_string())
-        })?;
+    ) -> Result<NativeLexicalExit<RuntimeValue>, AwbcRuntimeValueSnapshotError> {
+        let action = self
+            .action
+            .try_map(|value| value.into_admitted_runtime_value(owner))?;
         Ok(NativeLexicalExit {
             target: self.target,
             action,
@@ -597,7 +595,8 @@ pub(crate) struct NativeLexicalDeferScope<V = RuntimeValue> {
     pub(super) deferred: Vec<NativeLexicalDeferred<V>>,
     pub(super) exit: Option<ScopeExit>,
     pub(super) inflight: Option<NativeDeferInFlight>,
-    pub(super) failure: Option<String>,
+    // Every native scope carries this slot. Only a failing cleanup needs a diagnostic.
+    failure: Option<Box<crate::step::RuntimeDiagnostic>>,
 }
 
 pub(super) type NativeLexicalDeferScopeImage = NativeLexicalDeferScope<AwbcRuntimeValueSnapshot>;
@@ -615,6 +614,13 @@ impl<V> NativeLexicalDeferScope<V> {
             inflight: None,
             failure: None,
         }
+    }
+
+    pub(super) fn record_first_failure(
+        &mut self,
+        make: impl FnOnce() -> crate::step::RuntimeDiagnostic,
+    ) {
+        self.failure.get_or_insert_with(|| Box::new(make()));
     }
 
     pub(super) fn freeze_exit(&mut self, exit: ScopeExit) -> ScopeExit {
@@ -655,7 +661,7 @@ pub(super) enum NativeChildScopeProgress {
     Waiting,
     Pop {
         terminal: bool,
-        failure: Option<String>,
+        failure: Option<crate::step::RuntimeDiagnostic>,
     },
 }
 
@@ -751,7 +757,7 @@ impl NativeLexicalDeferScopeImage {
     pub(super) fn from_live(
         scope: &NativeLexicalDeferScope,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             deferred: scope
                 .deferred
@@ -760,14 +766,13 @@ impl NativeLexicalDeferScopeImage {
                     let packet = AwbcRuntimeDeferredRegistrationSnapshot::from_admitted_live(
                         &registration.packet,
                         Some(owner),
-                    )
-                    .map_err(|error| error.to_string())?;
+                    )?;
                     Ok(NativeLexicalDeferred {
                         packet,
                         source: registration.source.clone(),
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             exit: scope.exit,
             inflight: scope.inflight.clone(),
             failure: scope.failure.clone(),
@@ -777,22 +782,19 @@ impl NativeLexicalDeferScopeImage {
     pub(super) fn into_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<NativeLexicalDeferScope, String> {
+    ) -> Result<NativeLexicalDeferScope, AwbcRuntimeValueSnapshotError> {
         Ok(NativeLexicalDeferScope {
             deferred: self
                 .deferred
                 .into_iter()
                 .map(|registration| {
-                    let packet = registration
-                        .packet
-                        .into_admitted_live(owner)
-                        .map_err(|error| error.to_string())?;
+                    let packet = registration.packet.into_admitted_live(owner)?;
                     Ok(NativeLexicalDeferred {
                         packet,
                         source: registration.source,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             exit: self.exit,
             inflight: self.inflight,
             failure: self.failure,
@@ -965,7 +967,7 @@ impl super::Engine {
                 Ok(NativeChildScopeProgress::Waiting)
             }
             NativeDeferScopeStep::Drained => {
-                let failure = defers.failure.take();
+                let failure = defers.failure.take().map(|failure| *failure);
                 defers.exit = None;
                 Ok(NativeChildScopeProgress::Pop { terminal, failure })
             }
@@ -975,7 +977,7 @@ impl super::Engine {
     pub(super) fn complete_deferred_scope_step(
         &mut self,
         terminal: bool,
-        failure: Option<String>,
+        failure: Option<crate::step::RuntimeDiagnostic>,
         output: &mut crate::step::RuntimeStepOutput,
         backend: &mut impl crate::pure::RuntimeCallBackend,
     ) -> Result<(), crate::value::RuntimeEvalError> {
@@ -1096,10 +1098,10 @@ impl super::Engine {
         } else {
             self.unwind_control_stack(output, backend)?;
         }
-        if let Some(failure) = failure {
-            if !matches!(self.fiber.frame.status, super::FlowFiberStatus::Failed(_)) {
-                self.fiber.frame.status = super::FlowFiberStatus::Failed(failure);
-            }
+        if let Some(failure) = failure
+            && !matches!(self.fiber.frame.status, super::FlowFiberStatus::Failed(_))
+        {
+            self.fiber.frame.status = super::FlowFiberStatus::Failed(failure);
         }
         if terminal && self.fiber.frame.control_stack.is_empty() {
             self.fiber.frame.pending_ops.clear();

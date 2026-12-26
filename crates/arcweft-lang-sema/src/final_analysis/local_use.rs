@@ -23,8 +23,8 @@ use arcweft_id::{EffectId, LifetimeRegistryKey};
 use arcweft_lang_hir::{
     body_edges::{HirBodyChild, HirBodyProjection},
     expr::{
-        HirBinaryOp, HirExprKind, HirExpressionOwnedBodyRole, HirExpressionOwnedChild,
-        HirLinePlanStatementRole, HirNestedExpressionPathSegment,
+        HirExprKind, HirExpressionOwnedBodyRole, HirExpressionOwnedChild, HirLinePlanStatementRole,
+        HirNestedExpressionPathSegment,
     },
     identity::{ExprId, LocalId, PatternId, StmtId},
     module::HirModule,
@@ -706,13 +706,12 @@ impl CheckedLocalUseCatalog {
                 for root in entry.roots() {
                     checker.body(root.projection(), &mut item_state)?;
                 }
-                if let Some(body) = entry.body() {
-                    if !open_declarations
+                if let Some(body) = entry.body()
+                    && !open_declarations
                         .iter()
                         .any(|open| std::ptr::eq(*open, body))
-                    {
-                        checker.declaration(body, registry_targets.contains(body.declaration()))?;
-                    }
+                {
+                    checker.declaration(body, registry_targets.contains(body.declaration()))?;
                 }
             }
             if !registry_targets.is_empty() {
@@ -2288,12 +2287,7 @@ impl<'a> LocalUseChecker<'a> {
             HirExprKind::If(value) => self.emit_if_expression(value, state),
             HirExprKind::IfLet(value) => self.emit_if_let_expression(value, state),
             HirExprKind::Match(value) => self.emit_match_expression(value, state),
-            HirExprKind::Binary(value)
-                if matches!(
-                    value.operator(),
-                    HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Implies
-                ) =>
-            {
+            HirExprKind::Binary(value) if value.operator().short_circuit().is_some() => {
                 self.emit_short_circuit_expression(value, state)
             }
             HirExprKind::Block(value) => self.emit_block_expression(value, state),
@@ -2705,8 +2699,8 @@ impl<'a> LocalUseChecker<'a> {
             .analysis
             .expression(owner)
             .and_then(super::CheckedExpression::mutable_place)
-            .filter(|place| !place.fields().is_empty())
-            .is_some()
+            .as_ref()
+            .is_some_and(|place| !place.fields().is_empty())
         {
             let inputs = self
                 .analysis
@@ -3635,8 +3629,10 @@ fn selected_scheduled_callback_roots(
             analysis
                 .expression(callback)
                 .map(super::CheckedExpression::resolution),
-            Some(CheckedExpressionResolution::Closure(_))
-                | Some(CheckedExpressionResolution::ImplicitCallable(_))
+            Some(
+                CheckedExpressionResolution::Closure(_)
+                    | CheckedExpressionResolution::ImplicitCallable(_)
+            )
         ) {
             continue;
         }

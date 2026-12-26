@@ -1,8 +1,8 @@
 //! Sans I/O helpers for Agent REPL frontends.
 
 use arcweft_lang_syntax::parser::{
-    FragmentKind, ParseCompletion, ParseOptions, UnboundFragment, parse_expression_fragment,
-    parse_statement_fragment,
+    FragmentKind, FunctionBodyShape, ParseCompletion, ParseOptions, UnboundFragment,
+    parse_function_body_fragment,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -102,6 +102,9 @@ pub enum AgentReplFragmentKind {
 /// Parse diagnostic shape independent from parser internals and terminal protocols.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentReplParseDiagnostic {
+    pub code: String,
+    pub start: usize,
+    pub end: usize,
     pub message: String,
     pub expected: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,6 +117,21 @@ pub struct AgentReplCellClassification {
     pub completion: AgentReplCellCompletion,
     pub fragment_kind: AgentReplFragmentKind,
     pub errors: Vec<AgentReplParseDiagnostic>,
+}
+
+impl AgentReplCellClassification {
+    /// A grammar-selected fragment with no missing boundaries.
+    #[must_use]
+    pub const fn complete(fragment_kind: AgentReplFragmentKind) -> Self {
+        Self {
+            completion: AgentReplCellCompletion {
+                kind: AgentReplCellCompletionKind::Complete,
+                expected: Vec::new(),
+            },
+            fragment_kind,
+            errors: Vec::new(),
+        }
+    }
 }
 
 /// Completion state with expected boundary tokens for incomplete cells.
@@ -226,33 +244,18 @@ pub fn agent_repl_highlight_tokens(source: &str) -> Vec<AgentReplHighlightToken>
     tokens
 }
 
-/// Classifies one source-free REPL cell through the exact standalone grammar entrypoints.
+/// Classifies the entire body, including a partial last statement. Only a
+/// document-backed session can additionally recognize top-level items.
 pub fn agent_repl_classify_cell(source: &str) -> AgentReplCellClassification {
-    if source.starts_with("let ")
-        || source.starts_with("try ")
-        || source.starts_with("expect(")
-        || source.starts_with("deny(")
-        || source.starts_with("wait(")
-    {
-        return classification_from_fragment(
-            &parse_statement_fragment(source, ParseOptions::default()),
-            AgentReplFragmentKind::Statements,
-        );
-    }
-    let expression = parse_expression_fragment(source, ParseOptions::default());
-    if matches!(
-        expression.completion(),
-        ParseCompletion::Complete | ParseCompletion::Incomplete { .. }
-    ) {
-        return classification_from_fragment(&expression, AgentReplFragmentKind::Expression);
-    }
-    let statement = parse_statement_fragment(source, ParseOptions::default());
-    let kind = if matches!(statement.completion(), ParseCompletion::Invalid) {
-        AgentReplFragmentKind::Unknown
-    } else {
-        AgentReplFragmentKind::Statements
+    let body = parse_function_body_fragment(source, ParseOptions::default());
+    let kind = match body.shape() {
+        Some(FunctionBodyShape::Expression) => AgentReplFragmentKind::Expression,
+        Some(FunctionBodyShape::Statements | FunctionBodyShape::EndsInReturn) => {
+            AgentReplFragmentKind::Statements
+        }
+        None => AgentReplFragmentKind::Unknown,
     };
-    classification_from_fragment(&statement, kind)
+    classification_from_fragment(&body, kind)
 }
 
 /// Projects an explicitly selected exact standalone fragment for editor transports.
@@ -291,8 +294,11 @@ fn classification_from_fragment<K: FragmentKind>(
             .diagnostics()
             .iter()
             .map(|diagnostic| AgentReplParseDiagnostic {
+                code: diagnostic.code().to_owned(),
+                start: diagnostic.range().start(),
+                end: diagnostic.range().end(),
                 message: diagnostic.message().to_owned(),
-                expected: Vec::new(),
+                expected: diagnostic.expected().to_vec(),
                 found: None,
             })
             .collect(),
@@ -838,7 +844,15 @@ mod tests {
 
     #[test]
     fn repl_classify_cell_reports_incomplete_expression_boundaries() {
-        for source in ["let value =", "try", "metric(@metric.score) >"] {
+        for source in [
+            "let value =",
+            "let value = 1; let next =",
+            "let value = 1; value +",
+            "let value = // still editing",
+            "return",
+            "try",
+            "metric(@metric.score) >",
+        ] {
             let classified = agent_repl_classify_cell(source);
 
             assert_eq!(

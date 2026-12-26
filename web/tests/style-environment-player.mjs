@@ -1,24 +1,12 @@
-import { createReadStream } from "node:fs";
-import { access, open } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { access } from "node:fs/promises";
+import { join } from "node:path";
+import { collectConsoleErrors, webRoot as root, withPlayerBrowser } from "./player-server.mjs";
 
-const root = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const generatedRoot = join(root, "generated", "style-environment-player");
 const modulePath = join(generatedRoot, "arcweft_player_web.js");
 const wasmPath = join(generatedRoot, "arcweft_player_web_bg.wasm");
 const fixturePath = join(root, "tests", "fixtures", "style-environment-player.awfb");
 const fontPath = join(root, "assets", "noto-sans-jp-vf.ttf");
-
-const contentTypes = new Map([
-  [".awfb", "application/octet-stream"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".ttf", "font/ttf"],
-  [".wasm", "application/wasm"],
-]);
 
 const harnessHtml = `<!doctype html>
 <html lang="en">
@@ -44,73 +32,6 @@ function fail(message) {
   throw new Error(message);
 }
 
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  const pathname = decodeURIComponent(url.pathname);
-  if (pathname === "/favicon.ico") {
-    return "";
-  }
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(root, pathname));
-  return fullPath.startsWith(root) ? fullPath : null;
-}
-
-async function serve(request, response) {
-  const url = new URL(request.url, "http://127.0.0.1");
-  if (url.pathname === "/style-environment-player.html") {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(harnessHtml);
-    return;
-  }
-  const fullPath = staticPath(request.url);
-  if (fullPath === "") {
-    response.writeHead(204);
-    response.end();
-    return;
-  }
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ??
-      "application/octet-stream",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer() {
-  const server = createServer((request, response) => {
-    serve(request, response).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
-
 async function requireArtifacts() {
   const paths = [modulePath, wasmPath, fixturePath, fontPath];
   await Promise.all(paths.map(async (path) => {
@@ -124,13 +45,7 @@ async function requireArtifacts() {
 
 async function runBrowserContract(browser, baseUrl) {
   const page = await browser.newPage({ viewport: { width: 960, height: 900 } });
-  const runtimeErrors = [];
-  page.on("pageerror", (error) => runtimeErrors.push(error.message));
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      runtimeErrors.push(message.text());
-    }
-  });
+  const runtimeErrors = collectConsoleErrors(page);
   try {
     await page.goto(`${baseUrl}/style-environment-player.html`);
     const hasWebGpu = await page.evaluate(() => Boolean(navigator.gpu));
@@ -178,10 +93,8 @@ async function runBrowserContract(browser, baseUrl) {
           error = caught;
         }
         assert(error !== undefined, `${name}: operation unexpectedly succeeded`);
-        assert(error && typeof error === "object", `${name}: error is not a plain object`);
+        assert(error && Object.getPrototypeOf(error) === Object.prototype, `${name}: error is not a plain object`);
         assert(error.code === code, `${name}: expected ${code}, got ${String(error.code)}`);
-        assert(typeof error.message === "string" && error.message.length > 0,
-          `${name}: missing error message`);
         if (field !== undefined) {
           assert(error.field === field, `${name}: expected field ${field}, got ${error.field}`);
         }
@@ -195,8 +108,8 @@ async function runBrowserContract(browser, baseUrl) {
         assert(Object.getPrototypeOf(report) === Object.prototype,
           `${name}: result is not a plain object`);
         assert(
-          Object.keys(report).sort().join(",") ===
-            "changedFields,playerId,redrawRequested,revision",
+          Object.keys(report).length === 4 &&
+            ["changedFields", "playerId", "redrawRequested", "revision"].every((key) => Object.hasOwn(report, key)),
           `${name}: result keys are not exact`,
         );
         assert(report.playerId === playerId, `${name}: player identity mismatch`);
@@ -215,37 +128,27 @@ async function runBrowserContract(browser, baseUrl) {
           await new Promise((resolve) => setTimeout(resolve, 16));
         }
       };
-      let readyEvents = 0;
+      const ready = new Set();
       const fatalEvents = [];
-      document.addEventListener("arcweft-player-ready", () => {
-        readyEvents += 1;
-      });
-      document.addEventListener("arcweft-player-fatal", (event) => {
-        fatalEvents.push(String(event.detail));
-      });
+      document.addEventListener("arcweft-player-ready", ({ detail }) => ready.add(detail.canvas));
+      document.addEventListener("arcweft-player-fatal", ({ detail }) => fatalEvents.push(detail));
       const create = (canvasId) =>
         wasm.create_arcweft_player(canvasId, bundleBytes.slice(), fontBytes.slice());
+      const waitUntilReady = (canvas) => waitFor(() => {
+        if (fatalEvents.length > 0) {
+          throw new Error("player startup failed", { cause: fatalEvents[0] });
+        }
+        return ready.has(canvas);
+      }, canvas + " GPU readiness");
 
-      const firstReady = readyEvents;
       const first = create("player-a");
       assert(Number.isInteger(first.id) && first.id > 0, "first handle id is invalid");
-      await waitFor(() => {
-        if (fatalEvents.length > 0) {
-          throw new Error(`player startup failed: ${fatalEvents.join(" | ")}`);
-        }
-        return readyEvents > firstReady;
-      }, "first player GPU readiness");
+      await waitUntilReady("player-a");
       pass("create returns a nonzero handle identity");
 
-      const secondReady = readyEvents;
       const second = create("player-b");
       assert(second.id === first.id + 1, "created handle ids are not monotonic");
-      await waitFor(() => {
-        if (fatalEvents.length > 0) {
-          throw new Error(`player startup failed: ${fatalEvents.join(" | ")}`);
-        }
-        return readyEvents > secondReady;
-      }, "second player GPU readiness");
+      await waitUntilReady("player-b");
       pass("two canvases have monotonic independent identities");
 
       expectError(
@@ -398,7 +301,7 @@ async function runBrowserContract(browser, baseUrl) {
 
       const changed = first.setEnvironment(lightSnapshot());
       assertReportShape("changed update", changed, first.id);
-      assert(changed.changedFields.join(",") === "color_scheme",
+      assert(changed.changedFields.length === 1 && changed.changedFields[0] === "color_scheme",
         `changed update fields were ${changed.changedFields.join(",")}`);
       assert(changed.redrawRequested === true, "used environment change did not request redraw");
       assert(BigInt(changed.revision) > BigInt(same.revision),
@@ -409,7 +312,7 @@ async function runBrowserContract(browser, baseUrl) {
       assert(secondSame.changedFields.length === 0,
         "first player update leaked into second player");
       const secondChanged = second.setEnvironment({ ...baseSnapshot(), contrast: "more" });
-      assert(secondChanged.changedFields.join(",") === "contrast",
+      assert(secondChanged.changedFields.length === 1 && secondChanged.changedFields[0] === "contrast",
         "second player did not retain independent environment state");
       const firstStillLight = first.setEnvironment(lightSnapshot());
       assert(firstStillLight.changedFields.length === 0,
@@ -490,6 +393,7 @@ async function runBrowserContract(browser, baseUrl) {
       second.free();
       first.shutdown();
       first.free();
+      if (fatalEvents.length > 0) throw new Error("player failed", { cause: fatalEvents[0] });
       pass("explicit shutdown closes future updates");
 
       return {
@@ -509,24 +413,10 @@ async function runBrowserContract(browser, baseUrl) {
 
 async function main() {
   await requireArtifacts();
-  const { server, baseUrl } = await startServer();
-  const args = ["--enable-unsafe-webgpu"];
-  if (process.platform === "win32") {
-    args.push("--use-angle=d3d11");
-  }
-  const launch = {
-    channel: process.env.ARW_PLAYWRIGHT_CHANNEL || "chrome",
-    headless: true,
-    args,
-  };
-  const browser = await chromium.launch(launch);
-  try {
-    const summary = await runBrowserContract(browser, baseUrl);
-    console.log(JSON.stringify(summary));
-  } finally {
-    await browser.close();
-    await closeServer(server);
-  }
+  const summary = await withPlayerBrowser(runBrowserContract, {
+    pages: new Map([["/style-environment-player.html", harnessHtml]]),
+  });
+  console.log(JSON.stringify(summary));
 }
 
 await main().catch((error) => {

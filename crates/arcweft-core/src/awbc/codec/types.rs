@@ -448,6 +448,23 @@ impl Wire for AwbcHeader {
     }
 }
 
+impl Wire for arcweft_primitives::float::FloatFormat {
+    fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
+        writer.write_u8(self.semantic_tag());
+        Ok(())
+    }
+
+    fn read_wire(reader: &mut Reader<'_>) -> Result<Self, AwbcCodecError> {
+        let offset = reader.offset();
+        let tag = reader.read_u8()?;
+        Self::from_semantic_tag(tag).ok_or(AwbcCodecError::UnknownTag {
+            kind: "float format",
+            tag,
+            offset,
+        })
+    }
+}
+
 impl Wire for AwbcSignedIntKind {
     fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
         writer.write_u8(self.encoded());
@@ -765,8 +782,9 @@ impl Wire for AwbcRuntimeType {
             1 => AwbcRuntimeTypeShape::Bool,
             2 => AwbcRuntimeTypeShape::Int(AwbcSignedIntKind::read_wire(reader)?),
             3 => AwbcRuntimeTypeShape::UInt(AwbcUnsignedIntKind::read_wire(reader)?),
-            4 => AwbcRuntimeTypeShape::F32,
-            5 => AwbcRuntimeTypeShape::F64,
+            4 => AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::read_wire(
+                reader,
+            )?),
             6 => AwbcRuntimeTypeShape::String,
             7 => AwbcRuntimeTypeShape::Char,
             8 => AwbcRuntimeTypeShape::Duration,
@@ -787,10 +805,9 @@ impl Wire for AwbcRuntimeType {
                 arguments: Vec::<AwbcTypeId>::read_wire(reader)?,
                 cases: Vec::<AwbcVariantCase>::read_wire(reader)?,
             },
-            14 => AwbcRuntimeTypeShape::MatrixF32,
-            15 => AwbcRuntimeTypeShape::MatrixF64,
-            16 => AwbcRuntimeTypeShape::TensorF32,
-            17 => AwbcRuntimeTypeShape::TensorF64,
+            14 => AwbcRuntimeTypeShape::DenseNumeric(
+                crate::math::RuntimeDenseNumericType::read_wire(reader)?,
+            ),
             18 => AwbcRuntimeTypeShape::Task(AwbcTypeId::read_wire(reader)?),
             19 => AwbcRuntimeTypeShape::Need(AwbcTypeId::read_wire(reader)?),
             20 => AwbcRuntimeTypeShape::Dynamic,
@@ -945,14 +962,7 @@ fn write_runtime_type_shape(
         }
         AwbcRuntimeTypeShape::Int(kind) => write_tagged(writer, 2, kind),
         AwbcRuntimeTypeShape::UInt(kind) => write_tagged(writer, 3, kind),
-        AwbcRuntimeTypeShape::F32 => {
-            writer.write_u8(4);
-            Ok(())
-        }
-        AwbcRuntimeTypeShape::F64 => {
-            writer.write_u8(5);
-            Ok(())
-        }
+        AwbcRuntimeTypeShape::Float(format) => write_tagged(writer, 4, format),
         AwbcRuntimeTypeShape::String => {
             writer.write_u8(6);
             Ok(())
@@ -970,22 +980,7 @@ fn write_runtime_type_shape(
             reference.write_wire(writer)?;
             Ok(())
         }
-        AwbcRuntimeTypeShape::MatrixF32 => {
-            writer.write_u8(14);
-            Ok(())
-        }
-        AwbcRuntimeTypeShape::MatrixF64 => {
-            writer.write_u8(15);
-            Ok(())
-        }
-        AwbcRuntimeTypeShape::TensorF32 => {
-            writer.write_u8(16);
-            Ok(())
-        }
-        AwbcRuntimeTypeShape::TensorF64 => {
-            writer.write_u8(17);
-            Ok(())
-        }
+        AwbcRuntimeTypeShape::DenseNumeric(ty) => write_tagged(writer, 14, ty),
         AwbcRuntimeTypeShape::Dynamic => {
             writer.write_u8(20);
             Ok(())
@@ -1134,18 +1129,14 @@ fn write_runtime_type_composite_shape(
         | AwbcRuntimeTypeShape::Bool
         | AwbcRuntimeTypeShape::Int(_)
         | AwbcRuntimeTypeShape::UInt(_)
-        | AwbcRuntimeTypeShape::F32
-        | AwbcRuntimeTypeShape::F64
+        | AwbcRuntimeTypeShape::Float(_)
         | AwbcRuntimeTypeShape::String
         | AwbcRuntimeTypeShape::Color
         | AwbcRuntimeTypeShape::Char
         | AwbcRuntimeTypeShape::Bytes
         | AwbcRuntimeTypeShape::Duration
         | AwbcRuntimeTypeShape::EntityRef(_)
-        | AwbcRuntimeTypeShape::MatrixF32
-        | AwbcRuntimeTypeShape::MatrixF64
-        | AwbcRuntimeTypeShape::TensorF32
-        | AwbcRuntimeTypeShape::TensorF64
+        | AwbcRuntimeTypeShape::DenseNumeric(_)
         | AwbcRuntimeTypeShape::Dynamic
         | AwbcRuntimeTypeShape::Never
         | AwbcRuntimeTypeShape::Progress
@@ -1237,6 +1228,18 @@ impl Wire for AwbcConstant {
                 kind.write_wire(writer)?;
                 bits.write_wire(writer)?;
             }
+            Self::F16Bits(value) => {
+                writer.write_u8(20);
+                value.write_wire(writer)?;
+            }
+            Self::BF16Bits(value) => {
+                writer.write_u8(21);
+                value.write_wire(writer)?;
+            }
+            Self::F128Bits(value) => {
+                writer.write_u8(22);
+                writer.write_u128_le(*value);
+            }
             Self::F32Bits(value) => {
                 writer.write_u8(4);
                 writer.write_f32_bits(*value);
@@ -1326,6 +1329,9 @@ impl Wire for AwbcConstant {
                 kind: AwbcUnsignedIntKind::read_wire(reader)?,
                 bits: <[u8; 16]>::read_wire(reader)?,
             },
+            20 => Self::F16Bits(u16::read_wire(reader)?),
+            21 => Self::BF16Bits(u16::read_wire(reader)?),
+            22 => Self::F128Bits(reader.read_u128_le()?),
             4 => Self::F32Bits(reader.read_f32_bits()?),
             5 => Self::F64Bits(reader.read_f64_bits()?),
             6 => Self::String(AwbcStringId::read_wire(reader)?),
@@ -1371,17 +1377,46 @@ impl Wire for AwbcConstant {
     }
 }
 
-impl Wire for crate::math::RuntimeDenseNumericPayload {
+impl Wire for crate::math::RuntimeDenseNumericType {
     fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
-        for part in self.ty().semantic_parts() {
+        for part in self.semantic_parts() {
             writer.write_u8(part);
         }
+        Ok(())
+    }
+
+    fn read_wire(reader: &mut Reader<'_>) -> Result<Self, AwbcCodecError> {
+        let offset = reader.offset();
+        Self::from_semantic_parts([reader.read_u8()?, reader.read_u8()?]).ok_or_else(|| {
+            AwbcCodecError::InvalidMetadata {
+                kind: "dense numeric type",
+                offset,
+                message: "dense type roles are invalid".to_owned(),
+            }
+        })
+    }
+}
+
+impl Wire for crate::math::RuntimeDenseNumericPayload {
+    fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
+        self.ty().write_wire(writer)?;
         writer.write_len(self.dimensions().len())?;
         for dimension in self.dimensions() {
             writer.write_u64_var(*dimension);
         }
         writer.write_len(self.elements().len())?;
         match self.elements() {
+            crate::math::RuntimeDenseNumericElements::F16(values)
+            | crate::math::RuntimeDenseNumericElements::BF16(values) => {
+                for value in values {
+                    writer.write_u16_le(*value);
+                }
+            }
+            crate::math::RuntimeDenseNumericElements::F128(values) => {
+                for value in values {
+                    writer.write_u128_le(*value);
+                }
+            }
             crate::math::RuntimeDenseNumericElements::F32(values) => {
                 for value in values {
                     writer.write_f32_bits(*value);
@@ -1398,15 +1433,7 @@ impl Wire for crate::math::RuntimeDenseNumericPayload {
 
     fn read_wire(reader: &mut Reader<'_>) -> Result<Self, AwbcCodecError> {
         let offset = reader.offset();
-        let ty = crate::math::RuntimeDenseNumericType::from_semantic_parts([
-            reader.read_u8()?,
-            reader.read_u8()?,
-        ])
-        .ok_or_else(|| AwbcCodecError::InvalidMetadata {
-            kind: "dense numeric constant",
-            offset,
-            message: "dense type roles are invalid".to_owned(),
-        })?;
+        let ty = crate::math::RuntimeDenseNumericType::read_wire(reader)?;
         let rank = reader.read_len()?;
         Reader::check_limit("collection_items", rank, reader.budget().collection_items)?;
         let dimensions = (0..rank)
@@ -1421,13 +1448,28 @@ impl Wire for crate::math::RuntimeDenseNumericPayload {
                 message: error.to_string(),
             }
         })?;
-        let elements = match ty.scalar_width() {
-            crate::math::RuntimeFloatWidth::F32 => crate::math::RuntimeDenseNumericElements::F32(
+        let elements = match ty.scalar_format() {
+            crate::math::FloatFormat::F16 => crate::math::RuntimeDenseNumericElements::F16(
+                (0..len)
+                    .map(|_| reader.read_u16_le())
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            crate::math::FloatFormat::BF16 => crate::math::RuntimeDenseNumericElements::BF16(
+                (0..len)
+                    .map(|_| reader.read_u16_le())
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            crate::math::FloatFormat::F128 => crate::math::RuntimeDenseNumericElements::F128(
+                (0..len)
+                    .map(|_| reader.read_u128_le())
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            crate::math::FloatFormat::F32 => crate::math::RuntimeDenseNumericElements::F32(
                 (0..len)
                     .map(|_| reader.read_f32_bits())
                     .collect::<Result<Vec<_>, _>>()?,
             ),
-            crate::math::RuntimeFloatWidth::F64 => crate::math::RuntimeDenseNumericElements::F64(
+            crate::math::FloatFormat::F64 => crate::math::RuntimeDenseNumericElements::F64(
                 (0..len)
                     .map(|_| reader.read_f64_bits())
                     .collect::<Result<Vec<_>, _>>()?,
@@ -1690,7 +1732,7 @@ mod opaque_wire_tests {
         values[..2].copy_from_slice(&[0x0102_0304, 0xa0b0_c0d0]);
         let constant = AwbcConstant::DenseNumeric(
             crate::math::RuntimeDenseNumericPayload::try_new(
-                crate::math::RuntimeDenseNumericType::Tensor(crate::math::RuntimeFloatWidth::F32),
+                crate::math::RuntimeDenseNumericType::Tensor(crate::math::FloatFormat::F32),
                 vec![1, 128],
                 crate::math::RuntimeDenseNumericElements::F32(values),
             )
@@ -1728,20 +1770,22 @@ mod opaque_wire_tests {
 
     #[test]
     fn dense_constant_decoder_rejects_roles_and_storage_before_payload() {
-        for bytes in [
-            vec![15, 2, 0],             // Unknown container role.
-            vec![15, 0, 2],             // Unknown scalar role.
-            vec![15, 1, 0, 0, 1],       // Rank zero before a missing payload.
-            vec![15, 0, 0, 2, 1, 2, 1], // Shape/storage mismatch before a missing payload.
+        for (bytes, expected) in [
+            (vec![15, 2, 0], "dense numeric type"), // Unknown container role.
+            (vec![15, 0, 5], "dense numeric type"), // Unknown scalar role.
+            (vec![15, 1, 0, 0, 1], "dense numeric constant"), // Rank zero.
+            (vec![15, 0, 0, 2, 1, 2, 1], "dense numeric constant"), // Shape mismatch.
+            (vec![15, 0, 2, 2, 1, 2, 1], "dense numeric constant"), // Same for binary16.
+            (vec![15, 0, 3, 2, 1, 2, 1], "dense numeric constant"), // bfloat16
+            (vec![15, 0, 4, 2, 1, 2, 1], "dense numeric constant"), // binary128
         ] {
             let mut reader = Reader::new(&bytes, &AwbcDecodeBudget::default());
-            assert!(matches!(
-                AwbcConstant::read_wire(&mut reader),
-                Err(AwbcCodecError::InvalidMetadata {
-                    kind: "dense numeric constant",
-                    ..
-                })
-            ));
+            assert!(
+                matches!(AwbcConstant::read_wire(&mut reader),
+                    Err(AwbcCodecError::InvalidMetadata {kind,..}) if kind==expected
+                ),
+                "{bytes:?}"
+            );
         }
         let mut reader = Reader::new(&[16], &AwbcDecodeBudget::default());
         assert!(matches!(

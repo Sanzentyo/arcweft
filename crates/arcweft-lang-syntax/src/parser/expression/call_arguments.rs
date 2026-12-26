@@ -1,5 +1,6 @@
 //! Parenthesized Call argument ownership on the shared expression cursor.
 
+use crate::grammar::kinds::FixedPunctuation;
 use crate::name::{CallArgumentName, SyntaxNameIssue};
 use crate::parser::cursor::is_trivia_kind;
 
@@ -7,7 +8,7 @@ use super::{
     DocumentParser, ExpressionComponentRole, PendingExpressionComponent, SourceRange,
     SyntaxCallArgumentListTerminator, SyntaxCallArgumentPart, SyntaxCallArgumentProjection,
     SyntaxKind, SyntaxName, SyntaxRequiredTokenState, SyntaxRole, bump_until, completed_slot,
-    emit_close_delimiter, emit_expression_node, emit_open_delimiter, find_top_level_boundary,
+    emit_close_delimiter, emit_expression_node, emit_open_delimiter, find_expression_boundary,
     trimmed_end,
 };
 
@@ -37,7 +38,7 @@ pub(in crate::parser) fn emit_parenthesized_call_tail(
         .current()
         .expect("postfix Call dispatch retains the opening parenthesis")
         .range();
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     parser.start(SyntaxKind::ArgumentList, SyntaxRole::Element(0));
     let mut arguments = Vec::new();
     let mut argument_components = Vec::new();
@@ -49,7 +50,7 @@ pub(in crate::parser) fn emit_parenthesized_call_tail(
         }
         let ordinal = u16::try_from(arguments.len())
             .expect("document grammar budget keeps Call argument ordinals in u16");
-        let argument_end = find_top_level_boundary(parser, parser.cursor(), end, &[",", ")"]);
+        let argument_end = find_expression_boundary(parser, parser.cursor(), end, &[",", ")"]);
         let argument = emit_call_argument(parser, argument_end, ordinal);
         arguments.push(argument.projection);
         argument_components.extend(argument.components);
@@ -84,8 +85,7 @@ pub(in crate::parser) fn emit_parenthesized_call_tail(
     };
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.expression.missing_call_close",
     );
     let mut components = vec![PendingExpressionComponent::new(
@@ -138,7 +138,7 @@ fn emit_call_argument(
 ) -> EmittedCallArgument {
     let start_event = parser.event_position();
     parser.start(SyntaxKind::CallArgument, SyntaxRole::Argument(ordinal));
-    let assignment = find_top_level_boundary(parser, parser.cursor(), end, &["="]);
+    let assignment = find_expression_boundary(parser, parser.cursor(), end, &["="]);
     let (projection, mut components) =
         parser.with_expression_context(parser.expression_context().value(), |parser| {
             if assignment < end {
@@ -263,7 +263,7 @@ fn emit_unnamed_call_argument(
     SyntaxCallArgumentProjection,
     Vec<PendingExpressionComponent>,
 ) {
-    let spread = find_top_level_boundary(parser, parser.cursor(), end, &["..."]);
+    let spread = find_expression_boundary(parser, parser.cursor(), end, &["..."]);
     let value = emit_expression_node(parser, spread, SyntaxRole::Operand);
     let value_range = parser
         .completed_range(value.start_event)

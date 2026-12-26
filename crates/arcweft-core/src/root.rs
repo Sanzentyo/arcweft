@@ -15,6 +15,9 @@ use crate::pattern::{RuntimeBuiltinVariantCaseIdentity, RuntimeVariantIdentity};
 use crate::plan::{
     EntryRuntimeId, FlowRuntimeId, RuntimeEntryRoles, RuntimePlan, RuntimePlanError,
 };
+use crate::step::{RuntimeHostCallId, RuntimeHostCallRequest, RuntimeHostCallStart};
+use crate::task::{GenerationId, NeedProducerAdmissionError, NeedProducerRegistry};
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::{
     RuntimeFlowParameterBinding, RuntimePayload, RuntimeReductionProducer, RuntimeReductionValue,
     RuntimeValue, validate_replay_safe_node, validate_replay_safe_value,
@@ -218,6 +221,36 @@ pub struct RuntimeCommandEnvelope<P = RuntimePayload> {
     pub transition: TransitionSequence,
     pub index: u32,
     pub command: RuntimeCommand<P>,
+}
+
+/// The transition and index identify a command across dispatch retries.
+impl<P> RuntimeCommandEnvelope<P> {
+    #[must_use]
+    pub fn host_call_id(&self) -> RuntimeHostCallId {
+        RuntimeHostCallId(format!(
+            "arcweft.root-command.{}.{}",
+            self.transition.get(),
+            self.index
+        ))
+    }
+}
+
+/// No command or task receipt is consumed on a rejected dispatch.
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum RootCommandDispatchError {
+    #[error("driver command acknowledgement does not match the committed command prefix")]
+    PrefixMismatch,
+    #[error("root command expected request {expected:?}, got {actual:?}")]
+    RequestMismatch {
+        expected: RuntimeHostCallId,
+        actual: RuntimeHostCallId,
+    },
+    #[error("root-command host task {request:?} admission failed: {source}")]
+    TaskAdmission {
+        request: RuntimeHostCallId,
+        #[source]
+        source: Box<NeedProducerAdmissionError>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -507,8 +540,6 @@ pub enum RootRuntimeError {
     NoActiveReducer,
     #[error("root event sequence does not equal the transition cursor")]
     EventSequenceMismatch,
-    #[error("driver command acknowledgement does not match the committed command prefix")]
-    CommandAcknowledgementMismatch,
     #[error("root runtime has failed")]
     Failed,
 }
@@ -923,24 +954,22 @@ impl RootRuntime {
     pub fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<RootRuntimeRollbackImage, String> {
+    ) -> Result<RootRuntimeRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.admit_retained(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
                 RuntimeSchemaLimits::engine_default(),
             ),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.snapshot_admitted(owner)
     }
 
     pub(crate) fn snapshot_admitted(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<RootRuntimeRollbackImage, String> {
+    ) -> Result<RootRuntimeRollbackImage, AwbcRuntimeValueSnapshotError> {
         let image = |value: &crate::value::RuntimeValue| {
             crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner)
-                .map_err(|error| error.to_string())
         };
         Ok(RootRuntimeRollbackImage {
             active: ActiveRootState {
@@ -965,7 +994,7 @@ impl RootRuntime {
                             payload: image(event.payload.value())?,
                         })
                     })
-                    .collect::<Result<_, String>>()?,
+                    .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                 committed_commands: self
                     .active
                     .committed_commands
@@ -981,7 +1010,7 @@ impl RootRuntime {
                             ),
                         })
                     })
-                    .collect::<Result<_, String>>()?,
+                    .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             },
             roles: self.roles.clone(),
             reducer: self.reducer.clone(),
@@ -993,22 +1022,20 @@ impl RootRuntime {
     pub fn from_rollback_image(
         image: RootRuntimeRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_retained(
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    RuntimeSchemaLimits::engine_default(),
-                ),
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_retained(
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                RuntimeSchemaLimits::engine_default(),
+            ),
+        )?;
         Self::from_admitted_rollback_image(image, owner)
     }
 
     pub(crate) fn from_admitted_rollback_image<'a>(
         image: RootRuntimeRollbackImage,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let owner = owner.into();
         let RootRuntime {
             active: image,
@@ -1018,9 +1045,7 @@ impl RootRuntime {
             failure,
         } = image;
         let value = |image: crate::value::AwbcRuntimeValueSnapshot| {
-            image
-                .into_admitted_runtime_value(owner)
-                .map_err(|error| error.to_string())
+            image.into_admitted_runtime_value(owner)
         };
         Ok(Self {
             active: ActiveRootState {
@@ -1043,7 +1068,7 @@ impl RootRuntime {
                             payload: RuntimePayload(value(event.payload)?),
                         })
                     })
-                    .collect::<Result<_, String>>()?,
+                    .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                 committed_commands: image
                     .committed_commands
                     .into_iter()
@@ -1059,7 +1084,7 @@ impl RootRuntime {
                             ),
                         })
                     })
-                    .collect::<Result<_, String>>()?,
+                    .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             },
             roles,
             reducer,
@@ -1291,24 +1316,49 @@ impl RootRuntime {
         })
     }
 
-    /// Acknowledges the exact committed prefix after the existing driver has
-    /// accepted it into its dispatch/result boundary.
-    pub fn acknowledge_published_commands(
-        &mut self,
-        accepted: &[RuntimeCommandEnvelope],
-    ) -> Result<(), RootRuntimeError> {
-        if accepted.len() > self.active.committed_commands.len()
-            || self
-                .active
-                .committed_commands
-                .iter()
-                .zip(accepted)
-                .any(|(pending, accepted)| pending != accepted)
-        {
-            return Err(RootRuntimeError::CommandAcknowledgementMismatch);
+    pub(crate) fn publish_commands(
+        root: Option<&mut Self>,
+        commands: &[RuntimeCommandEnvelope],
+        starts: Vec<RuntimeHostCallStart>,
+        generation: GenerationId,
+        registry: &mut NeedProducerRegistry,
+    ) -> Result<Vec<RuntimeHostCallRequest>, RootCommandDispatchError> {
+        if commands.len() != starts.len() {
+            return Err(RootCommandDispatchError::PrefixMismatch);
         }
-        self.active.committed_commands.drain(..accepted.len());
-        Ok(())
+        if commands.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = root.ok_or(RootCommandDispatchError::PrefixMismatch)?;
+        let pending = &mut root.active.committed_commands;
+        if !pending.iter().take(commands.len()).eq(commands) {
+            return Err(RootCommandDispatchError::PrefixMismatch);
+        }
+
+        // A later invalid request must not strand an earlier task or advance
+        // its launch ordinal. No work is visible to a host during admission.
+        let mut requests = Vec::with_capacity(commands.len());
+        let mut transaction = registry.task_admissions_transaction();
+        for (command, start) in commands.iter().zip(starts) {
+            let expected = command.host_call_id();
+            if start.id != expected {
+                return Err(RootCommandDispatchError::RequestMismatch {
+                    expected,
+                    actual: start.id,
+                });
+            }
+            let request = start
+                .admit_with(generation, |spec| transaction.ensure_task(spec))
+                .map_err(|source| RootCommandDispatchError::TaskAdmission {
+                    request: expected,
+                    source: Box::new(source),
+                })?;
+            requests.push(request);
+        }
+
+        pending.drain(..commands.len());
+        transaction.commit();
+        Ok(requests)
     }
 
     pub fn ingress(

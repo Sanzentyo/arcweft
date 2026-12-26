@@ -24,19 +24,18 @@ use crate::app::project::{
     SourceSelection, compiled_verification_report, resolve_source_selection_or_default_profile,
     runtime_pure_config_for_selection,
 };
-use crate::app::shared::print_json;
-use crate::output::{RuntimeExecutorTier, RuntimeRunReport};
+use crate::output::RuntimeRunReport;
 use arcweft_bundle::{
-    ArcweftBundle, BundleFormat, BundleVirtualFileSpace,
+    ArcweftBundle, BundleFormat,
     patch::{PatchCompatibility, encode_patch_bundle},
 };
-use arcweft_core::engine::{FlowFiberStatus, FlowStatusLabelStyle};
 use arcweft_core::plan::RuntimeEntryKind;
+use arcweft_id::VirtualPathSpace;
 use arcweft_launch::{LaunchKind, LaunchPlayerViewportFit, resolve::ResolvedLaunchProfile};
 #[cfg(feature = "native-player")]
 use arcweft_layout::ScalePolicy;
 use arcweft_runtime_accelerator::RuntimePureAcceleratorConfig;
-use arcweft_runtime_host::{NativeAdapterRegistrar, host_system_info};
+use arcweft_runtime_host::NativeAdapterRegistrar;
 use arcweft_verify::{BackendKind, VerificationMode, VerificationPolicy, VerificationReport};
 use std::collections::BTreeMap;
 use std::fs;
@@ -57,40 +56,10 @@ pub(in crate::app) fn runtime_run_command(
         &options.profile,
         LaunchKind::Game,
     )?;
-    if options.watch && matches!(options.runner, CliRuntimeRunner::Headless) {
-        eprintln!("error: `arcw run --watch` requires --runner auto, native, or web");
-        return Err(ExitCode::from(2));
-    }
-    if options.watch && has_headless_debug_options_for_watch(options) {
-        eprintln!(
-            "error: `arcw run --watch` cannot be combined with headless runtime/debug options"
-        );
-        return Err(ExitCode::from(2));
-    }
-    if options.text_input_trace_out.is_some() && !matches!(options.runner, CliRuntimeRunner::Native)
-    {
-        eprintln!("error: --text-input-trace-out requires --runner native");
-        return Err(ExitCode::from(2));
-    }
-    if !options.session_archives.is_empty() && !matches!(options.runner, CliRuntimeRunner::Native) {
-        eprintln!("error: --session-archive requires --runner native");
-        return Err(ExitCode::from(2));
-    }
-    if has_session_save_options(options)
-        && !matches!(
-            options.runner,
-            CliRuntimeRunner::Native | CliRuntimeRunner::Headless
-        )
-    {
-        eprintln!(
-            "error: --session-load and --session-save-out require --runner native or headless"
-        );
-        return Err(ExitCode::from(2));
-    }
-    if has_session_save_options(options) && options.watch {
-        eprintln!("error: --session-load and --session-save-out cannot be combined with --watch");
-        return Err(ExitCode::from(2));
-    }
+    options.validate_runner().map_err(|error| {
+        eprintln!("error: {error}");
+        ExitCode::from(2)
+    })?;
     if should_try_bundle_run(options, &selection) {
         let pure_config = runtime_pure_config_for_selection(
             &selection,
@@ -114,24 +83,16 @@ fn runtime_run_headless_command(
     adapter_registrars: &[NativeAdapterRegistrar],
     selection: &SourceSelection,
 ) -> Result<(), ExitCode> {
-    if has_session_save_options(options) {
-        if options.runner != CliRuntimeRunner::Headless
-            || options.executor == CliRuntimeExecutorTier::AwbcProduct
-        {
-            eprintln!(
-                "error: headless session files require --runner headless with a Native executor (bytecode-vm or aot)"
-            );
-            return Err(ExitCode::from(2));
-        }
-        if selection.profile().is_some_and(|profile| {
+    if options.has_session_save_options()
+        && selection.profile().is_some_and(|profile| {
             matches!(
                 profile.kind(),
                 LaunchKind::Server | LaunchKind::Test | LaunchKind::Bench
             )
-        }) {
-            eprintln!("error: headless session files require a foreground launch profile");
-            return Err(ExitCode::from(2));
-        }
+        })
+    {
+        eprintln!("error: headless session files require a foreground launch profile");
+        return Err(ExitCode::from(2));
     }
     let pure_config = runtime_pure_config_for_selection(
         selection,
@@ -201,27 +162,16 @@ fn runtime_run_headless_command(
         let entry = select_runtime_entry(&plan, entry)?;
         run_runtime_steps(plan, &entry, host, config, &runtime.execution_diagnostics)?
     };
-    let report = RuntimeRunReport {
-        host_system: host_system_info(),
-        executor: RuntimeExecutorTier::from(options.executor),
-        executor_stats: trace.executor_stats,
-        native_io: trace.native_io,
-        steps: trace.steps,
-        final_status: trace.final_status.status_label(FlowStatusLabelStyle::Debug),
-    };
-    finish_runtime_run_report(selection, &report, &trace.final_status, options.json)
+    let report = trace.into_report(options.executor);
+    finish_runtime_run_report(selection, &report, options.json)
 }
 
 fn finish_runtime_run_report(
     selection: &SourceSelection,
     report: &RuntimeRunReport,
-    status: &FlowFiberStatus,
     json: bool,
 ) -> Result<(), ExitCode> {
-    let failed = matches!(status, FlowFiberStatus::Failed(_));
-    if json {
-        print_json(report)?;
-    } else {
+    super::publish_run(report, report.outcome, json, |label| {
         for step in &report.steps {
             println!(
                 "step {}: {} flow event(s), {} effect(s), {} task request(s), {} diagnostic(s)",
@@ -238,22 +188,17 @@ fn finish_runtime_run_report(
                 println!("  effect {effect}");
             }
             for diagnostic in &step.assertion_diagnostics {
-                eprintln!("error[{}]: {}", diagnostic.code, diagnostic.message);
+                eprintln!("error[{}]: {}", diagnostic.code(), diagnostic.message());
             }
         }
         println!(
             "{}: {} ({} step(s), final_status={})",
-            if failed { "failed" } else { "ok" },
+            label,
             selection.path().display(),
             report.steps.len(),
             report.final_status
         );
-    }
-    if failed {
-        Err(ExitCode::FAILURE)
-    } else {
-        Ok(())
-    }
+    })
 }
 
 fn require_runtime_verification_safety(
@@ -321,7 +266,7 @@ fn should_try_bundle_run(options: &RuntimeRunOptions, selection: &SourceSelectio
         CliRuntimeRunner::Native | CliRuntimeRunner::Web => true,
         CliRuntimeRunner::Headless => false,
         CliRuntimeRunner::Auto => {
-            !has_headless_debug_options(options)
+            !options.has_headless_debug_options()
                 && selection.profile().is_none_or(|profile| {
                     matches!(profile.kind(), LaunchKind::Game | LaunchKind::Cli)
                 })
@@ -329,23 +274,76 @@ fn should_try_bundle_run(options: &RuntimeRunOptions, selection: &SourceSelectio
     }
 }
 
-fn has_headless_debug_options(options: &RuntimeRunOptions) -> bool {
-    options.json
-        || options.executor != CliRuntimeExecutorTier::BytecodeVm
-        || options.mode != CliRuntimeStepMode::OneOp
-        || options.max_ops != 1
-        || options.flow.is_some()
-        || !options.values.is_empty()
-        || options.pure_backend.is_some()
-        || options.pure_workers.is_some()
-        || options.pure_batch_min_len.is_some()
-        || options.pure_object_artifacts
-        || options.math_backend.is_some()
-        || options.math_wgpu_min_elements.is_some()
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+enum RunnerOptionError {
+    #[error("`arcw run --watch` requires --runner auto, native, or web")]
+    HeadlessWatch,
+    #[error("`arcw run --watch` cannot be combined with headless runtime/debug options")]
+    WatchDebug,
+    #[error("--text-input-trace-out requires --runner native")]
+    TraceRunner,
+    #[error("--session-archive requires --runner native")]
+    ArchiveRunner,
+    #[error("--session-load and --session-save-out require --runner native or headless")]
+    SessionRunner,
+    #[error("--session-load and --session-save-out cannot be combined with --watch")]
+    SessionWatch,
+    #[error("headless session files require a native executor (bytecode-vm or aot)")]
+    SessionExecutor,
+    #[error("--runner {} cannot be combined with headless runtime/debug options", .0.label())]
+    RunnerDebug(CliRuntimeRunner),
 }
 
-fn has_session_save_options(options: &RuntimeRunOptions) -> bool {
-    options.session_load.is_some() || options.session_save_out.is_some()
+impl RuntimeRunOptions {
+    fn has_headless_debug_options(&self) -> bool {
+        self.json
+            || self.executor != CliRuntimeExecutorTier::BytecodeVm
+            || self.mode != CliRuntimeStepMode::OneOp
+            || self.max_ops != 1
+            || self.flow.is_some()
+            || !self.values.is_empty()
+            || self.pure_backend.is_some()
+            || self.pure_workers.is_some()
+            || self.pure_batch_min_len.is_some()
+            || self.pure_object_artifacts
+            || self.math_backend.is_some()
+            || self.math_wgpu_min_elements.is_some()
+    }
+
+    fn has_session_save_options(&self) -> bool {
+        self.session_load.is_some() || self.session_save_out.is_some()
+    }
+
+    fn validate_runner(&self) -> Result<(), RunnerOptionError> {
+        use CliRuntimeRunner::{Headless, Native, Web};
+        if self.watch && self.runner == Headless {
+            return Err(RunnerOptionError::HeadlessWatch);
+        }
+        if self.watch && self.has_headless_debug_options() {
+            return Err(RunnerOptionError::WatchDebug);
+        }
+        if self.text_input_trace_out.is_some() && self.runner != Native {
+            return Err(RunnerOptionError::TraceRunner);
+        }
+        if !self.session_archives.is_empty() && self.runner != Native {
+            return Err(RunnerOptionError::ArchiveRunner);
+        }
+        if self.has_session_save_options() {
+            if !matches!(self.runner, Native | Headless) {
+                return Err(RunnerOptionError::SessionRunner);
+            }
+            if self.watch {
+                return Err(RunnerOptionError::SessionWatch);
+            }
+            if self.runner == Headless && self.executor == CliRuntimeExecutorTier::AwbcProduct {
+                return Err(RunnerOptionError::SessionExecutor);
+            }
+        }
+        if matches!(self.runner, Native | Web) && self.has_headless_debug_options() {
+            return Err(RunnerOptionError::RunnerDebug(self.runner));
+        }
+        Ok(())
+    }
 }
 
 fn run_game_target(
@@ -353,29 +351,12 @@ fn run_game_target(
     selection: &SourceSelection,
     pure_config: RuntimePureAcceleratorConfig,
 ) -> Result<RunTargetOutcome, ExitCode> {
-    if matches!(
-        options.runner,
-        CliRuntimeRunner::Native | CliRuntimeRunner::Web
-    ) && has_headless_debug_options(options)
-    {
-        eprintln!(
-            "error: --runner {} cannot be combined with headless runtime/debug options; use --runner headless",
-            options.runner.label()
-        );
-        return Err(ExitCode::from(2));
-    }
     let mut phases = Vec::new();
     let progress = CliProgress::new(!options.json);
     let compiled = progress.run(
         CliProgressStatus::Compiling,
         format!("bundle {}", report_path(selection.path())),
-        || {
-            compile_bundle_for_selection(
-                selection,
-                vec![BundleVirtualFileSpace::Asset],
-                &mut phases,
-            )
-        },
+        || compile_bundle_for_selection(selection, vec![VirtualPathSpace::Asset], &mut phases),
     )?;
     let is_game = source_selection_is_game(selection)
         || compiled
@@ -713,26 +694,11 @@ fn native_windowed_watch_producer_loop(
     }
 }
 
-fn has_headless_debug_options_for_watch(options: &RuntimeRunOptions) -> bool {
-    options.json
-        || options.executor != CliRuntimeExecutorTier::BytecodeVm
-        || options.mode != CliRuntimeStepMode::OneOp
-        || options.max_ops != 1
-        || options.flow.is_some()
-        || !options.values.is_empty()
-        || options.pure_backend.is_some()
-        || options.pure_workers.is_some()
-        || options.pure_batch_min_len.is_some()
-        || options.pure_object_artifacts
-        || options.math_backend.is_some()
-        || options.math_wgpu_min_elements.is_some()
-}
-
 fn compile_watch_bundle(
     selection: &SourceSelection,
     phases: &mut Vec<crate::output::RuntimeProfilePhase>,
 ) -> Result<ArcweftBundle, ExitCode> {
-    compile_bundle_for_selection(selection, vec![BundleVirtualFileSpace::Asset], phases)
+    compile_bundle_for_selection(selection, vec![VirtualPathSpace::Asset], phases)
         .map(|compiled| compiled.bundle)
 }
 
@@ -1184,6 +1150,111 @@ mod tests {
     use super::*;
     use std::process;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn parse_run(runner: &str, args: &[&str]) -> Result<RuntimeRunOptions, clap::Error> {
+        use crate::app::commands::{Cli, CliCommand};
+        use clap::Parser;
+        let cli = Cli::try_parse_from(
+            ["arcw", "run", "--runner", runner, "main.arcw"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        let CliCommand::Run(run) = cli.command else {
+            unreachable!()
+        };
+        Ok(run)
+    }
+
+    #[test]
+    fn session_options_validate_runner_watch_and_executor_independently() {
+        for option in ["--session-load", "--session-save-out"] {
+            for (runner, expected) in [
+                ("auto", Err(RunnerOptionError::SessionRunner)),
+                ("web", Err(RunnerOptionError::SessionRunner)),
+                ("headless", Ok(())),
+                ("native", Ok(())),
+            ] {
+                assert_eq!(
+                    parse_run(runner, &[option, "session.awfs"])
+                        .unwrap()
+                        .validate_runner(),
+                    expected
+                );
+            }
+            let watching = parse_run("native", &[option, "session.awfs", "--watch"]).unwrap();
+            assert_eq!(
+                watching.validate_runner(),
+                Err(RunnerOptionError::SessionWatch)
+            );
+            let product = parse_run(
+                "headless",
+                &[option, "session.awfs", "--executor", "awbc-product"],
+            )
+            .unwrap();
+            assert_eq!(
+                product.validate_runner(),
+                Err(RunnerOptionError::SessionExecutor)
+            );
+        }
+    }
+
+    #[test]
+    fn archive_requires_a_load_and_native_runner() {
+        let archive = ["--session-archive", "saved.awfb"];
+        assert_eq!(
+            parse_run("native", &archive).unwrap_err().kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let args = [
+            "--session-archive",
+            "saved.awfb",
+            "--session-load",
+            "save.awfs",
+        ];
+        assert_eq!(
+            parse_run("headless", &args).unwrap().validate_runner(),
+            Err(RunnerOptionError::ArchiveRunner)
+        );
+        assert_eq!(
+            parse_run("native", &args).unwrap().validate_runner(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn native_trace_and_headless_debug_options_are_runner_specific() {
+        let trace = ["--text-input-trace-out", "trace.json"];
+        assert_eq!(
+            parse_run("native", &trace).unwrap().validate_runner(),
+            Ok(())
+        );
+        assert_eq!(
+            parse_run("headless", &trace).unwrap().validate_runner(),
+            Err(RunnerOptionError::TraceRunner)
+        );
+        assert_eq!(
+            parse_run("headless", &["--watch"])
+                .unwrap()
+                .validate_runner(),
+            Err(RunnerOptionError::HeadlessWatch)
+        );
+        assert_eq!(
+            parse_run("auto", &["--watch", "--json"])
+                .unwrap()
+                .validate_runner(),
+            Err(RunnerOptionError::WatchDebug)
+        );
+        assert_eq!(
+            parse_run("web", &["--json"]).unwrap().validate_runner(),
+            Err(RunnerOptionError::RunnerDebug(CliRuntimeRunner::Web))
+        );
+        assert_eq!(
+            parse_run("headless", &["--json"])
+                .unwrap()
+                .validate_runner(),
+            Ok(())
+        );
+    }
 
     #[test]
     fn web_entry_query_uses_rfc3986_component_encoding() {

@@ -42,10 +42,10 @@ impl<'a> RuntimeProgramTypes<'a> {
         let mut selected = None;
         let mut visit = |semantic, declaration: Option<&RuntimeNominalDeclarationId>| {
             work.charge(0)?;
-            if declaration.and_then(RuntimeNominalDeclarationId::action) == Some(id) {
-                if selected.replace(semantic).is_some() {
-                    return Err(RuntimeProgramTypeError::InvalidActionChannel);
-                }
+            if declaration.and_then(RuntimeNominalDeclarationId::action) == Some(id)
+                && selected.replace(semantic).is_some()
+            {
+                return Err(RuntimeProgramTypeError::InvalidActionChannel);
             }
             Ok(())
         };

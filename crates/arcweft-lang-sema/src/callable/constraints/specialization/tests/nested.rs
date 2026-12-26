@@ -54,7 +54,7 @@ fn specialization_preserves_a_nested_known_scheme_and_its_predicate() {
             check_foreign_graph: false,
         },
         TypeConstraintParameterScope::empty(),
-        &[expected.clone()],
+        std::slice::from_ref(&expected),
         PRODUCTION_CALLABLE_LIMITS,
     )
     .unwrap();

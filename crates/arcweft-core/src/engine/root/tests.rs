@@ -6,6 +6,7 @@ use crate::plan::{
     RuntimePatternSeedKind,
 };
 use crate::pure::{RuntimeExternalCallBackend, RuntimeExternalCallContext};
+use crate::root::RootEventInput;
 use crate::task::RuntimeProgramOwner;
 use crate::value::{RuntimeCallTarget, RuntimeFormatContext};
 use std::cell::Cell;
@@ -213,16 +214,28 @@ fn native_reducer_backend_trap_keeps_committed_state_and_removes_active_frame() 
     let trapped = engine.step_with_pure_backend(input(&plan, 2), options(64), &mut backend);
     assert!(matches!(trapped.fiber_status, FlowFiberStatus::Failed(_)));
     assert_eq!(trapped.stop_reason, RuntimeStepStopReason::Failed);
-    assert!(
-        matches!(&trapped.output.root_transitions[..], [RootTransitionOutcome::Trapped { sequence, message, .. }] if sequence.get() == 0 && message.contains("selected backend failure"))
-    );
+    let [
+        RootTransitionOutcome::Trapped {
+            sequence,
+            failure_digest,
+            ..
+        },
+    ] = trapped.output.root_transitions.as_slice()
+    else {
+        panic!("one failed reducer transition must be published");
+    };
+    assert_eq!(sequence.get(), 0);
     assert!(trapped.output.root_commands.is_empty());
     assert_eq!(calls.get(), 1);
     let root = engine.root().unwrap();
     assert_eq!(root.active().phase.state_value(), Some(&committed));
     assert!(!root.active().reducer_active());
     assert_eq!(root.active().pending_event_count(), 0);
-    assert!(root.failure().is_some());
+    assert!(matches!(
+        root.failure(),
+        Some(crate::root::RootRuntimeFailure::Transition { sequence: retained, digest, .. })
+            if retained == sequence && digest == failure_digest
+    ));
     assert!(engine.child_fibers.is_empty());
     engine.inert_rollback_image().unwrap();
 }

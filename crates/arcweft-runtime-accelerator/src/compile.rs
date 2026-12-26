@@ -1,15 +1,14 @@
 use super::{
     AUTO_EAGER_JIT_WORK_UNITS, AUTO_JIT_FLAT_BATCH_WORK_UNITS, AotPureFunctionBackend,
-    AotPureI64Plan, CompiledPureI64Inputs, CraneliftPureFunctionBackend, DenseSeq,
-    FlatBatchSumPolicy, FlatBatchSumShape, IndexedParallelIterator, IntoParallelIterator,
-    IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator, ParallelSlice,
-    PureFunctionRequest, RuntimeEvalError, RuntimeExpr, RuntimeExprKind, RuntimeFixedArgs,
-    RuntimeI64Args, RuntimeLocalDeclarationId, RuntimePureAotPlan, RuntimePureBackendMode,
-    RuntimePureCache, RuntimePureCacheEntry, RuntimePureCallStats, RuntimePureCompileStats,
-    RuntimePureFunctionId, RuntimePureFunctionRef, RuntimePureInputType, RuntimePureNativeKind,
-    RuntimePureOutputType, RuntimePureScalar, RuntimePureScalarInteger, RuntimePureWorkerCount,
-    RuntimeSeq, RuntimeValue, ThreadPool, ThreadPoolBuilder, VmPureFunctionScratch,
-    helper_native_kind, native_jit, native_jit_enabled,
+    AotPureI64Plan, CompiledPureI64Inputs, CraneliftPureFunctionBackend, FlatBatchSumPolicy,
+    FlatBatchSumShape, IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator,
+    IntoParallelRefMutIterator, ParallelIterator, ParallelSlice, PureFunctionRequest,
+    RuntimeEvalError, RuntimeExpr, RuntimeExprKind, RuntimeI64Args, RuntimeLocalDeclarationId,
+    RuntimePureAotPlan, RuntimePureBackendMode, RuntimePureCache, RuntimePureCacheEntry,
+    RuntimePureCallStats, RuntimePureCompileStats, RuntimePureFunctionId, RuntimePureFunctionRef,
+    RuntimePureInputType, RuntimePureNativeKind, RuntimePureOutputType, RuntimePureScalar,
+    RuntimePureScalarInteger, RuntimePureWorkerCount, RuntimeSeq, RuntimeValue, ThreadPool,
+    ThreadPoolBuilder, VmPureFunctionScratch, helper_native_kind, native_jit, native_jit_enabled,
 };
 
 pub(super) fn runtime_value_kind(value: &RuntimeValue) -> String {
@@ -18,12 +17,12 @@ pub(super) fn runtime_value_kind(value: &RuntimeValue) -> String {
         RuntimeValue::Bool(_) => "bool",
         RuntimeValue::Int(_) => "int",
         RuntimeValue::UInt(_) => "uint",
+        RuntimeValue::F16(_) => "f16",
+        RuntimeValue::BF16(_) => "bf16",
+        RuntimeValue::F128(_) => "f128",
         RuntimeValue::F32(_) => "f32",
         RuntimeValue::F64(_) => "f64",
-        RuntimeValue::MatrixF32(_) => "matrix_f32",
-        RuntimeValue::MatrixF64(_) => "matrix_f64",
-        RuntimeValue::TensorF32(_) => "tensor_f32",
-        RuntimeValue::TensorF64(_) => "tensor_f64",
+        RuntimeValue::DenseNumeric(value) => value.ty().source_label(),
         RuntimeValue::String(_) => "string",
         RuntimeValue::Color(_) => "color",
         RuntimeValue::NeedHandle(_) => "need",
@@ -34,27 +33,9 @@ pub(super) fn runtime_value_kind(value: &RuntimeValue) -> String {
         RuntimeValue::EntityRef(_) => "entity_ref",
         RuntimeValue::Tuple(_) => "tuple",
         RuntimeValue::Seq(RuntimeSeq::Values(_)) => "seq_values",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Units(_))) => "seq_units",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::I8(_))) => "seq_i8",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::I16(_))) => "seq_i16",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::I32(_))) => "seq_i32",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::I64(_))) => "seq_i64",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::I128(_))) => "seq_i128",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::ISize(_))) => "seq_isize",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::U8(_))) => "seq_u8",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::U16(_))) => "seq_u16",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::U32(_))) => "seq_u32",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::U64(_))) => "seq_u64",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::U128(_))) => "seq_u128",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::USize(_))) => "seq_usize",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::F32(_))) => "seq_f32",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::F64(_))) => "seq_f64",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Bool(_))) => "seq_bool",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Bytes(_))) => "seq_bytes",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Chars(_))) => "seq_chars",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Durations(_))) => "seq_durations",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::Strings(_))) => "seq_strings",
-        RuntimeValue::Seq(RuntimeSeq::Dense(DenseSeq::EntityRefs(_))) => "seq_entity_refs",
+        RuntimeValue::Seq(RuntimeSeq::Dense(values)) => {
+            return format!("seq_{}", values.kind().label());
+        }
         RuntimeValue::Seq(RuntimeSeq::TupleColumns(_)) => "seq_tuple_columns",
         RuntimeValue::Seq(RuntimeSeq::RecordColumns(_)) => "seq_record_columns",
         RuntimeValue::Record(_) => "record",
@@ -133,148 +114,6 @@ pub(super) fn exact_i64_result(value: RuntimeValue) -> Result<i64, RuntimeEvalEr
             .ok_or_else(|| RuntimeEvalError::ExpectedInt(value.to_string())),
         value => Err(RuntimeEvalError::ExpectedInt(runtime_value_kind(&value))),
     }
-}
-
-pub(super) fn validate_flat_batch_shape(
-    helper: RuntimePureFunctionRef<'_>,
-    flat_input_len: usize,
-    arity: usize,
-    rows: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arity > RuntimeI64Args::MAX {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: RuntimeI64Args::MAX,
-            found: arity,
-        });
-    }
-    let expected = rows.saturating_mul(arity);
-    if flat_input_len != expected {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure flat batch expected {expected} input value(s), got {flat_input_len}"
-            ),
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn validate_exact_int_flat_batch_shape<T: RuntimePureScalarInteger>(
-    helper: RuntimePureFunctionRef<'_>,
-    flat_input_len: usize,
-    arity: usize,
-    rows: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arity > RuntimeFixedArgs::<T>::MAX {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: RuntimeFixedArgs::<T>::MAX,
-            found: arity,
-        });
-    }
-    if helper.output_type != T::OUTPUT_TYPE
-        || !helper
-            .inputs
-            .iter()
-            .all(|input| input.abi() == T::INPUT_TYPE)
-    {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: "exact integer batch type does not match helper signature".to_owned(),
-        });
-    }
-    if arity != helper.inputs.len() {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure batch arity expected {} input value(s), got {arity}",
-                helper.inputs.len()
-            ),
-        });
-    }
-    if flat_input_len != rows.saturating_mul(arity) {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure flat batch expected {} input value(s), got {}",
-                rows.saturating_mul(arity),
-                flat_input_len
-            ),
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn validate_exact_int_slice_shape<T: RuntimePureScalarInteger>(
-    helper: RuntimePureFunctionRef<'_>,
-    arg_len: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arg_len > RuntimeFixedArgs::<T>::MAX {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: RuntimeFixedArgs::<T>::MAX,
-            found: arg_len,
-        });
-    }
-    if helper.output_type != T::OUTPUT_TYPE
-        || !helper
-            .inputs
-            .iter()
-            .all(|input| input.abi() == T::INPUT_TYPE)
-    {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: "exact integer slice type does not match helper signature".to_owned(),
-        });
-    }
-    if arg_len != helper.inputs.len() {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure slice expected {} input value(s), got {arg_len}",
-                helper.inputs.len()
-            ),
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn validate_float_flat_batch_shape(
-    helper: RuntimePureFunctionRef<'_>,
-    input_type: RuntimePureInputType,
-    output_type: RuntimePureOutputType,
-    max_arity: usize,
-    flat_input_len: usize,
-    arity: usize,
-    rows: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arity > max_arity {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: max_arity,
-            found: arity,
-        });
-    }
-    if helper.output_type != output_type
-        || !helper.inputs.iter().all(|input| input.abi() == input_type)
-    {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: "float batch type does not match helper signature".to_owned(),
-        });
-    }
-    if flat_input_len != rows.saturating_mul(arity) {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure flat batch expected {} input value(s), got {}",
-                rows.saturating_mul(arity),
-                flat_input_len
-            ),
-        });
-    }
-    Ok(())
 }
 
 pub(super) fn compile_auto(
@@ -655,37 +494,12 @@ pub(super) fn helper_scalar_aot_input_type(
     if !helper.supports_scalar_frame() {
         return None;
     }
-    if matches!(helper.output_type, RuntimePureOutputType::Value) {
-        return None;
-    }
-    let expected = scalar_input_type_for_output(helper.output_type)?;
+    let expected = helper.output_type.numeric_input()?;
     helper
         .inputs
         .iter()
         .all(|input| input.abi() == expected)
         .then_some(expected)
-}
-
-const fn scalar_input_type_for_output(
-    output: RuntimePureOutputType,
-) -> Option<RuntimePureInputType> {
-    match output {
-        RuntimePureOutputType::I8 => Some(RuntimePureInputType::I8),
-        RuntimePureOutputType::I16 => Some(RuntimePureInputType::I16),
-        RuntimePureOutputType::I32 => Some(RuntimePureInputType::I32),
-        RuntimePureOutputType::I64 => Some(RuntimePureInputType::I64),
-        RuntimePureOutputType::I128 => Some(RuntimePureInputType::I128),
-        RuntimePureOutputType::ISize => Some(RuntimePureInputType::ISize),
-        RuntimePureOutputType::U8 => Some(RuntimePureInputType::U8),
-        RuntimePureOutputType::U16 => Some(RuntimePureInputType::U16),
-        RuntimePureOutputType::U32 => Some(RuntimePureInputType::U32),
-        RuntimePureOutputType::U64 => Some(RuntimePureInputType::U64),
-        RuntimePureOutputType::U128 => Some(RuntimePureInputType::U128),
-        RuntimePureOutputType::USize => Some(RuntimePureInputType::USize),
-        RuntimePureOutputType::F32 => Some(RuntimePureInputType::F32),
-        RuntimePureOutputType::F64 => Some(RuntimePureInputType::F64),
-        RuntimePureOutputType::Bool | RuntimePureOutputType::Value => None,
-    }
 }
 
 pub(super) const fn scalar_zero_for_input(input: RuntimePureInputType) -> fn() -> RuntimeValue {
@@ -702,8 +516,17 @@ pub(super) const fn scalar_zero_for_input(input: RuntimePureInputType) -> fn() -
         RuntimePureInputType::U64 => zero_u64,
         RuntimePureInputType::U128 => zero_u128,
         RuntimePureInputType::USize => zero_usize,
-        RuntimePureInputType::F32 => zero_f32,
-        RuntimePureInputType::F64 => zero_f64,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F16) => {
+            || RuntimeValue::F16(arcweft_core::value::F16::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::BF16) => {
+            || RuntimeValue::BF16(arcweft_core::value::BF16::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F128) => {
+            || RuntimeValue::F128(arcweft_core::value::F128::ZERO)
+        }
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32) => zero_f32,
+        RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64) => zero_f64,
         RuntimePureInputType::Value => zero_unit,
     }
 }
@@ -832,7 +655,7 @@ fn runtime_ops_work_units(ops: &[arcweft_core::plan::FlowOp]) -> usize {
                     + runtime_ops_work_units(else_ops)
             }
             FlowOp::Scope { body, .. } => 2 + runtime_ops_work_units(body),
-            FlowOp::StandardMap(control) => 1 + runtime_ops_work_units(control.body()),
+            FlowOp::StandardTransform(control) => 1 + runtime_ops_work_units(control.body()),
             FlowOp::EnterScope { .. } | FlowOp::ExitScope | FlowOp::Noop => 1,
             // These operations are outside the scalar physical subset. Their
             // inventory weight cannot grant compilation or bypass control transfer.
@@ -878,11 +701,7 @@ pub(super) fn runtime_expr_work_units(expr: &RuntimeExpr) -> usize {
         RuntimeExprKind::Value(_) | RuntimeExprKind::Local(_) | RuntimeExprKind::EntityRef(_) => 1,
         RuntimeExprKind::RegistryRead { .. } => 8,
         RuntimeExprKind::Agent(agent) => {
-            1 + agent
-                .operands()
-                .into_iter()
-                .map(runtime_expr_work_units)
-                .sum::<usize>()
+            1 + agent.operands().map(runtime_expr_work_units).sum::<usize>()
         }
         RuntimeExprKind::Unary { expr, .. } => 1 + runtime_expr_work_units(expr),
         RuntimeExprKind::Binary { lhs, rhs, .. } => {
@@ -1346,17 +1165,14 @@ pub(super) fn call_vm_exact_int_flat_batch_sum<T: RuntimePureScalarInteger>(
     if arity == 0 {
         for _ in 0..rows {
             let value = scratch.evaluate_exact_int_slice::<T>(helper.plan(), helper.id(), &[])?;
-            sum = sum.wrapping_add(
-                T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64(helper.name)?,
-            );
+            sum =
+                sum.wrapping_add(T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64()?);
         }
         return Ok(sum);
     }
     for row in flat_inputs.chunks_exact(arity) {
         let value = scratch.evaluate_exact_int_slice::<T>(helper.plan(), helper.id(), row)?;
-        sum = sum.wrapping_add(
-            T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64(helper.name)?,
-        );
+        sum = sum.wrapping_add(T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64()?);
     }
     Ok(sum)
 }
@@ -1420,119 +1236,15 @@ pub(super) fn call_aot_exact_int_flat_batch_sum<T: RuntimePureScalarInteger>(
     if arity == 0 {
         for _ in 0..rows {
             let (value, _) = compiled.call_exact_int_with_inputs_scratch::<T>(&[], slots)?;
-            sum = sum.wrapping_add(value.try_sum_as_i64("aot_exact_int_batch_sum")?);
+            sum = sum.wrapping_add(value.try_sum_as_i64()?);
         }
         return Ok(sum);
     }
     for row in flat_inputs.chunks_exact(arity) {
         let (value, _) = compiled.call_exact_int_with_inputs_scratch(row, slots)?;
-        sum = sum.wrapping_add(value.try_sum_as_i64("aot_exact_int_batch_sum")?);
+        sum = sum.wrapping_add(value.try_sum_as_i64()?);
     }
     Ok(sum)
-}
-
-pub(super) fn call_vm_f32_flat_batch(
-    helper: RuntimePureFunctionRef<'_>,
-    flat_inputs: &[f32],
-    arity: usize,
-    out: &mut [f32],
-    scratch: &mut VmPureFunctionScratch,
-) -> Result<(), RuntimeEvalError> {
-    if arity == 0 {
-        return out.iter_mut().try_for_each(|slot| {
-            *slot = vm_f32_result(
-                helper,
-                scratch.evaluate_f32_slice(helper.plan(), helper.id(), &[])?,
-            )?;
-            Ok(())
-        });
-    }
-    flat_inputs
-        .chunks_exact(arity)
-        .zip(out.iter_mut())
-        .try_for_each(|(row, slot)| {
-            *slot = vm_f32_result(
-                helper,
-                scratch.evaluate_f32_slice(helper.plan(), helper.id(), row)?,
-            )?;
-            Ok(())
-        })
-}
-
-pub(super) fn call_aot_f32_flat_batch(
-    compiled: &RuntimePureAotPlan,
-    flat_inputs: &[f32],
-    arity: usize,
-    out: &mut [f32],
-    slots: &mut Vec<RuntimePureScalar>,
-) -> Result<(), RuntimeEvalError> {
-    if arity == 0 {
-        return out.iter_mut().try_for_each(|slot| {
-            let (value, _) = compiled.call_f32_with_inputs_scratch(&[], slots)?;
-            *slot = value;
-            Ok(())
-        });
-    }
-    flat_inputs
-        .chunks_exact(arity)
-        .zip(out.iter_mut())
-        .try_for_each(|(row, slot)| {
-            let (value, _) = compiled.call_f32_with_inputs_scratch(row, slots)?;
-            *slot = value;
-            Ok(())
-        })
-}
-
-pub(super) fn call_vm_f64_flat_batch(
-    helper: RuntimePureFunctionRef<'_>,
-    flat_inputs: &[f64],
-    arity: usize,
-    out: &mut [f64],
-    scratch: &mut VmPureFunctionScratch,
-) -> Result<(), RuntimeEvalError> {
-    if arity == 0 {
-        return out.iter_mut().try_for_each(|slot| {
-            *slot = vm_f64_result(
-                helper,
-                scratch.evaluate_f64_slice(helper.plan(), helper.id(), &[])?,
-            )?;
-            Ok(())
-        });
-    }
-    flat_inputs
-        .chunks_exact(arity)
-        .zip(out.iter_mut())
-        .try_for_each(|(row, slot)| {
-            *slot = vm_f64_result(
-                helper,
-                scratch.evaluate_f64_slice(helper.plan(), helper.id(), row)?,
-            )?;
-            Ok(())
-        })
-}
-
-pub(super) fn call_aot_f64_flat_batch(
-    compiled: &RuntimePureAotPlan,
-    flat_inputs: &[f64],
-    arity: usize,
-    out: &mut [f64],
-    slots: &mut Vec<RuntimePureScalar>,
-) -> Result<(), RuntimeEvalError> {
-    if arity == 0 {
-        return out.iter_mut().try_for_each(|slot| {
-            let (value, _) = compiled.call_f64_with_inputs_scratch(&[], slots)?;
-            *slot = value;
-            Ok(())
-        });
-    }
-    flat_inputs
-        .chunks_exact(arity)
-        .zip(out.iter_mut())
-        .try_for_each(|(row, slot)| {
-            let (value, _) = compiled.call_f64_with_inputs_scratch(row, slots)?;
-            *slot = value;
-            Ok(())
-        })
 }
 
 pub(super) fn vm_i32_result(
@@ -1549,38 +1261,6 @@ pub(super) fn vm_i32_result(
                 })
         }
         value => Err(RuntimeEvalError::ExpectedInt(runtime_value_kind(&value))),
-    }
-}
-
-pub(super) fn vm_f32_result(
-    helper: RuntimePureFunctionRef<'_>,
-    value: RuntimeValue,
-) -> Result<f32, RuntimeEvalError> {
-    match value {
-        RuntimeValue::F32(value) => Ok(value),
-        value => Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure f32 result expected f32, got {}",
-                runtime_value_kind(&value)
-            ),
-        }),
-    }
-}
-
-pub(super) fn vm_f64_result(
-    helper: RuntimePureFunctionRef<'_>,
-    value: RuntimeValue,
-) -> Result<f64, RuntimeEvalError> {
-    match value {
-        RuntimeValue::F64(value) => Ok(value),
-        value => Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure f64 result expected f64, got {}",
-                runtime_value_kind(&value)
-            ),
-        }),
     }
 }
 

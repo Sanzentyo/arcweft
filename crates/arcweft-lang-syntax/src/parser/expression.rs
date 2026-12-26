@@ -1,5 +1,6 @@
 //! Private Pratt expression grammar over the shared document cursor.
 
+mod boundary;
 mod call_arguments;
 mod colon_dialogue;
 mod composite;
@@ -7,12 +8,13 @@ mod control;
 mod operators;
 mod postfix_bracket;
 
+pub(super) use boundary::find_expression_boundary;
 pub(super) use call_arguments::emit_parenthesized_call_tail;
 pub(in crate::parser) use colon_dialogue::emit_colon_dialogue_application;
 pub(in crate::parser) use composite::expression_slot;
 pub(in crate::parser) use control::labelled_loop_start;
 
-use self::operators::{binary_binding_power, is_postfix_operator, syntax_binary_operator};
+use self::operators::{InfixOperator, is_postfix_operator};
 use self::postfix_bracket::emit_postfix_bracket;
 
 use arcweft_source::SourceRange;
@@ -23,13 +25,14 @@ use super::lexer::{
 };
 use super::path::{PathSeparatorGrammar, emit_path};
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     find_matching_close, find_statement_terminator, find_top_level_boundary, first_significant,
     trimmed_end,
 };
 use super::type_ref::{
     PreparedTypeProjection, emit_prepared_type, emit_recovered_type, prepare_type,
 };
+use crate::expressions::SyntaxComputationBlockKind as Computation;
 use crate::expressions::{
     ExpressionComponentRole, ExpressionLiteralPart, ExpressionProjection,
     PendingExpressionComponent, PendingExpressionProjection, SyntaxAssociatedCallSyntax,
@@ -39,14 +42,15 @@ use crate::expressions::{
     SyntaxCallTypeApplicationProjection, SyntaxCallTypeApplicationSpelling,
     SyntaxCallTypeApplicationTerminator, SyntaxCallTypeArgumentPart,
     SyntaxCallTypeArgumentProjection, SyntaxCallbackBlockCallProjection, SyntaxClosureProjection,
-    SyntaxClosureSyntax, SyntaxClosureTerminator, SyntaxExpressionSlot,
+    SyntaxClosureSyntax, SyntaxClosureTerminator, SyntaxExpressionSlot, SyntaxInfixOperator,
     SyntaxParenthesizedCallProjection, SyntaxPlaceholderKind, SyntaxRequiredTokenState,
     SyntaxSelectedMember, SyntaxUnaryOperator,
 };
+use crate::grammar::event::{PendingSyntaxDiagnostic, PendingSyntaxSuggestion, SyntaxEvent};
 use crate::grammar::keyword_statement_projection::{
     PendingAwaitBranchProjection, SyntaxAwaitBranchKind,
 };
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::name::{SyntaxName, SyntaxNameIssue};
 use crate::types::TypeRef;
 
@@ -57,7 +61,7 @@ use crate::types::TypeRef;
 /// classification here prevents those owners from growing parallel operator
 /// tables.
 pub(in crate::parser) fn is_expression_continuation_token(spelling: &str) -> bool {
-    is_postfix_operator(spelling) || binary_binding_power(spelling).is_some()
+    is_postfix_operator(spelling) || SyntaxInfixOperator::from_token(spelling).is_some()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -257,9 +261,10 @@ fn parse_binding_power(
             continue;
         }
 
-        let Some((left_power, right_power, kind)) = binary_binding_power(operator) else {
+        let Some(infix) = SyntaxInfixOperator::from_token(operator) else {
             break;
         };
+        let (left_power, right_power) = infix.binding_powers();
         if left_power < minimum {
             break;
         }
@@ -268,7 +273,7 @@ fn parse_binding_power(
             .token_at(operator_index)
             .expect("binary dispatch retains its operator token")
             .range();
-        if kind == SyntaxKind::RangeExpression {
+        if let SyntaxInfixOperator::Range { inclusive } = infix {
             left = emit_infix_range(
                 parser,
                 end,
@@ -278,7 +283,7 @@ fn parse_binding_power(
                     index: operator_index,
                     range: operator_range,
                     right_power,
-                    inclusive: operator == "..=",
+                    inclusive,
                 },
             );
             continue;
@@ -288,12 +293,10 @@ fn parse_binding_power(
             end,
             left,
             role,
-            InfixBinaryOperator {
+            InfixOperator {
                 index: operator_index,
                 range: operator_range,
-                right_power,
-                kind,
-                operator: syntax_binary_operator(operator),
+                operation: infix,
             },
         );
     }
@@ -310,6 +313,12 @@ fn emit_rejected_postfix_question(
         .current()
         .expect("rejected postfix question dispatch retains its token")
         .range();
+
+    parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+        "syntax.expression.invalid_postfix",
+        question,
+        "a question mark cannot follow a value here. Use prefix try to propagate an error",
+    )));
     let owner = parser.insert_projected_start(left.start_event, SyntaxKind::ErrorExpression, role);
     parser.set_start_role(left.start_event + 1, SyntaxRole::Operand);
     parser.bump();
@@ -332,33 +341,27 @@ fn emit_binary_expression(
     end: usize,
     left: CompletedNode,
     role: SyntaxRole,
-    operator: InfixBinaryOperator,
+    operator: InfixOperator,
 ) -> CompletedNode {
     let left_range = parser
         .completed_range(left.start_event)
         .expect("completed left expression retains one exact source range");
     bump_until(parser, operator.index);
-    let projected = matches!(
-        operator.kind,
-        SyntaxKind::PipeExpression | SyntaxKind::BinaryExpression
-    );
-    let owner = if projected {
-        parser.insert_projected_start(left.start_event, operator.kind, role)
-    } else {
-        parser.insert_start(left.start_event, operator.kind, role);
-        None
-    };
+    let owner = parser.insert_projected_start(left.start_event, operator.operation.kind(), role);
     parser.set_start_role(left.start_event + 1, SyntaxRole::LeftOperand);
     parser.bump();
     parser.bump_trivia_before(end);
     let right = if parser.cursor() < end {
-        parse_binding_power(parser, end, operator.right_power, SyntaxRole::RightOperand)
+        parse_binding_power(
+            parser,
+            end,
+            operator.operation.binding_powers().1,
+            SyntaxRole::RightOperand,
+        )
     } else {
         emit_missing_expression(parser, SyntaxRole::RightOperand)
     };
-    if projected {
-        emit_binary_projection(parser, owner, operator, left_range, right);
-    }
+    emit_binary_projection(parser, owner, operator, left_range, right);
     parser.finish();
     CompletedNode {
         start_event: left.start_event,
@@ -368,7 +371,7 @@ fn emit_binary_expression(
 fn emit_binary_projection(
     parser: &mut DocumentParser<'_, '_>,
     owner: Option<usize>,
-    operator: InfixBinaryOperator,
+    operator: InfixOperator,
     left_range: SourceRange,
     right: CompletedNode,
 ) {
@@ -376,16 +379,16 @@ fn emit_binary_projection(
         .completed_range(right.start_event)
         .expect("completed right expression retains one exact source range");
     let right_slot = completed_slot(parser, right);
-    let projection = if operator.kind == SyntaxKind::PipeExpression {
-        ExpressionProjection::Pipe([SyntaxExpressionSlot::Authored, right_slot])
-    } else {
-        ExpressionProjection::Binary {
-            left: SyntaxExpressionSlot::Authored,
-            operator: operator
-                .operator
-                .expect("binary binding-power dispatch uses the closed operator set"),
-            right: right_slot,
+    let projection = match operator.operation {
+        SyntaxInfixOperator::Pipe => {
+            ExpressionProjection::Pipe([SyntaxExpressionSlot::Authored, right_slot])
         }
+        SyntaxInfixOperator::Binary(operator) => ExpressionProjection::Binary {
+            left: SyntaxExpressionSlot::Authored,
+            operator,
+            right: right_slot,
+        },
+        SyntaxInfixOperator::Range { .. } => unreachable!("range owns optional operands"),
     };
     parser.set_expression_projection(
         owner,
@@ -413,7 +416,55 @@ fn parse_prefix(
     };
     let text = parser.text_of(token);
 
+    if text == "old"
+        && parser.expression_context() == ExpressionContext::Postcondition
+        && let Some(open) = first_significant(parser, parser.cursor() + 1, end)
+        && parser
+            .token_at(open)
+            .is_some_and(|token| parser.text_of(token) == "(")
+    {
+        let close = find_matching_close(parser, open + 1, "(")
+            .unwrap_or(end)
+            .min(end);
+        let first = first_significant(parser, open + 1, close);
+        let comma = find_expression_boundary(parser, open + 1, close, &[",", ")"]);
+        if first.is_none() || comma < close {
+            parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+                "syntax.contract.snapshot_arity",
+                token.range(),
+                "old requires exactly one expression",
+            )));
+        }
+        return emit_prefix_operand(parser, end, SyntaxKind::UnaryExpression, role, false);
+    }
+
+    if let Some(kind) = Computation::from_head(text)
+        && let Some(open) = first_significant(parser, parser.cursor() + 1, end)
+        && parser
+            .token_at(open)
+            .is_some_and(|token| parser.text_of(token) == "{")
+    {
+        let context = match kind {
+            Computation::Seq | Computation::Stream => parser.expression_context().lazy_body(),
+            Computation::Result | Computation::Option | Computation::Const => {
+                parser.expression_context()
+            }
+        };
+        return parser.with_expression_context(context, |parser| {
+            composite::emit_computation_block(parser, open, role, kind)
+        });
+    }
+
     if text == "choice" && has_choice_expression_evidence(parser, end) {
+        if parser.expression_context().is_contract() {
+            let error = emit_error(parser, role);
+            parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+                "syntax.contract.choice",
+                token.range(),
+                "a contract cannot wait for a player choice",
+            )));
+            return error;
+        }
         return super::statement::choice::emit_choice_expression(parser, end, role);
     }
 
@@ -426,10 +477,6 @@ fn parse_prefix(
             | "try"
             | "await"
             | "thread"
-            | "result"
-            | "option"
-            | "seq"
-            | "stream"
             | "scope"
             | "loop"
             | "if"
@@ -442,6 +489,14 @@ fn parse_prefix(
     }
 
     match text {
+        "continue" => {
+            parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+                "syntax.expression.statement",
+                token.range(),
+                "continue is a statement and cannot initialize a value",
+            )));
+            emit_error(parser, role)
+        }
         "&" => emit_prefix_operand(parser, end, SyntaxKind::BorrowExpression, role, true),
         "*" => emit_prefix_operand(parser, end, SyntaxKind::DereferenceExpression, role, false),
         "!" | "-" => emit_prefix_operand(parser, end, SyntaxKind::UnaryExpression, role, false),
@@ -449,16 +504,9 @@ fn parse_prefix(
         "try" => emit_prefix_operand(parser, end, SyntaxKind::TryExpression, role, false),
         "await" => emit_prefix_operand(parser, end, SyntaxKind::AwaitExpression, role, false),
         "thread" if composite::has_thread_body(parser, end) => parser
-            .with_expression_context(ExpressionContext::Ordinary, |parser| {
+            .with_expression_context(parser.expression_context().callable_body(), |parser| {
                 composite::emit_thread_expression(parser, end, role)
             }),
-        "seq" | "stream" if composite::has_braced_body(parser, end) => parser
-            .with_expression_context(parser.expression_context().lazy_body(), |parser| {
-                composite::emit_computation_block(parser, end, role)
-            }),
-        "result" | "option" if composite::has_braced_body(parser, end) => {
-            composite::emit_computation_block(parser, end, role)
-        }
         "scope" if composite::has_braced_body(parser, end) => {
             composite::emit_named_block(parser, end, role)
         }
@@ -469,11 +517,14 @@ fn parse_prefix(
         "{" => composite::emit_braced_expression(parser, end, role),
         "if" => control::emit_if_expression(parser, end, role),
         "match" => control::emit_match_expression(parser, end, role),
-        "|" | "||" => parser.with_expression_context(ExpressionContext::Ordinary, |parser| {
-            composite::emit_closure(parser, end, role)
-        }),
-        _ if syntax_binary_operator(text).is_some() => {
-            emit_missing_left_binary(parser, end, role, text)
+        "|" | "||" => parser
+            .with_expression_context(parser.expression_context().callable_body(), |parser| {
+                composite::emit_closure(parser, end, role)
+            }),
+        _ if let Some(SyntaxInfixOperator::Binary(operator)) =
+            SyntaxInfixOperator::from_token(text) =>
+        {
+            emit_missing_left_binary(parser, end, role, operator)
         }
         "_" | "^" => emit_placeholder(parser, role),
         "true" | "false" => emit_literal(parser, role),
@@ -533,6 +584,7 @@ fn emit_prefix_operand(
     let unary_operator = match parser.current_text() {
         Some("!") => Some(SyntaxUnaryOperator::Not),
         Some("-") => Some(SyntaxUnaryOperator::Negate),
+        Some("old") => Some(SyntaxUnaryOperator::Old),
         _ => None,
     };
     let owner = parser.start_projected_owner(kind, role);
@@ -553,7 +605,9 @@ fn emit_prefix_operand(
         .then(|| top_level_with(parser, parser.cursor(), end))
         .flatten();
     let operand_end = await_with.unwrap_or(end);
-    let operand = if parser.cursor() < operand_end {
+    let operand = if unary_operator == Some(SyntaxUnaryOperator::Old) {
+        composite::emit_parenthesized(parser, operand_end, SyntaxRole::Operand)
+    } else if parser.cursor() < operand_end {
         parse_binding_power(parser, operand_end, 90, SyntaxRole::Operand)
     } else {
         emit_missing_expression(parser, SyntaxRole::Operand)
@@ -674,15 +728,6 @@ fn top_level_with(parser: &DocumentParser<'_, '_>, start: usize, end: usize) -> 
 }
 
 #[derive(Clone, Copy)]
-struct InfixBinaryOperator {
-    index: usize,
-    range: SourceRange,
-    right_power: u8,
-    kind: SyntaxKind,
-    operator: Option<SyntaxBinaryOperator>,
-}
-
-#[derive(Clone, Copy)]
 struct InfixRangeOperator {
     index: usize,
     range: SourceRange,
@@ -762,8 +807,14 @@ fn emit_prefix_range(
     let owner = parser.start_projected_owner(SyntaxKind::RangeExpression, role);
     parser.bump();
     parser.bump_trivia_before(end);
-    let end_expression = (parser.cursor() < end)
-        .then(|| parse_binding_power(parser, end, 12, SyntaxRole::RightOperand));
+    let end_expression = (parser.cursor() < end).then(|| {
+        parse_binding_power(
+            parser,
+            end,
+            SyntaxInfixOperator::Range { inclusive }.binding_powers().1,
+            SyntaxRole::RightOperand,
+        )
+    });
     if parser.budget_failed() {
         parser.leave_prefix_expression();
         return CompletedNode { start_event };
@@ -806,14 +857,10 @@ fn emit_missing_left_binary(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
     role: SyntaxRole,
-    operator: &str,
+    typed_operator: SyntaxBinaryOperator,
 ) -> CompletedNode {
     let start_event = parser.event_position();
-    let (_, right_power, kind) = binary_binding_power(operator)
-        .expect("missing-left dispatch uses one known binary operator");
-    debug_assert_eq!(kind, SyntaxKind::BinaryExpression);
-    let typed_operator = syntax_binary_operator(operator)
-        .expect("missing-left dispatch uses the closed binary operator set");
+    let (_, right_power) = SyntaxInfixOperator::Binary(typed_operator).binding_powers();
     let operator_range = parser
         .current()
         .expect("missing-left binary retains its operator token")
@@ -929,10 +976,40 @@ fn emit_path_expression(
 
 pub(super) fn emit_literal(parser: &mut DocumentParser<'_, '_>, role: SyntaxRole) -> CompletedNode {
     let start_event = parser.event_position();
+    let owner = parser.start_projected_owner(SyntaxKind::LiteralExpression, role);
     let token = parser
         .current()
         .expect("literal dispatch retains one token");
     let projection = typed_literal(token, parser.text_of(token));
+    if matches!(
+        projection.syntax().value(),
+        crate::literal::SyntaxLiteralValue::Unit {
+            unit: crate::literal::UnitNumberSuffix::Percent,
+            ..
+        }
+    ) && parser.token_at(parser.cursor() + 1).is_some_and(|next| {
+        matches!(
+            next.kind(),
+            SyntaxKind::NumberToken | SyntaxKind::IdentifierToken
+        )
+    }) && let Some(unit) = projection
+        .components()
+        .iter()
+        .find(|part| part.part() == LiteralLexemePart::Unit)
+    {
+        parser.push(SyntaxEvent::Diagnostic(
+            PendingSyntaxDiagnostic::new(
+                "syntax.expression.percent_suffix",
+                unit.range(),
+                "a percent sign attached to a number is a percentage unit",
+            )
+            .with_suggestions([PendingSyntaxSuggestion::replacement(
+                "put spaces around the remainder operator",
+                unit.range(),
+                " % ",
+            )]),
+        ));
+    }
     let components = projection
         .components()
         .iter()
@@ -949,7 +1026,6 @@ pub(super) fn emit_literal(parser: &mut DocumentParser<'_, '_>, role: SyntaxRole
         })
         .collect();
     let syntax = projection.into_syntax();
-    let owner = parser.start_projected_owner(SyntaxKind::LiteralExpression, role);
     parser.bump();
     parser.set_expression_projection(
         owner,
@@ -1097,7 +1173,7 @@ fn emit_callback_block_call(
     left: CompletedNode,
     role: SyntaxRole,
 ) -> CompletedNode {
-    parser.with_expression_context(ExpressionContext::Ordinary, |parser| {
+    parser.with_expression_context(parser.expression_context().callable_body(), |parser| {
         emit_callback_block_call_in_context(parser, end, left, role)
     })
 }
@@ -1316,7 +1392,7 @@ fn emit_callback_closure(
         .current()
         .expect("callback Call retains its opening brace")
         .range();
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     parser.bump_trivia_before(close);
     let (parameters, mut components, explicit_header) = emit_callback_closure_header(parser, close);
     let (body, _) = expression_slot(parser, close);
@@ -1419,8 +1495,7 @@ fn emit_callback_closure_terminator(
             .range();
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.expression.missing_callback_close",
         );
         EmittedCallbackTerminator {
@@ -1431,9 +1506,9 @@ fn emit_callback_closure_terminator(
         }
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         EmittedCallbackTerminator {
@@ -1558,6 +1633,13 @@ fn prepare_call_type_application(
 ) -> Option<PreparedCallTypeApplication> {
     let head = prepare_call_type_application_head(parser, end, start, spelling)?;
     let tail = prepare_call_type_application_tail(parser, end, head)?;
+    // Only an explicit turbofish commits the parser before the closing
+    // angle is seen. A selected value followed by `< f()` is a comparison.
+    if head.turbofish_separator.is_none()
+        && !matches!(tail.terminator, PreparedCallTypeTerminator::Closed { .. })
+    {
+        return None;
+    }
     Some(prepare_call_type_application_payload(parser, head, tail))
 }
 
@@ -1976,7 +2058,7 @@ fn emit_call_type_application_head(
         ));
     }
     bump_until(parser, prepared.open);
-    emit_open_delimiter(parser, SyntaxKind::OpenAngleNode, "<");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_ANGLE);
     components.push(PendingExpressionComponent::new(
         ExpressionComponentRole::CallTypeApplication(
             SyntaxCallTypeApplicationComponentRole::OpenAngle,
@@ -2113,8 +2195,7 @@ fn emit_call_type_terminator(
             bump_until(parser, index);
             emit_close_delimiter(
                 parser,
-                SyntaxKind::CloseAngleNode,
-                ">",
+                FixedPunctuation::CLOSE_ANGLE,
                 "syntax.expression.missing_call_type_close",
             );
             components.push(PendingExpressionComponent::new(
@@ -2129,8 +2210,7 @@ fn emit_call_type_terminator(
             bump_until(parser, call_open);
             emit_close_delimiter(
                 parser,
-                SyntaxKind::CloseAngleNode,
-                ">",
+                FixedPunctuation::CLOSE_ANGLE,
                 "syntax.expression.missing_call_type_close",
             );
             components.push(PendingExpressionComponent::new(
@@ -2396,111 +2476,106 @@ fn prepare_associated_call(
 ) -> Option<PreparedAssociatedCall> {
     let start = parser.cursor();
     let call_open = find_top_level_boundary(parser, start, end, &["("]);
-    for call_open in [call_open] {
-        if parser
-            .token_at(call_open)
-            .is_none_or(|token| parser.text_of(token) != "(")
-        {
-            continue;
-        }
-        let type_application = terminal_type_application_before_call(parser, end, start, call_open);
-        let terminal_start = type_application
-            .as_ref()
-            .map_or(call_open, |application| application.start);
-        let Some(tail) = previous_significant(parser, start, terminal_start) else {
-            continue;
-        };
-        let tail_text = parser.token_at(tail).map(|token| parser.text_of(token))?;
-        let (member, separator_start, separator_syntax) = if matches!(tail_text, "." | "::") {
-            let insertion = parser
-                .offset_at_token_boundary(terminal_start)
-                .map(|at| SourceRange::new(at, at))?;
-            let syntax = if tail_text == "::" {
-                SyntaxAssociatedCallSyntax::ExplicitDoubleColon
-            } else {
-                SyntaxAssociatedCallSyntax::DotFallback
-            };
-            (
-                PreparedAssociatedMember::Missing { insertion },
-                tail,
-                syntax,
-            )
-        } else {
-            let member_token = parser.token_at(tail)?;
-            let member = PreparedAssociatedMember::Present {
-                index: tail,
-                range: member_token.range(),
-                name: SyntaxName::try_new(parser.text_of(member_token)),
-            };
-            let separator = previous_significant(parser, start, tail);
-            match separator.and_then(|index| {
-                parser
-                    .token_at(index)
-                    .map(|token| (index, parser.text_of(token), token.range()))
-            }) {
-                Some((index, "::", _)) => (
-                    member,
-                    index,
-                    SyntaxAssociatedCallSyntax::ExplicitDoubleColon,
-                ),
-                Some((index, ".", _)) => (member, index, SyntaxAssociatedCallSyntax::DotFallback),
-                _ => continue,
-            }
-        };
-        // Dotted `self` starts a value selection, including when another
-        // member call follows. Explicit `self::` remains a project root.
-        if separator_syntax == SyntaxAssociatedCallSyntax::DotFallback
-            && parser.current_text() == Some("self")
-            && next_significant_index(parser, start + 1, call_open)
-                .and_then(|index| parser.token_at(index))
-                .is_some_and(|token| parser.text_of(token) == ".")
-        {
-            continue;
-        }
-        let receiver_end = trimmed_end(parser, start, separator_start);
-        if receiver_end <= start {
-            continue;
-        }
-        let receiver = match prepare_type(parser, start, receiver_end) {
-            Ok(receiver) if receiver.authored().value().nominal_path().is_some() => {
-                PreparedAssociatedReceiver::Present(receiver)
-            }
-            Err(error) if separator_syntax == SyntaxAssociatedCallSyntax::ExplicitDoubleColon => {
-                let range = SourceRange::new(
-                    parser.offset_at_token_boundary(start)?,
-                    parser.offset_at_token_boundary(receiver_end)?,
-                );
-                PreparedAssociatedReceiver::InvalidPresent {
-                    start,
-                    end: receiver_end,
-                    error,
-                    range,
-                }
-            }
-            Ok(_) | Err(_) => continue,
-        };
-        if separator_syntax == SyntaxAssociatedCallSyntax::ExplicitDoubleColon
-            && matches!(
-                &receiver,
-                PreparedAssociatedReceiver::Present(receiver)
-                    if !matches!(receiver.authored().value(), TypeRef::Generic { .. })
-            )
-        {
-            continue;
-        }
-        let separator = PreparedAssociatedSeparator {
-            index: separator_start,
-            syntax: separator_syntax,
-        };
-        return Some(PreparedAssociatedCall {
-            receiver,
-            separator,
-            member,
-            type_application,
-            call_open,
-        });
+    if parser
+        .token_at(call_open)
+        .is_none_or(|token| parser.text_of(token) != "(")
+    {
+        return None;
     }
-    None
+    let type_application = terminal_type_application_before_call(parser, end, start, call_open);
+    let terminal_start = type_application
+        .as_ref()
+        .map_or(call_open, |application| application.start);
+    let tail = previous_significant(parser, start, terminal_start)?;
+    let tail_text = parser.token_at(tail).map(|token| parser.text_of(token))?;
+    let (member, separator_start, separator_syntax) = if matches!(tail_text, "." | "::") {
+        let insertion = parser
+            .offset_at_token_boundary(terminal_start)
+            .map(|at| SourceRange::new(at, at))?;
+        let syntax = if tail_text == "::" {
+            SyntaxAssociatedCallSyntax::ExplicitDoubleColon
+        } else {
+            SyntaxAssociatedCallSyntax::DotFallback
+        };
+        (
+            PreparedAssociatedMember::Missing { insertion },
+            tail,
+            syntax,
+        )
+    } else {
+        let member_token = parser.token_at(tail)?;
+        let member = PreparedAssociatedMember::Present {
+            index: tail,
+            range: member_token.range(),
+            name: SyntaxName::try_new(parser.text_of(member_token)),
+        };
+        let separator = previous_significant(parser, start, tail);
+        match separator.and_then(|index| {
+            parser
+                .token_at(index)
+                .map(|token| (index, parser.text_of(token), token.range()))
+        }) {
+            Some((index, "::", _)) => (
+                member,
+                index,
+                SyntaxAssociatedCallSyntax::ExplicitDoubleColon,
+            ),
+            Some((index, ".", _)) => (member, index, SyntaxAssociatedCallSyntax::DotFallback),
+            _ => return None,
+        }
+    };
+    // Dotted `self` starts a value selection, including when another
+    // member call follows. Explicit `self::` remains a project root.
+    if separator_syntax == SyntaxAssociatedCallSyntax::DotFallback
+        && parser.current_text() == Some("self")
+        && next_significant_index(parser, start + 1, call_open)
+            .and_then(|index| parser.token_at(index))
+            .is_some_and(|token| parser.text_of(token) == ".")
+    {
+        return None;
+    }
+    let receiver_end = trimmed_end(parser, start, separator_start);
+    if receiver_end <= start {
+        return None;
+    }
+    let receiver = match prepare_type(parser, start, receiver_end) {
+        Ok(receiver) if receiver.authored().value().nominal_path().is_some() => {
+            PreparedAssociatedReceiver::Present(receiver)
+        }
+        Err(error) if separator_syntax == SyntaxAssociatedCallSyntax::ExplicitDoubleColon => {
+            let range = SourceRange::new(
+                parser.offset_at_token_boundary(start)?,
+                parser.offset_at_token_boundary(receiver_end)?,
+            );
+            PreparedAssociatedReceiver::InvalidPresent {
+                start,
+                end: receiver_end,
+                error,
+                range,
+            }
+        }
+        Ok(_) | Err(_) => return None,
+    };
+    if separator_syntax == SyntaxAssociatedCallSyntax::ExplicitDoubleColon
+        && matches!(
+            &receiver,
+            PreparedAssociatedReceiver::Present(receiver)
+                if !matches!(receiver.authored().value(), TypeRef::Generic { .. })
+        )
+    {
+        return None;
+    }
+    let separator = PreparedAssociatedSeparator {
+        index: separator_start,
+        syntax: separator_syntax,
+    };
+    Some(PreparedAssociatedCall {
+        receiver,
+        separator,
+        member,
+        type_application,
+        call_open,
+    })
 }
 
 fn terminal_type_application_before_call(

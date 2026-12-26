@@ -15,8 +15,8 @@ use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 
 #[test]
 fn public_final_hir_boundary_preserves_the_accepted_module_lease() {
-    fn public_executable_owner_partition<'reachability, 'project>(
-        reachability: &'reachability HirRuntimeSemanticReachability<'project>,
+    fn public_executable_owner_partition<'reachability>(
+        reachability: &'reachability HirRuntimeSemanticReachability<'_>,
         owner: &HirRuntimeExecutableOwner,
     ) -> Option<&'reachability HirRuntimeExecutableSemanticOwners> {
         reachability.executable_owners(owner)

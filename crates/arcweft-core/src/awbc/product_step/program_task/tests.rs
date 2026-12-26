@@ -1,6 +1,5 @@
 use super::*;
 use crate::awbc::schema::*;
-use crate::plan::FlowOp;
 use std::sync::Arc;
 
 fn program_need_entry_code() -> AwbcProgram {
@@ -359,9 +358,10 @@ fn program_need_copy_capture_rejects_affine_input_before_product_launch() {
         crate::task::ProgramTaskDelivery::HostMetadata,
     );
     let result = AwbcProductStepExecutor::for_entry(code, AwbcEntryId(0), 1);
-    assert!(
-        matches!(result, Err(super::super::AwbcProductStepBuildError::InvalidProgram { message }) if message.contains("original Program capture with unrestricted Copy custody"))
-    );
+    assert!(matches!(
+        result,
+        Err(super::super::AwbcProductStepBuildError::Verification(_))
+    ));
 }
 
 #[test]
@@ -420,7 +420,10 @@ fn program_move_verifier_allows_destination_alias_and_rejects_duplicate_owners()
     args.push(AwbcRegisterId(0));
     let result = code.verify(Default::default(), Default::default());
     assert!(
-        matches!(&result, Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { message, .. }) if message == "by-value operand registers are unique"),
+        matches!(
+            &result,
+            Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { .. })
+        ),
         "{result:?}"
     );
 }
@@ -583,8 +586,7 @@ fn program_handle_private_fiber_checkpoint_restores_its_original_source() {
         AwbcFiberRoot, AwbcFiberStateSnapshot, FiberState, validate_program_task_argument_refs,
     };
     use crate::task::{
-        GenerationId, NeedProducerInstance, NeedProducerRegistry, RuntimeNeedHandle,
-        RuntimeTaskTemplateArguments, TaskRequest, TaskSpec,
+        GenerationId, NeedProducerRegistry, RuntimeNeedHandle, RuntimeTaskTemplateArguments,
     };
     use crate::value::{RuntimeRetainedValueAdmission, RuntimeValue};
 
@@ -627,9 +629,10 @@ fn program_handle_private_fiber_checkpoint_restores_its_original_source() {
         owner.clone(),
         crate::entry::RuntimeSchemaLimits::engine_default(),
     );
-    let checked = source
-        .template_producer_spec(
-            &program,
+    let spec = source
+        .program_task_spec(
+            program,
+            GenerationId::new(0),
             RuntimeTaskTemplateArguments::ProgramTask {
                 captures: &[&capture],
             },
@@ -637,24 +640,6 @@ fn program_handle_private_fiber_checkpoint_restores_its_original_source() {
             &mut bank,
         )
         .unwrap();
-    let Some(FlowOp::ProgramTask {
-        template: crate::plan::RuntimeProgramTaskTemplate { producer, .. },
-        ..
-    }) = source.request_endpoint().operation()
-    else {
-        unreachable!()
-    };
-    let spec = TaskSpec {
-        generation: GenerationId::new(0),
-        producer: NeedProducerInstance::try_from(&checked).unwrap(),
-        class: producer.class.clone(),
-        priority: producer.priority,
-        cancel_scope: producer.cancel_scope.clone(),
-        policy: producer.policy,
-        outcome: producer.outcome(),
-        request: TaskRequest::Program(checked.source().clone()),
-        debug_label: producer.debug_label.clone(),
-    };
     let mut registry = NeedProducerRegistry::default();
     let (_, _, handle) = registry
         .ensure_program_task_with_binding(spec, |receipt| {

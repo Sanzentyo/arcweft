@@ -41,7 +41,8 @@ use crate::source_index::HirCallableSourceOwner;
 use crate::stmt::HirStmtKind;
 use crate::symbol::{
     CallableDeclarationId, CallableDeclarationKey, CallableDeclarationOwner, CallablePackageId,
-    ProjectExternalDeclarations, ProjectSymbolRevision, ProjectSymbolTable, ProjectSymbolWorldId,
+    ImplDeclarationId, ImplMethodDeclarationId, ImplMethodKind, ProjectExternalDeclarations,
+    ProjectSymbolRevision, ProjectSymbolTable, ProjectSymbolWorldId,
 };
 
 #[path = "tests/action_declaration.rs"]
@@ -1556,7 +1557,11 @@ fn closure_cut(input: i64) -> i64 {
             .then_some(owner)
         })
         .collect::<Vec<_>>();
-    assert_eq!(placeholders.len(), 3);
+    assert_eq!(
+        placeholders.len(),
+        4,
+        "three authored inputs and one generated input after the closure cut"
+    );
 
     let expression_uses = module_topology.expression_uses();
     let mut owners = placeholders
@@ -3421,10 +3426,8 @@ fn runtime_call_inventory_accepts_reference_only_dialogue_metadata_arguments() {
     let topology = evaluation_topology(&project, &symbols);
     let call_edges = module
         .expressions()
-        .filter_map(|(owner, expression)| {
-            matches!(expression.kind(), HirExprKind::Call(_))
-                .then(|| (owner, topology.expression_edges(owner).to_vec()))
-        })
+        .filter(|&(_, expression)| matches!(expression.kind(), HirExprKind::Call(_)))
+        .map(|(owner, _)| (owner, topology.expression_edges(owner).to_vec()))
         .collect::<Vec<_>>();
     let (call, metadata) = module
         .expressions()
@@ -4091,6 +4094,88 @@ fn runtime_semantic_reachability_excludes_presentation_and_unreachable_functions
 }
 
 #[test]
+fn impl_method_identity_tracks_source_order_after_incremental_insertion() {
+    let package = package();
+    let path = CanonicalModulePath::crate_root();
+    let mut syntax = SyntaxDatabase::try_new().unwrap();
+    let first = parse_initial(
+        &mut syntax,
+        "arcweft-test://proof/final-project/impl-method-order",
+        "impl-method-order.arcw",
+        concat!(
+            "struct Label {}\n",
+            "trait DisplayText { fn display_text(self) -> Int }\n",
+            "impl DisplayText for Label { fn display_text(self) -> Int { 1 } }\n",
+        ),
+    );
+    let mut database = HirDatabase::try_new().unwrap();
+    let original = lower(&mut database, &first, &package, &path);
+    let edited = syntax
+        .reparse(
+            &first,
+            &[SourceEdit::new(
+                first.document().span(SourceRange::new(0, 0)).unwrap(),
+                concat!(
+                    "impl Label { fn own(self) -> Int { 2 } }\n",
+                    "struct Other {}\n",
+                    "impl DisplayText for Other { fn display_text(self) -> Int { 3 } }\n",
+                ),
+            )],
+            arcweft_lang_syntax::parser::ParseOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        edited.diagnostics().is_empty(),
+        "{:?}",
+        edited.diagnostics()
+    );
+    let module = lower(&mut database, &edited, &package, &path);
+    assert_eq!(original.module_id(), module.module_id());
+    assert_ne!(original.snapshot_id(), module.snapshot_id());
+    let project = build_project(
+        &database,
+        package.clone(),
+        [bind(&database, &package, &path, Arc::clone(&module))],
+    )
+    .unwrap();
+    let symbols = symbols_for_project(&project, edited.document(), "impl-method-order");
+    let implementations = project
+        .view()
+        .items()
+        .filter(|item| matches!(item.item().kind(), HirItemKind::Impl(_)))
+        .map(super::HirProjectItemRef::id)
+        .collect::<Vec<_>>();
+    assert_eq!(implementations.len(), 3);
+    let mut resolved = BTreeSet::new();
+    for symbol in symbols.callable_symbols() {
+        let CallableDeclarationKey::ImplMethod(method) = symbol.declaration() else {
+            continue;
+        };
+        let ordinal = method.implementation().source_ordinal();
+        let owner = symbol.source_item();
+        assert_eq!(implementations[usize::try_from(ordinal).unwrap()], owner);
+        let (actual, function) = method.resolve_in(&module).unwrap();
+        assert_eq!(actual, owner);
+        for &candidate in &implementations {
+            assert_eq!(
+                method.resolve_at(&module, candidate, 0).is_some(),
+                candidate == owner
+            );
+        }
+        assert!(function.body().is_some());
+        resolved.insert((ordinal, method.kind(), method.method().as_str()));
+    }
+    assert_eq!(
+        resolved,
+        BTreeSet::from([
+            (0, ImplMethodKind::Inherent, "own"),
+            (1, ImplMethodKind::Trait, "display_text"),
+            (2, ImplMethodKind::Trait, "display_text"),
+        ])
+    );
+}
+
+#[test]
 fn selected_trait_method_edge_reaches_implicit_expression_method_body() {
     let package = package();
     let root_path = CanonicalModulePath::crate_root();
@@ -4163,16 +4248,19 @@ fn selected_trait_method_edge_reaches_implicit_expression_method_body() {
         })
         .expect("flow expression can trigger selected display");
     assert!(!baseline.contains_runtime_owner(&target));
-    let edge = HirRuntimeReachabilityEdge::new(
-        super::HirRuntimeReachabilitySite::Expression(source),
-        target.clone(),
-        super::HirRuntimeReachabilityEdgeKind::CheckedSelectedTraitMethod {
-            expression: source,
-            implementation,
-            member: 0,
-            method: method.clone(),
-        },
-    );
+    let edge_for = |method: ImplMethodDeclarationId, member| {
+        HirRuntimeReachabilityEdge::new(
+            super::HirRuntimeReachabilitySite::Expression(source),
+            HirRuntimeExecutableOwner::ImplMethod(method.clone()),
+            super::HirRuntimeReachabilityEdgeKind::CheckedSelectedTraitMethod {
+                expression: source,
+                implementation,
+                member,
+                method,
+            },
+        )
+    };
+    let edge = edge_for(method.clone(), 0);
     let build = |edge| {
         let input = HirRuntimeSemanticReachabilityInput::try_new(
             HirRuntimeEmissionMode::CheckAll,
@@ -4195,27 +4283,42 @@ fn selected_trait_method_edge_reaches_implicit_expression_method_body() {
     let reached =
         build(edge.clone()).expect("selected method is reachable from a plain expression");
     assert!(reached.contains_runtime_owner(&target));
-    assert_eq!(reached.first_path(&target).unwrap().steps(), [edge.clone()]);
+    assert_eq!(
+        reached.first_path(&target).unwrap().steps(),
+        std::slice::from_ref(&edge)
+    );
     let method_owners = reached.executable_owners(&target).unwrap();
     assert!(method_owners.locals().count() >= 2);
     assert!(method_owners.expressions().count() >= 2);
     assert!(method_owners.types().count() >= 1);
     assert_ne!(baseline.identity().digest(), reached.identity().digest());
 
-    let wrong_member = HirRuntimeReachabilityEdge::new(
-        edge.source(),
-        target,
-        super::HirRuntimeReachabilityEdgeKind::CheckedSelectedTraitMethod {
-            expression: source,
-            implementation,
-            member: 1,
-            method,
-        },
-    );
     assert!(matches!(
-        build(wrong_member),
+        build(edge_for(method.clone(), 1)),
         Err(HirRuntimeReachabilityError::InvalidEdgeTarget { .. })
     ));
+    for invalid in [
+        ImplMethodDeclarationId::new(
+            ImplDeclarationId::new(
+                CallablePackageId::try_new("unrelated-package").unwrap(),
+                root_path.clone(),
+                method.implementation().source_ordinal(),
+            ),
+            method.kind(),
+            method.method().clone(),
+        ),
+        ImplMethodDeclarationId::new(
+            method.implementation().clone(),
+            ImplMethodKind::Inherent,
+            method.method().clone(),
+        ),
+    ] {
+        assert!(invalid.resolve_at(&module, implementation, 0).is_none());
+        assert!(matches!(
+            build(edge_for(invalid, 0)),
+            Err(HirRuntimeReachabilityError::UnknownEdgeTarget { .. })
+        ));
+    }
 }
 
 #[test]
@@ -5753,13 +5856,17 @@ fn unselected_call_inventory_validates_source_without_admitting_callback_operand
     else {
         panic!("the exact call has an owning source inventory");
     };
+    let rejected = HirSelectedCallExpressionInventory::with_argument_semantics(
+        inventory.arguments().into(),
+        None,
+    );
     let graph = view
         .selected_expression_graph(
             &topology,
             |_| None,
             |owner| {
                 (owner == call)
-                    .then(|| HirSelectedCallExpressionDisposition::Unselected(inventory.clone()))
+                    .then(|| HirSelectedCallExpressionDisposition::Unselected(rejected.clone()))
             },
         )
         .expect("unselected source inventory remains inspectable");
@@ -5770,6 +5877,39 @@ fn unselected_call_inventory_validates_source_without_admitting_callback_operand
     assert!(!graph.contains_owner(SyntheticOwner::Pattern(callback_pattern)));
     assert!(!graph.contains_owner(SyntheticOwner::Scope(callback_scope)));
     assert!(graph.expression_edges(call).is_empty());
+
+    // An independent callee is still a checked child, even if the outer
+    // application does not admit the callback. An argument cannot pose as one.
+    let with_callee = |callee| {
+        view.selected_expression_graph(
+            &topology,
+            |_| None,
+            |owner| {
+                (owner == call).then(|| {
+                    HirSelectedCallExpressionDisposition::Unselected(
+                        HirSelectedCallExpressionInventory::with_argument_semantics(
+                            inventory.arguments().into(),
+                            Some(callee),
+                        ),
+                    )
+                })
+            },
+        )
+    };
+    let callee = inventory.callee().unwrap();
+    let graph = with_callee(callee).unwrap();
+    assert!(graph.contains_expression(callee));
+    assert!(!graph.contains_expression(callback));
+    assert!(!graph.contains_expression(callback_body));
+    assert!(
+        matches!(graph.expression_edges(call), [super::HirExpressionEvaluationEdge::Expression {
+        role: HirExpressionChildRole::Callee, ownership: HirExpressionChildOwnership::Owning, child,
+    }] if *child == callee)
+    );
+    assert!(matches!(with_callee(callback),
+        Err(HirSelectedExpressionInventoryError::InvalidSelectedCallCallee { expression, callee })
+            if expression == call && callee == callback
+    ));
 
     let accepted = view
         .selected_expression_graph(

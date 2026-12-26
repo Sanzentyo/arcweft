@@ -63,7 +63,7 @@ fn program() -> AwbcProgram {
 
 fn context<V>(program: &AwbcProgram) -> FrameValueContext<'_, V> {
     FrameValueContext {
-        program,
+        code: program.resume_validation(),
         function: AwbcFunctionId(0),
         layout: &program.frame_layouts[0],
         binding: None,
@@ -285,20 +285,41 @@ fn inert_formatter_codec_uses_one_grammar_and_rejects_invalid_progress() {
             .unwrap(),
             attempt
         );
-        json["progress"] =
-            serde_json::json!({"Evaluating": {"parameter":255,"scope_depth":0,"failure":null}});
-        assert!(
-            serde_json::from_value::<FiberFormatAttemptState<AwbcRuntimeValueSnapshot>>(json)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown fmt parameter 255")
-        );
-        let mut json = serde_json::to_value(&attempt).unwrap();
         json["active_failure"] = serde_json::json!("orphaned failure");
         assert!(
             serde_json::from_value::<FiberFormatAttemptState<AwbcRuntimeValueSnapshot>>(json)
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn awbc_operands_and_saved_progress_share_the_full_parameter_wire_domain() {
+    for raw in u8::MIN..=u8::MAX {
+        let mut operand = serde_json::to_value(AwbcFormatAttemptOperand {
+            parameter: RuntimeFmtParameterId::Value,
+            ty: AwbcTypeId(1),
+        })
+        .unwrap();
+        operand["parameter"] = raw.into();
+        let progress = serde_json::json!({
+            "Evaluating": {"parameter": raw, "scope_depth": 0, "failure": null}
+        });
+        let decoded_operand = serde_json::from_value::<AwbcFormatAttemptOperand>(operand.clone());
+        let decoded_progress = serde_json::from_value::<FormatOperandProgress>(progress.clone());
+        if let Some(expected) = RuntimeFmtParameterId::from_index(usize::from(raw)) {
+            let argument = decoded_operand.unwrap();
+            let saved = decoded_progress.unwrap();
+            assert_eq!(argument.parameter, expected);
+            assert!(
+                matches!(&saved, FormatOperandProgress::Evaluating { parameter, .. } if *parameter == expected)
+            );
+            assert_eq!(serde_json::to_value(argument).unwrap(), operand);
+            assert_eq!(serde_json::to_value(saved).unwrap(), progress);
+        } else {
+            assert!(decoded_operand.unwrap_err().is_data(), "{raw}");
+            assert!(decoded_progress.unwrap_err().is_data(), "{raw}");
+        }
     }
 }
 

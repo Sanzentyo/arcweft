@@ -1,7 +1,7 @@
 use super::super::RuntimePlanSourceConstruction;
 use super::super::flow::{PreparedRuntimeFlowSource, RuntimeFlowSourceHandles};
 use super::reading::{self, Cursor, Row};
-use super::{BodyOwner, Counts, Error, PreparedRuntimeFunctionBodySources, charge, namespace};
+use super::{BodyOwner, Counts, Error, PreparedRuntimeFunctionBodySources, namespace};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
     RuntimeEffectSet, RuntimeExecutableBodySeed, RuntimeFunctionSiteBodyKind,
@@ -23,7 +23,7 @@ impl PreparedRuntimeFunctionBodySources<'_> {
     ) -> Result<(), Error> {
         source.meter.status()?;
         let result = (|| {
-            handles.validate(source, self.limits.flow)?;
+            let flow_handles = handles.authenticate(source, self.limits.flow)?;
             namespace(
                 "function declarations",
                 self.limits.functions,
@@ -38,7 +38,7 @@ impl PreparedRuntimeFunctionBodySources<'_> {
                     return Err(Error::Handle);
                 }
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 1)?;
             let mut rows = Vec::with_capacity(self.rows);
             let (_, footprint) = reading::inspect(
                 self.bytes,
@@ -153,7 +153,7 @@ impl PreparedRuntimeFunctionBodySources<'_> {
                             resources,
                             &mut source.meter,
                         )?
-                        .materialize(source, handles, resources)?;
+                        .materialize(source, &flow_handles, resources)?;
                         RuntimeFunctionSiteBodySeed::Executable(RuntimeExecutableBodySeed {
                             effects,
                             ops: ops.into_boxed_slice(),

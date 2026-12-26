@@ -142,6 +142,7 @@ fn spec_with_line(line: &str, nodes: Vec<RichTextNode>) -> TestSpec {
     .expect("test dialogue template");
     let spec = DialogueContentSpec::try_new(
         line_id(line),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new(line.replacen("say.", "text.", 1)).expect("text key"),
         &template,
         support::character_plan("character.test"),

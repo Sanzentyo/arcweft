@@ -197,13 +197,6 @@ impl NativeAgentScriptSession {
             path: options.native_source.clone(),
             profile: options.native_profile.clone(),
             entry: options.entry.clone(),
-            executor: options.executor,
-            pure_backend: options.pure_backend,
-            pure_workers: options.pure_workers,
-            pure_batch_min_len: options.pure_batch_min_len,
-            pure_object_artifacts: options.pure_object_artifacts,
-            math_backend: options.math_backend,
-            math_wgpu_min_elements: options.math_wgpu_min_elements,
             steps: options.native_steps,
             capture_step: None,
             mode: options.native_mode,
@@ -213,9 +206,7 @@ impl NativeAgentScriptSession {
             viewport_height: options.viewport_height,
             image: None,
             capture: None,
-            layer: None,
-            view: None,
-            object: None,
+            scope: AgentImageScope::Viewport,
             page: None,
             capture_time_seconds: options.capture_time_seconds,
             resource: None,
@@ -342,19 +333,6 @@ impl NativeAgentScriptSession {
     }
 }
 
-pub(super) fn native_agent_report_has_action(
-    report: &AgentObservationReport,
-    kind: AgentActionKind,
-    target: &str,
-) -> bool {
-    report.actions.iter().any(|candidate| {
-        candidate.enabled
-            && candidate.kind == AgentActionDispatch::Semantic
-            && candidate.action == kind
-            && candidate.target == target
-    })
-}
-
 pub(super) fn native_agent_action_step_input(
     report: &AgentObservationReport,
     presentation: &BundlePresentationSnapshot,
@@ -363,7 +341,7 @@ pub(super) fn native_agent_action_step_input(
     let (presentation_inputs, input_events) = match action {
         AgentAction::SelectChoice { choice } => (
             Vec::new(),
-            native_agent_select_choice_input_events(report, &choice)?,
+            native_agent_select_choice_input_events(report, presentation, &choice)?,
         ),
         AgentAction::AdvanceText => (
             vec![native_agent_advance_text_presentation_input(
@@ -444,12 +422,32 @@ fn agent_scroll_delta_logical_pixels(
 
 pub(super) fn native_agent_select_choice_input_events(
     report: &AgentObservationReport,
+    presentation: &BundlePresentationSnapshot,
     choice: &PublicId,
 ) -> Result<Vec<RoutedInputEvent>, NativeAgentScriptSessionError> {
-    let choice_id = choice.as_str();
-    native_agent_report_has_action(report, AgentActionKind::SelectChoice, choice_id)
-        .then(|| vec![native_runtime_input_event("choice", Some(choice_id))])
-        .ok_or(NativeAgentScriptSessionError::ActionUnavailable)
+    // A command names an option in the last observation. Require the same
+    // occurrence to be active, even when the Flow has re-entered the menu.
+    let mut rows = presentation
+        .choices
+        .iter()
+        .filter(|row| row.id.as_str() == choice.as_str());
+    let row = rows
+        .next()
+        .ok_or(NativeAgentScriptSessionError::ActionUnavailable)?;
+    let selection = row
+        .selection()
+        .ok_or(NativeAgentScriptSessionError::ActionUnavailable)?;
+    if rows.next().is_some()
+        || !report
+            .actions
+            .contains(&super::runtime_observation::choice_action(row))
+    {
+        return Err(NativeAgentScriptSessionError::ActionUnavailable);
+    }
+    Ok(vec![selection.into_input(
+        InputEpoch::default(),
+        InputSequence::default(),
+    )])
 }
 
 pub(super) fn native_agent_advance_text_presentation_input(
@@ -751,13 +749,6 @@ pub(super) fn agent_hit_test_observe_options(options: &AgentHitTestOptions) -> A
         path: options.path.clone(),
         profile: options.profile.clone(),
         entry: options.entry.clone(),
-        executor: options.executor,
-        pure_backend: options.pure_backend,
-        pure_workers: options.pure_workers,
-        pure_batch_min_len: options.pure_batch_min_len,
-        pure_object_artifacts: options.pure_object_artifacts,
-        math_backend: options.math_backend,
-        math_wgpu_min_elements: options.math_wgpu_min_elements,
         steps: options.steps,
         capture_step: options.capture_step,
         mode: options.mode,
@@ -767,9 +758,7 @@ pub(super) fn agent_hit_test_observe_options(options: &AgentHitTestOptions) -> A
         viewport_height: options.viewport_height,
         image: None,
         capture: None,
-        layer: None,
-        view: None,
-        object: None,
+        scope: AgentImageScope::Viewport,
         page: None,
         capture_time_seconds: options.capture_time_seconds,
         resource: None,
@@ -1050,10 +1039,6 @@ pub(super) fn validate_agent_observe_options(
         eprintln!("error: --viewport-width and --viewport-height must be greater than zero");
         return Err(ExitCode::from(2));
     }
-    if options.layer.is_some() && options.object.is_some() {
-        eprintln!("error: --layer and --object cannot be used together");
-        return Err(ExitCode::from(2));
-    }
     if options.out.is_some() && options.image.is_none() {
         eprintln!("error: --out requires --image");
         return Err(ExitCode::from(2));
@@ -1143,31 +1128,31 @@ pub(super) fn agent_observe_capture_time_seconds(options: &AgentObserveOptions) 
     NativeFrameSample::new(options.capture_time_seconds, options.capture_step).seconds()
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the sampling API accepts binary32 seconds, and every u32 millisecond value is in range"
+)]
 pub(super) fn agent_report_capture_time_seconds(report: &AgentObservationReport) -> f32 {
-    report
-        .capture_time_millis
-        .map_or(NativeFrameSample::Implicit.seconds(), |millis| {
-            (f64::from(millis) / 1000.0)
-                .to_string()
-                .parse()
-                .unwrap_or(f32::MAX)
-        })
+    report.capture_time_millis.map_or_else(
+        || NativeFrameSample::Implicit.seconds(),
+        |millis| (f64::from(millis) / 1_000.0) as f32,
+    )
 }
 
 pub(super) fn agent_capture_time_seconds_from_step(step: usize) -> f32 {
     f32::from(u16::try_from(step).unwrap_or(u16::MAX))
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "round to the nearest millisecond and saturate to the protocol's u32 range"
+)]
 pub(super) fn agent_capture_time_millis(time_seconds: f32) -> u32 {
-    if !time_seconds.is_finite() || time_seconds <= 0.0 {
+    if !time_seconds.is_finite() {
         return 0;
     }
-    let millis = f64::from(time_seconds) * 1000.0;
-    if millis >= f64::from(u32::MAX) {
-        u32::MAX
-    } else {
-        millis.round().to_string().parse().unwrap_or(u32::MAX)
-    }
+    (f64::from(time_seconds) * 1_000.0).round() as u32
 }
 
 pub(super) fn agent_observe_resource_by_uri(
@@ -1416,6 +1401,20 @@ pub(super) fn agent_bool_query_value(value: &str) -> Result<bool, ExitCode> {
         _ => {
             eprintln!("error: expected boolean query value, got: {value}");
             Err(ExitCode::from(2))
+        }
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::agent_capture_time_millis as millis;
+    #[test]
+    fn capture_times_round_and_saturate() {
+        assert_eq!(millis(1.125), 1125);
+        assert_eq!(millis(0.0625), 63);
+        assert_eq!(millis(f32::MAX), u32::MAX);
+        for time in [-1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(millis(time), 0);
         }
     }
 }

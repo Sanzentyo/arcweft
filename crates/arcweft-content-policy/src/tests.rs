@@ -54,7 +54,9 @@ impl ContentClassifier for RedClassifier {
 fn red_finding(image: &RgbaImage, target: FindingTarget) -> Vec<PolicyFinding> {
     if image
         .pixels()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|pixel| pixel[0] > 200 && pixel[1] < 80 && pixel[2] < 80)
     {
         vec![PolicyFinding::new(

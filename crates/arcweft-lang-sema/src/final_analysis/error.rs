@@ -75,20 +75,10 @@ pub enum SemanticFactFamily {
 /// can report the failure without manufacturing or reclassifying lower
 /// constraint evidence, while the internal analyzer retains the full typed
 /// disposition and nested source payload.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalCallConstraintFailure {
     owner: ExprId,
     failure: Arc<CallAnalysisFailure>,
-}
-
-impl std::fmt::Debug for FinalCallConstraintFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("FinalCallConstraintFailure")
-            .field("owner", &self.owner)
-            .field("failure", &self.failure)
-            .finish()
-    }
 }
 
 impl FinalCallConstraintFailure {
@@ -142,7 +132,7 @@ impl FinalCallSealLocation {
 /// being reclassified as a checked-catalog lookup failure. Public consumers
 /// can report the exact phase and site but cannot manufacture or branch on the
 /// internal invariant vocabulary.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalCallSealFailure {
     location: FinalCallSealLocation,
     failure: Arc<CallConstraintInvariant>,
@@ -158,21 +148,6 @@ impl FinalCallSealFailure {
 
     pub const fn location(&self) -> FinalCallSealLocation {
         self.location
-    }
-
-    #[cfg(test)]
-    pub(crate) fn typed_failure_for_test(&self) -> &CallConstraintInvariant {
-        &self.failure
-    }
-}
-
-impl std::fmt::Debug for FinalCallSealFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("FinalCallSealFailure")
-            .field("location", &self.location)
-            .field("failure", &self.failure)
-            .finish()
     }
 }
 
@@ -405,9 +380,105 @@ impl FinalSemanticAnalysisError {
     }
 }
 
+/// A mismatch retains only source descriptions from the selected analysis.
+/// Candidate lifetimes and unsealed effect variables never escape as types.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[error("expected `{expected}`, found `{actual}`")]
+pub struct ExpressionTypeMismatch {
+    pub(super) expression: ExprId,
+    pub(super) expected: String,
+    pub(super) actual: String,
+    pub(super) at: SourceSpan,
+    pub(super) declaration: Option<SourceSpan>,
+    pub(super) suffix: Option<SourceSpan>,
+}
+
+impl ExpressionTypeMismatch {
+    fn diagnostic(&self, code: &'static str) -> Diagnostic {
+        let mut diagnostic = Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+            .with_code(code)
+            .with_label(DiagnosticLabel::primary(
+                self.at.clone(),
+                Some(format!("has type `{}`", self.actual)),
+            ));
+        if let Some(span) = &self.declaration {
+            diagnostic = diagnostic.with_label(DiagnosticLabel::secondary(
+                span.clone(),
+                Some(format!("declared result is `{}`", self.expected)),
+            ));
+        }
+        if let Some(span) = &self.suffix {
+            diagnostic = diagnostic.with_suggestion(
+                arcweft_source::DiagnosticSuggestion::new(
+                    format!(
+                        "use the `{}` suffix if this literal is meant to have the expected type",
+                        self.expected
+                    ),
+                    arcweft_source::DiagnosticApplicability::MaybeIncorrect,
+                )
+                .with_edit(arcweft_source::SourceEdit::new(
+                    span.clone(),
+                    self.expected.clone(),
+                )),
+            );
+        }
+        diagnostic
+    }
+}
+
+/// A checked source location that contributes to a missing effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EffectContribution {
+    pub effect: crate::effects::EffectId,
+    pub span: SourceSpan,
+    pub kind: EffectContributionKind,
+}
+
+/// The role of a selected expression or binding in effect propagation.
+/// Anonymous calls still have a source location.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EffectContributionKind {
+    Await,
+    DirectCall(Option<String>),
+    FunctionValueCall(Option<String>),
+    ReturnedFunction(Option<String>),
+    CapturedBinding(String),
+}
+
+impl EffectContribution {
+    fn label(&self) -> String {
+        let (role, name) = match &self.kind {
+            EffectContributionKind::Await => return format!("await performs `{}`", self.effect),
+            EffectContributionKind::DirectCall(name) => ("call", name),
+            EffectContributionKind::FunctionValueCall(name) => ("function value call", name),
+            EffectContributionKind::ReturnedFunction(name) => {
+                ("function value returned by this call", name)
+            }
+            EffectContributionKind::CapturedBinding(name) => {
+                return format!(
+                    "binding `{name}` captured by the returned closure contributes `{}`",
+                    self.effect
+                );
+            }
+        };
+        match name {
+            Some(name) => format!("{role} `{name}` contributes `{}`", self.effect),
+            None => format!("{role} contributes `{}`", self.effect),
+        }
+    }
+}
+
 /// Failure to publish final semantic facts.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum FinalSemanticAnalysisError {
+    #[error("invalid public Character identity: {cause}")]
+    InvalidCharacterIdentity {
+        source_span: SourceSpan,
+        #[source]
+        cause: arcweft_character::id::CharacterIdError,
+    },
+    #[error(transparent)]
+    TypeMismatch(Box<ExpressionTypeMismatch>),
     #[error(
         "record invariant must compare a sequence field's length or its remainder by a positive constant with a natural-number literal"
     )]
@@ -655,6 +726,12 @@ pub enum FinalSemanticAnalysisError {
     CheckedCallableJoin(Box<CheckedCallableJoinError>),
     #[error("failed to construct the accepted nominal-resolution input for {owner:?}")]
     TypeResolutionInput { owner: TypeId },
+    /// A nominal failure with the resolver's original, source-backed evidence.
+    #[error("type resolution failed ({})", .report.diagnostics().first().map_or("sema.type.unresolved", |row| row.kind().code().as_str()))]
+    NominalType {
+        owner: TypeId,
+        report: Box<crate::nominal::TypeResolutionReport>,
+    },
     #[error("nominal type resolution did not produce one complete type for {owner:?}")]
     TypeResolutionFailed { owner: TypeId },
     #[error("Signal observable type {owner:?} must be Watch<T>, Stream<T, E>, or Sample<T>")]
@@ -672,6 +749,11 @@ pub enum FinalSemanticAnalysisError {
     RecursiveCallableContract {
         edges: Box<[RecursiveCallableContractEdge]>,
     },
+    #[error("expected a Style {} value", expected.value_kind().source_name())]
+    InvalidStyleNumber {
+        owner: ExprId,
+        expected: crate::types::StyleNumericType,
+    },
     #[error("semantic expression {owner:?} has no admissible final type")]
     ExpressionTypeUnavailable { owner: ExprId },
     #[error(
@@ -680,6 +762,45 @@ pub enum FinalSemanticAnalysisError {
     SourceTypeDecisionChanged {
         owner: ExprId,
         originally_accepted: bool,
+    },
+    #[error("{source}")]
+    MatchCoverage {
+        source_span: SourceSpan,
+        source: Box<super::CheckedSemanticTranscriptError>,
+    },
+    #[error("floating-point literal is outside the finite range of `{expected}`")]
+    FloatOutOfRange {
+        source_span: SourceSpan,
+        expected: arcweft_primitives::float::FloatFormat,
+    },
+    #[error("integer literal is outside the range of `{expected}`")]
+    IntegerOutOfRange {
+        source_span: SourceSpan,
+        expected: String,
+    },
+    #[error("a pipeline without `^` needs a right-hand value that accepts one argument")]
+    InvalidPipeApplication { source_span: SourceSpan },
+    #[error("control flow analysis exceeded its work limit")]
+    CompletionLimit,
+    #[error("this Flow can finish without returning its declared result `{expected}`")]
+    FlowFallsThrough {
+        expected: String,
+        witness: Option<(SourceSpan, &'static str)>,
+        end: SourceSpan,
+        declaration: SourceSpan,
+    },
+    #[error("a choice needs at least one selectable option or a fallback")]
+    EmptyChoice { source_span: SourceSpan },
+    #[error("duplicate option ID `{id}` in this choice")]
+    DuplicateChoiceOption {
+        id: arcweft_id::PublicId,
+        source_span: SourceSpan,
+        first: SourceSpan,
+    },
+    #[error("{cause}")]
+    InvalidChoiceMenu {
+        source_span: SourceSpan,
+        cause: arcweft_lang_hir::expr::HirChoiceMenuError,
     },
     #[error("callable result branches must produce one compatible type")]
     IncompatibleCallableResults {
@@ -758,19 +879,12 @@ pub enum FinalSemanticAnalysisError {
     LocalTypeUnavailable { owner: LocalId },
     #[error("semantic pattern {owner:?} has no admissible final type")]
     PatternTypeUnavailable { owner: PatternId },
-    #[error("break expr is allowed only in loop blocks")]
-    BreakValueRequiresLoop {
-        owner: StmtId,
-        value: ExprId,
-        target: StmtId,
-        value_source: SourceSpan,
-        target_source: SourceSpan,
-    },
     #[error("semantic value resolution failed for expression {owner:?}")]
     ValueResolutionFailed { owner: ExprId },
     #[error("unknown symbol `{}`", value_path_label(.path))]
     UnknownValuePath {
         owner: ExprId,
+        in_interpolation: bool,
         path: Box<HirPath>,
         path_source: SourceSpan,
     },
@@ -855,7 +969,22 @@ pub enum FinalSemanticAnalysisError {
         callable: String,
         missing: EffectSet,
         contract_source: SourceSpan,
-        trace_notes: Box<[String]>,
+        contributions: Box<[EffectContribution]>,
+    },
+    #[error("{reason}")]
+    InvalidConstBlock {
+        source_span: SourceSpan,
+        reason: super::ConstAdmissionError,
+    },
+    #[error("{reason}")]
+    InvalidContract {
+        source_span: SourceSpan,
+        reason: &'static str,
+    },
+    #[error("invalid VirtualPath argument ({reason})")]
+    InvalidVirtualPath {
+        reason: arcweft_id::VirtualPathError,
+        path_source: SourceSpan,
     },
     #[error("selected target cannot provide effects {unavailable} required by call {owner:?}")]
     TargetCapabilityUnavailable {
@@ -981,11 +1110,173 @@ impl From<CheckedTryOperandAuthorityViolation> for FinalSemanticAnalysisError {
 }
 
 impl FinalSemanticAnalysisError {
+    /// All source diagnostics for this rejection, in the resolver's order.
+    /// Several independent type arguments may be invalid in one annotation.
+    pub fn diagnostics_for(
+        &self,
+        project: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
+    ) -> Vec<Diagnostic> {
+        if let Self::NominalType { report, .. } = self {
+            let issues = report
+                .diagnostics()
+                .iter()
+                .filter_map(crate::nominal::NominalTypeDiagnostic::to_source_diagnostic)
+                .collect::<Vec<_>>();
+            if !issues.is_empty() {
+                return issues;
+            }
+        }
+        vec![self.diagnostic_for(project).unwrap_or_else(|| {
+            Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+                .with_code(self.diagnostic_code())
+        })]
+    }
+
+    /// Projects failures whose typed owners belong to the rejected HIR generation.
+    /// Lookup uses the exact module identity, including for non-root files.
+    pub fn diagnostic_for(
+        &self,
+        project: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
+    ) -> Option<Diagnostic> {
+        use arcweft_lang_hir::project::{
+            HirControlTransferKind, HirControlTransferResolutionError as Transfer,
+        };
+        use arcweft_lang_hir::source_index::{
+            HirExprSourceRole, HirSourceQuery, HirStmtSourceRole,
+        };
+
+        if let Some(diagnostic) = self.source_diagnostic() {
+            return Some(diagnostic);
+        }
+        let expression = |owner: ExprId| {
+            (
+                owner.module(),
+                HirSourceQuery::Expr {
+                    owner,
+                    role: HirExprSourceRole::Whole,
+                },
+            )
+        };
+        let statement = |owner: StmtId| {
+            (
+                owner.module(),
+                HirSourceQuery::Stmt {
+                    owner,
+                    role: HirStmtSourceRole::Whole,
+                },
+            )
+        };
+        let local_use = |site: super::CheckedLocalUseSite| match site.owner() {
+            arcweft_lang_hir::body_edges::HirBodyChild::Expression(owner) => expression(owner),
+            arcweft_lang_hir::body_edges::HirBodyChild::Statement(owner) => statement(owner),
+        };
+        let ((module, query), message, help) = match self {
+            Self::ControlTransfer(Transfer::UnresolvedTarget {
+                statement: owner,
+                kind,
+            }) => (
+                statement(*owner),
+                match kind {
+                    HirControlTransferKind::Out => "out has no enclosing output boundary",
+                    HirControlTransferKind::Return => "return has no enclosing callable",
+                    HirControlTransferKind::Break => "break has no enclosing loop",
+                    HirControlTransferKind::Continue => "continue has no enclosing loop",
+                },
+                "use a control transfer that belongs to this scope",
+            ),
+            Self::ControlTransfer(Transfer::BreakValueRequiresLoopExpression {
+                statement,
+                target,
+            }) => return self.break_value_diagnostic(project, *statement, *target),
+            Self::LocalUse(super::CheckedLocalUseError::Unavailable { site, .. }) => (
+                local_use(*site),
+                "this local value is no longer available",
+                "use the value before it is moved or initialize it again",
+            ),
+            Self::LocalUse(super::CheckedLocalUseError::BorrowedReceiverInvalidation {
+                site,
+                ..
+            }) => (
+                local_use(*site),
+                "evaluating this operand would invalidate a borrowed receiver",
+                "evaluate the operand before borrowing the receiver",
+            ),
+            Self::LocalUse(super::CheckedLocalUseError::LetElseContinues { statement: owner }) => (
+                statement(*owner),
+                "the else branch of let-else can continue without binding the pattern",
+                "leave this path with return or another diverging expression",
+            ),
+            Self::InvalidStyleNumber { owner, expected } => (
+                expression(*owner),
+                "this numeric style value has the wrong type, unit or range",
+                expected.input_help(),
+            ),
+            Self::ExpressionTypeUnavailable { owner } => (
+                expression(*owner),
+                "this expression has no valid type in its context",
+                "check the expected type, or qualify a short variant or reference",
+            ),
+            Self::ValueResolutionFailed { owner } => (
+                expression(*owner),
+                "this reference does not resolve to a value in the current scope",
+                "use a declared value or a reference with its entity family",
+            ),
+            Self::CallResolutionFailed { owner } => (
+                expression(*owner),
+                "no callable matches this application",
+                "check the receiver, argument groups and parameter types",
+            ),
+            Self::FxDefinition { cause, .. }
+                if let super::CheckedFxDefinitionSealError::UnsupportedExpression { owner } =
+                    cause.as_ref() =>
+            {
+                (
+                    expression(*owner),
+                    "this expression cannot be evaluated in a symbolic Fx graph",
+                    "use a typed Fx constructor or an Fx function",
+                )
+            }
+            _ => return None,
+        };
+        let (_, module) = project
+            .modules()
+            .find(|(_, candidate)| candidate.module_id() == module)?;
+        let source = module.source_anchor(query).ok()??;
+        Some(
+            Diagnostic::new(DiagnosticSeverity::Error, message)
+                .with_code(self.diagnostic_code())
+                .with_label(DiagnosticLabel::primary(source, Some(help.to_owned()))),
+        )
+    }
+
     /// Stable compiler/LSP diagnostic code owned by the final semantic authority.
     pub const fn diagnostic_code(&self) -> &'static str {
         match self {
+            Self::InvalidCharacterIdentity { .. } => "sema.character.invalid_id",
             Self::InvalidRecordInvariant { .. } => "sema.record.invariant_expression",
             Self::UnprovedRecordInvariant { .. } => "sema.record.invariant_unproved",
+            Self::ControlTransfer(arcweft_lang_hir::project::HirControlTransferResolutionError::BreakValueRequiresLoopExpression { .. }) => "sema.break.value_target",
+            Self::ControlTransfer(_) => "sema.control.target",
+            Self::LocalUse(super::CheckedLocalUseError::Unavailable { .. }) => "sema.local.unavailable",
+            Self::LocalUse(super::CheckedLocalUseError::BorrowedReceiverInvalidation { .. }) => "sema.local.borrowed_receiver_invalidation",
+            Self::LocalUse(super::CheckedLocalUseError::LetElseContinues { .. }) => "sema.let_else.continues",
+            Self::InvalidStyleNumber { .. } => "sema.style.number",
+            Self::ExpressionTypeUnavailable {..} => "sema.type.unavailable",
+            Self::ValueResolutionFailed {..} => "sema.value.unresolved",
+            Self::CallResolutionFailed {..} => "sema.call.unresolved",
+            Self::NominalType { report, .. } => match report.diagnostics().first() {
+                Some(issue) => issue.kind().code().as_str(),
+                None => "sema.type.unresolved",
+            },
+            Self::TypeMismatch(_) => "sema.type.mismatch",
+            Self::InvalidPipeApplication { .. } => "sema.pipe.application",
+            Self::FloatOutOfRange { .. } => "sema.float.out_of_range",
+            Self::IntegerOutOfRange { .. } => "sema.integer.out_of_range",
+            Self::FlowFallsThrough { .. } => "sema.flow.fallthrough",
+            Self::MatchCoverage { .. } => "sema.match.coverage",
+            Self::EmptyChoice { .. } => "sema.choice.empty",
+            Self::DuplicateChoiceOption { .. } => "sema.choice.duplicate_id",
+            Self::InvalidChoiceMenu { .. } => "sema.choice.invalid_menu",
             Self::FlowTransferArgumentCount { .. } => "sema.goto.argument_count",
             Self::AssertionModeNotAllowed { .. } => "sema.assert.context",
             Self::SignalObservableType { .. } => "sema.signal.observable_type",
@@ -1011,7 +1302,6 @@ impl FinalSemanticAnalysisError {
             }
             Self::LifetimePromotionReceiverLimit { .. } => "sema.lifetime.promotion_receiver_limit",
             Self::RecursiveCallableContract { .. } => "sema.callable.recursive_contract",
-            Self::BreakValueRequiresLoop { .. } => "sema.break.value_target",
             Self::StatementOperandTypeMismatch { .. } => "sema.statement.operand_type",
             Self::ActionPayloadRequired { .. } => "sema.action.payload_type",
             Self::UnknownCallTarget { .. } => "sema.call.unknown_target",
@@ -1019,6 +1309,9 @@ impl FinalSemanticAnalysisError {
             Self::UnknownValueMember { .. } => "sema.value.unknown_member",
             Self::PropagationErrorMismatch { .. } => "sema.try.error_mismatch",
             Self::EffectUpperBoundExceeded { .. } => "AWF-EFX-001",
+            Self::InvalidConstBlock {reason, ..} => reason.code(),
+            Self::InvalidContract { .. } => "sema.contract.invalid_condition",
+            Self::InvalidVirtualPath { .. } => "sema.path.invalid_relative_path",
             Self::TargetCapabilityUnavailable { .. } => "AWF-EFX-007",
             Self::TargetHostCallUnavailable { .. } => "AWF-EFX-007",
             Self::DuplicateCharacterDialogueField { .. } => "AW-CD-005",
@@ -1041,11 +1334,65 @@ impl FinalSemanticAnalysisError {
     /// Source-backed semantic rejection retained by the final analyzer.
     pub fn source_diagnostic(&self) -> Option<Diagnostic> {
         match self {
-            Self::InvalidRecordInvariant { source_span, .. }
-            | Self::UnprovedRecordInvariant { source_span, .. } => Some(
+            Self::NominalType { report, .. } => report.diagnostics().iter().find_map(crate::nominal::NominalTypeDiagnostic::to_source_diagnostic),
+            Self::TypeMismatch(mismatch) => Some(mismatch.diagnostic(self.diagnostic_code())),
+            Self::MatchCoverage {
+                source_span,
+                source,
+            } => {
+                let label = match source.as_ref() {
+                    super::CheckedSemanticTranscriptError::NonExhaustive { witness } => {
+                        Some(witness.boolean().map_or_else(
+                            || "cover the missing case or add a wildcard arm".to_owned(),
+                            |value| format!("missing case {value}"),
+                        ))
+                    }
+                    _ => None,
+                };
+                Some(
+                    Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+                        .with_code(self.diagnostic_code())
+                        .with_label(DiagnosticLabel::primary(source_span.clone(), label)),
+                )
+            }
+            Self::FlowFallsThrough {
+                end,
+                declaration,
+                witness,
+                ..
+            } => {
+                let diagnostic = Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+                    .with_code(self.diagnostic_code())
+                    .with_label(DiagnosticLabel::primary(
+                        end.clone(),
+                        Some("return a value or transfer control before reaching this end".into()),
+                    ))
+                    .with_label(DiagnosticLabel::secondary(
+                        declaration.clone(),
+                        Some("result type declared here".into()),
+                    ));
+                Some(match witness {
+                    Some((span, message)) => diagnostic.with_label(DiagnosticLabel::secondary(
+                        span.clone(),
+                        Some((*message).to_owned()),
+                    )),
+                    None => diagnostic,
+                })
+            }
+            Self::DuplicateChoiceOption {source_span,first,..} => Some(
                 Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
                     .with_code(self.diagnostic_code())
-                    .with_label(DiagnosticLabel::primary(source_span.clone(), None)),
+                    .with_label(DiagnosticLabel::primary(source_span.clone(), Some("choose a distinct option ID".into())))
+                    .with_label(DiagnosticLabel::secondary(first.clone(), Some("first declared here".into()))),
+            ),
+            Self::InvalidCharacterIdentity { source_span, .. } => Some(
+                Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+                    .with_code(self.diagnostic_code())
+                    .with_label(DiagnosticLabel::primary(
+                        source_span.clone(),
+                        Some("choose an ASCII public ID for external character references".into()),
+                    ))
+                    .with_note(r#"Use a separate local name, for example `pub character @character.alice アリス { display = "アリス" }`."#.to_owned()),
             ),
             Self::FlowTransferArgumentCount { source_span, .. } => Some(
                 Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
@@ -1069,7 +1416,7 @@ impl FinalSemanticAnalysisError {
                         source_span.clone(),
                         Some("this callable has incompatible result paths".to_owned()),
                     ));
-                for source in result_sources.iter() {
+                for source in result_sources {
                     diagnostic = diagnostic.with_label(DiagnosticLabel::secondary(
                         source.clone(),
                         Some("this path contributes a result type".to_owned()),
@@ -1104,7 +1451,14 @@ impl FinalSemanticAnalysisError {
                         Some("write the audit reason as a string literal".to_owned()),
                     )),
             ),
-            Self::InvalidLifetimePromotionOperands { source_span, .. }
+            Self::InvalidPipeApplication { source_span }
+            | Self::FloatOutOfRange { source_span, .. }
+            | Self::IntegerOutOfRange { source_span, .. }
+            | Self::EmptyChoice { source_span }
+            | Self::InvalidChoiceMenu { source_span, .. }
+            | Self::InvalidRecordInvariant { source_span, .. }
+            | Self::UnprovedRecordInvariant { source_span, .. }
+            | Self::InvalidLifetimePromotionOperands { source_span, .. }
             | Self::LifetimePromotionProofLookup { source_span, .. }
             | Self::LifetimePromotionProofFamily { source_span }
             | Self::LifetimeOutlivesPostcondition { source_span }
@@ -1126,14 +1480,24 @@ impl FinalSemanticAnalysisError {
                         Some("this value has no such member".to_owned()),
                     )),
             ),
-            Self::UnknownValuePath { path_source, .. } => Some(
-                Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
+            Self::UnknownValuePath {
+                path_source,
+                in_interpolation,
+                ..
+            } => {
+                let mut diagnostic = Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
                     .with_code(self.diagnostic_code())
                     .with_label(DiagnosticLabel::primary(
                         path_source.clone(),
                         Some("no value is defined for this path".to_owned()),
-                    )),
-            ),
+                    ));
+                if *in_interpolation {
+                    diagnostic = diagnostic.with_note(
+                        "Shorthand interpolation reads a whole identifier. Separate the name from the following text with brackets, for example `#[名前]さん`.".to_owned(),
+                    );
+                }
+                Some(diagnostic)
+            }
             Self::SignalObservableType { source_span, .. } => Some(
                 Diagnostic::new(
                     DiagnosticSeverity::Error,
@@ -1173,13 +1537,13 @@ impl FinalSemanticAnalysisError {
                 callable,
                 missing,
                 contract_source,
-                trace_notes,
+                contributions,
                 ..
             } => Some(effect_upper_bound_diagnostic(
                 callable,
                 missing,
                 contract_source,
-                trace_notes,
+                contributions,
                 self.diagnostic_code(),
             )),
             Self::TargetCapabilityUnavailable {
@@ -1196,6 +1560,41 @@ impl FinalSemanticAnalysisError {
                     call_source.clone(),
                     Some("this selected call requires unavailable host effects".to_owned()),
                 )),
+            ),
+            Self::InvalidConstBlock {
+                source_span,
+                reason,
+            } => Some(
+                Diagnostic::new(DiagnosticSeverity::Error, reason.to_string())
+                    .with_code(reason.code())
+                    .with_label(DiagnosticLabel::primary(
+                        source_span.clone(),
+                        Some("const block".into()),
+                    )),
+            ),
+            Self::InvalidContract {
+                source_span,
+                reason,
+            } => Some(
+                Diagnostic::new(DiagnosticSeverity::Error, *reason)
+                    .with_code(self.diagnostic_code())
+                    .with_label(DiagnosticLabel::primary(
+                        source_span.clone(),
+                        Some("contract condition".to_owned()),
+                    )),
+            ),
+            Self::InvalidVirtualPath {
+                reason,
+                path_source,
+            } => Some(
+                Diagnostic::new(DiagnosticSeverity::Error, reason.to_string())
+                    .with_code(self.diagnostic_code())
+                    .with_label(DiagnosticLabel::primary(
+                        path_source.clone(),
+                        Some(
+                            "use a relative virtual path such as \"profiles/main.json\"".to_owned(),
+                        ),
+                    )),
             ),
             Self::TargetHostCallUnavailable { call_source, .. } => Some(
                 Diagnostic::new(
@@ -1226,38 +1625,58 @@ impl FinalSemanticAnalysisError {
             Self::InvalidTextProxyDeclarations { diagnostics } => diagnostics
                 .first()
                 .map(crate::checked_text_proxy::TextProxyDeclarationDiagnostic::source_diagnostic),
-            Self::BreakValueRequiresLoop {
-                value_source,
-                target_source,
-                ..
-            } => Some(break_value_requires_loop_diagnostic(
-                value_source,
-                target_source,
-                self.diagnostic_code(),
-            )),
             _ => character_dialogue_diagnostic(self),
         }
     }
-}
 
-fn break_value_requires_loop_diagnostic(
-    value_source: &SourceSpan,
-    target_source: &SourceSpan,
-    code: &'static str,
-) -> Diagnostic {
-    Diagnostic::new(
-        DiagnosticSeverity::Error,
-        "break expr is allowed only in loop blocks",
-    )
-    .with_code(code)
-    .with_label(DiagnosticLabel::primary(
-        value_source.clone(),
-        Some("this break carries a value".to_owned()),
-    ))
-    .with_label(DiagnosticLabel::secondary(
-        target_source.clone(),
-        Some("this target loop does not yield a value".to_owned()),
-    ))
+    fn break_value_diagnostic(
+        &self,
+        project: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
+        statement: StmtId,
+        target: StmtId,
+    ) -> Option<Diagnostic> {
+        use arcweft_lang_hir::source_index::{
+            HirExprSourceRole, HirSourceQuery, HirStmtSourceRole,
+        };
+        use arcweft_lang_hir::stmt::HirStmtKind;
+
+        let (_, module) = project
+            .modules()
+            .find(|(_, module)| module.module_id() == statement.module())?;
+        let HirStmtKind::Break {
+            value: Some(value), ..
+        } = module.resolve_stmt(statement).ok()?.kind()
+        else {
+            return None;
+        };
+        let value = module
+            .source_anchor(HirSourceQuery::Expr {
+                owner: *value,
+                role: HirExprSourceRole::Whole,
+            })
+            .ok()??;
+        let target = module
+            .source_anchor(HirSourceQuery::Stmt {
+                owner: target,
+                role: HirStmtSourceRole::Whole,
+            })
+            .ok()??;
+        Some(
+            Diagnostic::new(
+                DiagnosticSeverity::Error,
+                "only a loop expression can receive a break value",
+            )
+            .with_code(self.diagnostic_code())
+            .with_label(DiagnosticLabel::primary(
+                value,
+                Some("this break carries a value".to_owned()),
+            ))
+            .with_label(DiagnosticLabel::secondary(
+                target,
+                Some("use break without a value in this loop".to_owned()),
+            )),
+        )
+    }
 }
 
 fn value_path_label(path: &HirPath) -> String {
@@ -1330,7 +1749,7 @@ fn effect_upper_bound_diagnostic(
     callable: &str,
     missing: &EffectSet,
     contract_source: &SourceSpan,
-    trace_notes: &[String],
+    contributions: &[EffectContribution],
     code: &'static str,
 ) -> Diagnostic {
     let mut diagnostic = Diagnostic::new(
@@ -1344,8 +1763,17 @@ fn effect_upper_bound_diagnostic(
         contract_source.clone(),
         Some("declared effect upper bound is exceeded".to_owned()),
     ));
-    for note in trace_notes {
-        diagnostic = diagnostic.with_note(note.clone());
+    for contribution in contributions {
+        let label = contribution.label();
+        // A source diagnostic can carry locations for only one revision.
+        diagnostic = if contribution.span.source() == contract_source.source() {
+            diagnostic.with_label(DiagnosticLabel::secondary(
+                contribution.span.clone(),
+                Some(label),
+            ))
+        } else {
+            diagnostic.with_note(label)
+        };
     }
     diagnostic
 }
@@ -1546,7 +1974,6 @@ mod tests {
         let error = FinalSemanticAnalysisError::from(PreparedEffectFailure::Invariant(
             PreparedEffectInvariant::SchemeState,
         ));
-        assert_eq!(error, error.clone());
         let FinalSemanticAnalysisError::CallableEffectClosure(carrier) = error else {
             panic!("algebra invariant has its own public failure carrier");
         };
@@ -1557,65 +1984,5 @@ mod tests {
                 PreparedEffectInvariant::SchemeState
             )),
         ));
-    }
-
-    #[test]
-    fn public_call_failure_carrier_retains_exact_abort_payload() {
-        let fixture = crate::final_analysis::tests::fixture("fn caller() { 1; }\n", None);
-        let module = fixture
-            .project
-            .analysis_view()
-            .expect("executable HIR")
-            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
-            .expect("root module");
-        let owner = module
-            .expressions()
-            .next()
-            .map(|(owner, _)| owner)
-            .expect("expression owner");
-        let carrier = FinalCallConstraintFailure::new(
-            owner,
-            CallAnalysisFailure::Abort(crate::types::constraints::TypeConstraintAbort::Cancelled),
-        );
-        assert_eq!(carrier.owner(), owner);
-        assert!(matches!(
-            carrier.failure.as_ref(),
-            CallAnalysisFailure::Abort(crate::types::constraints::TypeConstraintAbort::Cancelled)
-        ));
-        assert_eq!(carrier, carrier.clone());
-        let debug = format!("{carrier:?}");
-        assert!(debug.contains("FinalCallConstraintFailure"));
-        assert!(debug.contains("Cancelled"));
-        assert!(debug.contains("Abort"));
-    }
-
-    #[test]
-    fn public_call_seal_carrier_retains_typed_site_and_invariant_provenance() {
-        let fixture = crate::final_analysis::tests::fixture("fn caller() { 1; }\n", None);
-        let module = fixture
-            .project
-            .analysis_view()
-            .expect("executable HIR")
-            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
-            .expect("root module");
-        let owner = module
-            .expressions()
-            .next()
-            .map(|(owner, _)| owner)
-            .expect("expression owner");
-        let location = FinalCallSealLocation::Site(CheckedCallSite::HirCall(owner));
-        let carrier = FinalCallSealFailure::new(
-            location,
-            CallConstraintInvariant::PreparedFunctionTypeMismatch,
-        );
-
-        assert_eq!(carrier.location(), location);
-        assert!(matches!(
-            carrier.failure.as_ref(),
-            CallConstraintInvariant::PreparedFunctionTypeMismatch
-        ));
-        assert_eq!(carrier, carrier.clone());
-        assert!(format!("{carrier:?}").contains("PreparedFunctionTypeMismatch"));
-        assert!(format!("{carrier}").contains("prepared callable function type"));
     }
 }

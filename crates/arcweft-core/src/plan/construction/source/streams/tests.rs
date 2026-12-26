@@ -319,7 +319,9 @@ fn stream_sources_reject_every_truncated_prefix_and_malformed_domain_version_ref
     bad.push(0);
     assert!(matches!(
         PreparedRuntimeStreamSources::preflight(&bad, limits(&plan), &resources(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     let mut bad = bytes;
     bad[item + 12..item + 16].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -417,7 +419,9 @@ fn stream_sources_keep_the_original_work_bank_and_reserved_output_prefix() {
     output.push(17);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [17]);
 }

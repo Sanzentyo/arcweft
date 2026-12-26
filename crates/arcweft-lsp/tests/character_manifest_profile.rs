@@ -1,12 +1,8 @@
+use crate::test_support::TestProject;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_character::id::CharacterId;
 use arcweft_lang_sema::types::CharacterNominalType;
 use arcweft_lsp::profiles::{LspProfileResolver, LspProfileTestHarness};
-use arcweft_runtime_host::RuntimeHostRunnerKind;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
 
 #[test]
 fn profile_loads_character_manifest_into_completion_type_environment() {
@@ -66,7 +62,7 @@ compression = "none"
   ]
 }"#,
     );
-    project.write_bytes(
+    project.write(
         "assets/akane.awchar/layers/body.png",
         include_bytes!(
             "../../arcweft-character/tests/fixtures/zundamon.awchar/layers/body--default.png"
@@ -103,46 +99,4 @@ compression = "none"
             .collect::<Vec<_>>(),
         vec!["normal", "smile"]
     );
-}
-
-struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    fn new(label: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{label}-{unique}"));
-        fs::create_dir_all(&root).expect("root");
-        Self { root }
-    }
-
-    fn path(&self, path: impl AsRef<Path>) -> PathBuf {
-        self.root.join(path)
-    }
-
-    fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(path, contents).expect("write");
-    }
-
-    fn write_bytes(&self, path: &str, contents: &[u8]) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(path, contents).expect("write");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
 }

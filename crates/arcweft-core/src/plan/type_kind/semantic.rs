@@ -26,8 +26,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             | Self::Bool
             | Self::Signed(..)
             | Self::Unsigned(..)
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::String
             | Self::Color
             | Self::Char
@@ -69,8 +68,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             Self::Bool => 3,
             Self::Signed(..) => 4,
             Self::Unsigned(..) => 5,
-            Self::F32 => 6,
-            Self::F64 => 7,
+            Self::Float(_) => 6,
             Self::String => 8,
             Self::Color => 9,
             Self::Char => 10,
@@ -131,6 +129,7 @@ impl RuntimePlanTypeProjection<RuntimePlanTypeId> {
             }
             Self::Signed(width) => encoder.tag(width.semantic_tag()),
             Self::Unsigned(width) => encoder.tag(width.semantic_tag()),
+            Self::Float(format) => encoder.tag(format.semantic_tag()),
             Self::DenseNumeric(dense) => {
                 for role in dense.semantic_parts() {
                     encoder.tag(role);
@@ -179,8 +178,6 @@ impl RuntimePlanTypeProjection<RuntimePlanTypeId> {
             Self::Never
             | Self::Unit
             | Self::Bool
-            | Self::F32
-            | Self::F64
             | Self::String
             | Self::Color
             | Self::Char

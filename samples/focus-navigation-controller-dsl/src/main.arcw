@@ -1,8 +1,4 @@
-pub character narrator {
-  display = "Arcweft Focus Navigation"
-}
-
-pub action settings.apply(value: String)
+pub action settings.finish(value: String)
 
 struct GameState {
   started: bool
@@ -34,44 +30,28 @@ entry game @entry.focus_navigation_controller_dsl {
 }
 
 pub view FocusNavigationControllerSample() {
-  let name = input.text(@input:.name, initial = "Aster")
-  let notes = input.text(@input:.notes, initial = "Notes")
+  local state mut name: String = "Aster"
+  local state mut notes: String = "Notes"
 
-  Column(nav: .vertical, group: @group:.settings, wrap: false, initial: @input:.name, trap: .modal) {
-    Row(nav: .horizontal, group: @group:.settings.row_one, parent: @group:.settings, wrap: true) {
-      TextField(name)
-        .label("Name")
-        .nav(right: @button:.apply, down: @input:.notes, previous: boundary)
-
-      Button(@button:.apply, label = "Apply")
-        .nav(left: @input:.name, down: @button:.danger, next: @input:.notes)
-        .on_click {
-          action.invoke(@action:.settings.apply, value = name.text)
-        }
+  Column(x = 48px, y = 32px, width = 780px) {
+    Row {
+      TextField(name, target = @input:.name, label = "Name", width = 370px, height = 56px)
+        .on_submit(|| settings.finish(value = name))
+      Button("Apply", target = @button:.apply, width = 180px, height = 56px)
+        .on_click(|| settings.finish(value = name))
     }
-
-    Row(nav: .horizontal, group: @group:.settings.row_two, parent: @group:.settings, wrap: true) {
-      TextArea(notes)
-        .label("Notes")
-        .nav(up: @input:.name, right: @button:.close)
-
-      Button(@button:.danger)
-        .label("Danger disabled")
-        .enabled(false)
-        .nav(up: @button:.apply, left: auto, right: @button:.close)
-
-      Button(@button:.close)
-        .label("Close")
-        .nav(left: @input:.notes, up: @button:.apply, next: boundary)
+    Row {
+      TextArea(notes, target = @input:.notes, label = "Notes", width = 370px, height = 120px)
+      Button("Danger disabled", target = @button:.danger, enabled = false,
+             width = 180px, height = 56px)
+      Button("Close", target = @button:.close, width = 180px, height = 56px)
+        .on_click(|| settings.finish(value = "cancelled"))
     }
   }
 }
 
-flow focus_navigation_controller_dsl(state: GameState) {
-  view(@view:.FocusNavigationControllerSample)
-
-  narrator:
-    Focus navigation controller sample.
-
-  return "focus_navigation_controller_dsl_open"
+flow focus_navigation_controller_dsl(state: GameState) -> String {
+  let panel = mount(FocusNavigationControllerSample())
+  let selection = await receive(settings.finish)
+  return selection.value
 }

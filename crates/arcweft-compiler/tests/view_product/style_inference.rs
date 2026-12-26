@@ -216,6 +216,10 @@ fn unannotated_style_tokens_reject_ambiguity_conflicts_invalid_literals_and_cros
         let error = project_view_fixture(source, "arcweft-test://style-inference-rejection")
             .compile()
             .unwrap_err();
-        assert_eq!(error.stage(), "type-check", "{source}: {error:?}");
+        assert_eq!(
+            error.stage(),
+            arcweft_compiler::project::ProjectCompileStage::TypeCheck,
+            "{source}: {error:?}"
+        );
     }
 }

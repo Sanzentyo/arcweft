@@ -27,9 +27,10 @@ entry game @entry.main {
     goto @flow.main
 }
 
-flow main(state: GameState) effects { desktop.window.owned.control } {
-    let _close = try await desktop.window.owned.request_close() with {
-        error _ => return "owned_window_close_failed"
+flow main(state: GameState) -> String effects { desktop.window.owned.control } {
+    match (await desktop.window.owned.request_close()) {
+        .Ok(_) => ()
+        .Err(_) => { return "owned_window_close_failed" }
     }
     return "owned_window_close_requested"
 }

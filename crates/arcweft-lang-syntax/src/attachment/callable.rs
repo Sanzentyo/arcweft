@@ -584,26 +584,30 @@ impl AstNode<FixedParameterGroupKind> {
     }
 }
 
-/// One source-ordered Predicate contract clause.
+/// One source-ordered function, predicate or proof contract clause.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AttachedCallableContractClause {
+pub struct AttachedCallableContractClause {
+    source_ordinal: u16,
+    family_ordinal: u16,
+    keyword: arcweft_source::SourceSpan,
+    mode: super::AttachedContractMode,
+    kind: AttachedCallableContractKind,
+}
+
+/// The syntax and operands owned by one family of callable contract clauses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AttachedCallableContractKind {
     Requires {
         syntax: AstNode<RequiresClauseKind>,
-        source_ordinal: u16,
-        family_ordinal: u16,
         condition: AttachedExpressionNode,
         out_of_order: bool,
     },
     Ensures {
         syntax: AstNode<EnsuresClauseKind>,
-        source_ordinal: u16,
-        family_ordinal: u16,
         condition: AttachedExpressionNode,
     },
     Effects {
         syntax: AstNode<EffectsClauseKind>,
-        source_ordinal: u16,
-        family_ordinal: u16,
         open: Option<AstNode<OpenBraceKind>>,
         operands: Box<[AttachedExpressionNode]>,
         close: Option<AstNode<CloseBraceKind>>,
@@ -612,51 +616,49 @@ pub enum AttachedCallableContractClause {
 
 impl AttachedCallableContractClause {
     pub const fn source_ordinal(&self) -> u16 {
-        match self {
-            Self::Requires { source_ordinal, .. }
-            | Self::Ensures { source_ordinal, .. }
-            | Self::Effects { source_ordinal, .. } => *source_ordinal,
-        }
+        self.source_ordinal
     }
 
     pub const fn family_ordinal(&self) -> u16 {
-        match self {
-            Self::Requires { family_ordinal, .. }
-            | Self::Ensures { family_ordinal, .. }
-            | Self::Effects { family_ordinal, .. } => *family_ordinal,
-        }
+        self.family_ordinal
+    }
+
+    pub const fn kind(&self) -> &AttachedCallableContractKind {
+        &self.kind
     }
 
     pub const fn condition(&self) -> Option<&AttachedExpressionNode> {
-        match self {
-            Self::Requires { condition, .. } | Self::Ensures { condition, .. } => Some(condition),
-            Self::Effects { .. } => None,
+        match self.kind() {
+            AttachedCallableContractKind::Requires { condition, .. }
+            | AttachedCallableContractKind::Ensures { condition, .. } => Some(condition),
+            AttachedCallableContractKind::Effects { .. } => None,
         }
     }
 
     pub const fn effects(&self) -> Option<&[AttachedExpressionNode]> {
-        match self {
-            Self::Effects { operands, .. } => Some(operands),
-            Self::Requires { .. } | Self::Ensures { .. } => None,
+        match self.kind() {
+            AttachedCallableContractKind::Effects { operands, .. } => Some(operands),
+            AttachedCallableContractKind::Requires { .. }
+            | AttachedCallableContractKind::Ensures { .. } => None,
         }
     }
 
     pub const fn is_requires(&self) -> bool {
-        matches!(self, Self::Requires { .. })
+        matches!(self.kind(), AttachedCallableContractKind::Requires { .. })
     }
 
     pub const fn is_ensures(&self) -> bool {
-        matches!(self, Self::Ensures { .. })
+        matches!(self.kind(), AttachedCallableContractKind::Ensures { .. })
     }
 
     pub const fn is_effects(&self) -> bool {
-        matches!(self, Self::Effects { .. })
+        matches!(self.kind(), AttachedCallableContractKind::Effects { .. })
     }
 
     pub const fn is_out_of_order(&self) -> bool {
         matches!(
-            self,
-            Self::Requires {
+            self.kind(),
+            AttachedCallableContractKind::Requires {
                 out_of_order: true,
                 ..
             }
@@ -664,42 +666,32 @@ impl AttachedCallableContractClause {
     }
 
     pub fn syntax_source_span(&self) -> arcweft_source::SourceSpan {
-        match self {
-            Self::Requires { syntax, .. } => syntax.source_span(),
-            Self::Ensures { syntax, .. } => syntax.source_span(),
-            Self::Effects { syntax, .. } => syntax.source_span(),
+        match self.kind() {
+            AttachedCallableContractKind::Requires { syntax, .. } => syntax.source_span(),
+            AttachedCallableContractKind::Ensures { syntax, .. } => syntax.source_span(),
+            AttachedCallableContractKind::Effects { syntax, .. } => syntax.source_span(),
         }
     }
 
-    /// Exact authored contract keyword, retained from the attached token.
-    ///
-    /// This projection never searches source text. The contract node grammar
-    /// owns one leading keyword token, so downstream source manifests can
-    /// distinguish an authored empty `effects {}` clause from omission.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the already-validated attached contract has lost its required
-    /// keyword token.
-    pub fn keyword_source_span(&self) -> arcweft_source::SourceSpan {
-        let syntax = match self {
-            Self::Requires { syntax, .. } => syntax.syntax(),
-            Self::Ensures { syntax, .. } => syntax.syntax(),
-            Self::Effects { syntax, .. } => syntax.syntax(),
-        };
-        let projection = syntax
-            .contract_clause_projection()
-            .expect("attached callable contract retains its parser projection");
-        syntax.source_span_for_range(projection.clause_keyword())
+    fn syntax(&self) -> super::SyntaxNodeHandle {
+        match self.kind() {
+            AttachedCallableContractKind::Requires { syntax, .. } => syntax.syntax(),
+            AttachedCallableContractKind::Ensures { syntax, .. } => syntax.syntax(),
+            AttachedCallableContractKind::Effects { syntax, .. } => syntax.syntax(),
+        }
     }
 
-    /// Zero-width anchor at the authored contract keyword.
+    /// Parsed mode with the exact source token. Logical contracts are implicit.
+    pub const fn mode(&self) -> &super::AttachedContractMode {
+        &self.mode
+    }
+
+    pub const fn keyword_source_span(&self) -> &arcweft_source::SourceSpan {
+        &self.keyword
+    }
+
     pub fn keyword_start_source_span(&self) -> arcweft_source::SourceSpan {
-        let syntax = match self {
-            Self::Requires { syntax, .. } => syntax.syntax(),
-            Self::Ensures { syntax, .. } => syntax.syntax(),
-            Self::Effects { syntax, .. } => syntax.syntax(),
-        };
+        let syntax = self.syntax();
         let start = syntax.range().start();
         syntax.source_span_for_range(arcweft_source::SourceRange::new(start, start))
     }
@@ -713,11 +705,12 @@ impl AttachedCallableContractClause {
 
     pub fn has_recovery(&self) -> bool {
         self.is_out_of_order()
-            || match self {
-                Self::Requires { condition, .. } | Self::Ensures { condition, .. } => {
+            || match self.kind() {
+                AttachedCallableContractKind::Requires { condition, .. }
+                | AttachedCallableContractKind::Ensures { condition, .. } => {
                     condition.projection().has_recovery()
                 }
-                Self::Effects {
+                AttachedCallableContractKind::Effects {
                     open,
                     operands,
                     close,
@@ -1739,28 +1732,27 @@ fn attach_contracts(
         {
             return Err(SyntaxAccessError::InvalidItemProjection { id: child.id() });
         }
-        let contract = match child.kind() {
-            SyntaxKind::RequiresClause => {
-                let condition = attached_scalar_contract_condition(&child)?;
-                let family_ordinal = requires_ordinal;
-                AttachedCallableContractClause::Requires {
+        let projection = child
+            .contract_clause_projection()
+            .ok_or(SyntaxAccessError::MissingContractProjection { id: child.id() })?;
+        let (kind, family) = match child.kind() {
+            SyntaxKind::RequiresClause => (
+                AttachedCallableContractKind::Requires {
                     syntax: child.cast()?,
-                    source_ordinal,
-                    family_ordinal,
-                    condition,
+                    condition: attached_scalar_contract_condition(&child)?,
                     out_of_order: saw_ensures,
-                }
-            }
+                },
+                &mut requires_ordinal,
+            ),
             SyntaxKind::EnsuresClause => {
-                let condition = attached_scalar_contract_condition(&child)?;
                 saw_ensures = true;
-                let family_ordinal = ensures_ordinal;
-                AttachedCallableContractClause::Ensures {
-                    syntax: child.cast()?,
-                    source_ordinal,
-                    family_ordinal,
-                    condition,
-                }
+                (
+                    AttachedCallableContractKind::Ensures {
+                        syntax: child.cast()?,
+                        condition: attached_scalar_contract_condition(&child)?,
+                    },
+                    &mut ensures_ordinal,
+                )
             }
             SyntaxKind::EffectsClause => {
                 let operands = child
@@ -1782,36 +1774,28 @@ fn attach_contracts(
                 if open.is_some() != close.is_some() {
                     return Err(SyntaxAccessError::InvalidItemProjection { id: child.id() });
                 }
-                AttachedCallableContractClause::Effects {
-                    syntax: child.cast()?,
-                    source_ordinal,
-                    family_ordinal: effects_ordinal,
-                    open,
-                    operands,
-                    close,
-                }
+                (
+                    AttachedCallableContractKind::Effects {
+                        syntax: child.cast()?,
+                        open,
+                        operands,
+                        close,
+                    },
+                    &mut effects_ordinal,
+                )
             }
             _ => unreachable!("contract filter admits requires, ensures, and effects"),
         };
-        match child.kind() {
-            SyntaxKind::RequiresClause => {
-                requires_ordinal = requires_ordinal
-                    .checked_add(1)
-                    .ok_or(SyntaxAccessError::InvalidItemProjection { id: item.id() })?;
-            }
-            SyntaxKind::EnsuresClause => {
-                ensures_ordinal = ensures_ordinal
-                    .checked_add(1)
-                    .ok_or(SyntaxAccessError::InvalidItemProjection { id: item.id() })?;
-            }
-            SyntaxKind::EffectsClause => {
-                effects_ordinal = effects_ordinal
-                    .checked_add(1)
-                    .ok_or(SyntaxAccessError::InvalidItemProjection { id: item.id() })?;
-            }
-            _ => unreachable!("contract filter admits requires, ensures, and effects"),
-        }
-        contracts.push(contract);
+        contracts.push(AttachedCallableContractClause {
+            source_ordinal,
+            family_ordinal: *family,
+            keyword: child.source_span_for_range(projection.clause_keyword()),
+            mode: super::flow::attached_mode(&child, projection.mode()),
+            kind,
+        });
+        *family = family
+            .checked_add(1)
+            .ok_or(SyntaxAccessError::InvalidItemProjection { id: item.id() })?;
         source_ordinal = source_ordinal
             .checked_add(1)
             .ok_or(SyntaxAccessError::InvalidItemProjection { id: item.id() })?;

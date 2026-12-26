@@ -403,7 +403,7 @@ where
         message: String,
     },
     #[error("Agent controller failed: {0}")]
-    ControllerFailed(String),
+    ControllerFailed(#[source] arcweft_core::step::RuntimeDiagnostic),
     #[error("Agent controller exceeded execution step budget of {max_steps}")]
     ControllerBudgetExceeded { max_steps: usize },
     #[error("Agent controller exceeded {kind} budget: attempted {attempted}, limit {limit}")]

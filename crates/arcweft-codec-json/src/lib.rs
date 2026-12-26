@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use arcweft_data::{
-    Bytes, BytesFormat, Codec, DataError, DataErrorKind, DecodeOptions, EncodeOptions, EnumRepr,
+    BytesFormat, Codec, DataError, DataErrorKind, DecodeOptions, EncodeOptions, EnumRepr,
     EnumTagStyle, FieldShape, FormatId, RawValue, Result, ShapeAccess, ShapeRef, TypeShape, Value,
     VariantShape, decode_with_shape_ref, encode_with_shape_ref,
 };
@@ -17,17 +16,6 @@ mod decode;
 pub struct JsonCodec;
 
 impl JsonCodec {
-    /// Projects a shape-checked data value into the JSON value grammar for an
-    /// explicit interoperability consumer, without encoding and parsing bytes.
-    pub fn project_value(
-        value: &Value,
-        shape: ShapeRef<'_>,
-        access: &dyn ShapeAccess,
-    ) -> Result<JsonValue> {
-        let raw = encode_with_shape_ref(value, shape, access)?.into_tagged_options();
-        raw_to_json_value(&raw, shape, access)
-    }
-
     /// Checks a complete JSON document before a typed decoder constructs its
     /// values. Uses the same parse-time budget as ordinary JSON decoding and
     /// retains only object keys needed to reject duplicates, never a value tree.
@@ -39,11 +27,11 @@ impl JsonCodec {
 
 impl Codec for JsonCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("json")
+        FormatId::new(arcweft_data::DataFormat::Json.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/json", "text/json"]
+        arcweft_data::DataFormat::Json.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -58,7 +46,8 @@ impl Codec for JsonCodec {
         options: &EncodeOptions,
         output: &mut arcweft_data::EncodeBuffer,
     ) -> Result<()> {
-        let json = Self::project_value(value, shape, access)?;
+        let raw = encode_with_shape_ref(value, shape, access)?.into_tagged_options();
+        let json = raw_to_json_value(&raw, shape, access)?;
         if options.pretty {
             serde_json::to_writer_pretty(output, &json)
         } else {
@@ -116,14 +105,13 @@ fn raw_to_json_value(
             | TypeShape::Usize,
             RawValue::Unsigned(value),
         ) => unsigned_to_json(*value),
-        (TypeShape::F32, RawValue::F32(value)) => float_to_json(f64::from(*value), "f32"),
-        (TypeShape::F64, RawValue::F64(value)) => float_to_json(*value, "f64"),
+        (TypeShape::Float(format), value) => value
+            .finite_float_bits(Some(*format))
+            .and_then(float_to_json),
         (TypeShape::String | TypeShape::Char, RawValue::String(value)) => {
             Ok(JsonValue::String(value.clone()))
         }
-        (TypeShape::Bytes { format }, RawValue::Bytes(bytes)) => {
-            bytes_to_json(&Bytes::new(bytes.clone()), *format)
-        }
+        (TypeShape::Bytes { format }, RawValue::Bytes(bytes)) => bytes_to_json(bytes, *format),
         (TypeShape::Option(inner), raw) => raw_tagged_option_to_json(raw, inner, access),
         (TypeShape::Seq(inner), RawValue::Seq(values)) => {
             raw_seq_to_json(values, ShapeRef::Inline(inner), access)
@@ -539,10 +527,14 @@ fn unsigned_to_json(value: u128) -> Result<JsonValue> {
         })
 }
 
-fn float_to_json(value: f64, label: &'static str) -> Result<JsonValue> {
+fn float_to_json(bits: arcweft_data::FloatBits) -> Result<JsonValue> {
+    // Preserve the decimal token when a JSON number cannot carry the format.
+    let Some(value) = bits.widen_to_f64() else {
+        return Ok(JsonValue::String(bits.to_string()));
+    };
     JsonNumber::from_f64(value)
         .map(JsonValue::Number)
-        .ok_or_else(|| DataError::new(DataErrorKind::InvalidEncoding, format!("invalid {label}")))
+        .ok_or_else(|| DataError::new(DataErrorKind::InvalidEncoding, "invalid JSON float"))
 }
 
 fn raw_seq_to_json(
@@ -652,7 +644,7 @@ fn json_to_raw_value(
                 json_to_raw_value(payload, ShapeRef::Inline(inner), access).map(Box::new)
             })
             .transpose()
-            .map(|payload| RawValue::Option(payload)),
+            .map(RawValue::Option),
         TypeShape::Seq(inner) => match value {
             JsonValue::Array(values) => values
                 .iter()
@@ -721,7 +713,7 @@ fn json_to_raw_value(
             repr,
             ..
         } => json_enum_to_raw(value, variants, tag, *repr, access),
-        TypeShape::F32 | TypeShape::F64 => json_float_to_raw(value, shape.as_ref()),
+        TypeShape::Float(_) => json_float_to_raw(value, shape.as_ref()),
         TypeShape::I8
         | TypeShape::I16
         | TypeShape::I32
@@ -859,6 +851,18 @@ fn json_integer_to_raw(value: &JsonValue) -> Result<RawValue> {
 }
 
 fn json_float_to_raw(value: &JsonValue, shape: &TypeShape) -> Result<RawValue> {
+    if matches!(shape, TypeShape::Float(arcweft_data::FloatFormat::F128)) {
+        return match value {
+            JsonValue::String(text) => RawValue::parse_float(text, shape),
+            JsonValue::Number(n) if n.is_i64() || n.is_u64() => {
+                RawValue::parse_float(&n.to_string(), shape)
+            }
+            other => Err(DataError::invalid_type(
+                "decimal string for f128",
+                json_type_name(other),
+            )),
+        };
+    }
     let JsonValue::Number(number) = value else {
         return Err(DataError::invalid_type("number", json_type_name(value)));
     };
@@ -868,28 +872,7 @@ fn json_float_to_raw(value: &JsonValue, shape: &TypeShape) -> Result<RawValue> {
             "invalid JSON float",
         ));
     };
-    match shape {
-        TypeShape::F32 => parse_json_f32(value).map(RawValue::F32),
-        TypeShape::F64 => Ok(RawValue::F64(value)),
-        _ => unreachable!("caller passes float shape"),
-    }
-}
-
-fn parse_json_f32(value: f64) -> Result<f32> {
-    let decoded = value.to_string().parse::<f32>().map_err(|error| {
-        DataError::new(
-            DataErrorKind::NumberOutOfRange,
-            format!("cannot decode f32 from JSON number: {error}"),
-        )
-    })?;
-    if decoded.is_finite() {
-        Ok(decoded)
-    } else {
-        Err(DataError::new(
-            DataErrorKind::NumberOutOfRange,
-            "JSON number is out of range for f32",
-        ))
-    }
+    RawValue::from_float(value, shape)
 }
 
 fn json_dynamic_to_raw(value: &JsonValue) -> Result<RawValue> {
@@ -927,26 +910,15 @@ fn raw_dynamic_to_json(raw: &RawValue) -> Result<JsonValue> {
     match raw {
         RawValue::Null => Ok(JsonValue::Null),
         RawValue::Bool(value) => Ok(JsonValue::Bool(*value)),
-        RawValue::Signed(value) => i64::try_from(*value)
-            .map(JsonNumber::from)
-            .map(JsonValue::Number)
-            .map_err(|_| {
-                DataError::new(DataErrorKind::NumberOutOfRange, "i128 outside JSON range")
-            }),
-        RawValue::Unsigned(value) => u64::try_from(*value)
-            .map(JsonNumber::from)
-            .map(JsonValue::Number)
-            .map_err(|_| {
-                DataError::new(DataErrorKind::NumberOutOfRange, "u128 outside JSON range")
-            }),
-        RawValue::F32(value) => JsonNumber::from_f64(f64::from(*value))
-            .map(JsonValue::Number)
-            .ok_or_else(|| DataError::new(DataErrorKind::InvalidEncoding, "invalid f32")),
-        RawValue::F64(value) => JsonNumber::from_f64(*value)
-            .map(JsonValue::Number)
-            .ok_or_else(|| DataError::new(DataErrorKind::InvalidEncoding, "invalid f64")),
+        RawValue::Signed(value) => signed_to_json(*value),
+        RawValue::Unsigned(value) => unsigned_to_json(*value),
+        RawValue::F16(_)
+        | RawValue::BF16(_)
+        | RawValue::F32(_)
+        | RawValue::F64(_)
+        | RawValue::F128(_) => raw.finite_float_bits(None).and_then(float_to_json),
         RawValue::String(value) => Ok(JsonValue::String(value.clone())),
-        RawValue::Bytes(value) => bytes_to_json(&Bytes::new(value.clone()), BytesFormat::Base64),
+        RawValue::Bytes(value) => bytes_to_json(value, BytesFormat::Base64),
         RawValue::Seq(values) => values
             .iter()
             .map(raw_dynamic_to_json)
@@ -976,7 +948,7 @@ fn json_to_bytes(value: &JsonValue, bytes_format: BytesFormat) -> Result<Vec<u8>
             let JsonValue::String(value) = value else {
                 return Err(DataError::invalid_type("hex string", json_type_name(value)));
             };
-            decode_hex(value)
+            arcweft_data::codec::hex::decode(value)
         }
         BytesFormat::Array => {
             let JsonValue::Array(values) = value else {
@@ -1010,25 +982,6 @@ fn json_to_bytes(value: &JsonValue, bytes_format: BytesFormat) -> Result<Vec<u8>
     }
 }
 
-fn decode_hex(value: &str) -> Result<Vec<u8>> {
-    let chunks = value.as_bytes().chunks_exact(2);
-    if !chunks.remainder().is_empty() {
-        return Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "hex byte string has odd length",
-        ));
-    }
-    chunks
-        .map(|chunk| {
-            let text = std::str::from_utf8(chunk).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            u8::from_str_radix(text, 16)
-                .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))
-        })
-        .collect()
-}
-
 const fn json_type_name(value: &JsonValue) -> &'static str {
     match value {
         JsonValue::Null => "null",
@@ -1044,43 +997,12 @@ pub fn to_json_value(value: &Value, bytes_format: BytesFormat) -> Result<JsonVal
     match value {
         Value::Unit => Ok(JsonValue::Null),
         Value::Bool(value) => Ok(JsonValue::Bool(*value)),
-        Value::Number(arcweft_data::Number::I(value)) => i64::try_from(*value)
-            .map(JsonNumber::from)
-            .map(JsonValue::Number)
-            .map_err(|_| {
-                DataError::new(
-                    DataErrorKind::NumberOutOfRange,
-                    "i128 cannot be represented as JSON number",
-                )
-            }),
-        Value::Number(arcweft_data::Number::U(value)) => u64::try_from(*value)
-            .map(JsonNumber::from)
-            .map(JsonValue::Number)
-            .map_err(|_| {
-                DataError::new(
-                    DataErrorKind::NumberOutOfRange,
-                    "u128 cannot be represented as JSON number",
-                )
-            }),
-        Value::Number(arcweft_data::Number::F32(value)) => JsonNumber::from_f64(f64::from(*value))
-            .map(JsonValue::Number)
-            .ok_or_else(|| {
-                DataError::new(
-                    DataErrorKind::InvalidEncoding,
-                    "non-finite f32 cannot be represented as JSON number",
-                )
-            }),
-        Value::Number(arcweft_data::Number::F64(value)) => JsonNumber::from_f64(*value)
-            .map(JsonValue::Number)
-            .ok_or_else(|| {
-                DataError::new(
-                    DataErrorKind::InvalidEncoding,
-                    "non-finite f64 cannot be represented as JSON number",
-                )
-            }),
+        Value::Number(arcweft_data::Number::I(value)) => signed_to_json(*value),
+        Value::Number(arcweft_data::Number::U(value)) => unsigned_to_json(*value),
+        Value::Number(number) => number.finite_float_bits(None).and_then(float_to_json),
         Value::String(value) => Ok(JsonValue::String(value.clone())),
         Value::Char(value) => Ok(JsonValue::String(value.to_string())),
-        Value::Bytes(bytes) => bytes_to_json(bytes, bytes_format),
+        Value::Bytes(bytes) => bytes_to_json(bytes.as_slice(), bytes_format),
         Value::Seq(values) => values
             .iter()
             .enumerate()
@@ -1195,28 +1117,17 @@ pub fn from_json_value(value: &JsonValue) -> Result<Value> {
     }
 }
 
-fn bytes_to_json(bytes: &Bytes, bytes_format: BytesFormat) -> Result<JsonValue> {
+fn bytes_to_json(bytes: &[u8], bytes_format: BytesFormat) -> Result<JsonValue> {
     match bytes_format {
         BytesFormat::Binary | BytesFormat::Base64 => {
-            Ok(JsonValue::String(BASE64_STANDARD.encode(bytes.as_slice())))
+            Ok(JsonValue::String(BASE64_STANDARD.encode(bytes)))
         }
         BytesFormat::Array => bytes
-            .as_slice()
             .iter()
             .map(|byte| Ok(JsonValue::Number(JsonNumber::from(*byte))))
             .collect::<Result<Vec<_>>>()
             .map(JsonValue::Array),
-        BytesFormat::Hex => {
-            let mut encoded = String::with_capacity(bytes.as_slice().len().saturating_mul(2));
-            bytes
-                .as_slice()
-                .iter()
-                .try_for_each(|byte| write!(&mut encoded, "{byte:02x}"))
-                .map_err(|error| {
-                    DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-                })?;
-            Ok(JsonValue::String(encoded))
-        }
+        BytesFormat::Hex => arcweft_data::codec::hex::encode(bytes).map(JsonValue::String),
     }
 }
 

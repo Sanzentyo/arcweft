@@ -803,7 +803,7 @@ fn append_choice_body_edges(
                 },
             );
             match item {
-                HirChoiceItem::Let(_) | HirChoiceItem::Error => {}
+                HirChoiceItem::Let(_) | HirChoiceItem::Fallback(_) | HirChoiceItem::Error => {}
                 HirChoiceItem::If(value) => {
                     for (branch, branch_value) in value.branches().iter().enumerate() {
                         let branch = ordinal_u32(branch)?;

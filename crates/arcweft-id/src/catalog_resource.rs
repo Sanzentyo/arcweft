@@ -1,4 +1,4 @@
-use super::{AssetId, AssetIdError, AssetVirtualPath, DeclarationIdentityFamily, PublicId};
+use super::{AssetId, AssetIdError, DeclarationIdentityFamily, PublicId, RelativeVirtualPath};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Public identity of a recorded voice resource in an authored asset catalog.
@@ -23,7 +23,7 @@ impl VoiceResourceId {
 
     /// Derives a recording's identity from its asset-space path. The caller
     /// selects the file's supported audio format separately.
-    pub fn from_virtual_path(path: &AssetVirtualPath) -> Result<Option<Self>, AssetIdError> {
+    pub fn from_virtual_path(path: &RelativeVirtualPath) -> Result<Option<Self>, AssetIdError> {
         path.as_str()
             .strip_prefix(Self::VIRTUAL_PATH_PREFIX)
             .map(|local_path| {
@@ -183,7 +183,7 @@ impl TryFrom<PublicId> for CatalogResourceId {
 }
 
 pub(super) fn derive_catalog_public_id(
-    path: &AssetVirtualPath,
+    path: &RelativeVirtualPath,
     local_path: &str,
     family: DeclarationIdentityFamily,
 ) -> Result<PublicId, AssetIdError> {
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn voice_identity_uses_the_recording_root_and_catalog_component_rules() {
-        let voice = AssetVirtualPath::try_new("audio/voice/Alice/Opening-01.wav").unwrap();
+        let voice = RelativeVirtualPath::try_new("audio/voice/Alice/Opening-01.wav").unwrap();
         let id = VoiceResourceId::from_virtual_path(&voice).unwrap().unwrap();
         assert_eq!(id.as_str(), "voice.alice.opening_01");
         let asset = id.bundle_asset_id();
@@ -242,9 +242,9 @@ mod tests {
             Some(DeclarationIdentityFamily::Voice)
         );
 
-        let effect = AssetVirtualPath::try_new("audio/se/Alice/Opening-01.wav").unwrap();
+        let effect = RelativeVirtualPath::try_new("audio/se/Alice/Opening-01.wav").unwrap();
         assert_eq!(VoiceResourceId::from_virtual_path(&effect), Ok(None));
-        let invalid = AssetVirtualPath::try_new("audio/voice/Alice/Opening 01.wav").unwrap();
+        let invalid = RelativeVirtualPath::try_new("audio/voice/Alice/Opening 01.wav").unwrap();
         assert!(matches!(
             VoiceResourceId::from_virtual_path(&invalid),
             Err(AssetIdError::InvalidComponent { .. })

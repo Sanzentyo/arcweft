@@ -406,11 +406,7 @@ fn immediate_children(
                 false,
             );
         }
-        TypeRef::Function {
-            params,
-            return_type: _,
-            ..
-        } => {
+        TypeRef::Function { params, .. } => {
             indexed_children(
                 &mut children,
                 params.len(),

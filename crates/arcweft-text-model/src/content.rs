@@ -423,13 +423,13 @@ impl DialogueContentFragmentTemplate {
                             });
                         }
                     }
-                    RichTextControl::Effect { site } => {
-                        if !self.effects.iter().any(|declared| declared.id() == *site) {
-                            return Err(DialogueContentFragmentTemplateError::UndeclaredEffect {
-                                node,
-                                effect: *site,
-                            });
-                        }
+                    RichTextControl::Effect { site }
+                        if !self.effects.iter().any(|declared| declared.id() == *site) =>
+                    {
+                        return Err(DialogueContentFragmentTemplateError::UndeclaredEffect {
+                            node,
+                            effect: *site,
+                        });
                     }
                     _ => {}
                 },
@@ -1361,10 +1361,10 @@ impl MaterializationState<'_> {
         }
         match selection.resolve(self.inherited_policy) {
             InlineFailurePolicy::FailLine => {
-                return Err(DialogueContentMaterializationError::FailedInsertion {
+                Err(DialogueContentMaterializationError::FailedInsertion {
                     slot,
                     source: Box::new(error),
-                });
+                })
             }
             InlineFailurePolicy::Discard => Ok(None),
             InlineFailurePolicy::Fallback { fallback } => {

@@ -16,6 +16,7 @@ pub mod rich_effects;
 pub mod rich_text;
 pub mod style;
 
+pub use arcweft_id::dialogue::DialogueLineIdOrigin;
 pub use arcweft_primitives::{CheckedLength, LengthUnit};
 
 pub use catalog::{

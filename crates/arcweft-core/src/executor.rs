@@ -115,18 +115,34 @@ pub enum ArcweftRuntimeExecutorSnapshotError {
     },
     #[error("executor save requires quiescence for Need identities {needs:?}")]
     NeedsQuiescence { needs: Vec<NeedId> },
+    #[error("host rejected the dispatch journal: {message}")]
+    DispatchRejected { message: String },
     #[error("Native snapshot error: {message}")]
     Native { message: String },
     #[error("product AWBC snapshot error: {message}")]
     ProductAwbc { message: String },
+    #[error("executor snapshot value: {0}")]
+    RetainedValue(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
     #[error("executor root snapshot error: {message}")]
     Root { message: String },
+}
+
+impl From<AwbcProductSaveError> for ArcweftRuntimeExecutorSnapshotError {
+    fn from(error: AwbcProductSaveError) -> Self {
+        match error {
+            AwbcProductSaveError::NeedsQuiescence { needs } => Self::NeedsQuiescence { needs },
+            AwbcProductSaveError::Value(source) => Self::RetainedValue(source),
+            AwbcProductSaveError::InvalidSnapshot { message } => Self::ProductAwbc { message },
+        }
+    }
 }
 
 impl From<AwbcProductStepBuildError> for ArcweftRuntimeExecutorSnapshotError {
     fn from(error: AwbcProductStepBuildError) -> Self {
         match error {
             AwbcProductStepBuildError::RootSnapshot { message } => Self::Root { message },
+            AwbcProductStepBuildError::NeedsQuiescence { needs } => Self::NeedsQuiescence { needs },
+            AwbcProductStepBuildError::RestoreValue(source) => Self::RetainedValue(source),
             error => Self::ProductAwbc {
                 message: error.to_string(),
             },
@@ -138,6 +154,7 @@ impl From<NativeEngineSaveError> for ArcweftRuntimeExecutorSnapshotError {
     fn from(error: NativeEngineSaveError) -> Self {
         match error {
             NativeEngineSaveError::NeedsQuiescence { needs } => Self::NeedsQuiescence { needs },
+            NativeEngineSaveError::Value(source) => Self::RetainedValue(source),
             NativeEngineSaveError::Root(error) => Self::Root {
                 message: error.to_string(),
             },
@@ -194,10 +211,6 @@ enum ArcweftRuntimeExecutorInner {
 }
 
 impl VmExecutor {
-    pub(crate) fn new(plan: RuntimePlan) -> Self {
-        Self::new_with_generation(plan, GenerationId::new(0))
-    }
-
     pub(crate) fn new_with_generation(
         plan: impl Into<Arc<RuntimePlan>>,
         generation: GenerationId,
@@ -205,12 +218,6 @@ impl VmExecutor {
         Self {
             engine: Engine::new_with_generation(plan, generation),
         }
-    }
-
-    pub(crate) fn from_flow_invocation(
-        invocation: RuntimeFlowInvocation,
-    ) -> Result<Self, EngineStartError> {
-        Self::from_flow_invocation_with_generation(invocation, GenerationId::new(0))
     }
 
     pub(crate) fn from_flow_invocation_with_generation(
@@ -245,10 +252,6 @@ impl VmExecutor {
 }
 
 impl AotExecutor {
-    pub(crate) fn new(plan: RuntimePlan) -> Self {
-        Self::new_with_generation(plan, GenerationId::new(0))
-    }
-
     pub(crate) fn new_with_generation(
         plan: impl Into<Arc<RuntimePlan>>,
         generation: GenerationId,
@@ -261,12 +264,6 @@ impl AotExecutor {
             vm,
             fast_path_ops: 0,
         }
-    }
-
-    pub(crate) fn from_flow_invocation(
-        invocation: RuntimeFlowInvocation,
-    ) -> Result<Self, EngineStartError> {
-        Self::from_flow_invocation_with_generation(invocation, GenerationId::new(0))
     }
 
     pub(crate) fn from_flow_invocation_with_generation(
@@ -1001,12 +998,9 @@ impl ArcweftRuntimeExecutor {
         &self,
     ) -> Result<AwbcProductExecutorSnapshot, ArcweftRuntimeExecutorSnapshotError> {
         match &self.inner {
-            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => executor
-                .vm
-                .inert_rollback_image()
-                .map_err(|error| ArcweftRuntimeExecutorSnapshotError::ProductAwbc {
-                    message: error.to_string(),
-                }),
+            ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
+                executor.vm.inert_rollback_image().map_err(Into::into)
+            }
             _ => unreachable!("Product rollback image requires Product executor"),
         }
     }
@@ -1202,14 +1196,7 @@ impl ArcweftRuntimeExecutor {
                 tier: self.tier().as_str(),
             });
         };
-        executor.snapshot_for_save().map_err(|error| match error {
-            AwbcProductSaveError::NeedsQuiescence { needs } => {
-                ArcweftRuntimeExecutorSnapshotError::NeedsQuiescence { needs }
-            }
-            AwbcProductSaveError::InvalidSnapshot { message } => {
-                ArcweftRuntimeExecutorSnapshotError::ProductAwbc { message }
-            }
-        })
+        executor.snapshot_for_save().map_err(Into::into)
     }
 
     /// Binds an inert save to the exact admitted Product program and Source leases.
@@ -1331,7 +1318,7 @@ impl ArcweftRuntimeExecutor {
         let engine = self.native_engine_mut()?;
         let candidate = engine.prepare_save_restore(snapshot, Some(Box::new(validate_value)))?;
         admit_dispatches(&candidate.recoverable_dispatches())
-            .map_err(|message| ArcweftRuntimeExecutorSnapshotError::Native { message })?;
+            .map_err(|message| ArcweftRuntimeExecutorSnapshotError::DispatchRejected { message })?;
         *engine = candidate;
         Ok(())
     }
@@ -1350,21 +1337,24 @@ impl ArcweftRuntimeExecutor {
         }
     }
 
-    /// Confirms the exact committed root-command prefix after the driver has
-    /// accepted it into its dispatch/result boundary.
-    pub fn acknowledge_root_commands(
+    /// Publishes the exact committed prefix and its corresponding host tasks
+    /// together. A rejection preserves the prefix and the task journal for retry.
+    pub fn publish_root_commands(
         &mut self,
-        accepted: &[RuntimeCommandEnvelope],
-    ) -> Result<(), RootRuntimeError> {
+        commands: &[RuntimeCommandEnvelope],
+        starts: Vec<crate::step::RuntimeHostCallStart>,
+    ) -> Result<Vec<crate::step::RuntimeHostCallRequest>, crate::root::RootCommandDispatchError>
+    {
         match &mut self.inner {
-            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => {
-                executor.engine_mut().acknowledge_root_commands(accepted)
-            }
-            ArcweftRuntimeExecutorInner::StructuredAot(executor) => {
-                executor.vm.engine_mut().acknowledge_root_commands(accepted)
-            }
+            ArcweftRuntimeExecutorInner::RuntimePlanVm(executor) => executor
+                .engine_mut()
+                .publish_root_commands(commands, starts),
+            ArcweftRuntimeExecutorInner::StructuredAot(executor) => executor
+                .vm
+                .engine_mut()
+                .publish_root_commands(commands, starts),
             ArcweftRuntimeExecutorInner::AwbcProduct(executor) => {
-                executor.vm.acknowledge_root_commands(accepted)
+                executor.vm.publish_root_commands(commands, starts)
             }
             ArcweftRuntimeExecutorInner::Vacant => unreachable!("restore slot is not runnable"),
         }

@@ -226,8 +226,7 @@ pub enum RuntimePlanTypeProjection<R> {
     Bool,
     Signed(RuntimeSignedIntWidth),
     Unsigned(RuntimeUnsignedIntWidth),
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Color,
     Char,
@@ -500,8 +499,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             | Self::Bool
             | Self::Signed(_)
             | Self::Unsigned(_)
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::String
             | Self::Color
             | Self::Char
@@ -527,8 +525,10 @@ impl<R> RuntimePlanTypeProjection<R> {
             | Self::Need(child)
             | Self::Sequence { item: child, .. }
             | Self::Array { item: child, .. }
-            | Self::Agent(RuntimeAgentTypeProjection::Probe(child))
-            | Self::Agent(RuntimeAgentTypeProjection::DataShape(child)) => Box::new([child]),
+            | Self::Agent(
+                RuntimeAgentTypeProjection::Probe(child)
+                | RuntimeAgentTypeProjection::DataShape(child),
+            ) => Box::new([child]),
             Self::BuiltinVariant { cases, .. } => cases.iter().filter_map(Option::as_ref).collect(),
             Self::Map { key, value, .. }
             | Self::Traversal {
@@ -568,8 +568,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             | Self::Bool
             | Self::Signed(_)
             | Self::Unsigned(_)
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::String
             | Self::Color
             | Self::Char
@@ -598,8 +597,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             Self::Bool => RuntimePlanTypeProjection::Bool,
             Self::Signed(width) => RuntimePlanTypeProjection::Signed(width),
             Self::Unsigned(width) => RuntimePlanTypeProjection::Unsigned(width),
-            Self::F32 => RuntimePlanTypeProjection::F32,
-            Self::F64 => RuntimePlanTypeProjection::F64,
+            Self::Float(format) => RuntimePlanTypeProjection::Float(format),
             Self::String => RuntimePlanTypeProjection::String,
             Self::Color => RuntimePlanTypeProjection::Color,
             Self::Char => RuntimePlanTypeProjection::Char,
@@ -732,8 +730,7 @@ impl<R> RuntimePlanTypeProjection<R> {
             | Self::Bool
             | Self::Signed(_)
             | Self::Unsigned(_)
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::String
             | Self::Color
             | Self::Char
@@ -988,6 +985,28 @@ mod tests {
         ];
         for projection in cases {
             assert_eq!(projection.child_count(), Some(projection.children().len()));
+        }
+    }
+}
+
+impl<R> From<crate::math::RuntimeDenseNumericType> for RuntimePlanTypeProjection<R> {
+    fn from(ty: crate::math::RuntimeDenseNumericType) -> Self {
+        Self::DenseNumeric(ty)
+    }
+}
+
+impl<R> From<arcweft_primitives::float::FloatOperand> for RuntimePlanTypeProjection<R> {
+    fn from(value: arcweft_primitives::float::FloatOperand) -> Self {
+        use arcweft_primitives::float::{FloatFormat, FloatOperand as Operand};
+        match value {
+            Operand::Number(format) => Self::Float(format),
+            Operand::Bits(FloatFormat::F16 | FloatFormat::BF16) => {
+                Self::Unsigned(RuntimeUnsignedIntWidth::U16)
+            }
+            Operand::Bits(FloatFormat::F128) => Self::Unsigned(RuntimeUnsignedIntWidth::U128),
+            Operand::Bits(FloatFormat::F32) => Self::Unsigned(RuntimeUnsignedIntWidth::U32),
+            Operand::Bits(FloatFormat::F64) => Self::Unsigned(RuntimeUnsignedIntWidth::U64),
+            Operand::Bool => Self::Bool,
         }
     }
 }

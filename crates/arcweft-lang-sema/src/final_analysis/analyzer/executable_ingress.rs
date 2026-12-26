@@ -26,14 +26,10 @@ use crate::types::SemanticTypeDigest;
 
 use super::{Analyzer, FinalSemanticAnalysisError, HirModule};
 
-#[path = "executable_ingress/inventory.rs"]
 mod inventory;
 #[cfg(test)]
-#[path = "executable_ingress/tests.rs"]
 mod tests;
-#[path = "executable_ingress/verification.rs"]
 mod verification;
-#[path = "executable_ingress/worklist.rs"]
 mod worklist;
 
 pub(in crate::final_analysis::analyzer) use inventory::{
@@ -263,7 +259,7 @@ impl Analyzer<'_, '_, '_> {
             &self.modules,
             &self.types,
             self.symbols,
-            self.catalogs.world.environment().typecheck_env(),
+            self.catalogs.world.environment(),
             self.catalogs.world.environment().statement_ingress(),
             self.executable,
             self.topology.as_ref(),
@@ -277,7 +273,7 @@ impl Analyzer<'_, '_, '_> {
             &self.modules,
             &self.types,
             self.symbols,
-            self.catalogs.world.environment().typecheck_env(),
+            self.catalogs.world.environment(),
             self.catalogs.world.environment().statement_ingress(),
             self.executable,
             self.topology.as_ref(),
@@ -420,7 +416,7 @@ impl Analyzer<'_, '_, '_> {
                 module,
                 &source_context,
                 self.symbols,
-                self.catalogs.world.environment().typecheck_env(),
+                self.catalogs.world.environment(),
                 owner,
                 &statement,
                 &mut self.facts,
@@ -605,7 +601,7 @@ impl Analyzer<'_, '_, '_> {
             &self.modules,
             &self.types,
             self.symbols,
-            self.catalogs.world.environment().typecheck_env(),
+            self.catalogs.world.environment(),
             self.catalogs.world.environment().statement_ingress(),
             self.executable,
             self.topology.as_ref(),

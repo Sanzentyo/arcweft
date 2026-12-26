@@ -1,21 +1,19 @@
 use super::super::runtime::profile::report_path;
 use super::mcp_stdio::{StdioMcpEndpoint, StdioMcpTransport};
 use super::rag::source_index::{
-    AgentSourceRagIndex, agent_program_summary_rag_candidate, agent_rag_program_hash,
-    agent_rag_source_paths, agent_source_rag_index,
+    AgentRagCandidateMeta, agent_content_hash, agent_rag_candidate, agent_rag_root,
+    agent_trace_record_entity_ids,
 };
 use super::rag::{
-    AgentRagCandidate, agent_rag_index_graph, agent_rag_index_program_graph,
-    agent_rag_select_context_chunk,
+    AgentRagQueryConfig, RagCandidate, agent_rag_json_candidate, persist_agent_rag_query_result,
 };
 use super::script::{
     AgentCaptureBlob, AgentScriptRunInput, AgentScriptRunReport, CliAgentSession,
     CollectingDebugSink, agent_cli_session_id, agent_debug_finish_runtime_session,
     agent_debug_start_runtime_session, agent_script_project_entities_metadata,
-    agent_script_project_graph_metadata, agent_script_run_bundle, agent_script_run_input,
+    agent_script_project_graph_metadata, agent_script_run_report,
     agent_script_run_report_from_result, agent_script_runtime_policy,
     agent_script_standalone_compile_target, compile_agent_script_source,
-    parse_agent_script_signal_arg, parse_agent_script_state_arg,
     read_and_validate_agent_trace_records, write_agent_capture_blobs,
 };
 use super::{
@@ -24,20 +22,17 @@ use super::{
     AgentObserveCaptureKind, AgentObserveImageKind, AgentObserveMcpFormat, AgentObserveOptions,
     AgentObserveResourceKind, AgentReplOptions, AgentRunner, AgentRunnerConfig,
     AgentScriptRunOptions, AgentScriptSignalArg, AgentScriptStateArg, AgentSession,
-    CliRuntimeExecutorTier, CliRuntimePureWorkers, CliRuntimeStepMode, DisabledRagService,
-    ExitCode, FlowFiberStatus, NativeAdapterRegistrar, NativeTaskBridge, Path, PathBuf,
-    ProfileOptions, fs, native_host_policy_for_selection, parse_runtime_binding_arg,
-    parse_runtime_pure_workers, print_json, resolve_source_selection,
+    CliRuntimeStepMode, DisabledRagService, ExitCode, FlowFiberStatus, NativeAdapterRegistrar,
+    NativeTaskBridge, Path, PathBuf, ProfileOptions, fs, print_json, resolve_source_selection,
 };
 use crate::app::debug::debug_project_readback_json;
 use crate::app::local_embedding::{
     DEFAULT_LOCAL_EMBEDDING_DIMENSIONS, DEFAULT_LOCAL_EMBEDDING_MODEL_ID,
     DEFAULT_LOCAL_EMBEDDING_MODEL_REVISION, MAX_LOCAL_EMBEDDING_DIMENSIONS,
-    local_hash_query_embedding,
 };
 use arcweft_agent_mcp::{
     model::{McpCallToolResult, McpContentBlock, McpListResourcesResult, McpReadResourceResult},
-    repl_command::{MCP_REPL_COMMAND_TOOL, McpReplCommandEndpoint, McpReplCommandRequest},
+    repl_command::{MCP_REPL_COMMAND_TOOL, McpReplCommandEndpoint},
     resources::{
         list_resource_templates_result, list_resources_result, read_resource_result,
         resource_descriptor, tool_result_for_resource, tool_result_for_resources,
@@ -55,18 +50,17 @@ use arcweft_agent_protocol::hit_test::{AgentHitTestHit, AgentHitTestReport};
 use arcweft_agent_protocol::ids::PublicId as AgentPublicId;
 use arcweft_agent_protocol::ids::{AgentResourceUri, AgentRunId, PublicId, SessionId, StableHash};
 use arcweft_agent_protocol::image::{
-    AgentCaptureMaskAvailability, AgentCaptureSourceIdentity, AgentImageComposition,
-    AgentImageContentBBox, AgentImageCropOrigin, AgentImageKind, AgentImageMetadata,
-    AgentImageObjectRef, AgentImageRenderer, AgentImageResource, AgentImageScope,
-    AgentImageViewRef, AgentLayerCaptureRef, AgentLayerCaptureRefs, AgentObjectCaptureRef,
-    AgentObjectCaptureRefs, AgentSelectedCaptureMask, AgentSelectedCaptureMetadata,
-    AgentViewCaptureRef, AgentViewCaptureRefs,
+    AgentCaptureMaskAvailability, AgentCaptureRef, AgentCaptureRefs, AgentCaptureSourceIdentity,
+    AgentImageComposition, AgentImageContentBBox, AgentImageCropOrigin, AgentImageKind,
+    AgentImageMetadata, AgentImageObjectRef, AgentImageRenderer, AgentImageResource,
+    AgentImageScope, AgentImageViewRef, AgentObjectCaptureRefs, AgentSelectedCaptureMask,
+    AgentSelectedCaptureMetadata,
 };
 use arcweft_agent_protocol::object::{
     AgentObservedLayer, AgentObservedObject, AgentObservedObjectContent, AgentObservedView,
 };
 use arcweft_agent_protocol::observation::AgentObservationReport;
-use arcweft_agent_protocol::predicate::{CompareOp, Predicate, Probe};
+use arcweft_agent_protocol::predicate::{Predicate, Probe};
 use arcweft_agent_protocol::presentation::AgentPresentationTreeQuery;
 use arcweft_agent_protocol::protocol::{
     ActionResult, AgentAction, AgentInvokeAction, AgentScrollAction, AgentSessionInfo,
@@ -87,12 +81,11 @@ use arcweft_agent_protocol::session::AgentAssignment;
 use arcweft_agent_protocol::trace::AgentTraceRecord;
 use arcweft_agent_protocol::value::AgentValue;
 use arcweft_debug_model::{
-    chunk::{ChunkId, ChunkSourceKind, DebugChunk, PrivacyClass},
-    diagnostic::DebugDiagnostic,
+    chunk::{ChunkSourceKind, PrivacyClass},
     embedding::EmbeddingModelDescriptor,
     event::{DebugEvent, DebugEventKind},
     graph::{DebugGraphEdge, DebugGraphSymbol},
-    rag::{RagContextItem, RagContextPack, RagQuery, SearchChannel, SearchHit},
+    rag::{RagContextItem, RagContextPack, SearchChannel},
     repl::DebugReplCell,
     script::DebugScriptRun,
     session::{DebugSession, DebugSessionStatus},
@@ -100,7 +93,7 @@ use arcweft_debug_model::{
     source::DebugSourceFile,
 };
 use arcweft_debug_sqlite::store::{
-    ChunkSearchResult, DebugChunkSearchResult, DebugRagQueryAudit, DebugStore, DebugTimelineEvent,
+    ChunkSearchResult, DebugRagQueryAudit, DebugStore, DebugTimelineEvent,
 };
 use arcweft_interaction_model::{
     id::Identifier,
@@ -109,18 +102,16 @@ use arcweft_interaction_model::{
 };
 use arcweft_lang_sema::project_index::ProgramHash;
 use arcweft_layout::{
-    CaptureComposition as LayoutCaptureComposition, CaptureCropBounds,
-    CaptureMaskMetadata as LayoutCaptureMaskMetadata, CaptureMetadata as LayoutCaptureMetadata,
-    CaptureRendererKind, CaptureScope as LayoutCaptureScope, LayoutCoordinateSpace, LayoutPoint,
-    LayoutRect, LayoutSize, ScalePolicy,
+    CaptureCropBounds, CaptureRendererKind, LayoutCoordinateSpace, LayoutPoint, LayoutRect,
+    LayoutSize, ScalePolicy,
 };
-use arcweft_rag::fusion::{FusionConfig, reciprocal_rank_fusion};
 use arcweft_runtime_driver::session::BundleStepInput;
 use arcweft_text_model::RichTextRange;
+#[cfg(feature = "agent-repl")]
+use arcweft_tooling::agent_repl::{AgentReplCellCompletionKind, agent_repl_classify_cell};
 use arcweft_tooling::agent_repl::{
-    AgentReplCellClassification, AgentReplCellCompletionKind, AgentReplCompletionContext,
-    AgentReplCompletionEntity, AgentReplFragmentKind, agent_repl_classify_cell,
-    agent_repl_completions, agent_repl_highlight_tokens,
+    AgentReplCompletionContext, AgentReplCompletionEntity, agent_repl_completions,
+    agent_repl_highlight_tokens,
 };
 
 const AGENT_ROLE_DIALOGUE_VIEW: &str = "dialogue_view";
@@ -129,7 +120,6 @@ fn agent_is_dialogue_view(object: &AgentObservedObject) -> bool {
     object.role == AGENT_ROLE_DIALOGUE_VIEW
 }
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use clap::ValueEnum;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 #[cfg(feature = "agent-repl")]
@@ -241,7 +231,7 @@ mod runtime_observation;
 mod tests;
 
 use capture::{
-    AgentCaptureReadRequest, AgentCaptureScope, AgentImageFrameStore, agent_capture_image,
+    AgentCaptureReadRequest, AgentImageFrameStore, agent_capture_image,
     agent_capture_request_from_uri, agent_capture_resource, agent_image_object_for_capture_scope,
     agent_image_view_for_capture_scope,
 };
@@ -258,32 +248,27 @@ use mcp_debug::{
     agent_mcp_call_debug_repl_cells, agent_mcp_call_debug_script_runs, agent_mcp_call_debug_search,
     agent_mcp_call_debug_session_timeline, agent_mcp_call_debug_source_files,
     agent_mcp_debug_store_path, agent_mcp_non_empty_string_argument,
-    agent_mcp_search_channel_label,
 };
 use mcp_protocol::{
     AgentMcpFrame, AgentMcpObservation, AgentMcpProjectContext, AgentMcpState,
     AgentObservationState, AgentPublishedResourceCache, NativeAgentObservedSnapshot,
-    NativeAgentRuntimeState, agent_mcp_agent_value, agent_mcp_bool_argument,
-    agent_mcp_cached_published_resource, agent_mcp_command, agent_mcp_project_context_from_project,
-    agent_mcp_store_observation, agent_publish_resource_for_state,
+    NativeAgentRuntimeState, agent_mcp_agent_value, agent_mcp_bool_argument, agent_mcp_command,
+    agent_mcp_project_context_from_project, agent_mcp_store_observation,
+    agent_publish_resource_for_state,
 };
 use mcp_rag::{
     agent_mcp_call_rag_context_read, agent_mcp_call_rag_explain, agent_mcp_call_rag_query,
-    agent_mcp_content_hash, agent_mcp_json_privacy, agent_mcp_max_privacy_argument,
-    agent_mcp_observation_debug_read_privacy_error, agent_mcp_optional_debug_store_path,
-    agent_mcp_privacy_class_argument, agent_mcp_rag_context_pack,
+    agent_mcp_max_privacy_argument, agent_mcp_observation_debug_read_privacy_error,
+    agent_mcp_optional_debug_store_path, agent_mcp_rag_context_pack,
 };
 use mcp_resources::{
-    agent_json_path, agent_mcp_arguments_request_observe, agent_mcp_cached_capture_resource,
-    agent_mcp_cached_trace_resource, agent_mcp_call_capture, agent_mcp_call_resource_read,
-    agent_mcp_call_trace_read, agent_mcp_capture_time_argument, agent_mcp_current_resources,
-    agent_mcp_error_response, agent_mcp_json_tool_error, agent_mcp_json_tool_result,
-    agent_mcp_latest_capture_resource, agent_mcp_observation_state_summary,
-    agent_mcp_observe_if_requested, agent_mcp_observe_runtime, agent_mcp_predicate_matches,
-    agent_mcp_resource_read_privacy_error, agent_mcp_resource_read_privacy_message,
-    agent_mcp_run_observation, agent_mcp_session_context_resource_for_uri,
-    agent_mcp_success_response, agent_mcp_u32_argument, agent_mcp_u64_argument,
-    agent_mcp_uncached_resource_by_uri, agent_mcp_usize_argument, agent_mcp_wait_report_value,
+    ResourceReadError, agent_json_path, agent_mcp_call_capture, agent_mcp_call_resource_read,
+    agent_mcp_call_trace_read, agent_mcp_current_resources, agent_mcp_json_tool_error,
+    agent_mcp_json_tool_result, agent_mcp_latest_capture_resource,
+    agent_mcp_observation_state_summary, agent_mcp_observe_if_requested, agent_mcp_observe_options,
+    agent_mcp_observe_runtime, agent_mcp_predicate_matches, agent_mcp_resource_privacy,
+    agent_mcp_run_observation, agent_mcp_u32_argument, agent_mcp_u64_argument,
+    agent_mcp_usize_argument, agent_mcp_wait_report_value,
 };
 use observe::{
     NativeAgentScriptSession, agent_capture_time_millis, agent_capture_time_seconds_from_step,
@@ -309,9 +294,9 @@ use repl::agent_repl_command;
 use runtime_observation::{
     AgentImageOutput, AgentRasterCapture, agent_action_targets,
     agent_action_targets_for_runtime_status, agent_action_targets_for_scroll_regions,
-    agent_action_targets_for_semantics, agent_image_kind, agent_image_scope_for_capture_scope,
-    agent_observe_image_output, agent_observe_layout_scene_graph, agent_observed_scroll_regions,
-    agent_observed_virtual_lists, dedupe_agent_action_targets,
+    agent_action_targets_for_semantics, agent_image_kind, agent_observe_image_output,
+    agent_observe_layout_scene_graph, agent_observed_scroll_regions, agent_observed_virtual_lists,
+    dedupe_agent_action_targets,
 };
 
 pub(super) fn agent_command(
@@ -319,7 +304,9 @@ pub(super) fn agent_command(
     adapter_registrars: &[NativeAdapterRegistrar],
 ) -> Result<(), ExitCode> {
     match command {
-        AgentCommand::Observe(options) => agent_observe_command(&options, adapter_registrars),
+        AgentCommand::Observe(args) => {
+            agent_observe_command(&args.into_options(), adapter_registrars)
+        }
         AgentCommand::HitTest(options) => agent_hit_test_command(&options, adapter_registrars),
         AgentCommand::Mcp(options) => agent_mcp_command(&options, adapter_registrars),
         AgentCommand::Repl(options) => agent_repl_command(&options, adapter_registrars),

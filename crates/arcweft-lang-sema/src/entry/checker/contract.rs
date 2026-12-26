@@ -412,8 +412,7 @@ impl<'a> EntryContractBuilder<'a> {
             TypeKind::U64 => CanonicalType::Atomic(CanonicalAtomic::U64),
             TypeKind::U128 => CanonicalType::Atomic(CanonicalAtomic::U128),
             TypeKind::USize => CanonicalType::Atomic(CanonicalAtomic::USize),
-            TypeKind::F32 => CanonicalType::Atomic(CanonicalAtomic::F32),
-            TypeKind::F64 => CanonicalType::Atomic(CanonicalAtomic::F64),
+            TypeKind::Float(format) => CanonicalType::Atomic(CanonicalAtomic::Float(*format)),
             TypeKind::DenseNumeric(ty) => CanonicalType::DenseNumeric(*ty),
             TypeKind::String => CanonicalType::Atomic(CanonicalAtomic::String),
             TypeKind::Char => CanonicalType::Atomic(CanonicalAtomic::Char),
@@ -763,6 +762,9 @@ fn require_explicit_empty_effects(
 }
 
 fn canonical_atomic(path: &str) -> Option<CanonicalAtomic> {
+    if let Some(format) = arcweft_primitives::float::FloatFormat::parse(path) {
+        return Some(CanonicalAtomic::Float(format));
+    }
     Some(match path {
         "bool" => CanonicalAtomic::Bool,
         "i8" => CanonicalAtomic::I8,
@@ -777,8 +779,6 @@ fn canonical_atomic(path: &str) -> Option<CanonicalAtomic> {
         "u64" => CanonicalAtomic::U64,
         "u128" => CanonicalAtomic::U128,
         "usize" => CanonicalAtomic::USize,
-        "f32" => CanonicalAtomic::F32,
-        "f64" => CanonicalAtomic::F64,
         "String" => CanonicalAtomic::String,
         "char" => CanonicalAtomic::Char,
         "Bytes" => CanonicalAtomic::Bytes,

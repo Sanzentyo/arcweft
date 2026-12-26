@@ -2,7 +2,7 @@
 
 use crate::effect_row::{EffectPredicate, EffectRow};
 use crate::types::{
-    ArrayLength, CanonicalEffects, GenericBinder, GenericConstReference, GenericDeclarationBinder,
+    ArrayLength, GenericBinder, GenericConstReference, GenericDeclarationBinder,
     GenericEffectReference, GenericParameterKind, GenericScope, GenericScopeError,
     GenericTypeReference, ScopedType, ScopedTypeView, TypeEffectDomain, TypeKind,
     TypeProjectionControl, TypeProjectionError, TypeProjectionNodeKind,
@@ -591,7 +591,7 @@ impl ScopedTypeView<'_> {
     }
 }
 
-impl<E: RebindableEffects> ScopedTypeView<'_, E> {
+impl<E: crate::types::TypeEffectDomain> ScopedTypeView<'_, E> {
     pub(in crate::types::constraints::solution) fn quantify_suffix_with_predicate_and_control<
         C: TypeProjectionControl,
     >(
@@ -599,7 +599,10 @@ impl<E: RebindableEffects> ScopedTypeView<'_, E> {
         incoming_predicate: &EffectPredicate,
         ambient: &GenericScope,
         control: &mut C,
-    ) -> Result<ScopedType<E>, TypeProjectionError<C::Error>> {
+    ) -> Result<ScopedType<E>, TypeProjectionError<C::Error>>
+    where
+        E: RebindableEffects,
+    {
         control.check().map_err(TypeProjectionError::Control)?;
         if !self.scope().binders().starts_with(ambient.binders()) {
             return Err(TypeInstantiationError::SpecializationScopeMismatch.into());

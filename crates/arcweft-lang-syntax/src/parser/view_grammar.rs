@@ -10,15 +10,15 @@ use super::lexer::LexToken;
 use super::path::emit_path;
 use super::pattern::emit_pattern;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
-    emit_required_punctuation, expected, find_matching_close, find_matching_close_before,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
+    emit_required_punctuation, find_matching_close, find_matching_close_before,
     find_statement_terminator, find_top_level_boundary, first_significant, token_count,
     trimmed_end,
 };
 use super::type_ref::emit_type;
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, PendingSyntaxSuggestion, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::grammar::view_projection::{
     PendingViewExportProjection, PendingViewFragmentProjection, PendingViewPartLocalName,
     PendingViewPartModifierProjection, PendingViewRequiredKeyword,
@@ -52,7 +52,7 @@ fn emit_view_signature(parser: &mut DocumentParser<'_, '_>) {
         return;
     }
     parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
     let mut ordinal = 0_u16;
     loop {
@@ -77,8 +77,7 @@ fn emit_view_signature(parser: &mut DocumentParser<'_, '_>) {
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.view.missing_parameter_close",
     );
     parser.finish();
@@ -87,12 +86,16 @@ fn emit_view_signature(parser: &mut DocumentParser<'_, '_>) {
 fn emit_missing_parameter_group(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-    emit_missing_delimiter(parser, SyntaxKind::OpenParenNode, SyntaxRole::OpenDelimiter);
+    emit_missing_punctuation_node(
+        parser,
+        FixedPunctuation::OPEN_PAREN,
+        SyntaxRole::OpenDelimiter,
+    );
     parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
     parser.finish();
-    emit_missing_delimiter(
+    emit_missing_punctuation_node(
         parser,
-        SyntaxKind::CloseParenNode,
+        FixedPunctuation::CLOSE_PAREN,
         SyntaxRole::CloseDelimiter,
     );
     parser.finish();
@@ -127,9 +130,8 @@ fn emit_view_parameter(parser: &mut DocumentParser<'_, '_>, parameter_end: usize
     let authored_colon = colon.is_some();
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.parameter.missing_type",
         "View parameter requires `: Type`",
     );
@@ -211,7 +213,7 @@ fn emit_view_body(parser: &mut DocumentParser<'_, '_>) {
     }
 
     parser.start(SyntaxKind::ViewDeclarationBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{");
     let body_end = close.unwrap_or_else(|| token_count(parser));
     emit_leading_exports(parser, body_end);
@@ -219,8 +221,7 @@ fn emit_view_body(parser: &mut DocumentParser<'_, '_>) {
     bump_until(parser, body_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.view.missing_body_close",
     );
     parser.finish();
@@ -230,7 +231,7 @@ fn emit_missing_body(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::OPEN_BRACE.expected(),
         at,
     });
     parser.finish();
@@ -281,19 +282,13 @@ fn emit_export(
     );
     parser.bump();
     parser.bump_trivia();
-    let part = if parser.at("part") {
-        let source = parser.current().expect("part keyword").range();
-        parser.bump();
-        PendingViewRequiredKeyword::Authored(source)
-    } else {
-        PendingViewRequiredKeyword::Missing(emit_missing_keyword(
-            parser,
-            SyntaxRole::Kind,
-            "part",
+    let part = required_export_keyword(parser, SyntaxRole::Kind, "part", |primary| {
+        PendingSyntaxDiagnostic::new(
             "syntax.view.export_missing_part",
+            primary,
             "View export requires `export part`",
-        ))
-    };
+        )
+    });
     parser.bump_trivia();
     let alias = find_top_level_boundary(parser, parser.cursor(), entry_end, &["as"]);
     let authored_alias = alias < entry_end;
@@ -308,19 +303,15 @@ fn emit_export(
     } else {
         parser.bump_trivia();
     }
-    let alias_keyword = if parser.at("as") {
-        let source = parser.current().expect("as keyword").range();
-        parser.bump();
-        PendingViewRequiredKeyword::Authored(source)
-    } else {
-        PendingViewRequiredKeyword::Missing(emit_missing_keyword(
-            parser,
-            SyntaxRole::Alias,
-            "as",
+    let alias_keyword = required_export_keyword(parser, SyntaxRole::Alias, "as", |primary| {
+        PendingSyntaxDiagnostic::new(
             "view::export_part_missing_as",
+            primary,
             "View part export needs `as` before its public name",
-        ))
-    };
+        )
+        .with_expected(["as public_name"])
+        .with_suggestions([PendingSyntaxSuggestion::new("use as public_name syntax")])
+    });
     parser.bump_trivia();
     emit_required_path(
         parser,
@@ -524,13 +515,17 @@ fn project_view_part_local_name(
     }
 }
 
-fn emit_missing_keyword(
+fn required_export_keyword(
     parser: &mut DocumentParser<'_, '_>,
     role: SyntaxRole,
     spelling: &'static str,
-    code: &'static str,
-    message: &'static str,
-) -> SourceRange {
+    missing: impl FnOnce(SourceRange) -> PendingSyntaxDiagnostic,
+) -> PendingViewRequiredKeyword {
+    if parser.at(spelling) {
+        let source = parser.current().expect("export keyword").range();
+        parser.bump();
+        return PendingViewRequiredKeyword::Authored(source);
+    }
     let at = parser.current_offset();
     parser.start(SyntaxKind::MissingTokenNode, role);
     parser.push(SyntaxEvent::MissingToken {
@@ -545,16 +540,8 @@ fn emit_missing_keyword(
     let primary = parser
         .current()
         .map_or(SourceRange::new(at, at), LexToken::range);
-    let diagnostic = PendingSyntaxDiagnostic::new(code, primary, message);
-    let diagnostic = if spelling == "as" {
-        diagnostic
-            .with_expected(["as public_name"])
-            .with_suggestions([PendingSyntaxSuggestion::new("use as public_name syntax")])
-    } else {
-        diagnostic
-    };
-    parser.push(SyntaxEvent::Diagnostic(diagnostic));
-    SourceRange::new(at, at)
+    parser.push(SyntaxEvent::Diagnostic(missing(primary)));
+    PendingViewRequiredKeyword::Missing(SourceRange::new(at, at))
 }
 
 fn token_range(parser: &DocumentParser<'_, '_>, start: usize, end: usize) -> SourceRange {

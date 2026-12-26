@@ -262,20 +262,13 @@ flow main {
         .arg("64")
         .output()
         .expect("arcw agent observe runs rich text source");
-    fs::remove_file(&path).expect("remove temp agent observe source");
 
     assert!(
         output.status.success(),
         "agent observe should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "agent observe JSON should not leak absolute temp paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("agent observe output is structured JSON");
+    let json = super::portable_report(&output, &std::env::temp_dir());
     assert_agent_observe_rich_text_display_report(&json);
 }
 
@@ -351,7 +344,6 @@ entry cli @entry.main {
         .arg("64")
         .output()
         .expect("arcw agent hit-test runs rich text source");
-    fs::remove_file(&path).expect("remove temp agent hit-test source");
 
     assert!(
         hit_test.status.success(),
@@ -540,7 +532,6 @@ entry cli @entry.main {
     assert_agent_presentation_tree_filters_rich_text_proxy_struct(&path, &observe_json);
 
     let hit_json = hit_test_center_of_observed_object(&path, proxy);
-    fs::remove_file(&path).expect("remove temp explicit rich-text proxy source");
 
     assert_eq!(hit_json["status"], "ok");
     assert_eq!(hit_json["top_object_id"], proxy["id"]);
@@ -703,7 +694,6 @@ flow main {
     );
 
     assert_agent_observe_line_hit_test_carries_object_layer(&path, line, "hud", 7000);
-    fs::remove_file(&path).expect("remove temp z-index source");
 }
 
 fn assert_agent_observe_line_hit_test_carries_object_layer(
@@ -762,7 +752,7 @@ fn assert_agent_observe_child_text_object_image_metadata_carries_object_layer(
 
 fn assert_agent_observe_captures_presentation_layer(path: &NativeCliFixture) {
     let layer_dir = temp_dir("agent-observe-rich-text-layer-capture");
-    let layer_png = layer_dir.join("hud-layer.png");
+    let layer_png = layer_dir.path().join("hud-layer.png");
     let layer_capture = path
         .agent_command("observe")
         .arg("--json")
@@ -797,7 +787,7 @@ fn assert_agent_observe_object_image_metadata_carries_object_layer(
 ) {
     let object_id = object["id"].as_str().expect("observed object id");
     let dir = temp_dir("agent-observe-rich-text-object-image-metadata");
-    let object_png = dir.join("object.png");
+    let object_png = dir.path().join("object.png");
     let capture = path
         .agent_command("observe")
         .arg("--json")
@@ -852,7 +842,6 @@ fn assert_agent_observe_object_image_metadata_carries_object_layer(
     );
     let object_png_bytes = fs::read(&object_png).expect("read rich-text object PNG");
     assert_eq!(&object_png_bytes[..8], b"\x89PNG\r\n\x1a\n");
-    fs::remove_dir_all(&dir).expect("remove temp rich-text object metadata dir");
 }
 
 fn read_agent_presentation_tree_resource(
@@ -988,9 +977,14 @@ flow main {
     let late_object_id = late_proxy["id"]
         .as_str()
         .expect("late animated proxy object id is reported");
-    let mask_path = dir.join("animated-proxy-mask.rgba");
-    let (mask_json, mask_bytes) =
-        capture_animated_proxy_raw_at(&path, late_object_id, "mask", &mask_path, "0.25");
+    let mask_path = dir.path().join("animated-proxy-mask.rgba");
+    let (mask_json, mask_bytes) = capture_animated_proxy_raw_at(
+        &path,
+        late_object_id,
+        NativeCaptureCase::MASK,
+        &mask_path,
+        "0.25",
+    );
     assert_animated_proxy_capture_uses_late_bounds(
         &mask_json,
         &mask_bytes,
@@ -1004,9 +998,14 @@ flow main {
     assert_eq!(channel["kind"], "text");
     assert_eq!(channel["value"], "choice");
 
-    let object_id_path = dir.join("animated-proxy-object-id.rgba");
-    let (object_id_json, object_id_bytes) =
-        capture_animated_proxy_raw_at(&path, late_object_id, "object-id", &object_id_path, "0.25");
+    let object_id_path = dir.path().join("animated-proxy-object-id.rgba");
+    let (object_id_json, object_id_bytes) = capture_animated_proxy_raw_at(
+        &path,
+        late_object_id,
+        NativeCaptureCase::OBJECT_ID,
+        &object_id_path,
+        "0.25",
+    );
     assert_animated_proxy_capture_uses_late_bounds(
         &object_id_json,
         &object_id_bytes,
@@ -1022,9 +1021,6 @@ flow main {
             .expect("animated proxy object-id content pixels"),
         "animated proxy object-id capture-time crop",
     );
-
-    fs::remove_dir_all(&dir).expect("remove temp animated proxy capture dir");
-    fs::remove_file(&path).expect("remove temp animated hit-test source");
 }
 
 fn observe_animated_proxy_hit_test_source(
@@ -1055,7 +1051,7 @@ fn observe_animated_proxy_hit_test_source(
 fn capture_animated_proxy_raw_at(
     path: &NativeCliFixture,
     object_id: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
     raw_path: &Path,
     capture_time: &str,
 ) -> (serde_json::Value, Vec<u8>) {
@@ -1065,7 +1061,7 @@ fn capture_animated_proxy_raw_at(
         .arg("--image")
         .arg("raw-rgba")
         .arg("--capture")
-        .arg(capture_kind)
+        .arg(capture_kind.argument)
         .arg("--object")
         .arg(object_id)
         .arg("--out")
@@ -1111,7 +1107,7 @@ fn assert_animated_proxy_capture_uses_late_bounds(
     );
     assert!(json["images"][0]["content_pixels"].as_u64().unwrap() > 0);
     assert!(
-        bytes.chunks_exact(4).any(|pixel| pixel[3] > 0),
+        bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
         "animated proxy {composition} raw capture should contain selected pixels"
     );
     let content = &json["images"][0]["content_viewport_bbox"];
@@ -1207,7 +1203,6 @@ flow main {
         .arg("64")
         .output()
         .expect("arcw agent observe runs rich text controls source");
-    fs::remove_file(&path).expect("remove temp agent observe controls source");
 
     assert!(
         output.status.success(),
@@ -1305,12 +1300,11 @@ flow main {
 }
 #[test]
 fn agent_observe_native_dialogue_initialization_has_no_missing_presentation_diagnostic() {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         "agent-observe-native-dialogue-initialization",
         "pub character alice { display = \"Alice\" }\nflow main { alice: Hello[p] }\n",
     );
-    let report = observe_native_rich_text_layer_report_at_entry(&path, &entry);
-    fs::remove_file(path).expect("remove dialogue initialization fixture");
+    let report = observe_native_rich_text_layer_report(&path);
     assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_native_rich_text_layer_image_has_content(&report);
 }

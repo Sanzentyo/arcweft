@@ -68,6 +68,8 @@ pub enum RuntimeLocalInitialization {
     AwaitManyItem,
     /// The original receive instruction initializes its vacant result slot.
     ActionReceive,
+    /// A completed selection initializes the public option ID on the resumed path.
+    ChoiceSelection,
 }
 
 /// Complete immutable execution placement of one final declaration.
@@ -107,6 +109,7 @@ impl RuntimeLocalPlacement {
             | RuntimeLocalInitialization::ScheduledCapture
             | RuntimeLocalInitialization::MatchCandidate
             | RuntimeLocalInitialization::ActionReceive
+            | RuntimeLocalInitialization::ChoiceSelection
             | RuntimeLocalInitialization::AwaitManyItem => None,
         }
     }
@@ -250,12 +253,22 @@ impl RuntimeLocalDeclarationTableBuilder {
             let crate::plan::RuntimeFlowTreeEvent::EnterOperation { op, .. } = event else {
                 return Ok(());
             };
-            if let FlowOp::ReceiveAction { result, .. } = op {
+            let resumed = match op {
+                FlowOp::ReceiveAction { result, .. } => {
+                    Some((*result, RuntimeLocalInitialization::ActionReceive))
+                }
+                FlowOp::Choice {
+                    selection: Some(result),
+                    ..
+                } => Some((*result, RuntimeLocalInitialization::ChoiceSelection)),
+                _ => None,
+            };
+            if let Some((local, initialization)) = resumed {
                 self.claim(
-                    *result,
+                    local,
                     RuntimeLocalPlacement {
                         owner,
-                        initialization: RuntimeLocalInitialization::ActionReceive,
+                        initialization,
                         mutable: false,
                     },
                 )?;
@@ -652,6 +665,7 @@ impl RuntimeLocalInitialization {
             RuntimeLocalInitialization::MatchCandidate => encoder.tag(7),
             RuntimeLocalInitialization::AwaitManyItem => encoder.tag(8),
             RuntimeLocalInitialization::ActionReceive => encoder.tag(9),
+            RuntimeLocalInitialization::ChoiceSelection => encoder.tag(10),
         }
     }
 }

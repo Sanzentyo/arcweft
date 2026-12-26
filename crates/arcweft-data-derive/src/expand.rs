@@ -16,13 +16,10 @@ use arcweft_data_derive_support::attrs::{
 
 pub(crate) fn encode(input: &DeriveInput) -> proc_macro2::TokenStream {
     let name = &input.ident;
-    let container = match ContainerAttrs::from_attrs(&input.attrs) {
+    let container = match validate_input_attrs(input) {
         Ok(attrs) => attrs,
         Err(error) => return error.to_compile_error(),
     };
-    if let Err(error) = validate_input_attrs(input, &container) {
-        return error.to_compile_error();
-    }
     let generics = add_data_trait_bounds(
         input.generics.clone(),
         encode_bound_types(&input.data, &container),
@@ -52,13 +49,10 @@ pub(crate) fn encode(input: &DeriveInput) -> proc_macro2::TokenStream {
 
 pub(crate) fn decode(input: &DeriveInput) -> proc_macro2::TokenStream {
     let name = &input.ident;
-    let container = match ContainerAttrs::from_attrs(&input.attrs) {
+    let container = match validate_input_attrs(input) {
         Ok(attrs) => attrs,
         Err(error) => return error.to_compile_error(),
     };
-    if let Err(error) = validate_input_attrs(input, &container) {
-        return error.to_compile_error();
-    }
     let generics = add_data_trait_bounds(
         input.generics.clone(),
         decode_bound_types(&input.data, &container),
@@ -89,13 +83,10 @@ pub(crate) fn decode(input: &DeriveInput) -> proc_macro2::TokenStream {
 pub(crate) fn reflect(input: &DeriveInput) -> proc_macro2::TokenStream {
     let name = &input.ident;
     let type_name = name.to_string();
-    let container = match ContainerAttrs::from_attrs(&input.attrs) {
+    let container = match validate_input_attrs(input) {
         Ok(attrs) => attrs,
         Err(error) => return error.to_compile_error(),
     };
-    if let Err(error) = validate_input_attrs(input, &container) {
-        return error.to_compile_error();
-    }
     let generics = add_reflect_generic_bounds(input.generics.clone(), &input.data);
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     match &input.data {
@@ -679,7 +670,8 @@ fn add_data_trait_bounds<'a>(
     generics
 }
 
-fn validate_input_attrs(input: &DeriveInput, container: &ContainerAttrs) -> syn::Result<()> {
+fn validate_input_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
+    let container = ContainerAttrs::from_attrs(&input.attrs)?;
     let mut errors = None;
     if let Err(error) = container.validate_for_input(input) {
         combine_error(&mut errors, error);
@@ -687,7 +679,7 @@ fn validate_input_attrs(input: &DeriveInput, container: &ContainerAttrs) -> syn:
     match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(fields) => {
-                if let Err(error) = validate_field_wire_names(fields, container) {
+                if let Err(error) = validate_field_wire_names(fields, &container) {
                     combine_error(&mut errors, error);
                 }
             }
@@ -707,10 +699,10 @@ fn validate_input_attrs(input: &DeriveInput, container: &ContainerAttrs) -> syn:
             ),
         },
         Data::Enum(data) => {
-            if let Err(error) = validate_variant_wire_names(data.variants.iter(), container) {
+            if let Err(error) = validate_variant_wire_names(data.variants.iter(), &container) {
                 combine_error(&mut errors, error);
             }
-            if let Err(error) = validate_enum_variant_policy(data.variants.iter(), container) {
+            if let Err(error) = validate_enum_variant_policy(data.variants.iter(), &container) {
                 combine_error(&mut errors, error);
             }
             if let Some(repr) = &container.repr
@@ -720,7 +712,7 @@ fn validate_input_attrs(input: &DeriveInput, container: &ContainerAttrs) -> syn:
             }
             for variant in &data.variants {
                 if let Fields::Named(fields) = &variant.fields
-                    && let Err(error) = validate_field_wire_names(fields, container)
+                    && let Err(error) = validate_field_wire_names(fields, &container)
                 {
                     combine_error(&mut errors, error);
                 }
@@ -728,7 +720,7 @@ fn validate_input_attrs(input: &DeriveInput, container: &ContainerAttrs) -> syn:
         }
         Data::Union(_) => {}
     }
-    errors.map_or(Ok(()), Err)
+    errors.map_or(Ok(container), Err)
 }
 
 fn encode_bound_types<'a>(data: &'a Data, container: &ContainerAttrs) -> Vec<&'a Type> {
@@ -921,6 +913,151 @@ fn unknown_field_check(
                     ).at_field(field.clone()));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_input_attrs;
+    use syn::parse_quote;
+
+    #[test]
+    fn only_named_records_derive_record_shapes() {
+        validate_input_attrs(&parse_quote!(
+            struct Record {
+                value: u32,
+            }
+        ))
+        .unwrap();
+        assert!(
+            validate_input_attrs(&parse_quote!(
+                struct Tuple(u32);
+            ))
+            .is_err()
+        );
+        assert!(
+            validate_input_attrs(&parse_quote!(
+                struct Unit;
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn field_attributes_must_be_known_and_resolve_to_distinct_names() {
+        validate_input_attrs(&parse_quote! {
+            #[arcweft(rename_all = "kebab-case")]
+            struct Record { #[arcweft(bytes = "hex")] image: Bytes, pixel_count: u32 }
+        })
+        .unwrap();
+        for input in [
+            parse_quote!(
+                struct Record {
+                    #[arcweft(unknown)]
+                    field: String,
+                }
+            ),
+            parse_quote!(
+                struct Record {
+                    #[arcweft(bytes = "gzip")]
+                    image: Bytes,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(rename_all = "scream_case")]
+                struct Record {
+                    field: u32,
+                }
+            ),
+            parse_quote!(
+                struct Record {
+                    #[arcweft(rename = "same")]
+                    left: String,
+                    #[arcweft(rename = "same")]
+                    right: String,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(rename_all = "kebab-case")]
+                struct Record {
+                    first_name: String,
+                    #[arcweft(rename = "first-name")]
+                    display: String,
+                }
+            ),
+        ] {
+            assert!(validate_input_attrs(&input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn payload_shape_follows_the_tagging_policy() {
+        validate_input_attrs(&parse_quote! {
+            #[arcweft(tag = "kind", content = "payload")] enum Event { Value(u32) }
+        })
+        .unwrap();
+        validate_input_attrs(&parse_quote! {
+            #[arcweft(tag = "kind")] enum Event { Open, Move { x: i32, y: i32 } }
+        })
+        .unwrap();
+        for input in [
+            parse_quote!(
+                #[arcweft(content = "payload")]
+                enum Event {
+                    Open,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(tag = "kind")]
+                enum Event {
+                    Value(u32),
+                }
+            ),
+            parse_quote!(
+                enum Event {
+                    Pair(u32, u32),
+                }
+            ),
+        ] {
+            assert!(validate_input_attrs(&input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn repr_requires_enum_literals_and_checks_implicit_increments() {
+        validate_input_attrs(&parse_quote! {
+            #[arcweft(repr = "u8")] enum Code { Almost = 254, Last }
+        })
+        .unwrap();
+        for input in [
+            parse_quote!(
+                #[arcweft(repr = "u8")]
+                struct Record {
+                    id: u8,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(repr = "i8")]
+                enum Code {
+                    Computed = VALUE,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(repr = "u8")]
+                enum Code {
+                    Overflow = 256,
+                }
+            ),
+            parse_quote!(
+                #[arcweft(repr = "u8")]
+                enum Code {
+                    Last = 255,
+                    Overflow,
+                }
+            ),
+        ] {
+            assert!(validate_input_attrs(&input).is_err(), "{input:?}");
         }
     }
 }

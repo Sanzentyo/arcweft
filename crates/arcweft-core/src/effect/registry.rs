@@ -16,9 +16,13 @@ use crate::value::{
     RuntimeRetainedValueAdmission, RuntimeValue,
 };
 
+#[cfg(test)]
 mod journal;
 mod scope;
+#[cfg(test)]
 pub(crate) use journal::{RuntimeRegistryUpdateJournal, RuntimeRegistryUpdateJournalError};
+
+pub use scope::RuntimeRegistryError;
 pub(crate) use scope::{RuntimeRegistryOwner, RuntimeRegistryWriteSource, RuntimeScopeRegistry};
 
 pub(crate) use scope::{

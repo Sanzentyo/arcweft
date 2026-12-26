@@ -1583,10 +1583,34 @@ fn exact_query_key_uses_typed_owner_and_role_not_source_position() {
             .stage(query, span(&source, 0, 1))
             .expect("typed component");
     }
+    let body_owner = HirThreadBodyOwner::ThreadExpression(second_owner);
+    let body = HirSourceQuery::ThreadBody {
+        owner: body_owner,
+        role: HirThreadBodySourceRole::OpenDelimiter,
+    };
+    staged
+        .require(&body, HirSourceRequirement::Required)
+        .expect("body requirement");
+    staged
+        .stage(&body, span(&source, 0, 1))
+        .expect("body component");
     let index = staged.commit().expect("typed-key commit");
-
-    assert_ne!(first, second);
-    assert_eq!(index.component_count(), 2);
+    for (id, query) in [(first_owner, first), (second_owner, second)] {
+        let owner = SyntheticOwner::Expr(id);
+        assert!(
+            index
+                .requirements_for(owner)
+                .eq([(&query, &HirSourceRequirement::Required)])
+        );
+        assert!(
+            index
+                .components_for(owner)
+                .eq([(&query, &span(&source, 0, 1))])
+        );
+    }
+    assert!(index.body_row_counts_match(body_owner, 1));
+    assert!(index.body_row_counts_match(HirThreadBodyOwner::ThreadExpression(first_owner), 0));
+    assert!(!index.has_typed_owner(SyntheticOwner::Expr(expr(module, 3))));
 }
 
 #[test]
@@ -2691,6 +2715,36 @@ fn type_freeze_rederives_the_exact_attached_payload_and_manifest() {
             .copied(),
         retained_syntax
     );
+}
+
+#[test]
+fn type_freeze_rejects_surplus_absent_roles_and_missing_components() {
+    let (parsed, slots, types, index, owner) =
+        frozen_root_path_type("freeze-manifest-coverage", "Vec", "Vec");
+    let items = ArenaSnapshot::empty(&slots);
+    let mut surplus = index.clone();
+    Arc::make_mut(&mut surplus.requirements).insert(
+        HirSourceQuery::Type {
+            owner,
+            role: HirTypeSourceRole::TupleOpen,
+        },
+        HirSourceRequirement::Optional,
+    );
+    let mut incomplete = index;
+    let segment = HirSourceQuery::Type {
+        owner,
+        role: HirTypeSourceRole::PathSegment { ordinal: 0 },
+    };
+    Arc::make_mut(&mut incomplete.requirements)
+        .remove(&segment)
+        .expect("path requirement");
+    Arc::make_mut(&mut incomplete.components)
+        .remove(&segment)
+        .expect("path site");
+    for altered in [surplus, incomplete] {
+        assert!(altered.validates_prepared(&slots, parsed.document().identity()));
+        assert!(!altered.validates_attached_types(&parsed, &slots, &items, &types));
+    }
 }
 
 #[test]

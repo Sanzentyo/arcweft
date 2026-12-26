@@ -1,15 +1,15 @@
 //! Cargo-like project commands and the rustc-like single-source compiler route.
 
 use super::bundle::{
-    build_patch_bundle_artifact_from_awfb_bytes, compile_bundle_from_profile_runtime_plan,
-    write_bundle_artifact, write_patch_bundle_artifact,
+    BundleInputs, build_patch_bundle_artifact_from_awfb_bytes, write_bundle_artifact,
+    write_patch_bundle_artifact,
 };
 use super::diagnostics::emit_diagnostics;
 use super::progress::{CliProgress, CliProgressStatus};
 use super::project::{
     ProfileOptions, ProjectDiagnosticOutput, SourceSelection, compiled_verification_report,
-    load_and_check_selection, print_project_compile_error, profile_project_compilation_context,
-    project_compilation_context, resolve_source_selection, semantic_context_for_selection,
+    load_and_check_selection, profile_project_compilation_context, project_compilation_context,
+    report_source_path_error, resolve_source_selection, semantic_context_for_selection,
 };
 use super::runtime::profile::compile_accepted_project_runtime_plan;
 use super::runtime::run::watch_inputs;
@@ -17,7 +17,7 @@ use super::runtime_artifact::accepted_build_snapshot;
 use super::shared::print_json;
 use crate::output::FinalSemanticProfileStats;
 use arcweft_bundle::{
-    ArcweftBundle, BundleFormat, BundleVirtualFileSpace,
+    ArcweftBundle, BundleFormat, BundleVirtualFile,
     container::{BundleSectionKind, BundleView, ReadBudget, SectionDescriptor},
     patch::BundlePatchArtifact,
     patch::encode_patch_bundle,
@@ -37,10 +37,13 @@ use arcweft_compiler::{
         ProjectCompilationSession, ProjectCompileCache, ProjectCompileCacheStatus,
         compile_project_with_cache,
     },
+    runtime_diagnostics::runtime_artifact_fingerprint,
 };
 use arcweft_core::effect::RuntimeArtifactFingerprint;
+use arcweft_id::VirtualPathSpace;
 use arcweft_lang_hir::{item::HirItemFamily, project::HirProject};
 use arcweft_lang_syntax::incremental::{ParsedSource, SyntaxDatabase};
+use arcweft_manifest_model::NormalizedProjectPath;
 use arcweft_project::{
     artifact::{ArtifactKey, ArtifactKeyInput, ArtifactKind, RuntimePlanArtifactKey},
     fingerprint::{BuildDigest, NamedDigest},
@@ -57,7 +60,7 @@ use arcweft_project_loader::cache::{
     persistent_query::{
         PersistentQueryReadOutcome, PersistentQueryReadRequest, PersistentQueryWriteRequest,
     },
-    store::FilesystemCacheStore,
+    store::{CacheStoreError, FilesystemCacheStore},
 };
 use arcweft_project_loader::project::{LoadedProject, ProjectLoadError};
 use arcweft_source::SourceDocument;
@@ -69,6 +72,7 @@ use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
+    ffi::OsStr,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -314,9 +318,9 @@ struct PersistentQueryWriteItem {
 struct ProjectCommandReport {
     status: &'static str,
     package: String,
-    manifest: String,
+    manifest: NormalizedProjectPath,
     selected_profile: Option<String>,
-    selected_source: String,
+    selected_source: NormalizedProjectPath,
     modules: Vec<ProjectModuleReport>,
     compile_units: Vec<ProjectCompileUnitReport>,
     syntax_warnings: usize,
@@ -330,7 +334,7 @@ struct ProjectCommandReport {
 #[derive(Serialize)]
 struct ProjectModuleReport {
     module: String,
-    source: String,
+    source: NormalizedProjectPath,
     source_hash: String,
 }
 
@@ -401,27 +405,106 @@ impl ProjectBuildMode {
     }
 }
 
+impl ProjectCommandState {
+    fn require_verification(&self, json: bool) -> Result<(), ExitCode> {
+        require_verification(
+            &self.verification,
+            &self.source_document,
+            self.loaded
+                .sources()
+                .modules()
+                .map(|source| source.document().as_ref()),
+            json,
+        )
+    }
+}
+
+/// Keep the diagnostic's source revision and actions for both direct and
+/// multi-module builds, including rejections before any artifact is written.
+fn require_verification<'a>(
+    report: &VerificationReport,
+    primary: &'a SourceDocument,
+    documents: impl Iterator<Item = &'a SourceDocument>,
+    json: bool,
+) -> Result<(), ExitCode> {
+    if !report.has_blocking_runtime_safety_gaps() {
+        return Ok(());
+    }
+    let documents = documents.collect::<Vec<_>>();
+    let mut diagnostics = Vec::with_capacity(report.diagnostics.len());
+    for diagnostic in &report.diagnostics {
+        let document = diagnostic
+            .source
+            .as_ref()
+            .and_then(|span| {
+                documents
+                    .iter()
+                    .copied()
+                    .find(|doc| doc.identity() == span.source())
+            })
+            .unwrap_or(primary);
+        let source = diagnostic.source_diagnostic(document);
+        if json {
+            diagnostics.push(source);
+        } else {
+            emit_diagnostics(document, &[source]);
+        }
+    }
+    if json {
+        let kind = report
+            .has_missing_unsafe_audit_metadata()
+            .then_some(arcweft_verify::ProofObligationKind::UnsafeLifetimeAudit);
+        print_json(
+            &arcweft_compiler::project::ProjectCompileFailureReport::from_verification(
+                &diagnostics,
+                kind,
+            ),
+        )?;
+    }
+    Err(ExitCode::FAILURE)
+}
+
 impl ProjectCommandReport {
-    fn from_state(state: &ProjectCommandState) -> Self {
+    fn from_state(state: &ProjectCommandState) -> Result<Self, ExitCode> {
         let failed = state.verification.has_blocking_runtime_safety_gaps();
         let sources = state.loaded.sources();
-        Self {
+        let manifest = sources.manifest_path();
+        let name = manifest
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| {
+                eprintln!(
+                    "error: invalid project manifest name {}",
+                    manifest.display()
+                );
+                ExitCode::FAILURE
+            })?;
+        let manifest = NormalizedProjectPath::new(name).map_err(|error| {
+            eprintln!("error: invalid manifest path: {error}");
+            ExitCode::FAILURE
+        })?;
+        Ok(Self {
             status: if failed { "failed" } else { "ok" },
             package: sources.package().id.as_str().to_owned(),
-            manifest: sources.manifest_path().display().to_string(),
+            manifest,
             selected_profile: state
                 .selection
                 .profile()
                 .map(|profile| profile.id().as_str().to_owned()),
-            selected_source: state.selection.path().display().to_string(),
+            selected_source: sources
+                .authored_source_path(sources.root_module().module())
+                .map_err(report_source_path_error)?,
             modules: sources
                 .modules()
-                .map(|source| ProjectModuleReport {
-                    module: source.module().to_string(),
-                    source: source.path().display().to_string(),
-                    source_hash: source.source_revision().to_hex(),
+                .map(|source| {
+                    Ok(ProjectModuleReport {
+                        module: source.module().to_string(),
+                        source: sources.authored_source_path(source.module())?,
+                        source_hash: source.source_revision().to_hex(),
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, _>>()
+                .map_err(report_source_path_error)?,
             compile_units: state
                 .compiled
                 .analysis_lease()
@@ -447,7 +530,7 @@ impl ProjectCommandReport {
             verifier_diagnostics: state.verification.diagnostics.len(),
             obligations: state.verification.obligations.len(),
             unsafe_audits: state.verification.unsafe_audit_count(),
-        }
+        })
     }
 }
 
@@ -467,9 +550,11 @@ pub(super) fn project_check_command(options: &ProjectCheckOptions) -> Result<(),
 
     let progress = CliProgress::new(!options.json);
     let state = progress.run(CliProgressStatus::Checking, "project", || {
-        compile_project_command(&options.profile, VerificationMode::Dev)
+        ProjectCompileRequest::new(&options.profile, VerificationMode::Dev, options.json)
+            .compile(&mut NoProjectCompileCache)
     })?;
-    let report = ProjectCommandReport::from_state(&state);
+    state.require_verification(options.json)?;
+    let report = ProjectCommandReport::from_state(&state)?;
     if options.json {
         print_json(&report)?;
     } else {
@@ -496,15 +581,8 @@ pub(super) fn project_build_command(options: &ProjectBuildOptions) -> Result<(),
     let mut compile_cache = InMemoryProjectCompileCache::default();
     let progress = CliProgress::new(!options.json);
     let state = compile_project_build_state(options, mode, &mut compile_cache, progress)?;
-    let report = ProjectCommandReport::from_state(&state);
-    if report.status != "ok" {
-        emit_verification_diagnostics(&state.source_document, &state.verification);
-        if options.json {
-            print_json(&report)?;
-        }
-        return Err(ExitCode::FAILURE);
-    }
-
+    let report = ProjectCommandReport::from_state(&state)?;
+    state.require_verification(options.json)?;
     let target_root = project_build_target_root(options, &state, mode);
     let artifacts = progress.run(
         CliProgressStatus::Writing,
@@ -586,14 +664,15 @@ fn compile_project_build_state(
         CliProgressStatus::Building,
         format!("{} project", mode.directory()),
         || {
+            let request = ProjectCompileRequest::new(
+                &options.profile,
+                mode.verification_mode(),
+                options.json,
+            );
             if options.watch {
-                compile_project_command_with_cache(
-                    &options.profile,
-                    mode.verification_mode(),
-                    compile_cache,
-                )
+                request.compile(compile_cache)
             } else {
-                compile_project_command(&options.profile, mode.verification_mode())
+                request.compile(&mut NoProjectCompileCache)
             }
         },
     )
@@ -630,19 +709,28 @@ fn write_project_build_artifacts(
     let bundle_path = target_root.join(format!("{package}.awfb"));
     write_json_file(&metadata_path, &report)?;
     let runtime_plan_key = runtime_plan_artifact_key(&state.snapshot, &state.compiled);
-    let plan_bytes = encode_runtime_plan_artifact(runtime_plan_key)?;
-    let expected_runtime_artifact =
-        runtime_plan_fingerprint(runtime_plan_key).map_err(|error| {
-            eprintln!("error: invalid canonical runtime-plan artifact key: {error}");
-            ExitCode::FAILURE
-        })?;
+    let receipt = RuntimePlanArtifactEnvelope::for_key(runtime_plan_key).map_err(|error| {
+        eprintln!("error: invalid canonical runtime-plan artifact key: {error}");
+        ExitCode::FAILURE
+    })?;
+    let expected_runtime_artifact = receipt.artifact_fingerprint;
+    let plan_bytes = receipt.encode().map_err(|error| {
+        eprintln!("error: failed to encode runtime-plan artifact: {error}");
+        ExitCode::FAILURE
+    })?;
     fs::write(&plan_path, &plan_bytes).map_err(|error| {
         eprintln!("error: failed to write {}: {error}", plan_path.display());
         ExitCode::FAILURE
     })?;
 
     let cache_root = project_cache_root(target_root);
-    let build_input_digest = project_build_input_digest(state)?;
+    let inputs = BundleInputs::collect(
+        &state.selection,
+        &state.compiled,
+        &state.source_document,
+        [VirtualPathSpace::Asset],
+    )?;
+    let build_input_digest = project_build_input_digest(state, runtime_plan_key, inputs.files());
     let bundle_key = project_build_artifact_key(
         state,
         QueryKind::BundleIndex,
@@ -656,7 +744,7 @@ fn write_project_build_artifacts(
         persistent_artifacts,
     } = read_cached_project_bundle(&cache_root, bundle_key, expected_runtime_artifact)
         .map_or_else(
-            || compile_project_bundle_output(state, &plan_bytes),
+            || compile_project_bundle_output(state, &plan_bytes, inputs),
             |bytes| project_build_bundle_output_from_bytes(state, &plan_bytes, bytes, true),
         )?;
     let mut phases = Vec::new();
@@ -729,6 +817,7 @@ fn awfb_content_root_digest(bundle_bytes: &[u8]) -> Result<BuildDigest, ExitCode
 fn compile_project_bundle_output(
     state: &ProjectCommandState,
     plan_bytes: &[u8],
+    inputs: BundleInputs<'_>,
 ) -> Result<ProjectBuildBundleOutput, ExitCode> {
     let mut phases = Vec::new();
     let compiled = compile_accepted_project_runtime_plan(
@@ -738,12 +827,7 @@ fn compile_project_bundle_output(
         Arc::clone(&state.compiled),
         &mut phases,
     )?;
-    let bundle = compile_bundle_from_profile_runtime_plan(
-        &state.selection,
-        compiled,
-        vec![BundleVirtualFileSpace::Asset],
-    )?
-    .bundle;
+    let bundle = inputs.compile(compiled, None)?.bundle;
     let bundle_bytes = bundle
         .to_format_bytes(BundleFormat::Awfb)
         .map_err(|error| {
@@ -1059,7 +1143,7 @@ fn full_build_patch_compatibility_digest(view: &BundleView<'_>) -> BuildDigest {
         bytes.extend_from_slice(&descriptor.id().as_bytes());
         bytes.extend_from_slice(&descriptor.kind_code().encoded().to_le_bytes());
         if let Some(kind) = descriptor.known_kind() {
-            bytes.extend_from_slice(format!("{:?}", kind.patch_default_compatibility()).as_bytes());
+            bytes.extend_from_slice(kind.patch_default_compatibility().label().as_bytes());
         }
         bytes.push(0);
         bytes.extend_from_slice(&descriptor.content_digest().as_bytes());
@@ -1160,78 +1244,105 @@ fn read_cached_project_bundle(
     Some(bytes)
 }
 
-fn encode_runtime_plan_artifact(key: RuntimePlanArtifactKey) -> Result<Vec<u8>, ExitCode> {
-    let artifact_fingerprint = runtime_plan_fingerprint(key).map_err(|error| {
-        eprintln!("error: invalid canonical runtime-plan artifact key: {error}");
-        ExitCode::FAILURE
-    })?;
-    serde_json::to_vec_pretty(&RuntimePlanArtifactEnvelope {
-        schema_version: RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION,
-        artifact_fingerprint,
-    })
-    .map_err(|error| {
-        eprintln!("error: failed to encode runtime-plan artifact: {error}");
-        ExitCode::FAILURE
-    })
+#[derive(Debug, thiserror::Error)]
+enum RuntimePlanArtifactError {
+    #[error(transparent)]
+    Cache(#[from] CacheStoreError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    InvalidFingerprint(#[from] arcweft_core::effect::RuntimeIdentityDecodeError),
+    #[error(
+        "unsupported runtime-plan artifact schema {actual}, expected {RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION}"
+    )]
+    UnsupportedSchema { actual: u32 },
+    #[error("runtime-plan fingerprint {actual:?} differs from cache key {expected:?}")]
+    FingerprintMismatch {
+        expected: RuntimeArtifactFingerprint,
+        actual: RuntimeArtifactFingerprint,
+    },
 }
 
-fn read_runtime_plan_artifact(
-    store: &FilesystemCacheStore,
-    key: RuntimePlanArtifactKey,
-) -> Result<Option<RuntimePlanArtifactEnvelope>, String> {
-    let Some(bytes) = store
-        .read_artifact(QueryKind::RuntimePlan, key.artifact_key())
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(None);
-    };
-    decode_runtime_plan_artifact(key, &bytes).map(Some)
-}
-
-fn decode_runtime_plan_artifact(
-    key: RuntimePlanArtifactKey,
-    bytes: &[u8],
-) -> Result<RuntimePlanArtifactEnvelope, String> {
-    let artifact: RuntimePlanArtifactEnvelope =
-        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if artifact.schema_version != RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION {
-        return Err(format!(
-            "unsupported runtime-plan artifact schema {}; expected {}",
-            artifact.schema_version, RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION
-        ));
+impl RuntimePlanArtifactEnvelope {
+    fn for_key(key: RuntimePlanArtifactKey) -> Result<Self, RuntimePlanArtifactError> {
+        Ok(Self {
+            schema_version: RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION,
+            artifact_fingerprint: runtime_artifact_fingerprint(key)?,
+        })
     }
-    let expected = runtime_plan_fingerprint(key)?;
-    if artifact.artifact_fingerprint != expected {
-        return Err(
-            "runtime-plan payload fingerprint does not match its typed cache key".to_owned(),
-        );
+
+    fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec_pretty(self)
     }
-    Ok(artifact)
+
+    fn read(
+        store: &FilesystemCacheStore,
+        key: RuntimePlanArtifactKey,
+    ) -> Result<Option<Self>, RuntimePlanArtifactError> {
+        store
+            .read_artifact(QueryKind::RuntimePlan, key.artifact_key())?
+            .map(|bytes| Self::decode(key, &bytes))
+            .transpose()
+    }
+
+    fn decode(key: RuntimePlanArtifactKey, bytes: &[u8]) -> Result<Self, RuntimePlanArtifactError> {
+        let receipt: Self = serde_json::from_slice(bytes)?;
+        if receipt.schema_version != RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION {
+            return Err(RuntimePlanArtifactError::UnsupportedSchema {
+                actual: receipt.schema_version,
+            });
+        }
+        let expected = runtime_artifact_fingerprint(key)?;
+        if receipt.artifact_fingerprint != expected {
+            return Err(RuntimePlanArtifactError::FingerprintMismatch {
+                expected,
+                actual: receipt.artifact_fingerprint,
+            });
+        }
+        Ok(receipt)
+    }
 }
 
-fn runtime_plan_fingerprint(
-    key: RuntimePlanArtifactKey,
-) -> Result<RuntimeArtifactFingerprint, String> {
-    RuntimeArtifactFingerprint::try_from_bytes(key.digest().as_bytes())
-        .map_err(|error| error.to_string())
-}
-
-fn project_build_input_digest(state: &ProjectCommandState) -> Result<BuildDigest, ExitCode> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(&state.snapshot.project().digest().as_bytes());
-    for path in watch_inputs(&state.selection)?.keys() {
-        bytes.extend_from_slice(path.to_string_lossy().as_bytes());
-        bytes.push(0);
-        let input = fs::read(path).map_err(|error| {
-            eprintln!(
-                "error: failed to read build input {} for cache key: {error}",
-                path.display()
-            );
-            ExitCode::FAILURE
-        })?;
-        bytes.extend_from_slice(&BuildDigest::of(&input).as_bytes());
+/// Watch paths notify the CLI about potential changes. The key is derived
+/// from the accepted compilation, the selected topology and the captured files.
+/// A concurrent edit must not relabel an earlier compilation with newer bytes.
+fn project_build_input_digest(
+    state: &ProjectCommandState,
+    runtime_plan: RuntimePlanArtifactKey,
+    files: &[BundleVirtualFile],
+) -> BuildDigest {
+    let mut bytes = b"arcweft-full-build-input-v1\0".to_vec();
+    extend_build_digest(&mut bytes, runtime_plan.digest());
+    extend_build_digest(&mut bytes, full_build_product_options_digest(state));
+    for module in state.loaded.sources().modules() {
+        bytes.extend_from_slice(b"module\0");
+        let id = module.document().identity().id();
+        extend_build_digest(&mut bytes, BuildDigest::of(id.as_str().as_bytes()));
     }
-    Ok(BuildDigest::of(&bytes))
+    if let Some(topology) = state.selection.profile_topology() {
+        bytes.extend_from_slice(b"profile\0");
+        bytes.extend_from_slice(topology.source_documents_revision().as_bytes());
+        for resource in topology.resources() {
+            if let Some(binary) = resource.binary_resource() {
+                bytes.extend_from_slice(b"binary\0");
+                let id = resource.id();
+                let package = id
+                    .owner()
+                    .package_id()
+                    .unwrap_or(state.snapshot.project().package());
+                extend_build_digest(&mut bytes, BuildDigest::of(package.as_bytes()));
+                extend_build_digest(&mut bytes, BuildDigest::of(id.path().as_str().as_bytes()));
+                extend_build_digest(&mut bytes, binary.digest());
+            }
+        }
+    }
+    for file in files {
+        bytes.extend_from_slice(b"virtual-file\0");
+        extend_build_digest(&mut bytes, BuildDigest::of(file.space.as_str().as_bytes()));
+        extend_build_digest(&mut bytes, BuildDigest::of(file.path.as_bytes()));
+        extend_build_digest(&mut bytes, BuildDigest::of(&file.bytes));
+    }
+    BuildDigest::of(&bytes)
 }
 
 fn store_project_build_cache_artifacts(
@@ -1256,7 +1367,7 @@ fn store_project_build_cache_artifacts(
     })?;
     let runtime_plan_key =
         runtime_plan_artifact_key(&inputs.state.snapshot, &inputs.state.compiled);
-    let runtime_plan_cache_hit = match read_runtime_plan_artifact(&store, runtime_plan_key) {
+    let runtime_plan_cache_hit = match RuntimePlanArtifactEnvelope::read(&store, runtime_plan_key) {
         Ok(cached) => cached.is_some(),
         Err(error) => {
             eprintln!(
@@ -1364,189 +1475,187 @@ fn store_persistent_query_write_through(
     };
 
     for source in sources.modules() {
-        write_persistent_query_source(&context, source, &mut result)?;
+        context.write_source(source, &mut result)?;
     }
 
     Ok(result)
 }
 
-fn write_persistent_query_source(
-    context: &PersistentQueryWriteContext<'_>,
-    source: &ProjectSourceFile,
-    result: &mut PersistentQueryWriteThroughResult,
-) -> Result<(), ExitCode> {
-    let compiled = context
-        .state
-        .compiled
-        .analysis_lease()
-        .modules()
-        .iter()
-        .find(|module| module.module() == source.module())
-        .expect("compiled project contains every loaded source module");
-    let parsed = compiled.parsed();
-    let unit_cache_status = module_compile_cache_status(context.state, source);
-    for kind in [
-        CompilerObjectKind::ParsedSyntax,
-        CompilerObjectKind::InterfaceSummary,
-        CompilerObjectKind::HirBody,
-        CompilerObjectKind::TypecheckGate,
-        CompilerObjectKind::BytecodeUnit,
-        CompilerObjectKind::LinkPlan,
-    ] {
-        if let Some(item) = persistent_query_write_item(
-            context.state,
-            context.snapshot,
-            source,
-            compiled,
-            parsed,
-            context.persistent_artifacts,
-            kind,
-        )? {
-            result.queries.push(commit_persistent_query_item(
-                context.store,
-                context.cache_root,
-                context.incremental,
-                unit_cache_status,
-                item,
-                &mut result.reports,
-            )?);
+impl PersistentQueryWriteContext<'_> {
+    fn write_source(
+        &self,
+        source: &ProjectSourceFile,
+        result: &mut PersistentQueryWriteThroughResult,
+    ) -> Result<(), ExitCode> {
+        let compiled = self
+            .state
+            .compiled
+            .analysis_lease()
+            .modules()
+            .iter()
+            .find(|module| module.module() == source.module())
+            .expect("compiled project contains every loaded source module");
+        let unit_cache_status = module_compile_cache_status(self.state, source);
+        for kind in [
+            CompilerObjectKind::ParsedSyntax,
+            CompilerObjectKind::InterfaceSummary,
+            CompilerObjectKind::HirBody,
+            CompilerObjectKind::TypecheckGate,
+            CompilerObjectKind::BytecodeUnit,
+            CompilerObjectKind::LinkPlan,
+        ] {
+            if let Some(item) = self.write_item(source, compiled, kind)? {
+                result.queries.push(commit_persistent_query_item(
+                    self.store,
+                    self.cache_root,
+                    self.incremental,
+                    unit_cache_status,
+                    item,
+                    &mut result.reports,
+                )?);
+            }
         }
+        Ok(())
     }
-    Ok(())
-}
 
-fn persistent_query_write_item(
-    state: &ProjectCommandState,
-    snapshot: &BuildSnapshot,
-    source: &ProjectSourceFile,
-    compiled: &CompiledProjectModule,
-    parsed: &ParsedSource,
-    persistent_artifacts: &FullBuildPersistentArtifactContext,
-    kind: CompilerObjectKind,
-) -> Result<Option<PersistentQueryWriteItem>, ExitCode> {
-    let Some(query) = kind.safe_read_through_query_kind() else {
-        return Ok(None);
-    };
-    let logical_item = persistent_query_logical_item(kind, source);
-    let dependency_interface_digests = if matches!(
-        kind,
-        CompilerObjectKind::InterfaceSummary
-            | CompilerObjectKind::HirBody
-            | CompilerObjectKind::TypecheckGate
-            | CompilerObjectKind::BytecodeUnit
-            | CompilerObjectKind::LinkPlan
-    ) {
-        dependency_interface_digests(state, source)
-    } else {
-        Vec::new()
-    };
-    let dependency_body_digests = if matches!(
-        kind,
-        CompilerObjectKind::BytecodeUnit | CompilerObjectKind::LinkPlan
-    ) {
-        dependency_body_digests(state, source)
-    } else {
-        Vec::new()
-    };
-    let query_options_digest = persistent_query_options_digest(query);
-    let object_key = CompilerObjectKey {
-        kind,
-        compiler: persistent_compiler_identity(snapshot),
-        source_digest: BuildDigest::from(source.source_revision()),
-        query_options_digest,
-        dependency_interface_digests: dependency_interface_digests.clone(),
-        dependency_body_digests: dependency_body_digests.clone(),
-        environment_digest: snapshot.project().adapter_environment_digest(),
+    fn write_item(
+        &self,
+        source: &ProjectSourceFile,
+        compiled: &CompiledProjectModule,
+        kind: CompilerObjectKind,
+    ) -> Result<Option<PersistentQueryWriteItem>, ExitCode> {
+        let Some(query) = kind.safe_read_through_query_kind() else {
+            return Ok(None);
+        };
+        let state = self.state;
+        let snapshot = self.snapshot;
+        let logical_item = persistent_query_logical_item(kind, source);
+        let dependency_interface_digests = if matches!(
+            kind,
+            CompilerObjectKind::InterfaceSummary
+                | CompilerObjectKind::HirBody
+                | CompilerObjectKind::TypecheckGate
+                | CompilerObjectKind::BytecodeUnit
+                | CompilerObjectKind::LinkPlan
+        ) {
+            dependency_interface_digests(state, source)
+        } else {
+            Vec::new()
+        };
+        let dependency_body_digests = if matches!(
+            kind,
+            CompilerObjectKind::BytecodeUnit | CompilerObjectKind::LinkPlan
+        ) {
+            dependency_body_digests(state, source)
+        } else {
+            Vec::new()
+        };
+        let query_options_digest = persistent_query_options_digest(query);
+        let object_key = CompilerObjectKey {
+            kind,
+            compiler: persistent_compiler_identity(snapshot),
+            source_digest: BuildDigest::from(source.source_revision()),
+            query_options_digest,
+            dependency_interface_digests: dependency_interface_digests.clone(),
+            dependency_body_digests: dependency_body_digests.clone(),
+            environment_digest: snapshot.project().adapter_environment_digest(),
+        }
+        .canonicalized();
+        let artifact_key = persistent_query_artifact_key(
+            snapshot,
+            query,
+            &logical_item,
+            object_key.source_digest,
+            dependency_interface_digests,
+            dependency_body_digests,
+            query_options_digest,
+        );
+        let payload = self.payload(kind, &object_key, source, compiled)?;
+        let object_digest = persistent_query_object_digest(&object_key, payload.clone())?;
+        let module_label = source.module().to_string();
+        let expected_link_descriptor =
+            self.persistent_artifacts
+                .expected_link_descriptor(kind, &module_label, &object_key);
+        let reuse_evidence = self
+            .persistent_artifacts
+            .reuse_evidence(kind, &module_label);
+        Ok(Some(PersistentQueryWriteItem {
+            query,
+            artifact_key,
+            object_key,
+            logical_item,
+            payload,
+            object_digest,
+            expected_link_descriptor,
+            reuse_evidence,
+        }))
     }
-    .canonicalized();
-    let artifact_key = persistent_query_artifact_key(
-        snapshot,
-        query,
-        &logical_item,
-        object_key.source_digest,
-        dependency_interface_digests,
-        dependency_body_digests,
-        query_options_digest,
-    );
-    let payload = persistent_query_payload(
-        kind,
-        &object_key,
-        source,
-        compiled,
-        parsed,
-        persistent_artifacts,
-    )?;
-    let object_digest = persistent_query_object_digest(&object_key, payload.clone())?;
-    let module_label = source.module().to_string();
-    let expected_link_descriptor =
-        persistent_artifacts.expected_link_descriptor(kind, &module_label, &object_key);
-    let reuse_evidence = persistent_artifacts.reuse_evidence(kind, &module_label);
-    Ok(Some(PersistentQueryWriteItem {
-        query,
-        artifact_key,
-        object_key,
-        logical_item,
-        payload,
-        object_digest,
-        expected_link_descriptor,
-        reuse_evidence,
-    }))
-}
 
-fn persistent_query_payload(
-    kind: CompilerObjectKind,
-    object_key: &CompilerObjectKey,
-    source: &ProjectSourceFile,
-    compiled: &CompiledProjectModule,
-    parsed: &ParsedSource,
-    persistent_artifacts: &FullBuildPersistentArtifactContext,
-) -> Result<CompilerObjectPayload, ExitCode> {
-    let source_label = source.path().display().to_string();
-    let module_label = source.module().to_string();
-    match kind {
-        CompilerObjectKind::ParsedSyntax => parsed_syntax_payload(&ParsedSyntaxFactsInput {
-            key: object_key,
-            source_label: &source_label,
-            parsed,
-        }),
-        CompilerObjectKind::HirBody => hir_body_payload(&HirBodyFactsInput {
-            key: object_key,
-            module: &module_label,
-            parsed,
-            hir: compiled.hir(),
-        }),
-        CompilerObjectKind::InterfaceSummary => {
-            interface_summary_payload(&InterfaceSummaryFactsInput {
+    fn payload(
+        &self,
+        kind: CompilerObjectKind,
+        object_key: &CompilerObjectKey,
+        source: &ProjectSourceFile,
+        compiled: &CompiledProjectModule,
+    ) -> Result<CompilerObjectPayload, ExitCode> {
+        let parsed = compiled.parsed();
+        let module_label = source.module().to_string();
+        match kind {
+            CompilerObjectKind::ParsedSyntax => {
+                let source_label = self
+                    .state
+                    .loaded
+                    .sources()
+                    .authored_source_path(source.module())
+                    .map_err(report_source_path_error)?;
+                parsed_syntax_payload(&ParsedSyntaxFactsInput {
+                    key: object_key,
+                    source_label: source_label.as_str(),
+                    parsed,
+                })
+            }
+            CompilerObjectKind::HirBody => hir_body_payload(&HirBodyFactsInput {
                 key: object_key,
                 module: &module_label,
                 parsed,
                 hir: compiled.hir(),
-            })
+            }),
+            CompilerObjectKind::InterfaceSummary => {
+                interface_summary_payload(&InterfaceSummaryFactsInput {
+                    key: object_key,
+                    module: &module_label,
+                    parsed,
+                    hir: compiled.hir(),
+                })
+            }
+            CompilerObjectKind::TypecheckGate => {
+                typecheck_gate_payload_for_query(object_key, &module_label, compiled, parsed)
+            }
+            CompilerObjectKind::BytecodeUnit => bytecode_unit_payload_for_query(
+                object_key,
+                &module_label,
+                compiled,
+                parsed,
+                self.persistent_artifacts,
+            ),
+            CompilerObjectKind::LinkPlan => link_plan_payload_for_query(
+                object_key,
+                &module_label,
+                parsed,
+                self.persistent_artifacts,
+            ),
+            CompilerObjectKind::LineTaskEvidence | CompilerObjectKind::RuntimePlanUnit => {
+                unreachable!("safe query kind list is exhaustive")
+            }
         }
-        CompilerObjectKind::TypecheckGate => {
-            typecheck_gate_payload_for_query(object_key, &module_label, compiled, parsed)
-        }
-        CompilerObjectKind::BytecodeUnit => bytecode_unit_payload_for_query(
-            object_key,
-            &module_label,
-            compiled,
-            parsed,
-            persistent_artifacts,
-        ),
-        CompilerObjectKind::LinkPlan => {
-            link_plan_payload_for_query(object_key, &module_label, parsed, persistent_artifacts)
-        }
-        CompilerObjectKind::LineTaskEvidence | CompilerObjectKind::RuntimePlanUnit => {
-            unreachable!("safe query kind list is exhaustive")
-        }
+        .map_err(|error| {
+            eprintln!(
+                "error: failed to build persistent query payload `{}`: {error}",
+                persistent_query_logical_item(kind, source)
+            );
+            ExitCode::FAILURE
+        })
     }
-    .map_err(|error| {
-        eprintln!(
-            "error: failed to build persistent query payload `{}`: {error}",
-            persistent_query_logical_item(kind, source)
-        );
-        ExitCode::FAILURE
-    })
 }
 
 fn typecheck_gate_payload_for_query(
@@ -2078,15 +2187,11 @@ fn project_build_watch_loop(
         if next_inputs == inputs {
             continue;
         }
-        match compile_project_command_in_session(
-            &options.profile,
-            mode.verification_mode(),
-            compile_cache,
-            Arc::clone(&session),
-            Some(selection.clone()),
-        ) {
+        match ProjectCompileRequest::new(&options.profile, mode.verification_mode(), options.json)
+            .compile_in_session(compile_cache, Arc::clone(&session), Some(selection.clone()))
+        {
             Ok(next_state) => {
-                let report = ProjectCommandReport::from_state(&next_state);
+                let report = ProjectCommandReport::from_state(&next_state)?;
                 if report.status != "ok" {
                     emit_verification_diagnostics(
                         &next_state.source_document,
@@ -2173,10 +2278,12 @@ pub(super) fn compile_command(options: &CompileOptions) -> Result<(), ExitCode> 
             ))
         },
     )?;
-    if verification.has_blocking_runtime_safety_gaps() {
-        emit_verification_diagnostics(&checked.source_document, &verification);
-        return Err(ExitCode::FAILURE);
-    }
+    require_verification(
+        &verification,
+        &checked.source_document,
+        std::iter::once(checked.source_document.as_ref()),
+        options.json,
+    )?;
 
     let output = options
         .emit
@@ -2248,126 +2355,134 @@ pub(super) fn compile_command(options: &CompileOptions) -> Result<(), ExitCode> 
     Ok(())
 }
 
-fn compile_project_command(
-    profile: &ProfileOptions,
+/// A watch rebuild and an initial project check share the verification mode,
+/// source selection and diagnostic transport chosen by the command.
+struct ProjectCompileRequest<'a> {
+    profile: &'a ProfileOptions,
     verification_mode: VerificationMode,
-) -> Result<ProjectCommandState, ExitCode> {
-    let mut compile_cache = NoProjectCompileCache;
-    compile_project_command_with_cache(profile, verification_mode, &mut compile_cache)
+    diagnostics: ProjectDiagnosticOutput,
 }
 
-fn compile_project_command_with_cache<C>(
-    profile: &ProfileOptions,
-    verification_mode: VerificationMode,
-    compile_cache: &mut C,
-) -> Result<ProjectCommandState, ExitCode>
-where
-    C: ProjectCompileCache,
-{
-    let session = Arc::new(Mutex::new(ProjectCommandSession::try_new()?));
-    compile_project_command_in_session(profile, verification_mode, compile_cache, session, None)
-}
+impl<'a> ProjectCompileRequest<'a> {
+    const fn new(
+        profile: &'a ProfileOptions,
+        verification_mode: VerificationMode,
+        json: bool,
+    ) -> Self {
+        Self {
+            profile,
+            verification_mode,
+            diagnostics: ProjectDiagnosticOutput::for_json(json),
+        }
+    }
 
-fn compile_project_command_in_session<C>(
-    profile: &ProfileOptions,
-    verification_mode: VerificationMode,
-    compile_cache: &mut C,
-    session: Arc<Mutex<ProjectCommandSession>>,
-    previous_selection: Option<SourceSelection>,
-) -> Result<ProjectCommandState, ExitCode>
-where
-    C: ProjectCompileCache,
-{
-    let (loaded, selection) = if let Some(selection) = previous_selection {
-        let loaded = selection
-            .loaded_project()
-            .expect("project command selections retain their accepted loaded project")
-            .clone();
-        let mut guard = session.lock().map_err(|_| {
-            eprintln!("error: project command session lock is poisoned");
-            ExitCode::FAILURE
-        })?;
-        guard.previous = Some(loaded.clone());
-        drop(guard);
-        (loaded, selection)
-    } else if profile.profile.is_some() {
-        let selection = resolve_source_selection(None, profile)?;
-        let loaded = selection
-            .loaded_project()
-            .expect("profile selections retain their accepted loaded project")
-            .clone();
-        (loaded, selection)
-    } else {
-        let mut guard = session.lock().map_err(|_| {
-            eprintln!("error: project command session lock is poisoned");
-            ExitCode::FAILURE
-        })?;
-        let loaded = load_project(profile, &mut guard)?;
-        let selection = SourceSelection::from_loaded_project(
-            loaded.clone(),
-            Arc::clone(&guard.syntax),
-            Arc::clone(&guard.compiler),
+    fn compile(
+        self,
+        cache: &mut impl ProjectCompileCache,
+    ) -> Result<ProjectCommandState, ExitCode> {
+        let session = Arc::new(Mutex::new(ProjectCommandSession::try_new()?));
+        self.compile_in_session(cache, session, None)
+    }
+
+    fn compile_in_session(
+        self,
+        compile_cache: &mut impl ProjectCompileCache,
+        session: Arc<Mutex<ProjectCommandSession>>,
+        previous_selection: Option<SourceSelection>,
+    ) -> Result<ProjectCommandState, ExitCode> {
+        let Self {
+            profile,
+            verification_mode,
+            diagnostics,
+        } = self;
+        let (loaded, selection) = if let Some(selection) = previous_selection {
+            let loaded = selection
+                .loaded_project()
+                .expect("project command selections retain their accepted loaded project")
+                .clone();
+            let mut guard = session.lock().map_err(|_| {
+                eprintln!("error: project command session lock is poisoned");
+                ExitCode::FAILURE
+            })?;
+            guard.previous = Some(loaded.clone());
+            drop(guard);
+            (loaded, selection)
+        } else if profile.profile.is_some() {
+            let selection = resolve_source_selection(None, profile)?;
+            let loaded = selection
+                .loaded_project()
+                .expect("profile selections retain their accepted loaded project")
+                .clone();
+            (loaded, selection)
+        } else {
+            let mut guard = session.lock().map_err(|_| {
+                eprintln!("error: project command session lock is poisoned");
+                ExitCode::FAILURE
+            })?;
+            let loaded = load_project(profile, &mut guard)?;
+            let selection = SourceSelection::from_loaded_project(
+                loaded.clone(),
+                Arc::clone(&guard.syntax),
+                Arc::clone(&guard.compiler),
+            );
+            (loaded, selection)
+        };
+        let source_document = Arc::clone(
+            loaded
+                .module_document(loaded.sources().root_module().module())
+                .expect("loaded projects retain their root source document"),
         );
-        (loaded, selection)
-    };
-    let source_document = Arc::clone(
-        loaded
-            .module_document(loaded.sources().root_module().module())
-            .expect("loaded projects retain their root source document"),
-    );
-    let semantic = semantic_context_for_selection(&selection, None)?;
-    let context = if let Some(topology) = selection.profile_topology() {
-        profile_project_compilation_context(topology, &semantic)?
-    } else {
-        project_compilation_context(&loaded, &selection, &semantic)?
-    };
-    let compiler = Arc::clone(
-        selection
-            .compiler_session()
-            .expect("project command selections retain their compiler session"),
-    );
-    let compiled_project = {
-        let mut session = compiler.lock().map_err(|_| {
-            eprintln!("error: project compiler session lock is poisoned");
-            ExitCode::FAILURE
-        })?;
-        compile_project_with_cache(
-            &mut session,
-            loaded.sources(),
-            loaded.module_parsed_source_map(),
-            &context,
-            compile_cache,
+        let semantic = semantic_context_for_selection(&selection, None)?;
+        let context = if let Some(topology) = selection.profile_topology() {
+            profile_project_compilation_context(topology, &semantic)?
+        } else {
+            project_compilation_context(&loaded, &selection, &semantic)?
+        };
+        let compiler = Arc::clone(
+            selection
+                .compiler_session()
+                .expect("project command selections retain their compiler session"),
+        );
+        let compiled_project = {
+            let mut session = compiler.lock().map_err(|_| {
+                eprintln!("error: project compiler session lock is poisoned");
+                ExitCode::FAILURE
+            })?;
+            compile_project_with_cache(
+                &mut session,
+                loaded.sources(),
+                loaded.module_parsed_source_map(),
+                &context,
+                compile_cache,
+            )
+            .map_err(|error| diagnostics.emit(&error))?
+        };
+        let mut verification = compiled_verification_report(
+            &compiled_project,
+            VerificationPolicy {
+                mode: verification_mode,
+                backend: BackendKind::Emit,
+                allow_trusted_proofs: verification_mode != VerificationMode::Release,
+            },
         )
-        .map_err(|error| {
-            print_project_compile_error(&error);
-            ExitCode::FAILURE
-        })?
-    };
-    let mut verification = compiled_verification_report(
-        &compiled_project,
-        VerificationPolicy {
-            mode: verification_mode,
-            backend: BackendKind::Emit,
-            allow_trusted_proofs: verification_mode != VerificationMode::Release,
-        },
-    )
-    .into_owned();
-    append_release_dynamic_goto_diagnostics(
-        &mut verification,
-        &compiled_project,
-        verification_mode,
-    );
-    let compiled_project = Arc::new(compiled_project);
-    let snapshot = accepted_build_snapshot(&selection, loaded.sources(), &compiled_project);
-    Ok(ProjectCommandState {
-        session,
-        loaded,
-        selection,
-        source_document,
-        compiled: compiled_project,
-        verification,
-        snapshot,
-    })
+        .into_owned();
+        append_release_dynamic_goto_diagnostics(
+            &mut verification,
+            &compiled_project,
+            verification_mode,
+        );
+        let compiled_project = Arc::new(compiled_project);
+        let snapshot = accepted_build_snapshot(&selection, loaded.sources(), &compiled_project);
+        Ok(ProjectCommandState {
+            session,
+            loaded,
+            selection,
+            source_document,
+            compiled: compiled_project,
+            verification,
+            snapshot,
+        })
+    }
 }
 
 fn append_release_dynamic_goto_diagnostics(
@@ -2379,27 +2494,26 @@ fn append_release_dynamic_goto_diagnostics(
         return;
     }
     let index = compiled.analysis_lease().semantic_index();
-    verification.diagnostics.extend(
-        index
-            .flow_control_summaries()
-            .iter()
-            .filter(|(_, summary)| summary.dynamic_goto_count() > 0)
-            .map(|(flow, summary)| {
-                let identity = flow.canonical_key();
-                VerificationDiagnostic {
-                id: format!("diagnostic.release.dynamic_goto.{identity}"),
-                severity: Severity::Error,
-                message: format!(
-                    "release build rejects {} dynamic goto(s) in flow `{}`; use static flow references or a finite manifest-backed set",
-                    summary.dynamic_goto_count(),
-                    flow.public_id().as_str()
-                ),
-                source: None,
-                obligation: None,
-                related_ids: vec![identity],
-                actions: Vec::new(),
-            }}),
-    );
+    for (flow, summary) in index.flow_control_summaries() {
+        let count = summary.dynamic_goto_count();
+        if count == 0 {
+            continue;
+        }
+        let identity = flow.canonical_key();
+        verification.diagnostics.push(VerificationDiagnostic {
+            id: format!("diagnostic.release.dynamic_goto.{identity}"),
+            severity: Severity::Error,
+            message: format!(
+                "release build rejects {count} dynamic goto(s) in flow `{}`. Use static flow references or a finite manifest-backed set",
+                flow.public_id().as_str()
+            ),
+            source: None,
+            obligation: None,
+            pending_owner: None,
+            related_ids: vec![identity],
+            actions: Vec::new(),
+        });
+    }
     verification
         .diagnostics
         .sort_by(|left, right| left.id.cmp(&right.id));

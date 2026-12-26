@@ -2,7 +2,6 @@
 
 use super::{
     RuntimeNumericInput, RuntimeNumericProjection, RuntimePureFunctionRef, RuntimePureScalar,
-    runtime_value_as_scalar,
 };
 use crate::pure::function::RuntimeIntegerRange;
 use crate::value::{RuntimeEvalError, RuntimeExactInteger, RuntimeSeq, RuntimeValue};
@@ -40,6 +39,9 @@ enum Inputs {
     U64(Rows<u64>),
     U128(Rows<u128>),
     USize(Rows<crate::value::RuntimeUSizeValue>),
+    F16(Rows<crate::value::F16>),
+    BF16(Rows<crate::value::BF16>),
+    F128(Rows<crate::value::F128>),
     F32(Rows<f32>),
     F64(Rows<f64>),
 }
@@ -137,6 +139,9 @@ impl Source<'_> {
                     | DenseSeq::U64(_)
                     | DenseSeq::U128(_)
                     | DenseSeq::USize(_)
+                    | DenseSeq::F16(_)
+                    | DenseSeq::BF16(_)
+                    | DenseSeq::F128(_)
                     | DenseSeq::F32(_)
                     | DenseSeq::F64(_)
                     | DenseSeq::Bool(_)
@@ -202,7 +207,7 @@ impl<'plan> RuntimeNumericProjection<'plan> {
             || (fused
                 && matches!(
                     self.function.output_type,
-                    O::F32 | O::F64 | O::Bool | O::Value
+                    O::Float(_) | O::Bool | O::Value
                 ))
             || !items.permits_copy()
             || self.inputs.iter().any(|input| {
@@ -256,7 +261,7 @@ impl<'plan> RuntimeNumericProjection<'plan> {
                             continue;
                         };
                         let item = items.get(index, *position)?;
-                        let scalar = runtime_value_as_scalar(&item)?;
+                        let scalar = RuntimePureScalar::project(&item)?;
                         convert(scalar)?;
                         let range = RuntimeIntegerRange::from_scalar(scalar);
                         ranges[*position] =
@@ -313,8 +318,26 @@ impl<'plan> RuntimeNumericProjection<'plan> {
                 crate::value::RuntimeUSizeValue,
                 crate::value::RuntimeUSizeValue::new
             ),
-            (None | Some(I::F32), O::F32) => build!(F32, f32, |v| v),
-            (None | Some(I::F64), O::F64) => build!(F64, f64, |v| v),
+            (
+                None | Some(I::Float(arcweft_primitives::float::FloatFormat::F16)),
+                O::Float(arcweft_primitives::float::FloatFormat::F16),
+            ) => build!(F16, crate::value::F16, |v| v),
+            (
+                None | Some(I::Float(arcweft_primitives::float::FloatFormat::BF16)),
+                O::Float(arcweft_primitives::float::FloatFormat::BF16),
+            ) => build!(BF16, crate::value::BF16, |v| v),
+            (
+                None | Some(I::Float(arcweft_primitives::float::FloatFormat::F128)),
+                O::Float(arcweft_primitives::float::FloatFormat::F128),
+            ) => build!(F128, crate::value::F128, |v| v),
+            (
+                None | Some(I::Float(arcweft_primitives::float::FloatFormat::F32)),
+                O::Float(arcweft_primitives::float::FloatFormat::F32),
+            ) => build!(F32, f32, |v| v),
+            (
+                None | Some(I::Float(arcweft_primitives::float::FloatFormat::F64)),
+                O::Float(arcweft_primitives::float::FloatFormat::F64),
+            ) => build!(F64, f64, |v| v),
             _ => return None,
         };
         Some(RuntimeNumericAdmission {
@@ -355,7 +378,7 @@ impl<'plan> RuntimeNumericAdmission<'plan, '_> {
                                     .source
                                     .get(index, *position)
                                     .expect("admitted immutable source row");
-                                runtime_value_as_scalar(&item)
+                                RuntimePureScalar::project(&item)
                                     .expect("admitted numeric source item")
                             }
                             RuntimeNumericInput::Constant(value) => *value,
@@ -394,8 +417,17 @@ impl<'plan> RuntimeNumericAdmission<'plan, '_> {
                 crate::value::RuntimeUSizeValue,
                 crate::value::RuntimeUSizeValue::new
             ),
-            O::F32 => build!(F32, f32, |v| v),
-            O::F64 => build!(F64, f64, |v| v),
+            O::Float(arcweft_primitives::float::FloatFormat::F16) => {
+                build!(F16, crate::value::F16, |v| v)
+            }
+            O::Float(arcweft_primitives::float::FloatFormat::BF16) => {
+                build!(BF16, crate::value::BF16, |v| v)
+            }
+            O::Float(arcweft_primitives::float::FloatFormat::F128) => {
+                build!(F128, crate::value::F128, |v| v)
+            }
+            O::Float(arcweft_primitives::float::FloatFormat::F32) => build!(F32, f32, |v| v),
+            O::Float(arcweft_primitives::float::FloatFormat::F64) => build!(F64, f64, |v| v),
             _ => unreachable!("admitted homogeneous numeric output ABI"),
         };
         RuntimeNumericBatch {
@@ -410,6 +442,9 @@ impl<'plan> RuntimeNumericAdmission<'plan, '_> {
 impl RuntimePureScalar {
     fn same_physical_representation(self, other: Self) -> bool {
         match (self, other) {
+            (Self::F16(lhs), Self::F16(rhs)) => lhs.to_bits() == rhs.to_bits(),
+            (Self::BF16(lhs), Self::BF16(rhs)) => lhs.to_bits() == rhs.to_bits(),
+            (Self::F128(lhs), Self::F128(rhs)) => lhs.to_bits() == rhs.to_bits(),
             (Self::F32(lhs), Self::F32(rhs)) => lhs.to_bits() == rhs.to_bits(),
             (Self::F64(lhs), Self::F64(rhs)) => lhs.to_bits() == rhs.to_bits(),
             (lhs, rhs) => lhs == rhs,
@@ -458,10 +493,10 @@ impl<'plan> RuntimeNumericBatch<'plan> {
             }};
         }
         macro_rules! float {
-            ($inputs:expr, $ty:ty, $batch:ident, $variant:ident) => {{
+            ($inputs:expr, $ty:ty, $variant:ident) => {{
                 let inputs = $inputs.into_flat(rows);
                 let mut output = vec![<$ty>::default(); rows];
-                backend.$batch(function, &inputs, arity, &mut output)?;
+                backend.call_float_flat_batch(function, &inputs, arity, &mut output)?;
                 Ok(RuntimeNumericBatchResult::Values(
                     output.into_iter().map(RuntimeValue::$variant).collect(),
                 ))
@@ -555,8 +590,11 @@ impl<'plan> RuntimeNumericBatch<'plan> {
                 call_exact_int_flat_batch_sum,
                 RuntimeExactInteger::into_runtime_value
             ),
-            Inputs::F32(inputs) => float!(inputs, f32, call_f32_flat_batch, F32),
-            Inputs::F64(inputs) => float!(inputs, f64, call_f64_flat_batch, F64),
+            Inputs::F16(inputs) => float!(inputs, crate::value::F16, F16),
+            Inputs::BF16(inputs) => float!(inputs, crate::value::BF16, BF16),
+            Inputs::F128(inputs) => float!(inputs, crate::value::F128, F128),
+            Inputs::F32(inputs) => float!(inputs, f32, F32),
+            Inputs::F64(inputs) => float!(inputs, f64, F64),
         }
     }
 }

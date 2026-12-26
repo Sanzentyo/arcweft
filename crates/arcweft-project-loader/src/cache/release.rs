@@ -1,8 +1,9 @@
+use super::mirror::{MirrorAttempt, MirrorFetch, MirrorFetchStatus, Rejection};
 use super::store::{CacheStoreError, FilesystemCacheStore};
 use arcweft_bundle::{
     ArcweftBundle, BundleCodecError,
     container::{BundleDigest, BundleKind, ExternalSectionPayload},
-    release::{ReleaseFetchPlan, ReleaseManifest, ReleaseManifestError, ReleaseMirror},
+    release::{ReleaseFetchPlan, ReleaseManifest, ReleaseManifestError},
 };
 use arcweft_project::{
     artifact::{ArtifactKey, ArtifactKeyInput, ArtifactKind},
@@ -12,10 +13,7 @@ use arcweft_project::{
 use serde::Serialize;
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    time::Duration,
 };
 use thiserror::Error;
 
@@ -28,12 +26,12 @@ pub struct ReleaseCacheFetchReport {
     pub file_digest: String,
     pub byte_len: u64,
     pub kind: BundleKind,
-    pub status: ReleaseCacheFetchStatus,
+    pub status: MirrorFetchStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_key: Option<String>,
-    pub attempts: Vec<ReleaseCacheFetchAttempt>,
+    pub attempts: Vec<MirrorAttempt>,
 }
 
 /// Fetched release bundle bytes plus the cache report that records how they
@@ -51,35 +49,6 @@ pub struct ReleaseProductFetch {
     pub bundle: ArcweftBundle,
 }
 
-/// Release cache fetch status.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReleaseCacheFetchStatus {
-    CacheHit,
-    Fetched,
-}
-
-/// One mirror attempt made by release cache fetch.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ReleaseCacheFetchAttempt {
-    pub uri: String,
-    pub attempt: u8,
-    pub status: ReleaseCacheFetchAttemptStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-}
-
-/// Mirror attempt status.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReleaseCacheFetchAttemptStatus {
-    CacheMiss,
-    Fetched,
-    Hit,
-    SkippedUnsupportedScheme,
-    Failed,
-}
-
 /// Release cache fetch failure.
 #[derive(Debug, Error)]
 pub enum ReleaseCacheFetchError {
@@ -89,18 +58,15 @@ pub enum ReleaseCacheFetchError {
         #[source]
         source: std::io::Error,
     },
-    #[error("failed to read release bundle mirror `{path}`: {source}")]
-    ReadMirror {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
     #[error(transparent)]
     Manifest(#[from] ReleaseManifestError),
     #[error(transparent)]
     Cache(#[from] CacheStoreError),
-    #[error("release manifest has no usable local or cache mirror for content root {0}")]
-    NoUsableMirror(BundleDigest),
+    #[error("release manifest has no usable mirror for content root {content_root}")]
+    NoUsableMirror {
+        content_root: BundleDigest,
+        attempts: Vec<MirrorAttempt>,
+    },
 }
 
 /// Release product fetch/decode failure.
@@ -139,69 +105,43 @@ pub fn fetch_release_bundle_bytes_to_cache(
     let plan = manifest.fetch_plan(content_root)?;
     let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let store = FilesystemCacheStore::new(cache_root);
-    let mut attempts = Vec::new();
-
-    for mirror in &plan.mirrors {
-        match mirror_scheme(mirror) {
-            Some("arcweft-cache") => {
-                if let Some(report) = try_cache_mirror(
-                    &store,
-                    manifest_path,
-                    cache_root,
-                    &plan,
-                    mirror,
-                    &mut attempts,
-                )? {
-                    return Ok(report);
-                }
-            }
-            Some("file") => {
-                if let Some(report) = fetch_file_mirror(
-                    &store,
-                    manifest_path,
-                    manifest_dir,
-                    cache_root,
-                    &plan,
-                    mirror,
-                    &mut attempts,
-                )? {
-                    return Ok(report);
-                }
-            }
-            Some("http") => {
-                if let Some(report) = fetch_http_mirror(
-                    &store,
-                    manifest_path,
-                    cache_root,
-                    &plan,
-                    mirror,
-                    &mut attempts,
-                )? {
-                    return Ok(report);
-                }
-            }
-            Some("https") => {
-                if let Some(report) = fetch_https_mirror(
-                    &store,
-                    manifest_path,
-                    cache_root,
-                    &plan,
-                    mirror,
-                    &mut attempts,
-                )? {
-                    return Ok(report);
-                }
-            }
-            _ => attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt: 1,
-                status: ReleaseCacheFetchAttemptStatus::SkippedUnsupportedScheme,
-                message: Some("unsupported mirror scheme".to_owned()),
-            }),
-        }
+    let fetched = MirrorFetch {
+        directory: manifest_dir,
+        store: &store,
+        policy: &plan.fetch_policy,
+        digest: BuildDigest::from_bytes(plan.file_digest.as_bytes()),
     }
-
-    Err(ReleaseCacheFetchError::NoUsableMirror(plan.content_root))
+    .fetch(
+        &plan.mirrors,
+        |status, bytes| {
+            plan.verify_bytes(bytes).map_err(|error| match status {
+                MirrorFetchStatus::CacheHit => {
+                    Rejection::Fatal(ReleaseCacheFetchError::Manifest(error))
+                }
+                MirrorFetchStatus::Fetched => Rejection::Retry(error),
+            })
+        },
+        |attempts| ReleaseCacheFetchError::NoUsableMirror {
+            content_root,
+            attempts,
+        },
+    )?;
+    let key = store_release_bundle_record(&store, &plan, &fetched.bytes)?;
+    Ok(ReleaseCacheFetchBytes {
+        report: ReleaseCacheFetchReport {
+            manifest: manifest_path.display().to_string(),
+            cache_root: cache_root.display().to_string(),
+            content_root: plan.content_root.to_string(),
+            file_digest: plan.file_digest.to_string(),
+            byte_len: plan.byte_len,
+            kind: plan.kind,
+            status: fetched.status,
+            source_uri: Some(fetched.uri),
+            record_key: Some(key.digest().to_string()),
+            attempts: fetched.attempts,
+        },
+        bytes: fetched.bytes,
+    })
 }
 
 /// Fetches a release-manifest product bundle and decodes it with optional
@@ -223,412 +163,6 @@ pub fn fetch_release_product_bundle(
         report: fetched.report,
         bundle,
     })
-}
-
-fn try_cache_mirror(
-    store: &FilesystemCacheStore,
-    manifest_path: &Path,
-    cache_root: &Path,
-    plan: &ReleaseFetchPlan,
-    mirror: &ReleaseMirror,
-    attempts: &mut Vec<ReleaseCacheFetchAttempt>,
-) -> Result<Option<ReleaseCacheFetchBytes>, ReleaseCacheFetchError> {
-    let object_digest = build_digest(plan.file_digest);
-    match store.read_object(object_digest) {
-        Ok(bytes) => {
-            plan.verify_bytes(&bytes)?;
-            let key = store_release_bundle_record(store, plan, &bytes)?;
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt: 1,
-                status: ReleaseCacheFetchAttemptStatus::Hit,
-                message: None,
-            });
-            Ok(Some(ReleaseCacheFetchBytes {
-                report: report(
-                    manifest_path,
-                    cache_root,
-                    plan,
-                    ReleaseCacheFetchStatus::CacheHit,
-                    Some(mirror.uri.clone()),
-                    Some(key),
-                    attempts.clone(),
-                ),
-                bytes,
-            }))
-        }
-        Err(error) => {
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt: 1,
-                status: ReleaseCacheFetchAttemptStatus::CacheMiss,
-                message: Some(error.to_string()),
-            });
-            Ok(None)
-        }
-    }
-}
-
-fn fetch_file_mirror(
-    store: &FilesystemCacheStore,
-    manifest_path: &Path,
-    manifest_dir: &Path,
-    cache_root: &Path,
-    plan: &ReleaseFetchPlan,
-    mirror: &ReleaseMirror,
-    attempts: &mut Vec<ReleaseCacheFetchAttempt>,
-) -> Result<Option<ReleaseCacheFetchBytes>, ReleaseCacheFetchError> {
-    let path = file_mirror_path(manifest_dir, &mirror.uri);
-    for attempt in 1..=plan.fetch_policy.max_attempts_per_mirror {
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(source) => {
-                attempts.push(ReleaseCacheFetchAttempt {
-                    uri: mirror.uri.clone(),
-                    attempt,
-                    status: ReleaseCacheFetchAttemptStatus::Failed,
-                    message: Some(source.to_string()),
-                });
-                continue;
-            }
-        };
-        if metadata.len() > plan.fetch_policy.candidate_byte_budget {
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt,
-                status: ReleaseCacheFetchAttemptStatus::Failed,
-                message: Some(format!(
-                    "candidate byte budget exceeded: {} byte(s) > {} byte(s)",
-                    metadata.len(),
-                    plan.fetch_policy.candidate_byte_budget
-                )),
-            });
-            return Ok(None);
-        }
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(source) => {
-                attempts.push(ReleaseCacheFetchAttempt {
-                    uri: mirror.uri.clone(),
-                    attempt,
-                    status: ReleaseCacheFetchAttemptStatus::Failed,
-                    message: Some(source.to_string()),
-                });
-                continue;
-            }
-        };
-        if let Err(error) = plan.verify_bytes(&bytes) {
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt,
-                status: ReleaseCacheFetchAttemptStatus::Failed,
-                message: Some(error.to_string()),
-            });
-            continue;
-        }
-        let key = store_release_bundle_record(store, plan, &bytes)?;
-        attempts.push(ReleaseCacheFetchAttempt {
-            uri: mirror.uri.clone(),
-            attempt,
-            status: ReleaseCacheFetchAttemptStatus::Fetched,
-            message: None,
-        });
-        return Ok(Some(ReleaseCacheFetchBytes {
-            report: report(
-                manifest_path,
-                cache_root,
-                plan,
-                ReleaseCacheFetchStatus::Fetched,
-                Some(mirror.uri.clone()),
-                Some(key),
-                attempts.clone(),
-            ),
-            bytes,
-        }));
-    }
-    Ok(None)
-}
-
-fn fetch_http_mirror(
-    store: &FilesystemCacheStore,
-    manifest_path: &Path,
-    cache_root: &Path,
-    plan: &ReleaseFetchPlan,
-    mirror: &ReleaseMirror,
-    attempts: &mut Vec<ReleaseCacheFetchAttempt>,
-) -> Result<Option<ReleaseCacheFetchBytes>, ReleaseCacheFetchError> {
-    if let Some(message) = network_policy_rejection(plan, "http") {
-        attempts.push(ReleaseCacheFetchAttempt {
-            uri: mirror.uri.clone(),
-            attempt: 1,
-            status: ReleaseCacheFetchAttemptStatus::Failed,
-            message: Some(message),
-        });
-        return Ok(None);
-    }
-    for attempt in 1..=plan.fetch_policy.max_attempts_per_mirror {
-        let bytes = match read_http_mirror(&mirror.uri, plan) {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                attempts.push(ReleaseCacheFetchAttempt {
-                    uri: mirror.uri.clone(),
-                    attempt,
-                    status: ReleaseCacheFetchAttemptStatus::Failed,
-                    message: Some(message),
-                });
-                continue;
-            }
-        };
-        if let Err(error) = plan.verify_bytes(&bytes) {
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt,
-                status: ReleaseCacheFetchAttemptStatus::Failed,
-                message: Some(error.to_string()),
-            });
-            continue;
-        }
-        let key = store_release_bundle_record(store, plan, &bytes)?;
-        attempts.push(ReleaseCacheFetchAttempt {
-            uri: mirror.uri.clone(),
-            attempt,
-            status: ReleaseCacheFetchAttemptStatus::Fetched,
-            message: None,
-        });
-        return Ok(Some(ReleaseCacheFetchBytes {
-            report: report(
-                manifest_path,
-                cache_root,
-                plan,
-                ReleaseCacheFetchStatus::Fetched,
-                Some(mirror.uri.clone()),
-                Some(key),
-                attempts.clone(),
-            ),
-            bytes,
-        }));
-    }
-    Ok(None)
-}
-
-fn fetch_https_mirror(
-    store: &FilesystemCacheStore,
-    manifest_path: &Path,
-    cache_root: &Path,
-    plan: &ReleaseFetchPlan,
-    mirror: &ReleaseMirror,
-    attempts: &mut Vec<ReleaseCacheFetchAttempt>,
-) -> Result<Option<ReleaseCacheFetchBytes>, ReleaseCacheFetchError> {
-    if let Some(message) = network_policy_rejection(plan, "https") {
-        attempts.push(ReleaseCacheFetchAttempt {
-            uri: mirror.uri.clone(),
-            attempt: 1,
-            status: ReleaseCacheFetchAttemptStatus::Failed,
-            message: Some(message),
-        });
-        return Ok(None);
-    }
-    for attempt in 1..=plan.fetch_policy.max_attempts_per_mirror {
-        let bytes = match read_https_mirror(&mirror.uri, plan) {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                attempts.push(ReleaseCacheFetchAttempt {
-                    uri: mirror.uri.clone(),
-                    attempt,
-                    status: ReleaseCacheFetchAttemptStatus::Failed,
-                    message: Some(message),
-                });
-                continue;
-            }
-        };
-        if let Err(error) = plan.verify_bytes(&bytes) {
-            attempts.push(ReleaseCacheFetchAttempt {
-                uri: mirror.uri.clone(),
-                attempt,
-                status: ReleaseCacheFetchAttemptStatus::Failed,
-                message: Some(error.to_string()),
-            });
-            continue;
-        }
-        let key = store_release_bundle_record(store, plan, &bytes)?;
-        attempts.push(ReleaseCacheFetchAttempt {
-            uri: mirror.uri.clone(),
-            attempt,
-            status: ReleaseCacheFetchAttemptStatus::Fetched,
-            message: None,
-        });
-        return Ok(Some(ReleaseCacheFetchBytes {
-            report: report(
-                manifest_path,
-                cache_root,
-                plan,
-                ReleaseCacheFetchStatus::Fetched,
-                Some(mirror.uri.clone()),
-                Some(key),
-                attempts.clone(),
-            ),
-            bytes,
-        }));
-    }
-    Ok(None)
-}
-
-fn read_http_mirror(uri: &str, plan: &ReleaseFetchPlan) -> Result<Vec<u8>, String> {
-    let url = HttpMirrorUrl::parse(uri)?;
-    let mut stream = connect_http(&url, plan.fetch_policy.cancel_after_millis)?;
-    let host_header = url.host_header();
-    let user_agent = &plan.fetch_policy.network_policy.user_agent;
-    write!(
-        stream,
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: application/octet-stream\r\nConnection: close\r\n\r\n",
-        url.target,
-        host_header,
-        user_agent
-    )
-    .map_err(|error| format!("failed to write HTTP request: {error}"))?;
-    stream
-        .flush()
-        .map_err(|error| format!("failed to flush HTTP request: {error}"))?;
-    let response = read_http_response(&mut stream, plan.fetch_policy.candidate_byte_budget)?;
-    decode_http_response(&response, plan.fetch_policy.candidate_byte_budget)
-}
-
-fn read_https_mirror(uri: &str, plan: &ReleaseFetchPlan) -> Result<Vec<u8>, String> {
-    if !uri.starts_with("https://") {
-        return Err("HTTPS mirror URI must start with https://".to_owned());
-    }
-    let mut config = ureq::Agent::config_builder();
-    if let Some(cancel_after_millis) = plan.fetch_policy.cancel_after_millis {
-        let timeout = Duration::from_millis(cancel_after_millis);
-        config = config
-            .timeout_global(Some(timeout))
-            .timeout_connect(Some(timeout));
-    }
-    let agent = ureq::Agent::new_with_config(config.build());
-    let mut response = agent
-        .get(uri)
-        .header("User-Agent", &plan.fetch_policy.network_policy.user_agent)
-        .header("Accept", "application/octet-stream")
-        .call()
-        .map_err(|error| format!("failed to fetch HTTPS mirror: {error}"))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(plan.fetch_policy.candidate_byte_budget)
-        .read_to_vec()
-        .map_err(|error| format!("failed to read HTTPS mirror response: {error}"))
-}
-
-fn network_policy_rejection(plan: &ReleaseFetchPlan, scheme: &str) -> Option<String> {
-    let policy = &plan.fetch_policy.network_policy;
-    if policy.require_https && scheme == "http" {
-        return Some("network policy requires HTTPS; plain HTTP mirror is not allowed".to_owned());
-    }
-    if let Some(proxy_profile) = &policy.proxy_profile {
-        return Some(format!(
-            "network policy requires proxy profile `{proxy_profile}`, but this cache adapter has no proxy provider"
-        ));
-    }
-    if let Some(auth_profile) = &policy.auth_profile {
-        return Some(format!(
-            "network policy requires auth profile `{auth_profile}`, but this cache adapter has no credential provider"
-        ));
-    }
-    if let Some(client_profile) = &policy.client_profile {
-        return Some(format!(
-            "network policy requires client profile `{client_profile}`, but this cache adapter is using the default client"
-        ));
-    }
-    None
-}
-
-fn connect_http(
-    url: &HttpMirrorUrl,
-    cancel_after_millis: Option<u64>,
-) -> Result<TcpStream, String> {
-    let addrs = (url.host.as_str(), url.port)
-        .to_socket_addrs()
-        .map_err(|error| format!("failed to resolve HTTP mirror host: {error}"))?;
-    let timeout = cancel_after_millis.map(Duration::from_millis);
-    let mut last_error = None;
-    for addr in addrs {
-        let stream = match timeout {
-            Some(timeout) => TcpStream::connect_timeout(&addr, timeout),
-            None => TcpStream::connect(addr),
-        };
-        match stream {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(timeout)
-                    .map_err(|error| format!("failed to set HTTP read timeout: {error}"))?;
-                stream
-                    .set_write_timeout(timeout)
-                    .map_err(|error| format!("failed to set HTTP write timeout: {error}"))?;
-                return Ok(stream);
-            }
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error.map_or_else(
-        || "HTTP mirror host resolved to no socket addresses".to_owned(),
-        |error| format!("failed to connect HTTP mirror: {error}"),
-    ))
-}
-
-fn read_http_response(stream: &mut TcpStream, body_budget: u64) -> Result<Vec<u8>, String> {
-    const HEADER_BUDGET: u64 = 16 * 1024;
-    let response_budget = body_budget.saturating_add(HEADER_BUDGET);
-    let mut response = Vec::new();
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let read = match stream.read(&mut buffer) {
-            Ok(read) => read,
-            Err(error) if error.kind() == ErrorKind::ConnectionReset && !response.is_empty() => {
-                break;
-            }
-            Err(error) => return Err(format!("failed to read HTTP response: {error}")),
-        };
-        if read == 0 {
-            break;
-        }
-        response.extend_from_slice(&buffer[..read]);
-        if u64::try_from(response.len()).unwrap_or(u64::MAX) > response_budget {
-            return Err(format!(
-                "HTTP response exceeds candidate byte budget: response > {body_budget} byte(s) plus header allowance"
-            ));
-        }
-    }
-    Ok(response)
-}
-
-fn decode_http_response(response: &[u8], body_budget: u64) -> Result<Vec<u8>, String> {
-    let header_end = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "HTTP response is missing header terminator".to_owned())?;
-    let header = std::str::from_utf8(&response[..header_end])
-        .map_err(|error| format!("HTTP response headers are not UTF-8: {error}"))?;
-    let status = header.lines().next().unwrap_or_default();
-    if !status.starts_with("HTTP/1.1 200 ") && !status.starts_with("HTTP/1.0 200 ") {
-        return Err(format!("HTTP mirror returned non-200 status: {status}"));
-    }
-    if header.lines().skip(1).any(|line| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-        })
-    }) {
-        return Err("HTTP chunked transfer encoding is not supported by this adapter".to_owned());
-    }
-    let body = &response[header_end + 4..];
-    if u64::try_from(body.len()).unwrap_or(u64::MAX) > body_budget {
-        return Err(format!(
-            "candidate byte budget exceeded: {} byte(s) > {} byte(s)",
-            body.len(),
-            body_budget
-        ));
-    }
-    Ok(body.to_vec())
 }
 
 fn store_release_bundle_record(
@@ -662,144 +196,32 @@ fn release_bundle_artifact_key(plan: &ReleaseFetchPlan) -> ArtifactKey {
         profile: "release-cache".to_owned(),
         package: "external-content".to_owned(),
         logical_item: release_bundle_logical_item(plan),
-        source_digest: build_digest(plan.file_digest),
+        source_digest: BuildDigest::from_bytes(plan.file_digest.as_bytes()),
         dependency_interface_digests: Vec::new(),
         dependency_body_digests: Vec::new(),
         adapter_environment_digest: BuildDigest::ZERO,
-        launch_profile_digest: build_digest(plan.content_root),
+        launch_profile_digest: BuildDigest::from_bytes(plan.content_root.as_bytes()),
         declared_environment_digest: BuildDigest::ZERO,
         format_options_digest: BuildDigest::ZERO,
     })
 }
 
-fn report(
-    manifest_path: &Path,
-    cache_root: &Path,
-    plan: &ReleaseFetchPlan,
-    status: ReleaseCacheFetchStatus,
-    source_uri: Option<String>,
-    key: Option<ArtifactKey>,
-    attempts: Vec<ReleaseCacheFetchAttempt>,
-) -> ReleaseCacheFetchReport {
-    ReleaseCacheFetchReport {
-        manifest: manifest_path.display().to_string(),
-        cache_root: cache_root.display().to_string(),
-        content_root: plan.content_root.to_string(),
-        file_digest: plan.file_digest.to_string(),
-        byte_len: plan.byte_len,
-        kind: plan.kind,
-        status,
-        source_uri,
-        record_key: key.map(|key| key.digest().to_string()),
-        attempts,
-    }
-}
-
-fn file_mirror_path(manifest_dir: &Path, uri: &str) -> PathBuf {
-    let path = uri.strip_prefix("file:").unwrap_or(uri);
-    let path = PathBuf::from(path);
-    if path.is_absolute() {
-        path
-    } else {
-        manifest_dir.join(path)
-    }
-}
-
-struct HttpMirrorUrl {
-    host: String,
-    port: u16,
-    target: String,
-}
-
-impl HttpMirrorUrl {
-    fn parse(uri: &str) -> Result<Self, String> {
-        let rest = uri
-            .strip_prefix("http://")
-            .ok_or_else(|| "HTTP mirror URI must start with http://".to_owned())?;
-        let (authority, path) = rest
-            .split_once('/')
-            .map_or((rest, "/"), |(authority, path)| (authority, path));
-        if authority.is_empty() {
-            return Err("HTTP mirror URI is missing a host".to_owned());
-        }
-        if authority.contains('@') {
-            return Err("HTTP mirror URI userinfo is not supported".to_owned());
-        }
-        let (host, port) = parse_http_authority(authority)?;
-        if host.is_empty() {
-            return Err("HTTP mirror URI is missing a host".to_owned());
-        }
-        Ok(Self {
-            host,
-            port,
-            target: if path == "/" {
-                "/".to_owned()
-            } else {
-                format!("/{path}")
-            },
-        })
-    }
-
-    fn host_header(&self) -> String {
-        if self.port == 80 {
-            self.host.clone()
-        } else if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
-    }
-}
-
-fn parse_http_authority(authority: &str) -> Result<(String, u16), String> {
-    if let Some(rest) = authority.strip_prefix('[') {
-        let (host, after_host) = rest
-            .split_once(']')
-            .ok_or_else(|| "HTTP IPv6 host is missing closing bracket".to_owned())?;
-        let port = if after_host.is_empty() {
-            80
-        } else {
-            after_host
-                .strip_prefix(':')
-                .ok_or_else(|| "HTTP IPv6 host has invalid port separator".to_owned())?
-                .parse::<u16>()
-                .map_err(|error| format!("HTTP mirror port is invalid: {error}"))?
-        };
-        return Ok((host.to_owned(), port));
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') => Ok((
-            host.to_owned(),
-            port.parse::<u16>()
-                .map_err(|error| format!("HTTP mirror port is invalid: {error}"))?,
-        )),
-        _ => Ok((authority.to_owned(), 80)),
-    }
-}
-
-fn mirror_scheme(mirror: &ReleaseMirror) -> Option<&str> {
-    mirror.uri.split_once(':').map(|(scheme, _)| scheme)
-}
-
-fn build_digest(digest: BundleDigest) -> BuildDigest {
-    BuildDigest::from_bytes(digest.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::mirror::{MirrorAttemptStatus, MirrorFailure, validate_network_policy};
     use arcweft_bundle::resource_codec::SourceMapSection;
     use arcweft_bundle::{
-        ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary,
+        ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding,
         container::{
             BundleKind, BundleSectionKind, BundleView, ContentResidency, ReadBudget, SectionId,
             SectionInput, encode_bundle,
         },
         release::{
-            RELEASE_SIGNATURE_ALGORITHM_ED25519_V1, ReleaseFetchPolicy, ReleaseNetworkFetchPolicy,
-            ReleaseSignatureEnvelope, ReleaseSignaturePolicy,
+            RELEASE_SIGNATURE_ALGORITHM_ED25519_V1, ReleaseBundleRef, ReleaseFetchPolicy,
+            ReleaseManifest, ReleaseMirror, ReleaseNetworkFetchPolicy, ReleaseSignatureEnvelope,
+            ReleaseSignaturePolicy,
         },
-        release::{ReleaseBundleRef, ReleaseManifest, ReleaseMirror},
     };
     use arcweft_core::awbc::schema::{
         AwbcBlock, AwbcBlockId, AwbcEffectSetId, AwbcEntry, AwbcEntryKind, AwbcEntryTarget,
@@ -847,13 +269,10 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch succeeds");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
-        assert_eq!(
-            report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
+        assert_eq!(report.attempts[0].status, MirrorAttemptStatus::Fetched);
         let cached = FilesystemCacheStore::new(&cache)
-            .read_object(build_digest(bundle_ref.file_digest))
+            .read_object(BuildDigest::from_bytes(bundle_ref.file_digest.as_bytes()))
             .expect("cached object reads");
         assert_eq!(cached, bundle);
         assert!(report.record_key.is_some());
@@ -885,7 +304,7 @@ mod tests {
             fetch_release_bundle_bytes_to_cache(&manifest_path, bundle_ref.content_root, &cache)
                 .expect("fetch bytes succeeds");
 
-        assert_eq!(fetched.report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(fetched.report.status, MirrorFetchStatus::Fetched);
         assert_eq!(fetched.bytes, bundle);
         let _ = fs::remove_dir_all(root);
     }
@@ -922,7 +341,7 @@ mod tests {
         )
         .expect("product fetch succeeds");
 
-        assert_eq!(fetched.report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(fetched.report.status, MirrorFetchStatus::Fetched);
         assert_eq!(fetched.bundle, bundle);
         let _ = fs::remove_dir_all(root);
     }
@@ -954,11 +373,8 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch succeeds");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::CacheHit);
-        assert_eq!(
-            report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Hit
-        );
+        assert_eq!(report.status, MirrorFetchStatus::CacheHit);
+        assert_eq!(report.attempts[0].status, MirrorAttemptStatus::Hit);
         assert!(report.record_key.is_some());
         let _ = fs::remove_dir_all(root);
     }
@@ -994,22 +410,21 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch succeeds");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
         assert_eq!(report.attempts.len(), 3);
-        assert_eq!(report.attempts[0].attempt, 1);
-        assert_eq!(report.attempts[1].attempt, 2);
-        assert_eq!(
-            report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Failed
-        );
-        assert_eq!(
-            report.attempts[1].status,
-            ReleaseCacheFetchAttemptStatus::Failed
-        );
-        assert_eq!(
-            report.attempts[2].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        let [first, second, last] = report.attempts.as_slice() else {
+            panic!("retry and fallback")
+        };
+        assert_eq!((first.attempt, second.attempt, last.attempt), (1, 2, 1));
+        assert_eq!(first.uri, second.uri);
+        assert_ne!(first.uri, last.uri);
+        for failed in [first, second] {
+            assert!(matches!(
+                failed.status,
+                MirrorAttemptStatus::Failed(MirrorFailure::File { .. })
+            ));
+        }
+        assert_eq!(last.status, MirrorAttemptStatus::Fetched);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1047,21 +462,15 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch succeeds");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
         assert_eq!(
             report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Failed
+            MirrorAttemptStatus::Failed(MirrorFailure::CandidateTooLarge {
+                limit: bundle.len() as u64,
+                observed_at_least: oversized.len() as u64,
+            })
         );
-        assert!(
-            report.attempts[0]
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("candidate byte budget exceeded"))
-        );
-        assert_eq!(
-            report.attempts[1].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        assert_eq!(report.attempts[1].status, MirrorAttemptStatus::Fetched);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1070,7 +479,6 @@ mod tests {
         let root = temp_root("http-fetch");
         let cache = root.join("cache");
         let bundle = content_pack(b"voice");
-        let (direct_uri, direct_server) = spawn_http_server(bundle.clone(), "HTTP/1.1 200 OK");
         let (uri, server) = spawn_http_server(bundle.clone(), "HTTP/1.1 200 OK");
         let bundle_ref =
             ReleaseBundleRef::from_awfb_bytes(&bundle, [ReleaseMirror::new(uri).expect("mirror")])
@@ -1082,12 +490,6 @@ mod tests {
             signature_policy: arcweft_bundle::release::ReleaseSignaturePolicy::default(),
             bundles: vec![bundle_ref.clone()],
         };
-        let direct_plan = manifest
-            .fetch_plan(bundle_ref.content_root)
-            .expect("direct fetch plan");
-        let direct = read_http_mirror(&direct_uri, &direct_plan).expect("HTTP body reads");
-        assert_eq!(direct, bundle);
-        direct_server.join().expect("direct HTTP server exits");
         fs::create_dir_all(&root).expect("root creates");
         let manifest_path = root.join("game.awfr");
         fs::write(
@@ -1099,13 +501,10 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch succeeds");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
-        assert_eq!(
-            report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
+        assert_eq!(report.attempts[0].status, MirrorAttemptStatus::Fetched);
         let cached = FilesystemCacheStore::new(&cache)
-            .read_object(build_digest(bundle_ref.file_digest))
+            .read_object(BuildDigest::from_bytes(bundle_ref.file_digest.as_bytes()))
             .expect("cached object reads");
         assert_eq!(cached, bundle);
         server.join().expect("http server exits");
@@ -1147,22 +546,16 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch falls back to file mirror");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
         assert_eq!(report.attempts.len(), 2);
         assert_eq!(
             report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Failed
+            MirrorAttemptStatus::Failed(MirrorFailure::HttpsRequired)
         );
-        assert!(
-            report.attempts[0]
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("requires HTTPS"))
-        );
-        assert_eq!(
-            report.attempts[1].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        let wire = serde_json::to_value(&report).unwrap();
+        assert_eq!(wire["attempts"][0]["status"], "failed");
+        assert_eq!(wire["attempts"][0]["failure"]["kind"], "https_required");
+        assert_eq!(report.attempts[1].status, MirrorAttemptStatus::Fetched);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1184,18 +577,31 @@ mod tests {
                 .expect("client policy"),
         );
 
-        assert!(
-            network_policy_rejection(&proxy_plan, "https")
-                .is_some_and(|message| message.contains("proxy profile `corp-egress`"))
-        );
-        assert!(
-            network_policy_rejection(&auth_plan, "https")
-                .is_some_and(|message| message.contains("auth profile `release-token`"))
-        );
-        assert!(
-            network_policy_rejection(&client_plan, "https")
-                .is_some_and(|message| message.contains("client profile `strict-tls`"))
-        );
+        for (plan, expected) in [
+            (
+                proxy_plan,
+                MirrorFailure::ProxyProfileUnavailable {
+                    profile: "corp-egress".into(),
+                },
+            ),
+            (
+                auth_plan,
+                MirrorFailure::AuthProfileUnavailable {
+                    profile: "release-token".into(),
+                },
+            ),
+            (
+                client_plan,
+                MirrorFailure::ClientProfileUnavailable {
+                    profile: "strict-tls".into(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                validate_network_policy(&plan.fetch_policy, true),
+                Err(expected)
+            );
+        }
     }
 
     #[test]
@@ -1209,7 +615,7 @@ mod tests {
         let bundle_ref = ReleaseBundleRef::from_awfb_bytes(
             &bundle,
             [
-                ReleaseMirror::with_priority(https_uri, 0).expect("https mirror"),
+                ReleaseMirror::with_priority(https_uri.clone(), 0).expect("https mirror"),
                 ReleaseMirror::with_priority("file:content.awfb", 10).expect("file mirror"),
             ],
         )
@@ -1231,22 +637,17 @@ mod tests {
         let report = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect("fetch falls back to file mirror");
 
-        assert_eq!(report.status, ReleaseCacheFetchStatus::Fetched);
+        assert_eq!(report.status, MirrorFetchStatus::Fetched);
         assert_eq!(report.attempts.len(), 2);
-        assert_eq!(
-            report.attempts[0].status,
-            ReleaseCacheFetchAttemptStatus::Failed
-        );
         assert!(
-            report.attempts[0]
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("HTTPS mirror"))
+            matches!(
+                report.attempts[0].status,
+                MirrorAttemptStatus::Failed(MirrorFailure::Transport { .. })
+            ),
+            "{report:?}"
         );
-        assert_eq!(
-            report.attempts[1].status,
-            ReleaseCacheFetchAttemptStatus::Fetched
-        );
+        assert_eq!(report.attempts[0].uri, https_uri);
+        assert_eq!(report.attempts[1].status, MirrorAttemptStatus::Fetched);
         server.join().expect("TLS-refusing server exits");
         let _ = fs::remove_dir_all(root);
     }
@@ -1280,11 +681,23 @@ mod tests {
         let error = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect_err("oversized HTTP body rejects");
 
-        assert!(matches!(
-            error,
-            ReleaseCacheFetchError::NoUsableMirror(content_root)
-                if content_root == bundle_ref.content_root
-        ));
+        let ReleaseCacheFetchError::NoUsableMirror {
+            content_root,
+            attempts,
+        } = error
+        else {
+            panic!("expected mirror rejection: {error:?}")
+        };
+        assert_eq!(content_root, bundle_ref.content_root);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].status,
+            MirrorAttemptStatus::Failed(MirrorFailure::CandidateTooLarge {
+                limit: bundle.len() as u64,
+                observed_at_least: bundle.len() as u64 + 1
+            })
+        );
+        assert!(!cache.exists());
         server.join().expect("http server exits");
         let _ = fs::remove_dir_all(root);
     }
@@ -1317,11 +730,24 @@ mod tests {
         let error = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect_err("unsigned file mirror rejects");
 
-        assert!(matches!(
-            error,
-            ReleaseCacheFetchError::NoUsableMirror(content_root)
-                if content_root == bundle_ref.content_root
-        ));
+        let ReleaseCacheFetchError::NoUsableMirror {
+            content_root,
+            attempts,
+        } = error
+        else {
+            panic!("expected mirror rejection: {error:?}")
+        };
+        assert_eq!(content_root, bundle_ref.content_root);
+        assert!(!attempts.is_empty());
+        for attempt in attempts {
+            assert!(
+                matches!(attempt.status, MirrorAttemptStatus::Failed(MirrorFailure::Verification { ref error })
+                    if matches!(error.as_ref(), ReleaseManifestError::MissingAwfbSignature { content_root: root } if root == &content_root)
+                ),
+                "{attempt:?}"
+            );
+        }
+        assert!(!cache.exists());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1377,11 +803,25 @@ mod tests {
         let error = fetch_release_bundle_to_cache(&manifest_path, bundle_ref.content_root, &cache)
             .expect_err("untrusted signature rejects");
 
-        assert!(matches!(
-            error,
-            ReleaseCacheFetchError::NoUsableMirror(content_root)
-                if content_root == bundle_ref.content_root
-        ));
+        let ReleaseCacheFetchError::NoUsableMirror {
+            content_root,
+            attempts,
+        } = error
+        else {
+            panic!("expected mirror rejection: {error:?}")
+        };
+        assert_eq!(content_root, bundle_ref.content_root);
+        assert!(!attempts.is_empty());
+        for attempt in attempts {
+            assert!(
+                matches!(attempt.status, MirrorAttemptStatus::Failed(MirrorFailure::Verification { ref error })
+                    if matches!(error.as_ref(), ReleaseManifestError::UntrustedSigner {content_root: root, signer_id}
+                        if root == &content_root && signer_id == "other-key")
+                ),
+                "{attempt:?}"
+            );
+        }
+        assert!(!cache.exists());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1434,13 +874,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 0,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("main.arcw", "flow main { return \"ok\" }"),

@@ -56,9 +56,18 @@ pub(super) struct BacklogState {
 }
 
 impl InputController {
-    /// Enables the shared player-owned backlog affordance for a live player.
-    pub fn enable_dialogue_backlog(&mut self) {
-        self.backlog.enabled = true;
+    /// Controls for the live player, including its dialogue backlog.
+    /// Replays and full-frame comparisons start with the same controls.
+    /// Use the default controller for authored content in isolation.
+    #[must_use]
+    pub fn for_player() -> Self {
+        Self {
+            backlog: BacklogState {
+                enabled: true,
+                ..BacklogState::default()
+            },
+            ..Self::default()
+        }
     }
 
     pub fn dialogue_backlog_open(&self) -> bool {

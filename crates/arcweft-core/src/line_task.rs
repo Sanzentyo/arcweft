@@ -24,13 +24,13 @@ pub use defer::RuntimeLineDeferredRegistration;
 pub(crate) use defer::{RuntimeDeferUnwindStep, RuntimeScopedDeferDecision};
 pub(crate) use drop_authorization::RuntimeHandleDropAuthorization;
 
+pub use activation::RuntimeDialogueRegistrySnapshotError;
 pub(crate) use activation::{
     PreparedRuntimeParentFiberReconciliation, RuntimeDialogueAbandonedCommitProof,
     RuntimeDialogueActivationRegistry, RuntimeDialogueActivationTransaction,
     RuntimeDialogueCommitProof, RuntimeDialoguePublishedCommitProof,
     RuntimeDialogueRegistryCommitReceipt, RuntimeDialogueRegistrySaveSnapshot,
-    RuntimeDialogueRegistrySnapshotError, RuntimeDialogueRetainedContour,
-    RuntimePublishedDialogueRegistry,
+    RuntimeDialogueRetainedContour, RuntimePublishedDialogueRegistry,
 };
 pub(crate) use defer::AwbcRuntimeDeferredRegistrationSnapshot;
 
@@ -1107,6 +1107,7 @@ impl LineTaskLiveSnapshot {
         self.phase
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn cancellation(&self) -> Option<&LineTaskCancellation> {
         self.cancellation.as_ref()
@@ -1165,7 +1166,7 @@ impl LineTaskLiveSnapshot {
             .outstanding
             .iter()
             .cloned()
-            .map(|work| LineTaskWorkTag::activation(self.activation.clone(), work))
+            .map(|work| LineTaskWorkTag::activation(self.activation, work))
             .chain(self.scheduled_lanes.iter().flat_map(|scheduled| {
                 scheduled
                     .lane()
@@ -1185,7 +1186,7 @@ impl LineTaskLiveSnapshot {
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub(crate) enum LineTaskSnapshotError {
+pub enum LineTaskSnapshotError {
     #[error(transparent)]
     Value(#[from] crate::value::AwbcRuntimeValueSnapshotError),
     #[error("line-task snapshot has {actual} node states; plan has {expected} nodes")]
@@ -1322,7 +1323,7 @@ impl LineTaskLiveState {
     #[must_use]
     pub(crate) fn snapshot(&self) -> LineTaskLiveSnapshot {
         LineTaskLiveSnapshot::new(
-            self.activation.clone(),
+            self.activation,
             self.phase,
             self.cancellation.clone(),
             self.activation_lane.snapshot(),
@@ -1541,11 +1542,8 @@ impl LineTaskLiveState {
         let actions = prepared
             .events
             .iter()
-            .filter_map(|event| {
-                seen_actions
-                    .insert(event.action())
-                    .then(|| event.action().clone())
-            })
+            .filter(|&event| seen_actions.insert(event.action()))
+            .map(|event| event.action().clone())
             .collect();
         self.consumed_input_actions
             .extend(prepared.events.into_iter().cloned());
@@ -1559,8 +1557,8 @@ impl LineTaskLiveState {
     ) -> Result<(), LineTaskCompletionError> {
         if tag.activation_id() != &self.activation {
             return Err(LineTaskCompletionError::StaleActivation {
-                expected: self.activation.clone(),
-                actual: tag.activation_id().clone(),
+                expected: self.activation,
+                actual: *tag.activation_id(),
             });
         }
         let lane = match tag.instance() {
@@ -1726,15 +1724,12 @@ pub(crate) fn admit_reducer_for_plan<P: LineTaskPlanView>(
             },
             Some(LineTaskCancellation::ProgramOwner),
         ) => {}
-        (LineTaskPhase::Active, None)
-        | (
-            LineTaskPhase::Closing {
+        (
+            LineTaskPhase::Active
+            | LineTaskPhase::Closing {
                 exit: ScopeExit::Completed | ScopeExit::Failed,
-            },
-            None,
-        )
-        | (
-            LineTaskPhase::Closed {
+            }
+            | LineTaskPhase::Closed {
                 exit: ScopeExit::Completed | ScopeExit::Failed,
             },
             None,
@@ -1895,10 +1890,7 @@ fn drain_cancellations(state: &mut LineTaskLiveState, activation: &mut LineTaskA
         std::mem::take(&mut state.activation_lane.cancelling_nodes)
             .into_iter()
             .map(|node| LineTaskCommand::Cancel {
-                tag: LineTaskWorkTag::activation(
-                    state.activation.clone(),
-                    LineTaskWork::Node(node),
-                ),
+                tag: LineTaskWorkTag::activation(state.activation, LineTaskWork::Node(node)),
             }),
     );
     for (token, lane) in &mut state.scheduled_lanes {
@@ -1927,7 +1919,7 @@ pub(crate) fn progress_live_line_task_group<P: LineTaskPlanView>(
     }
     let mut candidate = state.clone();
     let mut activation = LineTaskActivation::default();
-    let activation_instance = LineTaskWorkInstance::Activation(candidate.activation.clone());
+    let activation_instance = LineTaskWorkInstance::Activation(candidate.activation);
     activate_node(
         group,
         group.root_node(),
@@ -1969,7 +1961,7 @@ pub(crate) fn cancel_live_line_task_group<P: LineTaskPlanView>(
     if group.has_cancellation_work(&action) {
         activation.commands.push(LineTaskCommand::Run {
             tag: LineTaskWorkTag::activation(
-                state.activation.clone(),
+                state.activation,
                 LineTaskWork::Cancellation(action.clone()),
             ),
             policy: LineTaskExitPolicy::new(ChildJoinPolicy::Join, ChildCancelPolicy::Finish),
@@ -2098,7 +2090,7 @@ pub(crate) fn finalize_live_line_task_close<P: LineTaskPlanView>(
         .insert(LineTaskWork::Cleanup(exit));
     LineTaskActivation {
         commands: vec![LineTaskCommand::Run {
-            tag: LineTaskWorkTag::activation(state.activation.clone(), LineTaskWork::Cleanup(exit)),
+            tag: LineTaskWorkTag::activation(state.activation, LineTaskWork::Cleanup(exit)),
             policy: LineTaskExitPolicy::new(ChildJoinPolicy::Join, ChildCancelPolicy::Finish),
         }],
         scheduled_completions: Vec::new(),

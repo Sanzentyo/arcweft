@@ -158,9 +158,21 @@ body Source and must agree with its attested handle type; the Thread operation d
 ThreadHandle. A ThreadHandle also requires accepted-launch producer custody.
 An inert Source locator grants no such authority: restoration must resolve the
 original Source and check its declared handle type before a value becomes live.
-`TaskOutcomeContract::Standalone` and `Program` select payload validation
-authority, rather than the executor or language carrier. Both carriers require
-the exact payload type. Await projects the payload from either checked source type.
+Both task handle types require the declared payload type. The convenience
+methods on `TaskOutcomeContract` bind a `Standalone` contract before admitting
+a payload. A `Program` contract needs its executable and any required
+invocation binding. Its producer publishes through the resulting
+`BoundTaskOutcome`. The variants of `TaskOutcomeValueError` distinguish a
+binding failure, a resource limit, a type mismatch and a missing `Result` carrier.
+A domain `Result::Err` is a valid Ready value when it matches that contract.
+Await projects the payload from either checked source type.
+
+During restoration, an inert handle must agree with its saved task identity
+before any callable in the request can be rebuilt. Invocation sequences and
+launch ordinals must agree with the accepted journal. A missing, duplicate or
+inconsistent frontier rejects the image before publication. The registry can
+then accept a corrected image with a fresh admission context. Errors retain the
+original handle or producer failure across the snapshot boundary.
 Native rollback resolves a saved Program handle through its retained original
 plan lease and source namespace.
 

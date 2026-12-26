@@ -173,7 +173,7 @@ impl ProjectionBudget {
         Self::check_limit(
             Kind::NameBytes,
             u64::try_from(name.len()).unwrap_or(u64::MAX),
-            u64::from(RuntimeSchemaLimits::engine_default().max_string_bytes),
+            RuntimeSchemaLimits::engine_default().max_string_bytes,
         )
     }
 }

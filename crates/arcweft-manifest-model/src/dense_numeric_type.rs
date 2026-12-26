@@ -1,30 +1,32 @@
-//! Closed scalar width and container roles for dense numeric values.
+//! Closed scalar format and container roles for dense numeric values.
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-pub enum RuntimeFloatWidth {
-    F32,
-    F64,
-}
+pub use arcweft_primitives::float::FloatFormat;
 
 /// One complete source and runtime type. Shapes belong to the actual value.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum RuntimeDenseNumericType {
-    Matrix(RuntimeFloatWidth),
-    Tensor(RuntimeFloatWidth),
+    Matrix(FloatFormat),
+    Tensor(FloatFormat),
 }
 
 impl RuntimeDenseNumericType {
-    pub const ALL: [Self; 4] = [
-        Self::Matrix(RuntimeFloatWidth::F32),
-        Self::Matrix(RuntimeFloatWidth::F64),
-        Self::Tensor(RuntimeFloatWidth::F32),
-        Self::Tensor(RuntimeFloatWidth::F64),
+    pub const ALL: [Self; 2 * FloatFormat::ALL.len()] = [
+        Self::Matrix(FloatFormat::F16),
+        Self::Matrix(FloatFormat::BF16),
+        Self::Matrix(FloatFormat::F128),
+        Self::Matrix(FloatFormat::F32),
+        Self::Matrix(FloatFormat::F64),
+        Self::Tensor(FloatFormat::F16),
+        Self::Tensor(FloatFormat::BF16),
+        Self::Tensor(FloatFormat::F128),
+        Self::Tensor(FloatFormat::F32),
+        Self::Tensor(FloatFormat::F64),
     ];
-    pub const fn scalar_width(self) -> RuntimeFloatWidth {
+    pub const fn scalar_format(self) -> FloatFormat {
         match self {
-            Self::Matrix(width) | Self::Tensor(width) => width,
+            Self::Matrix(format) | Self::Tensor(format) => format,
         }
     }
 
@@ -37,10 +39,16 @@ impl RuntimeDenseNumericType {
 
     pub const fn source_label(self) -> &'static str {
         match self {
-            Self::Matrix(RuntimeFloatWidth::F32) => "MatrixF32",
-            Self::Matrix(RuntimeFloatWidth::F64) => "MatrixF64",
-            Self::Tensor(RuntimeFloatWidth::F32) => "TensorF32",
-            Self::Tensor(RuntimeFloatWidth::F64) => "TensorF64",
+            Self::Matrix(FloatFormat::F16) => "MatrixF16",
+            Self::Matrix(FloatFormat::BF16) => "MatrixBF16",
+            Self::Matrix(FloatFormat::F128) => "MatrixF128",
+            Self::Matrix(FloatFormat::F32) => "MatrixF32",
+            Self::Matrix(FloatFormat::F64) => "MatrixF64",
+            Self::Tensor(FloatFormat::F16) => "TensorF16",
+            Self::Tensor(FloatFormat::BF16) => "TensorBF16",
+            Self::Tensor(FloatFormat::F128) => "TensorF128",
+            Self::Tensor(FloatFormat::F32) => "TensorF32",
+            Self::Tensor(FloatFormat::F64) => "TensorF64",
         }
     }
 
@@ -50,28 +58,20 @@ impl RuntimeDenseNumericType {
 
     /// Canonical ordered container and scalar roles in semantic transcripts.
     pub const fn semantic_parts(self) -> [u8; 2] {
-        let (container, width) = match self {
-            Self::Matrix(width) => (0, width),
-            Self::Tensor(width) => (1, width),
+        let (container, format) = match self {
+            Self::Matrix(format) => (0, format),
+            Self::Tensor(format) => (1, format),
         };
-        [
-            container,
-            match width {
-                RuntimeFloatWidth::F32 => 0,
-                RuntimeFloatWidth::F64 => 1,
-            },
-        ]
+        [container, format.semantic_tag()]
     }
 
     pub const fn from_semantic_parts(parts: [u8; 2]) -> Option<Self> {
-        let width = match parts[1] {
-            0 => RuntimeFloatWidth::F32,
-            1 => RuntimeFloatWidth::F64,
-            _ => return None,
+        let Some(format) = FloatFormat::from_semantic_tag(parts[1]) else {
+            return None;
         };
         match parts[0] {
-            0 => Some(Self::Matrix(width)),
-            1 => Some(Self::Tensor(width)),
+            0 => Some(Self::Matrix(format)),
+            1 => Some(Self::Tensor(format)),
             _ => None,
         }
     }
@@ -103,9 +103,9 @@ mod tests {
             );
         }
         assert_eq!(RuntimeDenseNumericType::from_semantic_parts([2, 0]), None);
-        assert_eq!(RuntimeDenseNumericType::from_semantic_parts([0, 2]), None);
+        assert_eq!(RuntimeDenseNumericType::from_semantic_parts([0, 5]), None);
         assert_eq!(
-            RuntimeDenseNumericType::from_source_label("TensorF16"),
+            RuntimeDenseNumericType::from_source_label("TensorF80"),
             None
         );
     }

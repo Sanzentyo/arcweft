@@ -196,7 +196,6 @@ fn filtered_initial_owned_line_root_defer_source(outcome: &str) -> String {
 
 #[test]
 fn saved_awbc_initial_line_root_defer_rejects_forged_capture_custody() {
-    use arcweft_core::executor::ArcweftRuntimeExecutorSnapshot;
     let mut checked = false;
     assert_saved_awbc_checking(
         &initial_owned_line_root_defer_source(),
@@ -225,8 +224,6 @@ fn saved_awbc_initial_line_root_defer_rejects_forged_capture_custody() {
                     else {
                         continue;
                     };
-                    let before = executor.snapshot().unwrap();
-                    let mut mutations = Vec::new();
                     for field in [
                         "execution",
                         "registration",
@@ -245,7 +242,12 @@ fn saved_awbc_initial_line_root_defer_rejects_forged_capture_custody() {
                         } else {
                             (value.as_u64().unwrap() + 1).into()
                         };
-                        mutations.push(forged);
+                        let expected = if field == "execution" {
+                            LineRuntimeError::WrongOwner
+                        } else {
+                            LineRuntimeError::InvalidRestoredDeferredState
+                        };
+                        executor = reject_line_snapshot(executor, forged, expected);
                     }
                     for duplicate in [false, true] {
                         let mut forged = save.clone();
@@ -269,29 +271,12 @@ fn saved_awbc_initial_line_root_defer_rejects_forged_capture_custody() {
                         } else {
                             packets.remove(index);
                         }
-                        mutations.push(forged);
-                    }
-                    for forged in mutations {
-                        let forged = serde_json::from_value(forged).unwrap();
-                        let error = match executor.bind_product_save_snapshot(forged) {
-                            Err(error) => error.to_string(),
-                            Ok(bound) => {
-                                let Err(rejected) = executor.restore_snapshot(
-                                    ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound),
-                                ) else {
-                                    panic!("forged defer custody must be refused");
-                                };
-                                let (unchanged, error) = rejected.into_parts();
-                                executor = unchanged;
-                                error.to_string()
-                            }
+                        let expected = if duplicate {
+                            LineRuntimeError::InvalidRestoredDeferredState
+                        } else {
+                            LineRuntimeError::WrongOwner
                         };
-                        assert!(
-                            error.contains("deferred")
-                                || error.contains("owned by another runtime slot"),
-                            "{error}"
-                        );
-                        assert_eq!(executor.snapshot().unwrap(), before);
+                        executor = reject_line_snapshot(executor, forged, expected);
                     }
                     checked = true;
                     return executor;
@@ -599,7 +584,7 @@ fn saved_awbc_deferred_dialogue_rejects_missing_or_replaced_receiver() {
             if checked {
                 return executor;
             }
-            let Some((index, _)) = save["child_fibers"]
+            let Some((index, child)) = save["child_fibers"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -612,6 +597,10 @@ fn saved_awbc_deferred_dialogue_rejects_missing_or_replaced_receiver() {
             else {
                 return executor;
             };
+            let activation = serde_json::from_value(
+                child["fiber"]["suspension"]["reason"]["DialogueActive"]["activation"].clone(),
+            )
+            .unwrap();
             for replace in [false, true] {
                 let before = executor.snapshot().unwrap();
                 let mut forged = save.clone();
@@ -626,7 +615,16 @@ fn saved_awbc_deferred_dialogue_rejects_missing_or_replaced_receiver() {
                 }
                 let forged = serde_json::from_value(forged).unwrap();
                 let error = executor.bind_product_save_snapshot(forged).unwrap_err();
-                assert!(error.to_string().contains("matching receiver"), "{error}");
+                assert_eq!(
+                    error,
+                    arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError::RetainedValue(
+                        Box::new(arcweft_core::value::AwbcRuntimeValueSnapshotError::from(
+                            arcweft_core::awbc::fiber::FiberStateError::InvalidDialogueReceiver {
+                                activation
+                            }
+                        ))
+                    )
+                );
                 assert_eq!(executor.snapshot().unwrap(), before);
             }
             checked = true;
@@ -689,10 +687,13 @@ entry cli @entry.main { goto @flow.main }
         for _ in 0..512 {
             let result = step(Default::default(), Default::default());
             assert!(result.stats.executed_ops <= 1);
-            diagnosed |= !result.output.diagnostics.is_empty();
+            diagnosed |=
+                result.output.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.trap_code() == Some(RuntimeTrapCode::DivisionByZero)
+                });
             logs.extend(log_messages(&result.output.effects.line));
-            if let arcweft_core::engine::FlowFiberStatus::Failed(message) = result.fiber_status {
-                assert!(message.contains("division by zero"), "{message}");
+            if let arcweft_core::engine::FlowFiberStatus::Failed(failure) = result.fiber_status {
+                assert_eq!(failure.trap_code(), Some(RuntimeTrapCode::DivisionByZero));
                 assert!(diagnosed);
                 assert_eq!(logs, ["body", "child cleanup", "outer failed"]);
                 return;
@@ -796,7 +797,11 @@ fn saved_awbc_ordinary_flow_defer_rejects_forged_packet_and_child_slots() {
                             *value = (value.as_str().unwrap().parse::<u64>().unwrap() + 1)
                                 .to_string()
                                 .into();
-                            executor = reject_capture_save(executor, forged);
+                            executor = reject_line_snapshot(
+                                executor,
+                                forged,
+                                LineRuntimeError::WrongOwner,
+                            );
                         }
                         if packet {
                             for field in ["registration", "ordinal", "scope"] {
@@ -815,7 +820,11 @@ fn saved_awbc_ordinary_flow_defer_rejects_forged_packet_and_child_slots() {
                                     "scope" => serde_json::Value::Null,
                                     _ => unreachable!(),
                                 };
-                                executor = reject_capture_save(executor, forged);
+                                executor = reject_line_snapshot(
+                                    executor,
+                                    forged,
+                                    LineRuntimeError::WrongOwner,
+                                );
                             }
                             let mut forged = save.clone();
                             let frame = forged["fiber"]["frames"]
@@ -840,7 +849,11 @@ fn saved_awbc_ordinary_flow_defer_rejects_forged_packet_and_child_slots() {
                                 .position(|packet| packet["id"] == slot["registration"])
                                 .unwrap();
                             packets.remove(index);
-                            executor = reject_capture_save(executor, forged);
+                            executor = reject_line_snapshot(
+                                executor,
+                                forged,
+                                LineRuntimeError::WrongOwner,
+                            );
                             packet_seen = true;
                         } else {
                             child_seen = true;
@@ -907,7 +920,8 @@ fn saved_awbc_initial_line_input_rejects_forged_packet_and_activation_slots() {
                         } else {
                             (value.as_u64().unwrap() + 1).into()
                         };
-                        executor = reject_capture_save(executor, forged);
+                        executor =
+                            reject_line_snapshot(executor, forged, LineRuntimeError::WrongOwner);
                         assert_eq!(executor.snapshot().unwrap(), before);
                     }
                     if packet {
@@ -917,7 +931,8 @@ fn saved_awbc_initial_line_input_rejects_forged_packet_and_activation_slots() {
                             ["handles"]["ledger"]["leases"][key]["owner"]["ParentFiber"]["slot"]["operand"]
                             ["ordinal"];
                         *ordinal = (ordinal.as_u64().unwrap() + 1).into();
-                        executor = reject_capture_save(executor, forged);
+                        executor =
+                            reject_line_snapshot(executor, forged, LineRuntimeError::WrongOwner);
                         assert_eq!(executor.snapshot().unwrap(), before);
                         let mut forged = save.clone();
                         let child = forged["child_fibers"]
@@ -953,26 +968,6 @@ fn saved_awbc_initial_line_input_rejects_forged_packet_and_activation_slots() {
         packet_seen && activation_seen,
         "the actual input crossed both public save frontiers"
     );
-}
-
-fn reject_capture_save(
-    executor: arcweft_core::executor::ArcweftRuntimeExecutor,
-    forged: serde_json::Value,
-) -> arcweft_core::executor::ArcweftRuntimeExecutor {
-    use arcweft_core::executor::ArcweftRuntimeExecutorSnapshot;
-    let saved = serde_json::from_value(forged).unwrap();
-    let saved = executor.bind_product_save_snapshot(saved).unwrap();
-    let Err(rejected) =
-        executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(saved))
-    else {
-        panic!("the published lease must match its actual packet or child slot");
-    };
-    let (unchanged, error) = rejected.into_parts();
-    assert!(
-        error.to_string().contains("owned by another runtime slot"),
-        "{error}"
-    );
-    unchanged
 }
 
 #[test]

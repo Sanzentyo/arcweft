@@ -6,6 +6,7 @@
 :observe
 :actions
 :query opening
+:query advance
 let observed = observe()
 :bindings
 :history

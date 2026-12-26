@@ -1247,8 +1247,10 @@ fn instantiation_matches(id: &CallableCandidateId, instantiation: &CallableInsta
             | CallableCandidateId::Drop(_),
             CallableInstantiation::Receiver { .. },
         )
-        | (CallableCandidateId::Environment(_), CallableInstantiation::Receiver { .. })
-        | (CallableCandidateId::Environment(_), CallableInstantiation::TypeReceiver { .. })
+        | (
+            CallableCandidateId::Environment(_),
+            CallableInstantiation::Receiver { .. } | CallableInstantiation::TypeReceiver { .. },
+        )
         | (
             CallableCandidateId::FxConstructor(_)
             | CallableCandidateId::Builtin(_)

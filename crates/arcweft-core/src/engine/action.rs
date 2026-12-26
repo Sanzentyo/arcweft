@@ -187,22 +187,13 @@ impl Engine {
             .preflight_emission_header(payload_type, &mut admission)?;
         let image = self
             .inert_rollback_image()
-            .map_err(|message| RuntimeEffectExecutionError::Checkpoint { message })?;
+            .map_err(|source| RuntimeEffectExecutionError::Checkpoint(Box::new(source)))?;
         let result = (|| {
             let payload = self.evaluate_expr_with_backend(payload, backend)?;
             self.actions
                 .emit(payload_type, RuntimePayload::new(payload), &mut admission)
                 .map_err(|error| RuntimeEffectExecutionError::Admission(error.error))
         })();
-        if let Err(cause) = result {
-            *self = Self::from_rollback_image(image, &owner).map_err(|message| {
-                RuntimeEffectExecutionError::Rollback {
-                    cause: Box::new(cause.clone()),
-                    message,
-                }
-            })?;
-            return Err(cause);
-        }
-        Ok(())
+        result.map_err(|cause| self.rollback_effect(image, &owner, cause))
     }
 }

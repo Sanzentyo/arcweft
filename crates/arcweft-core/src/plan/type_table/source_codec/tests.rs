@@ -148,8 +148,6 @@ pub(in crate::plan) fn full_table() -> RuntimePlanTypeTable {
     for projection in [
         P::Never,
         P::Bool,
-        P::F32,
-        P::F64,
         P::String,
         P::Color,
         P::Char,
@@ -168,6 +166,12 @@ pub(in crate::plan) fn full_table() -> RuntimePlanTypeTable {
     }
     for width in [U::U8, U::U16, U::U32, U::U64, U::U128, U::USize] {
         add(&mut seeds, P::Unsigned(width));
+    }
+    for format in arcweft_primitives::float::FloatFormat::ALL {
+        add(&mut seeds, P::Float(format));
+    }
+    for kind in arcweft_interaction_model::presentation::PresentationResourceKind::ALL {
+        add(&mut seeds, P::PresentationResource(kind));
     }
     for dense in crate::math::RuntimeDenseNumericType::ALL {
         add(&mut seeds, P::DenseNumeric(dense));
@@ -342,7 +346,7 @@ pub(in crate::plan) fn full_table() -> RuntimePlanTypeTable {
             },
         );
     }
-    for tag in 0..=35 {
+    for tag in 0..=u8::MAX {
         let Some(kind) = RuntimeAgentOperationalType::from_semantic_tag(tag) else {
             continue;
         };
@@ -356,14 +360,28 @@ pub(in crate::plan) fn full_table() -> RuntimePlanTypeTable {
     table(seeds)
 }
 
+pub(in crate::plan) fn assert_complete_type_algebra(table: &RuntimePlanTypeTable) {
+    use std::collections::BTreeSet;
+    let kinds = table
+        .declarations()
+        .map(|row| row.projection().executable_semantic_kind())
+        .collect::<BTreeSet<_>>();
+    // Float uses tag 6 and a separate format byte. Tag 7 is unassigned.
+    assert_eq!(kinds, (0..=6).chain(8..=38).collect());
+    let formats = table
+        .declarations()
+        .filter_map(|row| match row.projection() {
+            P::Float(format) => Some(*format),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(formats, arcweft_primitives::float::FloatFormat::ALL.into());
+}
+
 #[test]
 fn complete_original_type_algebra_round_trips_through_existing_graph_admission() {
     let original = full_table();
-    let mut kinds = [false; 38];
-    for declaration in original.declarations() {
-        kinds[declaration.projection().executable_semantic_kind() as usize] = true;
-    }
-    assert!(kinds.into_iter().all(|covered| covered));
+    assert_complete_type_algebra(&original);
     let bytes = original.encode_sources(limits(), &mut meter()).unwrap();
     let decoded = RuntimePlanTypeTable::decode_sources(&bytes, limits(), &mut meter()).unwrap();
     assert_eq!(decoded, original);
@@ -466,7 +484,7 @@ fn all_table_frames_can_preflight_before_retention_and_failure_poisoning_is_atom
     let bytes = original.encode_sources(limits(), &mut meter()).unwrap();
     let leaf = one();
     let leaf_bytes = leaf.encode_sources(limits(), &mut meter()).unwrap();
-    let work = 3 * u64::try_from(bytes.len() + leaf_bytes.len()).unwrap();
+    let work = 3 * ((bytes.len() as u64).div_ceil(32) + (leaf_bytes.len() as u64).div_ceil(32));
     let mut bank = TaskSemanticMeter::new(work, u64::MAX);
     let first = RuntimePlanTypeTable::preflight_sources(&bytes, limits(), &mut bank).unwrap();
     let second = RuntimePlanTypeTable::preflight_sources(&leaf_bytes, limits(), &mut bank).unwrap();
@@ -631,7 +649,7 @@ fn exact_aggregate_storage_elements_and_original_work_bank_cover_all_rows() {
         assert!(original.encode_sources(short, &mut meter()).is_err());
         assert!(RuntimePlanTypeTable::decode_sources(&bytes, short, &mut meter()).is_err());
     }
-    let work = 3 * u64::try_from(bytes.len()).unwrap();
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
     for decoding in [false, true] {
         let mut bank = TaskSemanticMeter::new(work + 1, u64::MAX);
         bank.charge_work(1).unwrap();

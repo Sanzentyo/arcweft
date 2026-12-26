@@ -637,8 +637,7 @@ mod tests {
         let parameter = TypeKind::GenericParam(
             source.signature().unwrap().generic_inventory().types()[0]
                 .parameter()
-                .clone()
-                .into(),
+                .clone(),
         );
         let binder = GenericBinder::new(0, 0, 1);
         let local = GenericScope::default().with_binder(binder);
@@ -676,7 +675,6 @@ mod tests {
             &source.signature().unwrap().generic_inventory().types()[0]
                 .parameter()
                 .clone()
-                .into()
         );
         let TypeKind::Function {
             binder: actual_binder,
@@ -731,7 +729,6 @@ mod tests {
         let source = builder.constraint_source_owner(topology, left).unwrap();
         assert!(source.admits(left));
         assert!(!source.admits(right));
-        assert_eq!(source, source.clone());
         assert_eq!(
             source,
             builder.constraint_source_owner(topology, left).unwrap()

@@ -16,7 +16,8 @@ use super::{
     CallableParameterConsumer, CallableParameterIndex, CallableParameterPassing,
     CallableParameterPresence, CallableSignatureSchema, CallableValidator,
     CheckedCallArgumentSlotSource, DialogueApplicationMetadataCoordinate, FmtParameterId,
-    OpenArgumentId, SpreadArgumentPolicy, UnknownNamedArgumentPolicy,
+    OpenArgumentId, ResolvedCallable, ResolvedCallableBaseInstantiation, SpreadArgumentPolicy,
+    UnknownNamedArgumentPolicy,
 };
 use crate::types::TypeKind;
 
@@ -503,12 +504,225 @@ impl PreparedDialogueApplicationMetadataInventory {
     }
 }
 
-/// Maps one authored argument list to one candidate schema without checking
-/// expression types. `None` is a terminal shape rejection for that candidate.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one source-ordered mapping transaction owns named, positional, recovered, and spread slot accounting"
-)]
+/// One candidate group's assignment state. A successful prefix does not
+/// imply that the full call can be admitted.
+struct ArgumentBinder<'a> {
+    schema: &'a CallableSignatureSchema,
+    group: CallableGroupIndex,
+    parameters: &'a [CallableParameter],
+    provided: Vec<bool>,
+    positional: usize,
+}
+
+enum SlotBinding<'a> {
+    Parameter(&'a CallableParameter),
+    Open(&'a CallArgumentName),
+    SpreadContainer {
+        parameter: Option<&'a CallableParameter>,
+        policy: CallableRestContainerPolicy,
+    },
+}
+
+impl SlotBinding<'_> {
+    fn coordinate(&self, group: CallableGroupIndex) -> Option<CallableParameterCoordinate> {
+        let parameter = match self {
+            Self::Parameter(parameter)
+            | Self::SpreadContainer {
+                parameter: Some(parameter),
+                ..
+            } => parameter,
+            Self::Open(_)
+            | Self::SpreadContainer {
+                parameter: None, ..
+            } => return None,
+        };
+        Some(CallableParameterCoordinate::new(group, parameter.index()))
+    }
+}
+
+impl<'a> ArgumentBinder<'a> {
+    fn new(
+        schema: &'a CallableSignatureSchema,
+        position: CallableParameterCoordinate,
+        implicit: Option<CallableParameterIndex>,
+    ) -> Option<Self> {
+        let group = schema.group(position.group())?;
+        let parameters = group.parameters();
+        let positional = position.parameter().get();
+        if positional > 0 && positional >= parameters.len() {
+            return None;
+        }
+        let mut provided = vec![false; parameters.len()];
+        provided[..positional].fill(true);
+        if let Some(implicit) = implicit {
+            let slot = provided.get_mut(implicit.get())?;
+            if *slot {
+                return None;
+            }
+            *slot = true;
+        }
+        Some(Self {
+            schema,
+            group: group.index(),
+            parameters,
+            provided,
+            positional,
+        })
+    }
+
+    fn next(&mut self) -> Option<CallableParameterCoordinate> {
+        let parameter =
+            next_positional_parameter(self.parameters, &self.provided, &mut self.positional)?;
+        Some(CallableParameterCoordinate::new(
+            self.group,
+            parameter.index(),
+        ))
+    }
+
+    fn positional(&mut self) -> Option<&'a CallableParameter> {
+        take_positional_parameter(self.parameters, &mut self.provided, &mut self.positional)
+    }
+
+    /// Stop on the first invalid argument. A consumer must discard this
+    /// transaction on failure, including partially supplied literal spreads.
+    fn bind(
+        &mut self,
+        module: &HirModule,
+        argument: &HirCallArgument,
+        last: bool,
+        mut emit: impl FnMut(CheckedCallArgumentSlotSource, SlotBinding<'_>) -> Option<()>,
+    ) -> Option<MappedCallArgumentPassing> {
+        let source = CheckedCallArgumentSlotSource::Expression(argument.value());
+        match argument {
+            HirCallArgument::Positional { .. } => {
+                emit(source, SlotBinding::Parameter(self.positional()?))?;
+                Some(MappedCallArgumentPassing::Positional)
+            }
+            HirCallArgument::Named { .. } => {
+                let name = argument.resolved_name()?;
+                let binding = if let Some(parameter) = named_parameter(self.parameters, name) {
+                    if parameter.passing() != CallableParameterPassing::RestNamed
+                        && std::mem::replace(&mut self.provided[parameter.index().get()], true)
+                    {
+                        return None;
+                    }
+                    SlotBinding::Parameter(parameter)
+                } else if self.schema.allows_open_name(name)
+                    && self.schema.argument_policy().unknown_named()
+                        == UnknownNamedArgumentPolicy::OpenSupply
+                {
+                    SlotBinding::Open(name)
+                } else {
+                    return None;
+                };
+                emit(source, binding)?;
+                Some(MappedCallArgumentPassing::Named)
+            }
+            HirCallArgument::Spread { .. } => {
+                let policy = self.schema.argument_policy().spread();
+                if policy == SpreadArgumentPolicy::Reject {
+                    return None;
+                }
+                if policy != SpreadArgumentPolicy::Unchecked
+                    && let Some(elements) = literal_elements(module, argument.value())
+                {
+                    for element in elements {
+                        emit(element, SlotBinding::Parameter(self.positional()?))?;
+                    }
+                } else {
+                    if !last {
+                        return None;
+                    }
+                    let (parameter, policy) = match policy {
+                        SpreadArgumentPolicy::Unchecked => (
+                            self.parameters.iter().find(|parameter| {
+                                parameter.passing() == CallableParameterPassing::RestPositional
+                            }),
+                            CallableRestContainerPolicy::Positional,
+                        ),
+                        SpreadArgumentPolicy::TypedRest => {
+                            let parameter = typed_rest_parameter(self.parameters)?;
+                            let container =
+                                if parameter.passing() == CallableParameterPassing::RestNamed {
+                                    CallableRestContainerPolicy::Named
+                                } else {
+                                    CallableRestContainerPolicy::Positional
+                                };
+                            (Some(parameter), container)
+                        }
+                        SpreadArgumentPolicy::FixedLiteralOnly | SpreadArgumentPolicy::Reject => {
+                            return None;
+                        }
+                    };
+                    emit(source, SlotBinding::SpreadContainer { parameter, policy })?;
+                }
+                Some(MappedCallArgumentPassing::Spread)
+            }
+        }
+    }
+}
+
+impl ResolvedCallable {
+    /// Use the same argument assignments as the checker for the focused
+    /// prefix. Never infer a new overload selection or issue execution slots.
+    pub(crate) fn parameter_for_prefix<E>(
+        &self,
+        module: &HirModule,
+        arguments: &[HirCallArgument],
+        active: usize,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<CallableParameterCoordinate>, E> {
+        let group = self.call_group();
+        let implicit = match self.instantiation() {
+            ResolvedCallableBaseInstantiation::Extension {
+                group: receiver,
+                parameter,
+                ..
+            } if *receiver == group => Some(*parameter),
+            _ => None,
+        };
+        let Some(mut binder) = ArgumentBinder::new(self.schema(), self.position(), implicit) else {
+            return Ok(None);
+        };
+        for (ordinal, argument) in arguments.iter().enumerate() {
+            charge()?;
+            let mut first = true;
+            let mut focus = None;
+            let mut work = Ok(());
+            let mapped = binder.bind(
+                module,
+                argument,
+                ordinal + 1 == arguments.len(),
+                |_, target| {
+                    if first {
+                        focus = target.coordinate(group);
+                        first = false;
+                    } else {
+                        work = charge();
+                        if work.is_err() {
+                            return None;
+                        }
+                        if focus != target.coordinate(group) {
+                            focus = None;
+                        }
+                    }
+                    Some(())
+                },
+            );
+            work?;
+            if mapped.is_none() {
+                return Ok(None);
+            }
+            if ordinal == active {
+                return Ok(focus);
+            }
+        }
+        Ok(binder.next())
+    }
+}
+
+/// Map the whole authored argument list to a candidate without checking
+/// expression types. The caller rejects the candidate if any shape fails.
 pub(crate) fn map_call_arguments(
     module: &HirModule,
     schema: &CallableSignatureSchema,
@@ -517,178 +731,68 @@ pub(crate) fn map_call_arguments(
     arguments: &[HirCallArgument],
     implicit: Option<CallableParameterIndex>,
 ) -> Option<PreparedCallArgumentMapping> {
-    let group = schema.group(position.group())?;
+    let mut binder = ArgumentBinder::new(schema, position, implicit)?;
     let schema_digest = schema.semantic_digest();
-    let parameters = group.parameters();
-    let mut provided = vec![false; parameters.len()];
-    let mut positional = position.parameter().get();
-    if positional > 0 && positional >= parameters.len() {
-        return None;
-    }
-    provided[..positional].fill(true);
-    if let Some(implicit) = implicit {
-        let slot = provided.get_mut(implicit.get())?;
-        if *slot {
-            return None;
-        }
-        *slot = true;
-    }
     let mut unchecked_or_open_slots = 0usize;
     let mut mapped_arguments = Vec::with_capacity(arguments.len());
-
-    for (argument_ordinal, argument) in arguments.iter().enumerate() {
-        let passing = match argument {
-            HirCallArgument::Positional { .. } => MappedCallArgumentPassing::Positional,
-            HirCallArgument::Named { .. } => MappedCallArgumentPassing::Named,
-            HirCallArgument::Spread { .. } => MappedCallArgumentPassing::Spread,
-        };
+    for (ordinal, argument) in arguments.iter().enumerate() {
         let mut slots = Vec::new();
-        match argument {
-            HirCallArgument::Positional { .. } => {
-                let parameter =
-                    take_positional_parameter(parameters, &mut provided, &mut positional)?;
-                push_mapped_slot(
-                    &mut slots,
-                    argument.value(),
-                    group.index(),
-                    Some(parameter),
-                    &mut unchecked_or_open_slots,
-                )?;
-            }
-            HirCallArgument::Named { .. } => {
-                let name = argument.resolved_name()?;
-                if let Some(parameter) = named_parameter(parameters, name) {
-                    if parameter.passing() != CallableParameterPassing::RestNamed {
-                        let index = parameter.index().get();
-                        if provided[index] {
-                            return None;
-                        }
-                        provided[index] = true;
-                    }
-                    push_mapped_slot(
-                        &mut slots,
-                        argument.value(),
-                        group.index(),
-                        Some(parameter),
-                        &mut unchecked_or_open_slots,
-                    )?;
-                } else {
-                    let policy = schema.argument_policy();
-                    if !schema.allows_open_name(name) {
-                        return None;
-                    }
-                    match policy.unknown_named() {
-                        UnknownNamedArgumentPolicy::Reject => return None,
-                        UnknownNamedArgumentPolicy::OpenSupply => {
-                            unchecked_or_open_slots = unchecked_or_open_slots.checked_add(1)?;
-                            slots.push(MappedCallArgumentSlot {
-                                slot: CallableArgumentSlotIndex::try_from_usize(0).ok()?,
-                                source: CheckedCallArgumentSlotSource::Expression(argument.value()),
-                                coordinate: None,
-                                open: Some(OpenArgumentId::new(
-                                    schema.semantic_digest(),
-                                    name.clone(),
-                                )),
-                                source_projection: PreparedArgumentSourceProjection::Scalar,
-                                expected: None,
-                            });
-                        }
-                    }
-                }
-            }
-            HirCallArgument::Spread { .. } => match schema.argument_policy().spread() {
-                SpreadArgumentPolicy::Reject => return None,
-                SpreadArgumentPolicy::Unchecked => {
-                    if argument_ordinal + 1 != arguments.len() {
-                        return None;
-                    }
-                    unchecked_or_open_slots = unchecked_or_open_slots.checked_add(1)?;
-                    let rest = parameters.iter().find(|parameter| {
-                        parameter.passing() == CallableParameterPassing::RestPositional
-                    });
-                    slots.push(MappedCallArgumentSlot {
-                        slot: CallableArgumentSlotIndex::try_from_usize(0).ok()?,
-                        source: CheckedCallArgumentSlotSource::Expression(argument.value()),
-                        coordinate: rest.map(|parameter| {
-                            CallableParameterCoordinate::new(group.index(), parameter.index())
-                        }),
-                        open: None,
-                        source_projection: PreparedArgumentSourceProjection::InferSpreadContainer {
-                            policy: CallableRestContainerPolicy::Positional,
-                        },
-                        expected: None,
-                    });
-                }
-                SpreadArgumentPolicy::FixedLiteralOnly => {
-                    let sources = fixed_literal_spread_sources(module, argument.value())?;
-                    for source in sources {
-                        let parameter =
-                            take_positional_parameter(parameters, &mut provided, &mut positional)?;
-                        push_mapped_slot(
-                            &mut slots,
-                            source,
-                            group.index(),
-                            Some(parameter),
-                            &mut unchecked_or_open_slots,
-                        )?;
-                    }
-                }
-                SpreadArgumentPolicy::TypedRest => {
-                    if let Some(sources) = fixed_literal_spread_sources(module, argument.value()) {
-                        for source in sources {
-                            let parameter = take_positional_parameter(
-                                parameters,
-                                &mut provided,
-                                &mut positional,
-                            )?;
-                            push_mapped_slot(
-                                &mut slots,
-                                source,
-                                group.index(),
-                                Some(parameter),
-                                &mut unchecked_or_open_slots,
-                            )?;
-                        }
-                    } else {
-                        if argument_ordinal + 1 != arguments.len() {
-                            return None;
-                        }
-                        let parameter = typed_rest_parameter(parameters)?;
-                        unchecked_or_open_slots = unchecked_or_open_slots.checked_add(1)?;
-                        slots.push(MappedCallArgumentSlot {
-                            slot: CallableArgumentSlotIndex::try_from_usize(0).ok()?,
-                            source: CheckedCallArgumentSlotSource::Expression(argument.value()),
-                            coordinate: Some(CallableParameterCoordinate::new(
-                                group.index(),
-                                parameter.index(),
-                            )),
-                            open: None,
-                            source_projection:
-                                PreparedArgumentSourceProjection::InferSpreadContainer {
-                                    policy: if parameter.passing()
-                                        == CallableParameterPassing::RestNamed
-                                    {
-                                        CallableRestContainerPolicy::Named
-                                    } else {
-                                        CallableRestContainerPolicy::Positional
-                                    },
-                                },
-                            // The runtime container family determines how the
-                            // rest item type is projected. Retain the typed
-                            // parameter coordinate, but do not pretend that
-                            // the container expression has the item type.
-                            expected: None,
+        let passing = binder.bind(
+            module,
+            argument,
+            ordinal + 1 == arguments.len(),
+            |source, target| {
+                let coordinate = target.coordinate(position.group());
+                let (open, source_projection, expected) = match target {
+                    SlotBinding::Parameter(parameter) => {
+                        let expected = parameter.declared_type().and_then(|ty| {
+                            if parameter.passing() == CallableParameterPassing::RestNamed {
+                                match ty {
+                                    TypeKind::Map { value, .. } => Some(value.as_ref().clone()),
+                                    _ => None,
+                                }
+                            } else {
+                                Some(ty.clone())
+                            }
                         });
+                        (None, PreparedArgumentSourceProjection::Scalar, expected)
                     }
+                    SlotBinding::Open(name) => (
+                        Some(OpenArgumentId::new(schema_digest, name.clone())),
+                        PreparedArgumentSourceProjection::Scalar,
+                        None,
+                    ),
+                    SlotBinding::SpreadContainer { policy, .. } => (
+                        None,
+                        PreparedArgumentSourceProjection::InferSpreadContainer { policy },
+                        None,
+                    ),
+                };
+                if expected.is_none() {
+                    unchecked_or_open_slots = unchecked_or_open_slots.checked_add(1)?;
                 }
+                slots.push(MappedCallArgumentSlot {
+                    slot: CallableArgumentSlotIndex::try_from_usize(slots.len()).ok()?,
+                    source,
+                    coordinate,
+                    open,
+                    source_projection,
+                    expected,
+                });
+                Some(())
             },
-        }
+        )?;
         mapped_arguments.push(MappedCallArgument {
             source: argument.value(),
             passing,
             slots,
         });
     }
+    let ArgumentBinder {
+        parameters,
+        provided,
+        ..
+    } = binder;
 
     if matches!(schema.validator(), CallableValidator::Format)
         && [
@@ -757,44 +861,6 @@ fn take_positional_parameter<'a>(
     Some(parameter)
 }
 
-fn push_mapped_slot(
-    slots: &mut Vec<MappedCallArgumentSlot>,
-    source: impl Into<CheckedCallArgumentSlotSource>,
-    group: CallableGroupIndex,
-    parameter: Option<&CallableParameter>,
-    unchecked_or_open_slots: &mut usize,
-) -> Option<()> {
-    let slot = CallableArgumentSlotIndex::try_from_usize(slots.len()).ok()?;
-    let (coordinate, expected) = parameter.map_or((None, None), |parameter| {
-        let expected = parameter.declared_type().and_then(|declared| {
-            if parameter.passing() == CallableParameterPassing::RestNamed {
-                match declared {
-                    TypeKind::Map { value, .. } => Some(value.as_ref().clone()),
-                    _ => None,
-                }
-            } else {
-                Some(declared.clone())
-            }
-        });
-        (
-            Some(CallableParameterCoordinate::new(group, parameter.index())),
-            expected,
-        )
-    });
-    if expected.is_none() {
-        *unchecked_or_open_slots = unchecked_or_open_slots.checked_add(1)?;
-    }
-    slots.push(MappedCallArgumentSlot {
-        slot,
-        source: source.into(),
-        coordinate,
-        open: None,
-        source_projection: PreparedArgumentSourceProjection::Scalar,
-        expected,
-    });
-    Some(())
-}
-
 fn next_positional_parameter<'a>(
     parameters: &'a [CallableParameter],
     provided: &[bool],
@@ -840,7 +906,7 @@ fn named_parameter<'a>(
         })
 }
 
-fn typed_rest_parameter<'a>(parameters: &'a [CallableParameter]) -> Option<&'a CallableParameter> {
+fn typed_rest_parameter(parameters: &[CallableParameter]) -> Option<&CallableParameter> {
     let mut rest = parameters.iter().filter(|parameter| {
         matches!(
             parameter.passing(),
@@ -865,32 +931,31 @@ fn required_fixed_parameter_is_missing(
     })
 }
 
-fn fixed_literal_spread_sources(
+/// Borrow physical sources directly. Compact numeric elements retain their
+/// authored ordinals without constructing a temporary list of all elements.
+fn literal_elements(
     module: &HirModule,
     value: ExprId,
-) -> Option<Vec<CheckedCallArgumentSlotSource>> {
-    match module.resolve_expr(value).ok()?.kind() {
-        HirExprKind::BracketSequence(sequence) => Some(
-            sequence
-                .elements()
-                .iter()
-                .copied()
-                .map(CheckedCallArgumentSlotSource::Expression)
-                .collect(),
-        ),
-        HirExprKind::NumericBracketSequence(sequence) => sequence
-            .elements()
+) -> Option<impl Iterator<Item = CheckedCallArgumentSlotSource> + '_> {
+    let (items, count) = match module.resolve_expr(value).ok()?.kind() {
+        HirExprKind::BracketSequence(sequence) => (sequence.elements(), 0u32),
+        HirExprKind::NumericBracketSequence(sequence) => {
+            (&[][..], u32::try_from(sequence.elements().len()).ok()?)
+        }
+        _ => return None,
+    };
+    Some(
+        items
             .iter()
-            .enumerate()
-            .map(|(ordinal, _)| {
-                Some(CheckedCallArgumentSlotSource::CompactNumericElement {
+            .copied()
+            .map(CheckedCallArgumentSlotSource::Expression)
+            .chain((0..count).map(move |ordinal| {
+                CheckedCallArgumentSlotSource::CompactNumericElement {
                     sequence: value,
-                    ordinal: u32::try_from(ordinal).ok()?,
-                })
-            })
-            .collect(),
-        _ => None,
-    }
+                    ordinal,
+                }
+            })),
+    )
 }
 
 impl From<ExprId> for CheckedCallArgumentSlotSource {

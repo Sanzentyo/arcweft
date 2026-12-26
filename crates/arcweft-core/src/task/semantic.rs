@@ -22,6 +22,45 @@ pub(crate) struct TaskSemanticMeter {
     error: Option<TaskSemanticEncodingError>,
 }
 
+/// One source frame may span several counting writers. All nested writers
+/// advance this same prefix, including when a child is counted before its
+/// length field. Only the aggregate size decides how many blocks are paid.
+pub(crate) struct TaskSourceFrame<'a> {
+    meter: &'a mut TaskSemanticMeter,
+    prefix: usize,
+    passes: u64,
+}
+
+impl TaskSourceFrame<'_> {
+    pub(crate) fn advance(&mut self, bytes: usize) -> Result<(), TaskSemanticEncodingError> {
+        self.meter.status()?;
+        let next = self.prefix.checked_add(bytes).ok_or_else(|| {
+            self.meter
+                .reject(TaskSemanticEncodingError::ArithmeticOverflow)
+        })?;
+        let blocks = TaskSemanticMeter::byte_work(next as u64)
+            - TaskSemanticMeter::byte_work(self.prefix as u64);
+        if blocks != 0 {
+            let units = blocks.checked_mul(self.passes).ok_or_else(|| {
+                self.meter
+                    .reject(TaskSemanticEncodingError::ArithmeticOverflow)
+            })?;
+            self.meter.charge_work(units)?;
+        }
+        self.prefix = next;
+        Ok(())
+    }
+
+    /// Visiting a structural node is independent of traversing its encoded bytes.
+    pub(crate) fn visit_node(&mut self) -> Result<(), TaskSemanticEncodingError> {
+        self.meter.charge_work(1)
+    }
+
+    pub(crate) fn reject_owner(&mut self) {
+        self.meter.reject_owner();
+    }
+}
+
 impl TaskSemanticMeter {
     pub(crate) const fn new(max_work: u64, max_bytes: u64) -> Self {
         Self {
@@ -53,7 +92,9 @@ impl TaskSemanticMeter {
     }
 
     fn reject(&mut self, error: TaskSemanticEncodingError) -> TaskSemanticEncodingError {
-        let first = *self.error.get_or_insert(error);
+        // A sibling may already have exhausted the retained group's allowance.
+        let first = self.status().err().unwrap_or(error);
+        self.error = Some(first);
         if let Some(work) = &self.shared_work {
             work.retain_failure(crate::entry::RuntimeSchemaError::TaskSemantic { cause: first });
         }
@@ -135,6 +176,29 @@ impl TaskSemanticMeter {
         Ok(())
     }
 
+    const fn byte_work(bytes: u64) -> u64 {
+        bytes.div_ceil(32)
+    }
+
+    pub(crate) const fn source_frame(&mut self, passes: u64) -> TaskSourceFrame<'_> {
+        TaskSourceFrame {
+            meter: self,
+            prefix: 0,
+            passes,
+        }
+    }
+
+    /// One work unit per started 32-byte block per pass over a complete frame.
+    /// Incremental writers borrow one shared frame via `source_frame`.
+    /// Element visits, handle checks and transcript bytes have separate charges.
+    pub(crate) fn charge_source_passes(
+        &mut self,
+        bytes: usize,
+        passes: u64,
+    ) -> Result<(), TaskSemanticEncodingError> {
+        self.source_frame(passes).advance(bytes)
+    }
+
     pub(crate) fn preflight_bytes(&mut self, bytes: u64) -> Result<(), TaskSemanticEncodingError> {
         self.checked_byte_total(bytes).map(|_| ())
     }
@@ -164,7 +228,7 @@ impl TaskSemanticMeter {
         &mut self,
         bytes: u64,
     ) -> Result<(), TaskSemanticEncodingError> {
-        self.charge_work(bytes.div_ceil(32))?;
+        self.charge_work(Self::byte_work(bytes))?;
         self.bytes = self.checked_byte_total(bytes)?;
         Ok(())
     }
@@ -228,6 +292,10 @@ impl<'a> TaskSemanticEncoder<'a> {
         self.atom(identity);
     }
 
+    pub(crate) fn scalar_u16(&mut self, value: u16) {
+        self.atom(&value.to_le_bytes());
+    }
+
     pub(crate) fn scalar_u64(&mut self, value: u64) {
         self.atom(&value.to_le_bytes());
     }
@@ -254,7 +322,7 @@ impl<'a> TaskSemanticEncoder<'a> {
                 .reject(TaskSemanticEncodingError::StringLengthOverflow);
             return;
         };
-        let chunks = u64::from(length).div_ceil(32);
+        let chunks = TaskSemanticMeter::byte_work(u64::from(length));
         if self.meter.charge_work(1).is_err() || self.meter.charge_work(chunks).is_err() {
             return;
         }
@@ -274,7 +342,7 @@ impl<'a> TaskSemanticEncoder<'a> {
     }
 
     fn length(&mut self, value: usize, error: TaskSemanticEncodingError) {
-        if self.meter.error.is_some() {
+        if self.status().is_err() {
             return;
         }
         match u32::try_from(value) {
@@ -330,10 +398,8 @@ impl<'a> TaskSemanticEncoder<'a> {
 
     /// Transfers the actual checked prefix without exposing a new budget.
     pub(crate) fn finish_hasher(self) -> Result<blake3::Hasher, TaskSemanticEncodingError> {
-        match self.meter.error {
-            Some(error) => Err(error),
-            None => Ok(self.hasher),
-        }
+        self.status()?;
+        Ok(self.hasher)
     }
 }
 
@@ -395,6 +461,122 @@ mod tests {
 
     fn meter() -> TaskSemanticMeter {
         TaskSemanticMeter::new(4_194_304, 67_108_864)
+    }
+
+    #[test]
+    fn source_passes_charge_started_blocks_independently_of_write_boundaries() {
+        for (len, blocks) in [(0, 0), (1, 1), (31, 1), (32, 1), (33, 2), (64, 2), (65, 3)] {
+            let work = blocks * 3;
+            let mut reader = TaskSemanticMeter::new(work, 0);
+            reader.charge_source_passes(len, 3).unwrap();
+            assert_eq!(reader.totals(), (work, 0));
+            let mut writer = TaskSemanticMeter::new(work, 0);
+            let mut frame = writer.source_frame(1);
+            for _ in 0..len {
+                frame.advance(1).unwrap();
+            }
+            writer.charge_source_passes(len, 2).unwrap();
+            assert_eq!(writer.totals(), reader.totals());
+            if len > 0 {
+                let mut short = TaskSemanticMeter::new(work - 1, 0);
+                assert_eq!(
+                    short.charge_source_passes(len, 3),
+                    Err(TaskSemanticEncodingError::SemanticWork)
+                );
+                assert_eq!(short.totals(), (0, 0));
+                assert_eq!(
+                    short.charge_source_passes(33, u64::MAX),
+                    Err(TaskSemanticEncodingError::SemanticWork)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nested_source_writers_share_partial_blocks_and_reject_overflow_before_advancing() {
+        fn child(frame: &mut TaskSourceFrame<'_>) -> Result<(), TaskSemanticEncodingError> {
+            frame.advance(2)?;
+            frame.advance(1)
+        }
+
+        for (limit, expected) in [
+            (6, Ok(())),
+            (5, Err(TaskSemanticEncodingError::SemanticWork)),
+        ] {
+            let mut meter = TaskSemanticMeter::new(limit, 0);
+            let mut frame = meter.source_frame(3);
+            frame.advance(29).unwrap();
+            child(&mut frame).unwrap();
+            assert_eq!(frame.advance(1), expected);
+            assert_eq!(frame.advance(0), expected);
+            assert_eq!(meter.totals(), (if expected.is_ok() { 6 } else { 3 }, 0));
+        }
+
+        let mut meter = TaskSemanticMeter::new(u64::MAX, 0);
+        let mut frame = meter.source_frame(1);
+        frame.advance(1).unwrap();
+        assert_eq!(
+            frame.advance(usize::MAX),
+            Err(TaskSemanticEncodingError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            frame.advance(0),
+            Err(TaskSemanticEncodingError::ArithmeticOverflow)
+        );
+        assert_eq!(meter.totals(), (1, 0));
+    }
+
+    #[test]
+    fn retained_source_writers_share_the_original_work_and_cannot_publish_after_sibling_failure() {
+        use crate::entry::{RuntimeSchemaLimits, schema::value_budget::ValidationWork};
+        use crate::plan::RuntimeTaskPlanSealLimits;
+
+        let mut shared = ValidationWork::new(RuntimeSchemaLimits {
+            max_validation_work: 8,
+            ..RuntimeSchemaLimits::engine_default()
+        });
+        shared.charge_atoms(1, 0).unwrap();
+        let retained = || {
+            TaskSemanticMeter::for_retained(shared.clone(), RuntimeTaskPlanSealLimits::default())
+        };
+        let mut writer = retained();
+        writer.charge_source_passes(33, 3).unwrap();
+        let mut sibling = retained();
+        let mut frame = sibling.source_frame(1);
+        frame.advance(1).unwrap();
+        assert_eq!(shared.consumed(), 8);
+        let encoder = TaskSemanticEncoder::new(b"retained-source.v1\0", &mut writer);
+        assert_eq!(
+            frame.advance(32),
+            Err(TaskSemanticEncodingError::SemanticWork)
+        );
+        assert_eq!(
+            encoder.finish(),
+            Err(TaskSemanticEncodingError::SemanticWork)
+        );
+        writer.reject_owner();
+        assert_eq!(
+            writer.status(),
+            Err(TaskSemanticEncodingError::SemanticWork)
+        );
+        assert_eq!(
+            retained().status(),
+            Err(TaskSemanticEncodingError::SemanticWork)
+        );
+    }
+
+    #[test]
+    fn source_pass_overflow_is_sticky_before_any_work_is_committed() {
+        let mut meter = meter();
+        assert_eq!(
+            meter.charge_source_passes(33, u64::MAX),
+            Err(TaskSemanticEncodingError::ArithmeticOverflow)
+        );
+        assert_eq!(meter.totals(), (0, 0));
+        assert_eq!(
+            meter.charge_source_passes(0, 1),
+            Err(TaskSemanticEncodingError::ArithmeticOverflow)
+        );
     }
 
     #[test]

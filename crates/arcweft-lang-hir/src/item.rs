@@ -7,6 +7,7 @@
 //! ID kind.
 
 use arcweft_id::DeclarationIdentityFamily;
+use arcweft_lang_syntax::lint::SyntaxLintDirective;
 use thiserror::Error;
 
 use crate::expr::HirCallArgument;
@@ -66,9 +67,9 @@ pub use self::entry::{
     HirRoutePathSegment, HirRoutePathValue,
 };
 pub use self::flow::{
-    HirContractCondition, HirContractMode, HirContractOperandList, HirFlowContractClause,
-    HirFlowIdentity, HirFlowIssue, HirFlowIssueClass, HirFlowIssueOwner, HirFlowItem,
-    HirFlowPoison, HirFlowResultLocal, HirFlowReturn,
+    ContractPhase, ContractSite, HirContractCondition, HirContractMode, HirContractOperandList,
+    HirFlowContractClause, HirFlowIdentity, HirFlowIssue, HirFlowIssueClass, HirFlowIssueOwner,
+    HirFlowItem, HirFlowPoison, HirFlowResultLocal, HirFlowReturn,
 };
 pub use self::host::{
     HirBenchExecutionTarget, HirBenchItem, HirStyleAssignOperation, HirStyleAssignOperationIssue,
@@ -332,7 +333,7 @@ impl HirItemPrefix {
 
     fn validate_module(&self, expected: HirModuleId) -> Result<(), HirItemInvariantError> {
         for attribute in &self.attributes {
-            validate_call_arguments(expected, attribute.arguments())?;
+            validate_call_arguments(expected, attribute.value_arguments())?;
         }
         Ok(())
     }
@@ -373,15 +374,22 @@ impl HirRequiredName {
     }
 }
 
-/// One structured outer attribute.
+/// One structured outer attribute, retained in declaration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HirAttribute {
     path: HirPath,
-    arguments: Box<[HirCallArgument]>,
+    arguments: HirAttributeArguments,
+}
+
+/// Source-only controls cannot introduce expression owners or evaluation roots.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HirAttributeArguments {
+    Values(Box<[HirCallArgument]>),
+    Lint(SyntaxLintDirective),
 }
 
 impl HirAttribute {
-    pub(crate) const fn new(path: HirPath, arguments: Box<[HirCallArgument]>) -> Self {
+    pub(crate) const fn new(path: HirPath, arguments: HirAttributeArguments) -> Self {
         Self { path, arguments }
     }
 
@@ -389,8 +397,24 @@ impl HirAttribute {
         &self.path
     }
 
-    pub const fn arguments(&self) -> &[HirCallArgument] {
+    pub const fn arguments(&self) -> &HirAttributeArguments {
         &self.arguments
+    }
+
+    /// Number of arguments in the source, including non-executable metadata.
+    pub const fn argument_count(&self) -> usize {
+        match &self.arguments {
+            HirAttributeArguments::Values(values) => values.len(),
+            HirAttributeArguments::Lint(directive) => directive.argument_count(),
+        }
+    }
+
+    /// Only arguments that own HIR expressions.
+    pub const fn value_arguments(&self) -> &[HirCallArgument] {
+        match &self.arguments {
+            HirAttributeArguments::Values(values) => values,
+            HirAttributeArguments::Lint(_) => &[],
+        }
     }
 }
 
@@ -1104,16 +1128,17 @@ fn validate_function_signature(
     generic_parameters: &[HirGenericParameter],
     parameter_groups: &[HirFunctionParameterGroup],
     where_predicates: &[HirWherePredicate],
-    requires: &[ExprId],
-    ensures: &[ExprId],
+    requires: &[HirContractCondition],
+    ensures: &[HirContractCondition],
     effects: &[HirContractOperandList],
     return_type: Option<TypeId>,
 ) -> Result<(), HirItemInvariantError> {
     validate_generic_parameters(expected, generic_parameters)?;
     validate_function_parameter_groups(expected, parameter_groups)?;
     validate_where_predicates(expected, where_predicates)?;
-    validate_exprs(expected, requires)?;
-    validate_exprs(expected, ensures)?;
+    for condition in requires.iter().chain(ensures) {
+        validate_expr(expected, condition.expression())?;
+    }
     for effect_clause in effects {
         validate_exprs(expected, effect_clause.operands())?;
     }

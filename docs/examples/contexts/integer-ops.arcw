@@ -1,0 +1,6 @@
+flow example() {
+    let a = 17
+    let b = 5
+    let score = 42i64
+    // @example
+}

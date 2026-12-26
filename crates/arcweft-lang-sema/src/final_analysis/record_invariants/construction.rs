@@ -16,7 +16,7 @@ use arcweft_lang_hir::{
 
 use crate::callable::{
     CallAnalysisOutcome, CallTargetFacts, CallableCandidateId, CallableValidator,
-    CheckedCapacityOperation, CollectionMethodId, StandardMapFamily,
+    CheckedCapacityOperation, CollectionMethodId, StandardTransform, TransformOperation,
 };
 use crate::effect_row::{DecisionControl, DecisionWork};
 use crate::final_analysis::{
@@ -318,11 +318,11 @@ fn length_preserving_map_receiver(
         .validator();
     if !matches!(
         validator,
-        CallableValidator::StandardMap(
-            StandardMapFamily::Vec
-                | StandardMapFamily::Seq
-                | StandardMapFamily::Array
-                | StandardMapFamily::Slice
+        CallableValidator::StandardTransform(
+            StandardTransform::Vec(TransformOperation::Map)
+                | StandardTransform::Seq(TransformOperation::Map)
+                | StandardTransform::Array(TransformOperation::Map)
+                | StandardTransform::Slice(TransformOperation::Map)
         )
     ) {
         return None;

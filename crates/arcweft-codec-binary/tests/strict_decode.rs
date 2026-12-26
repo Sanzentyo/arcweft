@@ -1,60 +1,12 @@
-// Inline-shape test adapter. Production Codec callers supply ShapeRef and ShapeAccess directly.
-use self::InlineCodecTestExt as Codec;
-
-trait InlineCodecTestExt {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>>;
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value>;
-}
-
-impl<C: arcweft_data::Codec + ?Sized> InlineCodecTestExt for C {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>> {
-        options.encode_value(
-            self,
-            value,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-        )
-    }
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value> {
-        <C as arcweft_data::Codec>::decode_value(
-            self,
-            input,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-            options,
-        )
-    }
-}
 use arcweft_codec_binary::ArcweftBinaryCodec;
+use arcweft_data::Codec;
 use arcweft_data::{
     DataErrorKind, DecodeLimits, DecodeOptions, EncodeOptions, FieldShape, MapKind, Number,
     TypeShape, Value,
 };
 
 fn decode(input: &[u8], limits: DecodeLimits) -> arcweft_data::Result<Value> {
-    ArcweftBinaryCodec.decode_value(input, &TypeShape::Unit, &DecodeOptions { limits })
+    ArcweftBinaryCodec.decode_inline(input, &TypeShape::Unit, &DecodeOptions { limits })
 }
 
 fn payload(tag: u8) -> Vec<u8> {
@@ -97,11 +49,11 @@ fn binary_roundtrips_typed_options_tuples_ordered_maps_and_marker_records() {
         Value::Option(Some(Box::new(Value::Unit))),
     ] {
         let encoded = ArcweftBinaryCodec
-            .encode_value(&value, &option_shape, &EncodeOptions::default())
+            .encode_inline(&value, &option_shape, &EncodeOptions::default())
             .expect("encode option");
         assert_eq!(
             ArcweftBinaryCodec
-                .decode_value(&encoded, &option_shape, &DecodeOptions::default())
+                .decode_inline(&encoded, &option_shape, &DecodeOptions::default())
                 .expect("decode option"),
             value
         );
@@ -115,11 +67,11 @@ fn binary_roundtrips_typed_options_tuples_ordered_maps_and_marker_records() {
         ),
     ] {
         let encoded = ArcweftBinaryCodec
-            .encode_value(&value, &shape, &EncodeOptions::default())
+            .encode_inline(&value, &shape, &EncodeOptions::default())
             .expect("encode tuple");
         assert_eq!(
             ArcweftBinaryCodec
-                .decode_value(&encoded, &shape, &DecodeOptions::default())
+                .decode_inline(&encoded, &shape, &DecodeOptions::default())
                 .expect("decode tuple"),
             value
         );
@@ -134,11 +86,11 @@ fn binary_roundtrips_typed_options_tuples_ordered_maps_and_marker_records() {
         ],
     );
     let encoded = ArcweftBinaryCodec
-        .encode_value(&map, &map_shape, &EncodeOptions::default())
+        .encode_inline(&map, &map_shape, &EncodeOptions::default())
         .expect("encode map");
     assert_eq!(
         ArcweftBinaryCodec
-            .decode_value(&encoded, &map_shape, &DecodeOptions::default())
+            .decode_inline(&encoded, &map_shape, &DecodeOptions::default())
             .expect("decode map"),
         map
     );
@@ -157,11 +109,11 @@ fn binary_roundtrips_typed_options_tuples_ordered_maps_and_marker_records() {
         ("value".to_owned(), Value::String("literal".to_owned())),
     ]));
     let encoded = ArcweftBinaryCodec
-        .encode_value(&marker_record, &marker_shape, &EncodeOptions::default())
+        .encode_inline(&marker_record, &marker_shape, &EncodeOptions::default())
         .expect("encode marker record");
     assert_eq!(
         ArcweftBinaryCodec
-            .decode_value(&encoded, &marker_shape, &DecodeOptions::default())
+            .decode_inline(&encoded, &marker_shape, &DecodeOptions::default())
             .expect("decode marker record"),
         marker_record
     );
@@ -256,5 +208,14 @@ fn binary_decode_checks_input_and_node_budgets_during_parse() {
     assert_eq!(node_error.kind(), &DataErrorKind::LimitExceeded);
 }
 
-#[path = "strict_decode/encoding_limits.rs"]
+#[path = "../../../tests/support/encoding_limits.rs"]
 mod encoding_limits;
+
+#[test]
+fn encoded_output_limits_reject_truncation_and_accept_the_exact_boundary() {
+    encoding_limits::assert_bounded(&ArcweftBinaryCodec, &encoding_limits::record());
+}
+
+#[cfg(feature = "bincode-interop")]
+#[path = "strict_decode/bincode_interop.rs"]
+mod bincode_interop;

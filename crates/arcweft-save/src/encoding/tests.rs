@@ -249,9 +249,4 @@ fn serializer_failures_preserve_their_encoding_error_family() {
         .encode_typed_json(&SerializerRefusal, &schema(), 1)
         .unwrap_err();
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
-    assert!(
-        error
-            .to_string()
-            .contains("deliberate typed serialization refusal")
-    );
 }

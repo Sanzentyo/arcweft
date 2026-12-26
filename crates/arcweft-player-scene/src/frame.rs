@@ -18,12 +18,13 @@ use arcweft_presentation::appearance::{
 };
 use arcweft_presentation::hit::HitRect;
 use arcweft_presentation::text_editor::TextEditorError;
+use arcweft_profile::{Phase, Recorder, measure};
 use arcweft_render_wgpu::geometry::view_final::PreparedViewRenderCandidate;
 use arcweft_render_wgpu::geometry::{
-    FramePlanError, PreparedFrame, RenderChoiceItem, RenderFocusAutoScrollPolicy,
-    RenderPreferences, RenderScene, RenderScrollAxis, RenderScrollIndicatorsPolicy,
-    RenderScrollOverflow, RenderScrollOverscrollPolicy, RenderScrollRegion, RenderViewport,
-    SharedFramePlanContext, SharedFramePlanStats,
+    FramePlanError, PreparedFrame, RenderFocusAutoScrollPolicy, RenderPreferences, RenderScene,
+    RenderScrollAxis, RenderScrollIndicatorsPolicy, RenderScrollOverflow,
+    RenderScrollOverscrollPolicy, RenderScrollRegion, RenderViewport, SharedFramePlanContext,
+    SharedFramePlanStats,
 };
 use arcweft_runtime_driver::display::{BundlePresentationSnapshot, BundleViewportFit};
 use arcweft_runtime_driver::session::PresentationEnvironmentUpdate;
@@ -410,14 +411,17 @@ fn resolve_player_scene(
     geometry_state: &PlayerViewGeometryState,
     input: &mut InputController,
     request: PlayerFrameRequest<'_>,
+    mut profile: Option<&mut Recorder<'_>>,
 ) -> Result<ResolvedPlayerScene, PlayerFrameError> {
-    let styles = style_state.resolve(
-        input,
-        request.presentation,
-        request.style_program,
-        request.style_environment,
-        request.style_palettes,
-    )?;
+    let styles = measure(profile.as_deref_mut(), Phase::StyleResolution, || {
+        style_state.resolve(
+            input,
+            request.presentation,
+            request.style_program,
+            request.style_environment,
+            request.style_palettes,
+        )
+    })?;
     let scroll = ViewScrollStateSnapshot::from_frame(&request.presentation.view, input)?;
     let paint_outsets = ViewPaintOutsetSnapshot::from_styles(&styles)?;
     let viewport = viewport_input(
@@ -441,6 +445,7 @@ fn resolve_player_scene(
             paint_outsets: &paint_outsets,
         },
         &mut intrinsic,
+        profile,
     )?;
     let geometry = geometry_prepared.committed().clone();
     let resources = styles.apply_to_presentation(request.presentation);
@@ -456,15 +461,7 @@ fn resolve_player_scene(
             request.presentation,
             &geometry,
         )?,
-        choices: request
-            .presentation
-            .choices
-            .iter()
-            .map(|choice| RenderChoiceItem {
-                id: choice.id.clone(),
-                label: choice.label.clone(),
-            })
-            .collect(),
+        choices: request.presentation.choices.clone(),
         text_inputs,
         action_buttons,
         focus_groups: render_focus_groups(&request.presentation.focus_groups)?,
@@ -781,6 +778,16 @@ impl PlayerFramePlannerState {
         input: &InputController,
         request: PlayerFrameRequest<'_>,
     ) -> Result<PlayerPreparedFrameCandidate, PlayerFrameError> {
+        self.prepare_candidate_recording_profile(input, request, None)
+    }
+
+    /// Records each stage, including any repeated pass required by input reconciliation.
+    pub fn prepare_candidate_recording_profile(
+        &self,
+        input: &InputController,
+        request: PlayerFrameRequest<'_>,
+        mut profile: Option<&mut Recorder<'_>>,
+    ) -> Result<PlayerPreparedFrameCandidate, PlayerFrameError> {
         let mut shared = self.shared.fork_for_candidate()?;
         let mut view_style = self.view_style.clone();
         let mut staged_input = input.clone();
@@ -796,6 +803,7 @@ impl PlayerFramePlannerState {
             &self.view_geometry,
             &mut staged_input,
             design_request,
+            profile.as_deref_mut(),
         )?;
         if staged_input.dialogue_backlog_open() {
             let (mut scene, mut frame) = backlog::prepare(&mut shared, &staged_input, request)?;
@@ -819,8 +827,14 @@ impl PlayerFramePlannerState {
                 },
             });
         }
-        let mut frame =
-            prepare_mapped_frame(&mut shared, &resolved, &staged_input, request, content_rect)?;
+        let mut frame = prepare_mapped_frame(
+            &mut shared,
+            &resolved,
+            &staged_input,
+            request,
+            content_rect,
+            profile.as_deref_mut(),
+        )?;
         let routes_retired = staged_input.retire_unpublished_routes(&frame);
         let focus_restored = staged_input.reconcile_backlog_focus(&frame);
         if staged_input.ensure_choice_focus(&frame) || routes_retired || focus_restored {
@@ -829,9 +843,16 @@ impl PlayerFramePlannerState {
                 &self.view_geometry,
                 &mut staged_input,
                 design_request,
+                profile.as_deref_mut(),
             )?;
-            frame =
-                prepare_mapped_frame(&mut shared, &resolved, &staged_input, request, content_rect)?;
+            frame = prepare_mapped_frame(
+                &mut shared,
+                &resolved,
+                &staged_input,
+                request,
+                content_rect,
+                profile.as_deref_mut(),
+            )?;
         }
         if staged_input.apply_pending_text_pointer_selection(&frame)? {
             resolved = resolve_player_scene(
@@ -839,9 +860,16 @@ impl PlayerFramePlannerState {
                 &self.view_geometry,
                 &mut staged_input,
                 design_request,
+                profile.as_deref_mut(),
             )?;
-            frame =
-                prepare_mapped_frame(&mut shared, &resolved, &staged_input, request, content_rect)?;
+            frame = prepare_mapped_frame(
+                &mut shared,
+                &resolved,
+                &staged_input,
+                request,
+                content_rect,
+                profile,
+            )?;
         }
         let base_generation = resolved.geometry_prepared.base_generation();
         Ok(PlayerPreparedFrameCandidate {
@@ -945,28 +973,30 @@ fn prepare_mapped_frame(
     input: &InputController,
     request: PlayerFrameRequest<'_>,
     content_rect: Option<ContentRect>,
+    mut profile: Option<&mut Recorder<'_>>,
 ) -> Result<PreparedFrame, PlayerFrameError> {
-    let mut frame = match content_rect {
-        Some(content_rect) => {
-            shared.prepare_mapped(&resolved.scene, request.viewport, content_rect)?
-        }
-        None => shared.prepare(&resolved.scene)?,
-    };
-    frame.set_reflection_pointer(input.primary_pointer_position());
-    let prepared_view_text = view_text::prepare_runtime_view_text(
-        shared,
-        &mut frame,
-        view_text::RuntimeViewTextRequest {
-            input,
-            scene: &resolved.scene,
-            presentation: request.presentation,
-            fx_definitions: request.fx_definitions,
-            styles: &resolved.styles,
-            geometry: &resolved.geometry,
-            content: content_rect,
-            time: request.time,
-        },
+    let mut frame = shared.prepare_recording_profile(
+        &resolved.scene,
+        content_rect.map(|content| (request.viewport, content)),
+        profile.as_deref_mut(),
     )?;
+    frame.set_reflection_pointer(input.primary_pointer_position());
+    let prepared_view_text = measure(profile, Phase::ViewText, || {
+        view_text::prepare_runtime_view_text(
+            shared,
+            &mut frame,
+            view_text::RuntimeViewTextRequest {
+                input,
+                scene: &resolved.scene,
+                presentation: request.presentation,
+                fx_definitions: request.fx_definitions,
+                styles: &resolved.styles,
+                geometry: &resolved.geometry,
+                content: content_rect,
+                time: request.time,
+            },
+        )
+    })?;
     surfaces::push_runtime_view_scene(
         &mut frame,
         &request.presentation.view,

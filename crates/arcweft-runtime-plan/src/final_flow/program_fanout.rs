@@ -18,7 +18,7 @@ impl FinalFlowLowerer<'_> {
         call: &RuntimeResolvedCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let contract = call.program_fanout().ok_or_else(|| {
             RuntimePlanLowerError::new("Program fanout has no exact checked call contract")
         })?;
@@ -138,7 +138,7 @@ impl FinalFlowLowerer<'_> {
                 RuntimeLocalReadMode::Move,
             )),
         ];
-        let mut ops = vec![
+        let ops = vec![
             RuntimeFlowOpSeed::Let {
                 pattern: RuntimePatternSeed::new(
                     receiver.ty().identity(),
@@ -205,8 +205,8 @@ impl FinalFlowLowerer<'_> {
                 },
             },
         ];
-        ops.extend(
-            self.apply_value_continuation(
+        Ok(FlowSequence::from(ops).then(
+            self.schedule_continuation(
                 local_seed(
                     call.need_producer()
                         .expect("admitted Program producer")
@@ -215,8 +215,7 @@ impl FinalFlowLowerer<'_> {
                     RuntimeLocalReadMode::Move,
                 ),
                 continuation,
-            )?,
-        );
-        Ok(ops)
+            ),
+        ))
     }
 }

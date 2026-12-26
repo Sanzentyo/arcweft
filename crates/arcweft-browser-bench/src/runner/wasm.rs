@@ -1,6 +1,6 @@
 use crate::model::{
-    BrowserMathBenchCase, BrowserMathBenchConfig, BrowserMathBenchLimits, BrowserMathBenchReport,
-    BrowserMathBenchRun, BrowserMathBenchSkip, BrowserMathBenchWebGpu,
+    BrowserMathBenchConfig, BrowserMathBenchLimits, BrowserMathBenchReport, BrowserMathBenchRun,
+    BrowserMathBenchSkip, BrowserMathBenchWebGpu,
 };
 use crate::recommend::browser_math_bench_recommendations;
 use crate::stability::browser_math_bench_stability;

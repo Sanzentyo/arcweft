@@ -51,10 +51,9 @@ pub(in crate::plan) enum RuntimeSpecializationSourceError {
     },
     #[error("specialization source arithmetic overflow")]
     Arithmetic,
-    #[error("specialization source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("specialization source has trailing bytes")]
-    Trailing,
+    #[error("specialization source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("specialization source row ordinal {actual} differs from {expected}")]
     Ordinal { actual: u32, expected: u32 },
     #[error("unknown specialization constant source tag {tag}")]
@@ -250,7 +249,7 @@ impl PreparedRuntimeSpecializationSources<'_> {
                     kind: "state handles",
                 });
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             source
                 .meter
                 .charge_work(u64::try_from(states.len()).map_err(|_| Error::Arithmetic)?)?;
@@ -305,7 +304,7 @@ impl RuntimePlanSourceConstruction {
         let result = (|| {
             namespace(self, limits)?;
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(&mut self.meter, bytes.len())?;
+            self.meter.charge_source_passes(bytes.len(), 3)?;
             let mut reader =
                 reading::Reader::new(bytes, limits, Types::Construction(&self.builder.types))?;
             for index in 0..reader.counts.footprint.rows {
@@ -367,14 +366,5 @@ fn reference(
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .ok()
-            .and_then(|n| n.checked_mul(3))
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

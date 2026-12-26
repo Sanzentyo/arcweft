@@ -13,7 +13,7 @@ fn agent_observe_native_renderer_reports_full_grammar_sample_rich_text_construct
         workspace_root().join("samples/rich-text-full-grammar.arcw"),
         "entry.rich_text_full_grammar",
     );
-    let mut session = NativeMcpDialogueSession::new();
+    let mut session = NativeMcpSession::local_dev();
     session.observe_fixture(&fixture, None, 128);
     let mut previous_tick = 0;
     for line in [
@@ -179,7 +179,7 @@ fn assert_full_grammar_fx<'a>(
 }
 
 fn assert_full_grammar_proxy_metadata(report: &serde_json::Value) {
-    let catalog = serde_json::from_value(report["text_contexts"].clone()).unwrap();
+    let catalog = observed_text_catalog(report);
     for (text, id, ty, role, layer, depth, field, value, start, end, index) in [
         (
             "proxy",
@@ -293,7 +293,7 @@ fn assert_full_grammar_proxy_metadata(report: &serde_json::Value) {
 }
 
 fn assert_full_grammar_page_line_metadata(report: &serde_json::Value) {
-    let catalog = serde_json::from_value(report["text_contexts"].clone()).unwrap();
+    let catalog = observed_text_catalog(report);
     for (object, kind, start, end) in [
         (
             find_rich_text_page_object_by_line(report, "say.full.006", 0),

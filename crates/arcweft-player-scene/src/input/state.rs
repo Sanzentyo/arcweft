@@ -199,7 +199,7 @@ impl InputController {
     pub fn ensure_choice_focus(&mut self, frame: &PreparedFrame) -> bool {
         if self.interaction.focus().target().is_none()
             && self.focused_text_editor.is_none()
-            && let Some(target) = frame.choices.first().map(|choice| choice.target.clone())
+            && let Some(target) = frame.first_choice_target()
         {
             self.set_focus(frame, target, true);
             self.interaction.focus().target().is_some()

@@ -2,7 +2,7 @@
 
 use super::super::{RuntimePlanSourceConstruction, expression::RuntimeExpressionSourceHandles};
 use super::cursor::{Captures, Cursor};
-use super::{Counts, Error, PreparedRuntimeContentPlanSources, charge};
+use super::{Counts, Error, PreparedRuntimeContentPlanSources};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
     RuntimeDialogueContentPlanSeed, RuntimeDialogueContentPlanSeedId,
@@ -42,8 +42,8 @@ impl PreparedRuntimeContentPlanSources<'_> {
                     return Err(Error::Handle { kind: "function" });
                 }
             }
-            charge(&mut source.meter, self.bytes.len())?;
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let n = cursor.header()?;
             let mut counts = Counts::new(self.limits);
             counts.rows(n)?;
@@ -55,7 +55,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
                     .builder
                     .require_dialogue_content_template(row.template)?;
                 let line = row.line.materialize(self.limits)?;
-                let mut values = Cursor::new(row.values, self.limits);
+                let mut values = Cursor::with_limits(row.values, self.limits);
                 let mut value_seeds = Vec::with_capacity(row.value_count);
                 for index in 0..row.value_count {
                     let value = values.value(index)?;
@@ -67,7 +67,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
                     });
                 }
                 values.finish()?;
-                let mut effects = Cursor::new(row.effects, self.limits);
+                let mut effects = Cursor::with_limits(row.effects, self.limits);
                 let mut effect_seeds = Vec::with_capacity(row.effect_count);
                 for index in 0..row.effect_count {
                     let effect = effects.effect(index)?;
@@ -78,7 +78,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
                     });
                 }
                 effects.finish()?;
-                let mut marks = Cursor::new(row.marks, self.limits);
+                let mut marks = Cursor::with_limits(row.marks, self.limits);
                 let mut mark_seeds = Vec::with_capacity(row.mark_count);
                 for index in 0..row.mark_count {
                     mark_seeds.push(marks.mark(index)?.to_owned());
@@ -115,7 +115,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
     ) -> Result<Box<[RuntimeExprSeed]>, Error> {
         // The aggregate frame was fully preflighted before any seed retention.
         // Replay each already bounded child under the same live work/value bank.
-        let mut cursor = Cursor::new(captures.bytes, self.limits);
+        let mut cursor = Cursor::with_limits(captures.bytes, self.limits);
         let mut result = Vec::with_capacity(captures.count);
         for _ in 0..captures.count {
             let bytes = cursor.frame()?;
@@ -140,7 +140,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
     ) -> Result<(), Error> {
         source.meter.status()?;
         let result = (|| {
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let n = cursor.header()?;
             namespace("content", n, source.builder.dialogue_content.len())?;
             namespace("content handles", n, contents.len())?;
@@ -175,7 +175,7 @@ impl PreparedRuntimeContentPlanSources<'_> {
                     return Err(Error::Handle { kind: "Line group" });
                 }
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             for handle in contents {
                 let row = cursor.row()?;
                 if let Some(group) = row.group {

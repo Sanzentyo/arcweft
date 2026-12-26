@@ -473,7 +473,7 @@ impl SyntaxDialogueMarkName {
         Self {
             reference: SyntaxIdRefSyntax::new(
                 Err(SyntaxIdRefIssue::MissingSuffix),
-                SyntaxIdRefShape::new(false, false, 0, 0),
+                SyntaxIdRefShape::implicit(0),
             ),
             range,
             components: Box::new([]),

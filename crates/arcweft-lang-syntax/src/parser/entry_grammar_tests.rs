@@ -299,9 +299,6 @@ fn invalid_entry_member_is_ordinary_recovery() {
         kind_roles(entries, SyntaxKind::EntryGoto),
         vec![SyntaxRole::Element(1)]
     );
-    assert!(built.diagnostics().iter().all(|diagnostic| {
-        let message = diagnostic.message().to_ascii_lowercase();
-        !message.contains("removed") && !message.contains("deprecated")
-    }));
+    assert_eq!(built.diagnostics().len(), 1);
     assert_eq!(built.green().to_string(), source);
 }

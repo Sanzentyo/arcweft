@@ -1,5 +1,7 @@
 use super::*;
-use crate::effect_row::prepared::{PreparedEffectRelation, PreparedEffectSchemeRef};
+use crate::effect_row::prepared::{
+    PreparedEffectGraph, PreparedEffectRelation, PreparedEffectSchemeRef,
+};
 use crate::effect_row::{DecisionControl, DecisionWork, EffectFormula, EffectPredicate, EffectRow};
 use crate::effects::EffectSet;
 use crate::types::GenericBinder;

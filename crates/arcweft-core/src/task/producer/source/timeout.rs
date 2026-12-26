@@ -1,7 +1,7 @@
 //! Admits the checked timeout operands against the same original task Source.
 
 use super::*;
-use crate::task::{GenerationId, NeedProducerInstance, TaskRequest, TaskSpec};
+use crate::task::{GenerationId, TaskSpec};
 use crate::value::RuntimeValue;
 
 impl RuntimeTaskSourceRef<'_> {
@@ -60,18 +60,6 @@ impl RuntimeTaskSourceRef<'_> {
             arguments,
             binding: binding.cloned(),
         };
-        let spec = TaskSpec {
-            generation,
-            producer: NeedProducerInstance::try_from(&checked)?,
-            class: definition.class.clone(),
-            priority: definition.priority,
-            cancel_scope: definition.cancel_scope.clone(),
-            policy: definition.policy,
-            outcome: definition.outcome(),
-            request: TaskRequest::Program(checked.source().clone()),
-            debug_label: definition.debug_label.clone(),
-        };
-        spec.validate_outcome()?;
-        Ok(spec)
+        checked.into_program_request(generation, definition)
     }
 }

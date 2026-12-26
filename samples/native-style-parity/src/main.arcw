@@ -132,11 +132,9 @@ entry game @entry.native_style_parity {
 }
 
 flow native_style_parity(state: GameState) {
-    stylist(id=@say.native_style_parity.main, voice=auto):
-        #font("Arcweft Demo")[#color(rgb("#64d2c8"))[#size(31pt)[DSL-styled text]]] uses #color(rgb("#f6cc66"))[color], #size(32pt)[size], #strong()[strong], #em()[emphasis], |[星影](ほしかげ), #style(.opacity, opacity=0.86)[#transform(.offset, x=6px, y=-1px)[#color(rgb("#9be7ff"))[opacity plus offset]]], and #fx(wave(amplitude=2px, direction=vec2(0.0, 1.0), period=8, speed=1))[#color(rgb("#b7f58b"))[wave motion]] in one Arcweft-rendered paragraph.[p]
+    stylist(id=@say.native_style_parity.main, voice=auto): #font("Arcweft Demo")[#color(rgb("#64d2c8"))[#size(31pt)[DSL-styled text]]] uses #color(rgb("#f6cc66"))[color], #size(32pt)[size], #strong()[strong], #em()[emphasis], |[星影](ほしかげ), #style(.opacity, opacity=0.86)[#transform(.offset, x=6px, y=-1px)[#color(rgb("#9be7ff"))[opacity plus offset]]], and #fx(wave(amplitude=2px, direction=vec2(0.0, 1.0), period=8, speed=1))[#color(rgb("#b7f58b"))[wave motion]] in one Arcweft-rendered paragraph.[p]
 
-    stylist(id=@say.native_style_parity.wrap, voice=auto):
-        #color(rgb("#9be7ff"))[Styled paragraph wrap probe:] one sentence crosses #strong()[bold], #color(rgb("#f6cc66"))[warm color], and #size(34pt)[larger glyph] spans so the paragraph wraps as one body.[p]
+    stylist(id=@say.native_style_parity.wrap, voice=auto): #color(rgb("#9be7ff"))[Styled paragraph wrap probe:] one sentence crosses #strong()[bold], #color(rgb("#f6cc66"))[warm color], and #size(34pt)[larger glyph] spans so the paragraph wraps as one body.[p]
 
     choice @choice.native_style_parity {
         @choice.native_style_parity.accept "Keep styled route" -> @flow.done
@@ -145,7 +143,6 @@ flow native_style_parity(state: GameState) {
 }
 
 flow done() -> String {
-    stylist(id=@say.native_style_parity.done, voice=auto):
-        Native and Web consumed the same Arcweft frame plan.[p]
+    stylist(id=@say.native_style_parity.done, voice=auto): Native and Web consumed the same Arcweft frame plan.[p]
     return "native_style_parity_done"
 }

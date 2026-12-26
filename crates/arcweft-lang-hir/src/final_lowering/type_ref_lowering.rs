@@ -1,13 +1,15 @@
 //! Direct attached `TypeRef` lowering into the final qualified type arena.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
-use arcweft_lang_syntax::attachment::AttachedTypeRefNode;
+use arcweft_lang_syntax::attachment::{AttachedTypeChild, AttachedTypeRefNode};
 use arcweft_lang_syntax::reference::{BorrowKind, ReferenceType, RegionSyntax};
 use arcweft_lang_syntax::types::{
     TraitBound, TypeEffectRow, TypeRef, TypeRefComponentRole, TypeRefNodeStep, TypeRefRegionPart,
 };
 
+use crate::arena::ArenaReservation;
 use crate::diagnostic::{HirRecoveryDiagnostic, HirRecoveryPrimary};
 use crate::expr::{HirBorrowKind, HirPoisonState, HirRecoveryIssue};
 use crate::identity::{HirLimit, ScopeId, SyntheticKey, SyntheticOwner, SyntheticRole, TypeId};
@@ -25,82 +27,80 @@ use crate::type_ref::{
 use super::path_projection::project_type_path;
 use super::{StagedHirModuleTransaction, require_limit};
 
-impl StagedHirModuleTransaction<'_> {
-    /// Lowers one exact attached semantic `TypeRef` into this transaction.
-    ///
-    /// The source-backed owner is reserved before any child. Every nested
-    /// `TypeId`, source-role entry, and key-only elided region is staged through
-    /// this same transaction; no detached tree or source spelling is read.
-    pub(crate) fn lower_attached_type(
-        &mut self,
-        attached: &AttachedTypeRefNode,
-        scope: ScopeId,
-    ) -> Result<TypeId, HirLowerFailure> {
-        let result = self.lower_attached_type_inner(attached, scope);
-        if result.is_err() {
-            self.slots.poison();
-        }
-        result
-    }
+/// Source-backed and candidate-only types share the same traversal and arena
+/// semantics. Only identity allocation, syntax edges and evidence differ.
+pub(super) trait TypeTreeNode: Sized {
+    type Keys;
 
-    fn lower_attached_type_inner(
-        &mut self,
-        attached: &AttachedTypeRefNode,
-        scope: ScopeId,
-    ) -> Result<TypeId, HirLowerFailure> {
-        if attached.snapshot_id() != self.request.source().snapshot_id() {
+    fn reserve(
+        &self,
+        tx: &mut StagedHirModuleTransaction<'_>,
+        keys: &mut Self::Keys,
+    ) -> Result<ArenaReservation<TypeId>, HirLowerFailure>;
+
+    fn edges(&self) -> Result<Vec<(TypeRefNodeStep, Self)>, HirLowerFailure>;
+
+    fn semantic_type(&self) -> Result<&TypeRef, HirLowerFailure>;
+
+    fn stage_source(
+        &self,
+        tx: &mut StagedHirModuleTransaction<'_>,
+        owner: TypeId,
+        payload: &HirType,
+    ) -> Result<(), HirLowerFailure>;
+}
+
+impl TypeTreeNode for AttachedTypeRefNode {
+    type Keys = ();
+
+    fn reserve(
+        &self,
+        tx: &mut StagedHirModuleTransaction<'_>,
+        _keys: &mut (),
+    ) -> Result<ArenaReservation<TypeId>, HirLowerFailure> {
+        if self.snapshot_id() != tx.request.source().snapshot_id() {
             return Err(HirLowerFailure::StaleSource {
-                current: self.request.source().snapshot_id().clone(),
-                supplied: attached.snapshot_id().clone(),
+                current: tx.request.source().snapshot_id().clone(),
+                supplied: self.snapshot_id().clone(),
             });
         }
-        let source_span = attached.whole_source_span();
-        if source_span.source() != self.request.source().document().identity() {
+        let source_span = self.whole_source_span();
+        if source_span.source() != tx.request.source().document().identity() {
             return Err(HirLowerFailure::SourceIdentityMismatch {
-                expected: self.request.source().document().identity().clone(),
+                expected: tx.request.source().document().identity().clone(),
                 actual: source_span.source().clone(),
             });
         }
-        let reservation = self.arenas.types().reserve_source(
-            &mut self.slots,
-            attached.id(),
+        Ok(tx.arenas.types().reserve_source(
+            &mut tx.slots,
+            self.id(),
             HirSourceSite::Span(source_span),
-        )?;
-        let owner = reservation.id();
-        if !reservation.is_first_touch() {
-            let retained = self
-                .arenas
-                .types()
-                .resolve_staged(&self.slots, owner)
-                .map_err(HirLowerFailure::from)?;
-            if retained.scope() != scope {
-                return Err(HirInvariantFailure::InvalidArenaCommit.into());
-            }
-            return Ok(owner);
-        }
+        )?)
+    }
 
-        let mut children = BTreeMap::new();
-        for child in attached
+    fn edges(&self) -> Result<Vec<(TypeRefNodeStep, Self)>, HirLowerFailure> {
+        let children = self
             .children()
-            .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?
-        {
-            let id = self.lower_attached_type_inner(child.node(), scope)?;
-            if children.insert(child.step(), id).is_some() {
-                return Err(HirInvariantFailure::InvalidArenaCommit.into());
-            }
-        }
-
-        let (kind, state) = self.project_type(owner, attached.value(), &children)?;
-        let recovery = match &state {
-            HirPoisonState::Poisoned(issue) => Some(issue.clone()),
-            HirPoisonState::Clean => None,
-        };
-        let payload = HirType::try_new(owner, kind, scope, state, self)
             .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;
+        Ok(children
+            .into_iter()
+            .map(AttachedTypeChild::into_parts)
+            .collect())
+    }
 
-        self.source_components
-            .stage_attached_type(self.request.source(), owner, attached)?;
-        if let Some(recovery) = recovery {
+    fn semantic_type(&self) -> Result<&TypeRef, HirLowerFailure> {
+        Ok(self.value())
+    }
+
+    fn stage_source(
+        &self,
+        tx: &mut StagedHirModuleTransaction<'_>,
+        owner: TypeId,
+        payload: &HirType,
+    ) -> Result<(), HirLowerFailure> {
+        tx.source_components
+            .stage_attached_type(tx.request.source(), owner, self)?;
+        if let HirPoisonState::Poisoned(recovery) = payload.state() {
             let (component, role) = match recovery {
                 HirRecoveryIssue::InvalidType(_) => {
                     (TypeRefComponentRole::Recovery, HirTypeSourceRole::Recovery)
@@ -111,26 +111,118 @@ impl StagedHirModuleTransaction<'_> {
                 ),
                 _ => return Err(HirInvariantFailure::InvalidArenaCommit.into()),
             };
-            let primary_span = attached
+            let primary_span = self
                 .component(component)
                 .ok_or(HirInvariantFailure::InvalidSourceIndex)?;
             let primary_site =
-                HirSourceSite::from_attached_span(self.request.source().document(), &primary_span)
+                HirSourceSite::from_attached_span(tx.request.source().document(), &primary_span)
                     .map_err(|_| HirInvariantFailure::InvalidSourceIndex)?;
-            self.stage_recovery_diagnostic(HirRecoveryDiagnostic::new(
+            tx.stage_recovery_diagnostic(HirRecoveryDiagnostic::new(
                 SyntheticOwner::Type(owner),
                 HirRecoveryPrimary::query(HirSourceQuery::Type { owner, role }),
                 primary_site,
             ));
         }
 
-        self.arenas
-            .types()
-            .finalize(&mut self.slots, reservation, payload)
-            .map_err(HirLowerFailure::from)
+        Ok(())
+    }
+}
+
+struct PendingType<N> {
+    node: N,
+    reservation: ArenaReservation<TypeId>,
+    remaining: std::vec::IntoIter<(TypeRefNodeStep, N)>,
+    children: BTreeMap<TypeRefNodeStep, TypeId>,
+}
+
+impl<N> PendingType<N> {
+    fn record(&mut self, step: TypeRefNodeStep, id: TypeId) -> Result<(), HirLowerFailure> {
+        if self.children.insert(step, id).is_some() {
+            return Err(HirInvariantFailure::InvalidArenaCommit.into());
+        }
+        Ok(())
+    }
+}
+
+impl StagedHirModuleTransaction<'_> {
+    /// Lowers the attached type with every nested ID, source role and elided
+    /// region in this transaction. Failure invalidates all staged slots.
+    pub(crate) fn lower_attached_type(
+        &mut self,
+        attached: &AttachedTypeRefNode,
+        scope: ScopeId,
+    ) -> Result<TypeId, HirLowerFailure> {
+        self.lower_type_tree(attached.clone(), scope, &mut ())
+            .inspect_err(|_| self.slots.poison())
     }
 
-    pub(super) fn project_type(
+    /// Reserve owners in source preorder and finalize them after the last child.
+    /// A retained type already has a checked payload and needs no traversal frame.
+    pub(super) fn lower_type_tree<N: TypeTreeNode>(
+        &mut self,
+        root: N,
+        scope: ScopeId,
+        keys: &mut N::Keys,
+    ) -> Result<TypeId, HirLowerFailure> {
+        let mut current = match self.begin_type(root, scope, keys)? {
+            ControlFlow::Break(retained) => return Ok(retained),
+            ControlFlow::Continue(frame) => frame,
+        };
+        let mut parents = Vec::new();
+        loop {
+            if let Some((step, child)) = current.remaining.next() {
+                match self.begin_type(child, scope, keys)? {
+                    ControlFlow::Break(retained) => current.record(step, retained)?,
+                    ControlFlow::Continue(next) => {
+                        parents.push((current, step));
+                        current = next;
+                    }
+                }
+                continue;
+            }
+            let owner = current.reservation.id();
+            let (kind, state) =
+                self.project_type(owner, current.node.semantic_type()?, &current.children)?;
+            let payload = HirType::try_new(owner, kind, scope, state, self)
+                .map_err(|_| HirInvariantFailure::InvalidArenaCommit)?;
+            current.node.stage_source(self, owner, &payload)?;
+            let id = self
+                .arenas
+                .types()
+                .finalize(&mut self.slots, current.reservation, payload)?;
+            let Some((mut parent, step)) = parents.pop() else {
+                return Ok(id);
+            };
+            parent.record(step, id)?;
+            current = parent;
+        }
+    }
+
+    fn begin_type<N: TypeTreeNode>(
+        &mut self,
+        node: N,
+        scope: ScopeId,
+        keys: &mut N::Keys,
+    ) -> Result<ControlFlow<TypeId, PendingType<N>>, HirLowerFailure> {
+        let reservation = node.reserve(self, keys)?;
+        if !reservation.is_first_touch() {
+            let owner = reservation.id();
+            let retained = self.arenas.types().resolve_staged(&self.slots, owner)?;
+            if retained.scope() != scope {
+                return Err(HirInvariantFailure::InvalidArenaCommit.into());
+            }
+            return Ok(ControlFlow::Break(owner));
+        }
+        let remaining = node.edges()?.into_iter();
+        Ok(ControlFlow::Continue(PendingType {
+            node,
+            reservation,
+            remaining,
+            children: BTreeMap::new(),
+        }))
+    }
+
+    fn project_type(
         &mut self,
         owner: TypeId,
         value: &TypeRef,

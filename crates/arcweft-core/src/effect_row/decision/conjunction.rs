@@ -99,7 +99,7 @@ enum Task<'a, V> {
     },
 }
 
-impl<'c, V: Clone + Ord, C: DecisionControl> DecisionBuilder<'c, V, C> {
+impl<V: Clone + Ord, C: DecisionControl> DecisionBuilder<'_, V, C> {
     pub(super) fn conjoin(&mut self, points: Vec<Root>) -> Result<Root, C::Error> {
         match points.as_slice() {
             [] => Ok(Root::True),

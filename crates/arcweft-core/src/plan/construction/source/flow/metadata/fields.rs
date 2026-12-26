@@ -284,11 +284,9 @@ pub(super) fn preflight(
                 .array::<crate::value::RuntimeFlowParameterBinding<crate::plan::RuntimeExprSeed>>(
                     count,
                 )?;
-            let coordinates = reader
-                .metadata
-                .raw(count.checked_mul(4).ok_or(Error::Arithmetic)?)?;
-            for (index, bytes) in coordinates.chunks_exact(4).enumerate() {
-                let coordinate = u32::from_le_bytes(bytes.try_into().expect("coordinate width"));
+            let coordinates = reader.metadata.words(count)?;
+            for (index, &bytes) in coordinates.iter().enumerate() {
+                let coordinate = u32::from_le_bytes(bytes);
                 if coordinate as usize >= count {
                     return Err(Error::Reference {
                         kind: "Flow transfer parameter",
@@ -297,10 +295,7 @@ pub(super) fn preflight(
                     });
                 }
                 reader.meter.charge_work(index as u64)?;
-                if coordinates[..index * 4]
-                    .chunks_exact(4)
-                    .any(|prior| prior == bytes)
-                {
+                if coordinates[..index].contains(&bytes) {
                     return Err(Error::DuplicateFlowParameter { coordinate });
                 }
             }
@@ -346,7 +341,7 @@ pub(super) fn preflight(
         42 => reader.scope()?,
         49 => {
             let tag = reader.metadata.byte()?;
-            crate::value::RuntimeStandardMapFamily::from_semantic_tag(tag).ok_or(Error::Tag {
+            crate::value::RuntimeTransformKind::from_semantic_tag(tag).ok_or(Error::Tag {
                 kind: "Map family",
                 tag,
             })?;
@@ -561,7 +556,7 @@ impl Reader<'_, '_> {
         self.counts.array::<RuntimeHostArgumentSeed>(count)?;
         for _ in 0..count {
             let tag = self.tag("argument", 3)?;
-            self.metadata.digest()?;
+            self.metadata.fixed::<32>()?;
             if tag == 1 {
                 self.text()?;
             }
@@ -644,16 +639,16 @@ impl Reader<'_, '_> {
     > {
         self.counts
             .storage(2 * size_of::<crate::task::NeedProducerDefinition>())?;
-        self.metadata.digest()?;
+        self.metadata.fixed::<32>()?;
         let tag = self.metadata.byte()?;
         let family = crate::task::NeedProducerFamily::from_semantic_tag(tag).ok_or(Error::Tag {
             kind: "producer family",
             tag,
         })?;
-        self.metadata.digest()?;
+        self.metadata.fixed::<32>()?;
         self.metadata
             .zero_based("task", self.counts.limits.task_count)?;
-        self.metadata.digest()?;
+        self.metadata.fixed::<32>()?;
         let tag = self.metadata.byte()?;
         let handle = crate::task::TaskHandleType::from_semantic_tag(tag, ()).ok_or(Error::Tag {
             kind: "task handle type",
@@ -788,11 +783,20 @@ impl Reader<'_, '_> {
     }
     fn choice(&mut self) -> Result<(), Error> {
         self.optional_text()?;
+        if self.metadata.flag("choice selection")? {
+            self.local()?;
+        }
         let count = self.metadata.u32()? as usize;
         self.counts.array::<RuntimeChoiceOptionSeed>(count)?;
         for _ in 0..count {
-            self.optional_text()?;
+            arcweft_id::PublicId::validate_text(self.text()?).map_err(|_| Error::ChoiceOptionId)?;
             self.text()?;
+            crate::plan::ChoiceConditions::try_read(|| {
+                self.metadata
+                    .flag("choice guard")?
+                    .then(|| self.local())
+                    .transpose()
+            })?;
             if self.metadata.flag("choice target")? {
                 self.path()?;
             }

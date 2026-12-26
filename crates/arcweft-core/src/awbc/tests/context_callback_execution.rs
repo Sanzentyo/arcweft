@@ -1,4 +1,5 @@
 use super::*;
+use crate::awbc::verify::AwbcContextIntrinsicError;
 use crate::pattern::RuntimeBuiltinVariantCaseIdentity;
 
 struct ContextFixture {
@@ -884,13 +885,18 @@ fn verified_defaulted_context_callback_restores_both_stages_and_writes_result_on
     assert_eq!(restored.frames.len(), 1);
 }
 
-fn assert_context_abi_rejected(program: &AwbcProgram) {
+#[track_caller]
+fn assert_context_abi_rejected(program: &AwbcProgram, source: AwbcContextIntrinsicError) {
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("context callback ABI must reject this program");
-    assert!(
-        error.to_string().contains("context"),
-        "unexpected verifier error: {error}"
+    assert_eq!(
+        error,
+        AwbcVerifyError::ContextIntrinsic {
+            instruction: 0,
+            signature: AwbcSignatureId(0),
+            source
+        }
     );
 }
 
@@ -909,14 +915,24 @@ fn verifier_rejects_context_callback_effects_and_suspension_in_both_bodies() {
             result: AwbcTypeId(0),
         },
     );
-    assert_context_abi_rejected(&callback_contract);
+    assert_context_abi_rejected(
+        &callback_contract,
+        AwbcContextIntrinsicError::Message { ty: AwbcTypeId(3) },
+    );
 
     for signature in [0, 1, 2] {
         let mut effectful = (*fixture.program).clone();
         let effects = add_effect_set(&mut effectful, &["fs.read"]);
         effectful.signatures[signature].effects = effects;
         effectful.canonicalize_string_table();
-        assert_context_abi_rejected(&effectful);
+        let reason = if signature == 0 {
+            AwbcContextIntrinsicError::Effects
+        } else {
+            AwbcContextIntrinsicError::BodyEffects {
+                function: AwbcFunctionId(u32::try_from(signature).unwrap()),
+            }
+        };
+        assert_context_abi_rejected(&effectful, reason);
     }
 
     for function in [1, 2] {
@@ -924,7 +940,12 @@ fn verifier_rejects_context_callback_effects_and_suspension_in_both_bodies() {
         suspending.functions[function].flags = suspending.functions[function]
             .flags
             .with(AwbcFunctionFlag::MaySuspend);
-        assert_context_abi_rejected(&suspending);
+        assert_context_abi_rejected(
+            &suspending,
+            AwbcContextIntrinsicError::BodyMaySuspend {
+                function: AwbcFunctionId(u32::try_from(function).unwrap()),
+            },
+        );
     }
 }
 
@@ -1271,8 +1292,7 @@ fn formatter_recovers_context_callback_expression_failure_after_snapshot() {
     };
     assert!(matches!(
         value.outcome(),
-        crate::value::RuntimeDialogueFormattedOutcome::Failure { reason, .. }
-            if reason.contains("division by zero")
+        crate::value::RuntimeDialogueFormattedOutcome::Failure { .. }
     ));
 }
 

@@ -39,8 +39,10 @@ pub enum RuntimeProgramContinuationFailure {
     Fiber(#[from] crate::awbc::fiber::FiberStateError),
     #[error(transparent)]
     Custody(#[from] crate::line_task::LineRuntimeError),
-    #[error("cannot prepare the inert continuation rollback: {message}")]
-    Snapshot { message: String },
+    #[error("cannot prepare the inert continuation rollback: {0}")]
+    Snapshot(#[from] crate::value::AwbcRuntimeValueSnapshotError),
+    #[error(transparent)]
+    ProductSnapshot(#[from] crate::awbc::product_step::AwbcProductSaveError),
 }
 
 /// Rejection returns the executor and every detached input, including after
@@ -123,9 +125,7 @@ impl RuntimeProgramInputRollback {
                 RuntimeProgramInput::Detached(value) => {
                     AwbcRuntimeValueSnapshot::from_runtime_value_for_program(value, owner)
                         .map(Self::Detached)
-                        .map_err(|error| RuntimeProgramContinuationFailure::Snapshot {
-                            message: error.to_string(),
-                        })
+                        .map_err(Into::into)
                 }
             })
             .collect()

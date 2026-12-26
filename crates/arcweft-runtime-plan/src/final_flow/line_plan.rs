@@ -8,9 +8,9 @@ use crate::assertion_identity::RuntimeAssertionSite;
 use crate::errors::RuntimePlanLowerError;
 use crate::final_expr::require_unrestricted_initializer;
 use crate::semantic_facts::{
-    RuntimeCheckedTypeProjectionError, RuntimeLineCallable, RuntimeNormalizedType,
-    RuntimePlanSemanticFacts, RuntimeResolvedCall, RuntimeResolvedCallDispatch,
-    RuntimeResolvedStaticCallTarget, RuntimeScopedExecutableSemanticFactView, RuntimeTypeShape,
+    RuntimeLineCallable, RuntimeNormalizedType, RuntimePlanSemanticFacts, RuntimeResolvedCall,
+    RuntimeResolvedCallDispatch, RuntimeResolvedStaticCallTarget,
+    RuntimeScopedExecutableSemanticFactView, RuntimeTypeShape,
 };
 use arcweft_core::line_task::{
     ChildCancelPolicy, ChildJoinPolicy, LineCleanupPolicy, ParallelPolicy, RuntimeLineHandleScope,
@@ -48,7 +48,7 @@ fn default_actor_look_crossfade_type() -> RuntimeNormalizedType {
 pub(super) fn append_generated_type_seeds(
     facts: &RuntimePlanSemanticFacts,
     seeds: &mut Vec<RuntimePlanTypeSeed>,
-) -> Result<(), RuntimeCheckedTypeProjectionError> {
+) {
     let mut needs_crossfade_default = false;
     facts.visit_scoped_calls(&mut |_, _, call| {
         needs_crossfade_default |= matches!(
@@ -62,9 +62,8 @@ pub(super) fn append_generated_type_seeds(
         );
     });
     if needs_crossfade_default {
-        default_actor_look_crossfade_type().append_runtime_plan_type_seeds(seeds)?;
+        default_actor_look_crossfade_type().append_runtime_plan_type_seeds(seeds);
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -700,16 +699,7 @@ impl LinePlanLowerer<'_, '_> {
         }
         let actions = self
             .flow
-            .lower_body(thread.body())
-            .map_err(|errors| {
-                RuntimePlanLowerError::new(
-                    errors
-                        .into_iter()
-                        .map(|error| error.to_string())
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                )
-            })?
+            .lower_child_thread(thread.body())?
             .into_iter()
             .map(FlowDraft::Flow)
             .collect();

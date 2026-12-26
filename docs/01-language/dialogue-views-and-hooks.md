@@ -30,6 +30,7 @@ content, occurrence and stage identity, reveal state, and typed primary action.
 | `stage` | `DialogueOccurrenceStage` |
 | `reveal` | `DialogueReveal` |
 | `primary_action` | `DialogueAction` |
+| `read` | `bool` |
 
 The standard library provides the reserved authored View resource
 `std.view.dialogue`. Projects cannot redeclare that identity. Its View program
@@ -41,7 +42,7 @@ available to project Views. In abbreviated form:
 typed activation event; compiler and runtime consumers do not recover its role
 from the member spelling.
 
-```arcw
+```arcw design
 pub view StandardDialogueShape(dialogue: DialogueView) {
     Panel(x = 57.6px, y = 460.8px, width = 1164.8px, height = 201.6px) {
         Text(dialogue.character.display_name)
@@ -91,7 +92,7 @@ and opens the player with the backlog closed.
 
 A project normally declares reusable style separately from structure:
 
-```arcw
+```arcw design
 pub style main_dialogue {
     .main_dialogue {
         font_family = text("Noto Sans JP")
@@ -115,7 +116,6 @@ pub view MainDialogue(dialogue: DialogueView) {
             .on_click { dialogue.primary_action }
     }
 }
-
 ```
 
 The matching launch or project manifest owns the base dialogue presentation:
@@ -138,7 +138,7 @@ nominate a project-wide dialogue default.
 The `view` line option selects another authored resource without changing the
 dialogue content model:
 
-```arcw
+```arcw design
 pub view SideNote(dialogue: DialogueView) {
     Panel {
         RichText(dialogue.content)
@@ -153,7 +153,7 @@ narrator(view=@view.SideNote)[
 
 Configured dialogue values carry the same typed option:
 
-```arcw
+```arcw fragment portrait
 let side_alice = alice(view=@view.SideNote, voice=auto)
 side_alice: こちらから話すね。[p]
 ```
@@ -179,7 +179,7 @@ Agent observation, and selected capture.
 
 Projects may assign the standard role to an ordinary nominal record:
 
-```arcw
+```arcw module
 #[dialogue_view]
 pub struct PhoneDialogueView {
     character: DialogueCharacter
@@ -188,10 +188,11 @@ pub struct PhoneDialogueView {
     stage: DialogueOccurrenceStage
     reveal: DialogueReveal
     primary_action: DialogueAction
+    read: bool
 }
 ```
 
-The compiler requires exactly these six root fields with the listed types. The
+The compiler requires exactly these seven root fields with the listed types. The
 nested Character projection follows the [Character-owned contract](character-dialogue.md#view-projection). Additional
 project data belongs in another ordinary View parameter because the dialogue
 runtime does not supply arbitrary projections. A role declaration does not
@@ -203,7 +204,7 @@ uses the custom type normally.
 Character declarations own identity/display. Dialogue typography and read-state
 style are supplied by the selected presentation Style/profile:
 
-```arcw
+```arcw module
 pub character alice {
     display = "Alice"
 }
@@ -229,13 +230,11 @@ content application
 
 ## Read-state presentation
 
-The selected View receives typed dialogue occurrence data, including the
-current read state and locale. Its retained presentation may render those values
-without a global callback or a second dialogue-rendering path.
+The standard View exposes `dialogue.read: bool`. An accepted advance of the last page records the explicit line ID. See [read state](localization-dialogue.md#read-state) for draft lines, persistence and earlier page advances.
 
-Conceptually, the context contains:
+The following design example describes a wider hook context.
 
-```arcw
+```arcw design
 pub struct DialogueHookCtx {
     line: DialogueLineInfo
     character: CharacterInfo

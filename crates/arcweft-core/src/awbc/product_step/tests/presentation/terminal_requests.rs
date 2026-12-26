@@ -123,10 +123,11 @@ fn control_failure_capacity_refusal_restores_the_producing_instruction_before_ef
         for _ in 0..2 {
             let output = executor.step(Default::default(), one_op());
             assert_eq!(output.output.diagnostics.len(), 1, "{kind:?}");
-            assert!(
+            assert_eq!(
+                output.output.diagnostics[0].presentation_error(),
+                Some(RuntimePresentationError::RetirementCapacity),
+                "{:?}",
                 output.output.diagnostics[0]
-                    .message
-                    .contains(&RuntimePresentationError::RetirementCapacity.to_string())
             );
             assert!(output.output.effects.line.is_empty());
             assert!(output.output.flow_events.is_empty());
@@ -172,10 +173,11 @@ fn selected_step(
 
 fn assert_refused(output: &RuntimeStepOutput) {
     assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
-    assert!(
+    assert_eq!(
+        output.diagnostics[0].presentation_error(),
+        Some(RuntimePresentationError::RetirementCapacity),
+        "{:?}",
         output.diagnostics[0]
-            .message
-            .contains(&RuntimePresentationError::RetirementCapacity.to_string())
     );
     assert!(output.flow_events.is_empty());
     assert!(output.requests.line_commands.is_empty());
@@ -204,8 +206,8 @@ fn genuine_program_await_many_fault_keeps_the_event_and_complete_checkpoint_unti
         };
         let correlation = state.in_flight[0].handle.correlation();
         let failure = crate::task::RuntimeTaskFailure::new(
-            crate::task::RuntimeTaskFailureKind::WorkerFailure,
-            "worker fault",
+            crate::task::RuntimeTaskFailureKind::AdapterUnavailable,
+            "adapter unavailable",
         );
         let mut output = RuntimeStepOutput::default();
         executor.latch_task_events(
@@ -229,6 +231,12 @@ fn genuine_program_await_many_fault_keeps_the_event_and_complete_checkpoint_unti
                 assert!(!progressed);
                 assert_refused(&output);
                 assert_eq!(executor.snapshot().unwrap(), before);
+                let queued = executor.queued_task_events.front().unwrap();
+                assert_eq!(queued.correlation, correlation);
+                assert!(
+                    matches!(&queued.kind, TaskEventKind::InfrastructureFailure(cause)
+                    if cause.kind == crate::task::RuntimeTaskFailureKind::AdapterUnavailable)
+                );
                 assert_eq!(executor.queued_task_events.len(), 1);
             }
             executor
@@ -260,18 +268,23 @@ fn genuine_program_await_many_fault_keeps_the_event_and_complete_checkpoint_unti
             .unwrap()
             .task_fault()
             .expect("ordinary Program retirement publishes its actual failure");
+        // The adapter failure traps the Program worker. Its retirement is a
+        // distinct publication, correlated to the parent producer.
         assert_eq!(
             fault.kind,
             crate::task::RuntimeTaskFailureKind::WorkerFailure
         );
-        assert!(fault.to_string().contains("worker fault"));
+        let report = completed
+            .requests
+            .program_task_completions
+            .into_iter()
+            .find(|report| report.handle().correlation == producer)
+            .expect("actual HostMetadata retirement emitted its authenticated completion");
+        assert!(
+            matches!(report.terminal(), crate::task::ProgramTaskTerminal::Failed(cause)
+            if cause.kind == fault.kind)
+        );
         if !blocked {
-            let report = completed
-                .requests
-                .program_task_completions
-                .into_iter()
-                .find(|report| report.handle().correlation == producer)
-                .expect("actual HostMetadata retirement emitted its authenticated completion");
             let task = executor
                 .need_producers
                 .task_admissions()
@@ -396,6 +409,7 @@ fn real_deferred_host_failure_consumes_its_receipt_only_after_resource_unwind_is
                 ..Default::default()
             };
             let token = install_resource(&mut executor, Some(0), blocked);
+            let original_receipt = input.host_call_results[0].clone();
             let before = executor.snapshot().unwrap();
             if blocked {
                 for _ in 0..2 {
@@ -404,9 +418,9 @@ fn real_deferred_host_failure_consumes_its_receipt_only_after_resource_unwind_is
                     assert!(!progressed);
                     assert_refused(&output);
                     assert_eq!(executor.snapshot().unwrap(), before);
-                    assert_eq!(input.host_call_results.len(), 1);
-                    assert!(
-                        matches!(&input.host_call_results[0].outcome, Err(error) if error.kind == kind && error.message == "host fault")
+                    assert_eq!(
+                        input.host_call_results.as_slice(),
+                        std::slice::from_ref(&original_receipt)
                     );
                 }
                 executor
@@ -508,6 +522,7 @@ fn actual_activation_host_failure_retains_receipt_and_custody_until_unwind_is_ad
                     message: "activation host fault".into(),
                 }),
             }];
+            let original_receipt = host_results[0].clone();
             let before = executor.snapshot().unwrap();
             if blocked {
                 for _ in 0..2 {
@@ -521,9 +536,9 @@ fn actual_activation_host_failure_retains_receipt_and_custody_until_unwind_is_ad
                     assert!(matches!(result, Err(ref error) if error.is_execution_refusal()));
                     executor.dialogues.restore_transaction(transaction).unwrap();
                     assert_eq!(executor.snapshot().unwrap(), before);
-                    assert_eq!(host_results.len(), 1);
-                    assert!(
-                        matches!(&host_results[0].outcome, Err(error) if error.kind == kind && error.message == "activation host fault")
+                    assert_eq!(
+                        host_results.as_slice(),
+                        std::slice::from_ref(&original_receipt)
                     );
                 }
                 executor
@@ -581,7 +596,6 @@ fn actual_activation_host_failure_retains_receipt_and_custody_until_unwind_is_ad
             let Some(FiberTerminalValue::Trapped(trap)) = fiber.terminal.as_ref() else {
                 unreachable!()
             };
-            assert_eq!(trap.message.as_deref(), Some("activation host fault"));
             assert_eq!(
                 trap.code,
                 if kind == RuntimeHostCallErrorKind::UnsupportedCapability {

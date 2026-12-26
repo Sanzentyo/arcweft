@@ -12,10 +12,7 @@ use crate::{
         RuntimeOpaqueTypeOwner, RuntimeOpaqueTypeProducerId, RuntimeSemanticTypeId,
     },
     plan::{RuntimePlan, RuntimePlanBuilder, RuntimePlanTypeProjection, RuntimePlanTypeSeed},
-    task::{
-        CancelScopeId, FileReadTextRequest, HostTaskRequest, TaskClass, TaskId, TaskKey,
-        TaskOutcomeContract, TaskPolicy, TaskPriority, TaskSpec,
-    },
+    task::{FileReadTextRequest, HostTaskRequest, TaskOutcomeContract},
     value::{RuntimeOpaquePersistence, RuntimeOpaqueValueClass, RuntimeValue},
 };
 
@@ -54,7 +51,7 @@ fn owned_host_results_move_the_original_buffers_after_admission() {
     assert_eq!(value.as_bytes().unwrap().as_ptr(), byte_address);
     assert!(matches!(
         text_outcome.try_result_ok_bytes(vec![1]),
-        Err(TaskOutcomeValueError::Standalone(_))
+        Err(TaskOutcomeValueError::StandaloneTypeMismatch)
     ));
 
     let maximum = text_outcome.schema_limits().max_string_bytes as usize;
@@ -63,7 +60,7 @@ fn owned_host_results_move_the_original_buffers_after_admission() {
     assert!(matches!(bound_error, TaskOutcomeValueError::Resource(_)));
     assert_eq!(
         text_contract.try_result_err(oversized).unwrap_err(),
-        bound_error.to_string()
+        bound_error
     );
 }
 
@@ -534,7 +531,10 @@ fn standalone_binding_keeps_the_explicit_finite_contract() {
             .try_payload(RuntimeValue::String("ready".to_owned()))
             .is_ok()
     );
-    assert!(bound.try_payload(RuntimeValue::Bool(true)).is_err());
+    assert_eq!(
+        bound.try_payload(RuntimeValue::Bool(true)),
+        Err(TaskOutcomeValueError::StandaloneTypeMismatch)
+    );
     assert!(matches!(
         contract.bind_program(
             RuntimeProgramOwner::Plan(Arc::new(result_plan())),
@@ -559,7 +559,12 @@ fn standalone_result_cannot_smuggle_a_nested_nominal_without_program_authority()
         contract.bind_standalone(),
         Err(TaskOutcomeBindingError::InvalidStandaloneType)
     ));
-    assert!(contract.try_result_ok(RuntimeValue::Unit).is_err());
+    assert_eq!(
+        contract.try_result_ok(RuntimeValue::Unit),
+        Err(TaskOutcomeValueError::Binding(
+            TaskOutcomeBindingError::InvalidStandaloneType
+        )),
+    );
 }
 
 #[test]

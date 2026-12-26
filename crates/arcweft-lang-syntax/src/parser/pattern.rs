@@ -15,7 +15,7 @@ use super::shadow_recovery::{
 };
 use super::type_ref::emit_type;
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::name::SyntaxName;
 use crate::patterns::{
     PatternBindingIssue, PatternBindingSyntax, PatternComponentRole, PatternFieldPart,
@@ -417,7 +417,7 @@ fn emit_variant_tuple_payload(
     );
     let missing_close =
         find_matching_close(parser, parser.cursor() + 1, "(").is_none_or(|close| close >= end);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     let close = find_matching_close(parser, parser.cursor(), "(")
         .unwrap_or(end)
         .min(end);
@@ -426,8 +426,7 @@ fn emit_variant_tuple_payload(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.pattern.missing_variant_close",
     );
     let child = PatternSyntaxNode::new(
@@ -516,7 +515,7 @@ fn emit_tuple_pattern(
     );
     let missing_close =
         find_matching_close(parser, parser.cursor() + 1, "(").is_none_or(|close| close >= end);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     let close = find_matching_close(parser, parser.cursor(), "(")
         .unwrap_or(end)
         .min(end);
@@ -525,8 +524,7 @@ fn emit_tuple_pattern(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.pattern.missing_tuple_close",
     );
     PatternSyntaxNode::new(
@@ -557,7 +555,7 @@ fn emit_sequence_pattern(
     );
     let missing_close =
         find_matching_close(parser, parser.cursor() + 1, "[").is_none_or(|close| close >= end);
-    emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     let close = find_matching_close(parser, parser.cursor(), "[")
         .unwrap_or(end)
         .min(end);
@@ -617,8 +615,7 @@ fn emit_sequence_pattern(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.pattern.missing_sequence_close",
     );
     if missing_close {
@@ -644,7 +641,7 @@ fn emit_record_fields(
 ) -> RecordFieldsResult {
     let missing_close =
         find_matching_close(parser, parser.cursor() + 1, "{").is_none_or(|close| close >= end);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .unwrap_or(end)
         .min(end);
@@ -694,8 +691,7 @@ fn emit_record_fields(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.pattern.missing_record_close",
     );
     RecordFieldsResult {

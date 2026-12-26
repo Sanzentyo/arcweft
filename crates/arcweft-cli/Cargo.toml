@@ -29,7 +29,7 @@ arcweft-debug-sqlite = { workspace = true }
 arcweft-debug-model = { workspace = true }
 arcweft-desktop-native = { workspace = true }
 arcweft-host-adapter = { workspace = true }
-arcweft-glyphon = { workspace = true }
+arcweft-glyphon = { workspace = true, optional = true }
 arcweft-id = { workspace = true }
 arcweft-image = { workspace = true }
 arcweft-interaction-model.workspace = true
@@ -69,21 +69,22 @@ annotate-snippets.workspace = true
 base64.workspace = true
 blake3.workspace = true
 clap = { workspace = true, features = ["derive"] }
+csv.workspace = true
 ed25519-dalek.workspace = true
 num-traits.workspace = true
+percent-encoding = { workspace = true, optional = true }
 png.workspace = true
 pollster = { workspace = true, optional = true }
-reedline = { version = "0.48.0", default-features = false, optional = true }
+reedline = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
-arcweft-lsp = { workspace = true }
 arcweft-runtime-driver = { workspace = true }
 arcweft-save = { workspace = true }
-tempfile.workspace = true
 
 [[bin]]
 name = "arcw"
@@ -94,9 +95,11 @@ default = ["native-player", "native-capture"]
 agent-repl = ["dep:reedline"]
 math-wgpu = ["arcweft-runtime-accelerator/math-wgpu"]
 native-capture = [
+    "dep:arcweft-glyphon",
     "dep:arcweft-player-scene",
     "dep:arcweft-render-wgpu",
     "dep:arcweft-runtime-driver",
+    "dep:percent-encoding",
     "dep:pollster",
     "dep:wgpu",
 ]

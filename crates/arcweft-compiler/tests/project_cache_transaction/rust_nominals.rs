@@ -321,7 +321,7 @@ fn source_rust_nominals_preserve_shapes_recursion_and_exact_arguments_in_native_
         (1, Some(tuple.clone()), Some(record.clone())),
         (2, Some(record), Some(tuple)),
     ] {
-        let correct = arcweft_core::program_types::RuntimeProgramTypes::Plan(&plan)
+        let correct = arcweft_core::program_types::RuntimeProgramTypes::Plan(plan)
             .try_variant_value(identity, ordinal, correct, limits)
             .unwrap();
         assert_eq!(
@@ -329,7 +329,7 @@ fn source_rust_nominals_preserve_shapes_recursion_and_exact_arguments_in_native_
             program.accepts_value(awbc, &correct, limits).unwrap()
         );
         for authority in [
-            arcweft_core::program_types::RuntimeProgramTypes::Plan(&plan),
+            arcweft_core::program_types::RuntimeProgramTypes::Plan(plan),
             arcweft_core::program_types::RuntimeProgramTypes::Awbc(&program),
         ] {
             assert!(

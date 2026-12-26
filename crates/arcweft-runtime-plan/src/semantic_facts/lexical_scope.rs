@@ -182,117 +182,158 @@ pub(super) fn validate_global_scopes(
     Ok(())
 }
 
-/// A continuation is admitted only when it names every outward Try in this
-/// lexical execution and preserves the exact enclosing residual contract.
-pub(super) fn validate_continuation<'a>(
-    modules: &BTreeMap<HirModuleId, &HirModule>,
-    owner: RuntimeScopeOwner,
-    fact: &RuntimeScopeFact,
-    value_type: Option<&RuntimeNormalizedType>,
-    tries: impl Iterator<Item = (ExprId, &'a RuntimeTryFact)>,
-) -> Result<(), RuntimeSemanticFactsError> {
-    let invalid = || RuntimeSemanticFactsError::InvalidScopeContinuation { owner };
-    let (module_id, scope) = match owner {
-        RuntimeScopeOwner::Expression(expression) => {
-            let scope = resolve_expr(modules, expression)?
-                .value_block_scope()
-                .ok_or_else(invalid)?;
-            (expression.module(), scope)
-        }
-        RuntimeScopeOwner::Statement(statement) => {
-            if fact.semantic_unit().is_some() || fact.carrier_block().is_some() {
-                return Err(invalid());
-            }
-            let HirStmtKind::Scope(block) = resolve_stmt(modules, statement)? else {
-                return Err(invalid());
-            };
-            (statement.module(), block.body().scope())
-        }
-    };
-    let module = module_for(modules, module_id)?;
-    let mut exits = Vec::new();
-    for (expression, tried) in tries {
-        if expression.module() != module_id
-            || tried.boundary() == RuntimeTryBoundaryOwner::Infallible
-        {
-            continue;
-        }
-        let hir = module.resolve_expr(expression).map_err(|_| invalid())?;
-        if !contains_execution_scope(module, hir.scope(), scope).ok_or_else(invalid)? {
-            continue;
-        }
-        let target = match tried.boundary() {
-            RuntimeTryBoundaryOwner::CarrierBlock(owner) => Some(
-                resolve_expr(modules, owner)?
-                    .value_block_scope()
-                    .ok_or_else(invalid)?,
-            ),
-            RuntimeTryBoundaryOwner::Thread(owner)
-            | RuntimeTryBoundaryOwner::ExplicitFunctionSite(owner)
-            | RuntimeTryBoundaryOwner::ImplicitFunctionSite(owner) => {
-                Some(module.resolve_expr(owner).map_err(|_| invalid())?.scope())
-            }
-            RuntimeTryBoundaryOwner::Callable(_) | RuntimeTryBoundaryOwner::Infallible => None,
-        };
-        if let Some(target) = target {
-            if contains_execution_scope(module, target, scope).ok_or_else(invalid)? {
-                continue;
-            }
-        }
-        let continuation = fact.continuation().ok_or_else(invalid)?;
-        if continuation.boundary() != tried.boundary()
-            || continuation.boundary_type() != tried.boundary_type()
-        {
-            return Err(invalid());
-        }
-        exits.push(expression);
-    }
-    let Some(continuation) = fact.continuation() else {
-        return if exits.is_empty() {
-            Ok(())
-        } else {
-            Err(invalid())
-        };
-    };
-    exits.sort_unstable();
-    if exits.as_slice() != continuation.exits() {
-        return Err(invalid());
-    }
-    match owner {
-        RuntimeScopeOwner::Expression(_) if value_type != Some(continuation.value_type()) => {
-            return Err(invalid());
-        }
-        RuntimeScopeOwner::Statement(_)
-            if !matches!(continuation.value_type().shape(), RuntimeTypeShape::Unit) =>
-        {
-            return Err(invalid());
-        }
-        _ => {}
-    }
-    validate_normalized_type(modules, continuation.carrier_type())?;
-    validate_normalized_type(modules, continuation.boundary_type())?;
-    Ok(())
+/// Temporary admission state for a single executable partition. The checked
+/// continuation owns its ordered exit inventory. Each observed outward Try
+/// consumes one declared exit in every enclosing scope up to its target.
+#[derive(Default)]
+pub(super) struct ContinuationChecks<'a> {
+    scopes: BTreeMap<ScopeId, Vec<PendingScope<'a>>>,
 }
 
-fn contains_execution_scope(
-    module: &HirModule,
-    mut scope: ScopeId,
-    ancestor: ScopeId,
-) -> Option<bool> {
-    loop {
-        if scope == ancestor {
-            return Some(true);
+struct PendingScope<'a> {
+    owner: RuntimeScopeOwner,
+    fact: &'a RuntimeScopeFact,
+    unmatched: BTreeSet<ExprId>,
+}
+
+impl<'a> ContinuationChecks<'a> {
+    pub(super) fn register(
+        &mut self,
+        modules: &BTreeMap<HirModuleId, &HirModule>,
+        owner: RuntimeScopeOwner,
+        fact: &'a RuntimeScopeFact,
+        value_type: Option<&RuntimeNormalizedType>,
+    ) -> Result<(), RuntimeSemanticFactsError> {
+        let invalid = || RuntimeSemanticFactsError::InvalidScopeContinuation { owner };
+        let scope = match owner {
+            RuntimeScopeOwner::Expression(expression) => resolve_expr(modules, expression)?
+                .value_block_scope()
+                .ok_or_else(invalid)?,
+            RuntimeScopeOwner::Statement(statement) => {
+                if fact.semantic_unit().is_some() || fact.carrier_block().is_some() {
+                    return Err(invalid());
+                }
+                let HirStmtKind::Scope(block) = resolve_stmt(modules, statement)? else {
+                    return Err(invalid());
+                };
+                block.body().scope()
+            }
+        };
+        let unmatched = if let Some(continuation) = fact.continuation() {
+            let valid = match owner {
+                RuntimeScopeOwner::Expression(_) => value_type == Some(continuation.value_type()),
+                RuntimeScopeOwner::Statement(_) => {
+                    matches!(continuation.value_type().shape(), RuntimeTypeShape::Unit)
+                }
+            };
+            if !valid {
+                return Err(invalid());
+            }
+            validate_normalized_type(modules, continuation.carrier_type())?;
+            validate_normalized_type(modules, continuation.boundary_type())?;
+            continuation.exits().iter().copied().collect()
+        } else {
+            BTreeSet::new()
+        };
+        self.scopes.entry(scope).or_default().push(PendingScope {
+            owner,
+            fact,
+            unmatched,
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish<'t>(
+        mut self,
+        modules: &BTreeMap<HirModuleId, &HirModule>,
+        tries: impl Iterator<Item = (ExprId, &'t RuntimeTryFact)>,
+    ) -> Result<(), RuntimeSemanticFactsError> {
+        if self.scopes.is_empty() {
+            return Ok(());
         }
-        let current = module.resolve_scope(scope).ok()?;
-        if matches!(
-            current.kind(),
+        for (expression, tried) in tries {
+            let invalid = || RuntimeSemanticFactsError::InvalidTryFact { expression };
+            let module = module_for(modules, expression.module())?;
+            let target = match tried.boundary() {
+                RuntimeTryBoundaryOwner::Infallible => continue,
+                RuntimeTryBoundaryOwner::CarrierBlock(owner) => Some(
+                    resolve_expr(modules, owner)?
+                        .value_block_scope()
+                        .ok_or_else(invalid)?,
+                ),
+                RuntimeTryBoundaryOwner::Thread(owner)
+                | RuntimeTryBoundaryOwner::ExplicitFunctionSite(owner)
+                | RuntimeTryBoundaryOwner::ImplicitFunctionSite(owner) => {
+                    Some(module.resolve_expr(owner).map_err(|_| invalid())?.scope())
+                }
+                RuntimeTryBoundaryOwner::Callable(_) => None,
+            };
+            // Scopes containing the target stay active. The first common
+            // ancestor ends the outward part of this transfer.
+            let retained = target
+                .map(|target| {
+                    execution_ancestors(module, target, expression)
+                        .collect::<Result<BTreeSet<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let start = module
+                .resolve_expr(expression)
+                .map_err(|_| invalid())?
+                .scope();
+            for scope in execution_ancestors(module, start, expression) {
+                let scope = scope?;
+                if retained.contains(&scope) {
+                    break;
+                }
+                let Some(rows) = self.scopes.get_mut(&scope) else {
+                    continue;
+                };
+                for pending in rows {
+                    let invalid = || RuntimeSemanticFactsError::InvalidScopeContinuation {
+                        owner: pending.owner,
+                    };
+                    let continuation = pending.fact.continuation().ok_or_else(invalid)?;
+                    if continuation.boundary() != tried.boundary()
+                        || continuation.boundary_type() != tried.boundary_type()
+                        || !pending.unmatched.remove(&expression)
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        if let Some(row) = self
+            .scopes
+            .values()
+            .flatten()
+            .find(|row| !row.unmatched.is_empty())
+        {
+            return Err(RuntimeSemanticFactsError::InvalidScopeContinuation { owner: row.owner });
+        }
+        Ok(())
+    }
+}
+
+fn execution_ancestors(
+    module: &HirModule,
+    start: ScopeId,
+    expression: ExprId,
+) -> impl Iterator<Item = Result<ScopeId, RuntimeSemanticFactsError>> + '_ {
+    let mut next = Some(start);
+    std::iter::from_fn(move || {
+        let id = next.take()?;
+        let Ok(scope) = module.resolve_scope(id) else {
+            return Some(Err(RuntimeSemanticFactsError::InvalidTryFact {
+                expression,
+            }));
+        };
+        if !matches!(
+            scope.kind(),
             HirScopeKind::Callable | HirScopeKind::Flow | HirScopeKind::Closure
         ) {
-            return Some(false);
+            next = scope.parent();
         }
-        let Some(parent) = current.parent() else {
-            return Some(false);
-        };
-        scope = parent;
-    }
+        Some(Ok(id))
+    })
 }

@@ -286,7 +286,7 @@ fn try_run_runtime_steps_with_executor(
             break;
         }
     }
-    let capture_profile = session.save.and(profile.as_deref_mut());
+    let capture_profile = session.save.and(profile);
     measure(capture_profile, Phase::SessionCapture, || {
         session.capture(
             executor,
@@ -371,6 +371,26 @@ pub(in crate::app) struct RuntimeRunTrace {
     pub(in crate::app) final_status: FlowFiberStatus,
     pub(in crate::app) executor_stats: RuntimeExecutorStats,
     pub(in crate::app) native_io: NativeTaskStats,
+}
+
+impl RuntimeRunTrace {
+    pub(super) fn into_report(
+        self,
+        executor: CliRuntimeExecutorTier,
+    ) -> crate::output::RuntimeRunReport {
+        crate::output::RuntimeRunReport {
+            outcome: self.final_status.outcome(),
+            return_value: self.final_status.returned().map(str::to_owned),
+            host_system: arcweft_runtime_host::host_system_info(),
+            executor: executor.into(),
+            executor_stats: self.executor_stats,
+            native_io: self.native_io,
+            steps: self.steps,
+            final_status: self
+                .final_status
+                .status_label(arcweft_core::engine::FlowStatusLabelStyle::Debug),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

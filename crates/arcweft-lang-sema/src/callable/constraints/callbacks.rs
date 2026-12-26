@@ -378,7 +378,7 @@ where
             .validate_materialization_callback_begin(materialization)
             .map_err(Self::materialization_protocol_failure)?;
         let ordinal = self
-            .reserve_ticket_ordinal(|context| context.charge_materialization())
+            .reserve_ticket_ordinal(TypeConstraintContext::charge_materialization)
             .map_err(materialization_immediate_from_failure)?;
         let binding = materialization
             .bind_callback()

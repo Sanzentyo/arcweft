@@ -15,6 +15,22 @@ mod policy;
 use arcweft_data_derive_support::attrs::{ContainerAttrs, FieldAttrs, VariantAttrs};
 
 /// Derives `arcweft_rust_abi::ArcweftTypeMetadata` for a Rust ADT.
+///
+/// A default factory must return the declared field type. Rust checks the
+/// generated binding even when the factory is never called.
+///
+/// ```compile_fail
+/// use arcweft_rust_abi_macros::{ArcweftType, arcweft_export};
+///
+/// #[arcweft_export(pure)]
+/// fn default_flag() -> bool { false }
+///
+/// #[derive(ArcweftType)]
+/// struct WrongField {
+///     #[arcweft(default = "default_flag")]
+///     value: String,
+/// }
+/// ```
 #[proc_macro_derive(ArcweftType, attributes(arcweft))]
 pub fn derive_arcweft_type(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -568,5 +584,97 @@ fn reject_unsupported_type(ty: &Type) -> syn::Result<()> {
             "Arcweft Rust ABI metadata does not support never-returning exports",
         )),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ExportOptions, defaults::DefaultExport, expand_arcweft_export, expand_arcweft_type,
+    };
+    use quote::quote;
+    use syn::parse_quote;
+
+    #[test]
+    fn metadata_accepts_type_parameters_and_rejects_lifetime_and_const_parameters() {
+        expand_arcweft_type(&parse_quote!(
+            struct Owned<T> {
+                value: T,
+            }
+        ))
+        .unwrap();
+        for input in [
+            parse_quote!(
+                struct Count<const N: usize> {
+                    count: usize,
+                }
+            ),
+            parse_quote!(
+                struct Borrowed<'a> {
+                    value: BorrowedValue<'a>,
+                }
+            ),
+            parse_quote!(
+                struct Reference {
+                    value: &'static str,
+                }
+            ),
+        ] {
+            assert!(expand_arcweft_type(&input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn exports_accept_owned_values_and_reject_borrows_generics_and_receivers() {
+        expand_arcweft_export(
+            ExportOptions::default(),
+            &parse_quote!(
+                pub fn identity(value: String) -> String {
+                    value
+                }
+            ),
+        )
+        .unwrap();
+        for function in [
+            parse_quote!(
+                pub fn identity<T>(value: T) -> T {
+                    value
+                }
+            ),
+            parse_quote!(
+                pub fn length(value: &str) -> usize {
+                    value.len()
+                }
+            ),
+            parse_quote!(
+                pub fn borrowed() -> &'static str {
+                    "value"
+                }
+            ),
+            parse_quote!(
+                pub fn value(self) -> i32 {
+                    1
+                }
+            ),
+        ] {
+            assert!(
+                expand_arcweft_export(ExportOptions::default(), &function).is_err(),
+                "{function:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_wrapper_requires_an_explicitly_pure_zero_argument_function() {
+        let valid = syn::parse2::<DefaultExport>(quote!(pure, pub fn flag() -> bool)).unwrap();
+        super::defaults::expand_default_export(valid).unwrap();
+        for input in [
+            quote!(external, pub fn flag() -> bool),
+            quote!(pure, pub fn flag(value: bool) -> bool),
+        ] {
+            assert!(syn::parse2::<DefaultExport>(input).is_err());
+        }
+        let no_result = syn::parse2::<DefaultExport>(quote!(pure, pub fn flag())).unwrap();
+        assert!(super::defaults::expand_default_export(no_result).is_err());
     }
 }

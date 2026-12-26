@@ -25,7 +25,7 @@ use super::state::SemanticFactState;
 use super::{
     Analyzer, BTreeMap, BTreeSet, ExprId, FinalSemanticAnalysisError, GenericTypeScope,
     HirExprKind, HirImplMember, HirItemKind, HirModule, HirPatternKind, HirPredicateBody,
-    HirProofBody, HirStmtKind, NominalResolutionLimits, PatternId, ProjectNominalType, Rc,
+    HirProofBody, HirStmtKind, NominalResolutionLimits, PatternId, ProjectNominalType,
     ResolvedTypeRefOutcome, ScopeId, SelfTypeScope, StmtId, TypeId, TypeKind, TypeResolutionInput,
     expression_types::literal_type,
     patterns::{seed_item_parameter_types, seed_pattern_locals},
@@ -72,17 +72,8 @@ fn type_tree_contains(module: &HirModule, root: TypeId, target: TypeId) -> bool 
         })
 }
 
-/// Result of resolving a nominal type used as an associated-call receiver.
-///
-/// Wrong generic arity is the one semantic receiver failure whose Call owner
-/// retains candidate-neutral argument facts without entering the shared
-/// resolver. All other poisoned or detached nominal outcomes remain terminal.
-pub(super) enum AssociatedReceiverTypeResolution {
-    Complete(TypeKind),
-    WrongArity(TypeKind),
-    UnresolvedNominal,
-}
-
+/// Dot resolution may still choose a value namespace when its bare head
+/// has no nominal declaration. A malformed known type has no such fallback.
 fn is_unknown_nominal_receiver(
     module: &HirModule,
     owner: TypeId,
@@ -192,12 +183,7 @@ impl Analyzer<'_, '_, '_> {
                 continue;
             }
             if call_type_arguments.contains(&owner) {
-                self.resolve_type_with_associated_recovery(
-                    owner,
-                    false,
-                    false,
-                    ResolvedTypeNodePurpose::TypeArgument,
-                )?;
+                self.resolve_type_for(owner, false, ResolvedTypeNodePurpose::TypeArgument)?;
             } else {
                 self.resolve_type(owner, false)?;
             }
@@ -210,70 +196,45 @@ impl Analyzer<'_, '_, '_> {
         owner: TypeId,
         resolving_impl_self: bool,
     ) -> Result<TypeKind, FinalSemanticAnalysisError> {
-        self.resolve_type_with_associated_recovery(
+        self.resolve_type_for(
             owner,
             resolving_impl_self,
-            false,
             ResolvedTypeNodePurpose::ValueType,
         )
-        .and_then(|resolved| match resolved {
-            AssociatedReceiverTypeResolution::Complete(ty) => Ok(ty),
-            AssociatedReceiverTypeResolution::WrongArity(_)
-            | AssociatedReceiverTypeResolution::UnresolvedNominal => {
-                Err(FinalSemanticAnalysisError::TypeResolutionFailed { owner })
-            }
-        })
     }
 
-    pub(super) fn resolve_associated_receiver_type(
+    pub(super) fn prepare_dot_receiver_type(
         &mut self,
         owner: TypeId,
-    ) -> Result<AssociatedReceiverTypeResolution, FinalSemanticAnalysisError> {
-        self.resolve_type_with_associated_recovery(
-            owner,
-            false,
-            true,
-            ResolvedTypeNodePurpose::ValueType,
-        )
+    ) -> Result<(), FinalSemanticAnalysisError> {
+        match self.resolve_type(owner, false) {
+            Ok(_) => Ok(()),
+            Err(FinalSemanticAnalysisError::NominalType { report, .. })
+                if is_unknown_nominal_receiver(self.module(owner.module())?, owner, &report) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
-    fn resolve_type_with_associated_recovery(
+    fn resolve_type_for(
         &mut self,
         owner: TypeId,
         resolving_impl_self: bool,
-        retain_receiver_candidate_outcomes: bool,
         root_purpose: ResolvedTypeNodePurpose,
-    ) -> Result<AssociatedReceiverTypeResolution, FinalSemanticAnalysisError> {
+    ) -> Result<TypeKind, FinalSemanticAnalysisError> {
         if root_purpose == ResolvedTypeNodePurpose::TypeArgument
             && let Some(report) = self.type_reports.get(&owner)
-            && matches!(report.outcome(), ResolvedTypeRefOutcome::Complete(_))
+            && let ResolvedTypeRefOutcome::Complete(product) = report.outcome()
         {
-            return Ok(AssociatedReceiverTypeResolution::Complete(
-                report.outcome().product().recovered().clone(),
-            ));
+            return Ok(product.recovered().clone());
         }
         if let Some(ty) = self.types.get(&owner) {
-            if retain_receiver_candidate_outcomes
-                && let Some(report) = self.type_reports.get(&owner)
-                && is_unknown_nominal_receiver(self.module(owner.module())?, owner, report)
-            {
-                return Ok(AssociatedReceiverTypeResolution::UnresolvedNominal);
-            }
-            let wrong_arity = self
-                .type_reports
-                .get(&owner)
-                .is_some_and(|report| type_report_root_has_wrong_arity(report, owner));
-            if wrong_arity && !retain_receiver_candidate_outcomes {
+            if ty.contains_nominal_poison() {
                 return Err(FinalSemanticAnalysisError::TypeResolutionFailed { owner });
             }
-            if ty.contains_nominal_poison() && !wrong_arity {
-                return Err(FinalSemanticAnalysisError::TypeResolutionFailed { owner });
-            }
-            return Ok(if wrong_arity {
-                AssociatedReceiverTypeResolution::WrongArity(ty.clone())
-            } else {
-                AssociatedReceiverTypeResolution::Complete(ty.clone())
-            });
+            return Ok(ty.clone());
         }
         self.control.check()?;
         let module = self.module(owner.module())?;
@@ -320,25 +281,17 @@ impl Analyzer<'_, '_, '_> {
             input
         };
         let mut report = resolve_type_ref(&input)
-            .map_err(|_| FinalSemanticAnalysisError::TypeResolutionFailed { owner })?;
+            .map_err(|_| FinalSemanticAnalysisError::TypeResolutionInput { owner })?;
         if root_purpose == ResolvedTypeNodePurpose::TypeArgument {
             report.mark_source_type_argument();
         }
-        if retain_receiver_candidate_outcomes && is_unknown_nominal_receiver(module, owner, &report)
-        {
-            return Ok(AssociatedReceiverTypeResolution::UnresolvedNominal);
-        }
-        let wrong_arity =
-            retain_receiver_candidate_outcomes && type_report_root_has_wrong_arity(&report, owner);
-        let ty = match report.outcome() {
-            ResolvedTypeRefOutcome::Complete(product) => product.recovered().clone(),
-            ResolvedTypeRefOutcome::Poisoned(poisoned) if wrong_arity => {
-                poisoned.product().recovered().clone()
-            }
-            ResolvedTypeRefOutcome::Poisoned(_) | ResolvedTypeRefOutcome::Detached(_) => {
-                return Err(FinalSemanticAnalysisError::TypeResolutionFailed { owner });
-            }
+        let ResolvedTypeRefOutcome::Complete(product) = report.outcome() else {
+            return Err(FinalSemanticAnalysisError::NominalType {
+                owner,
+                report: Box::new(report),
+            });
         };
+        let ty = product.recovered().clone();
         for node in report.outcome().product().nodes() {
             if node.is_contextual_alias_target() || !node.purpose().has_runtime_type() {
                 continue;
@@ -349,11 +302,7 @@ impl Analyzer<'_, '_, '_> {
             merge_type_resolution_fact(&mut self.types, node.node(), recovered)?;
         }
         self.type_reports.insert(owner, report);
-        Ok(if wrong_arity {
-            AssociatedReceiverTypeResolution::WrongArity(ty)
-        } else {
-            AssociatedReceiverTypeResolution::Complete(ty)
-        })
+        Ok(ty)
     }
 
     fn associated_type_scope(
@@ -785,9 +734,9 @@ impl Analyzer<'_, '_, '_> {
         Ok(())
     }
 
-    /// An admitted application or a non-callable target with independently
-    /// checked operands may require its physically expanded compact argument
-    /// container to be completed outside a candidate pass.
+    /// An admitted application or a non-callable with independently checked
+    /// operands may need its compact argument container completed after
+    /// a candidate pass.
     /// Failed contextual arguments remain owned by their unselected Call;
     /// retrying them without that context would fabricate a new root check.
     pub(super) fn admitted_call_argument_roots(
@@ -807,7 +756,7 @@ impl Analyzer<'_, '_, '_> {
                     |prefix| prefix.selected_expression_inventory().map(Some),
                     |unselected| {
                         Ok(match unselected.source_expression_disposition() {
-                            arcweft_lang_hir::project::HirSelectedCallExpressionDisposition::NonCallable(inventory) => Some(inventory),
+                            arcweft_lang_hir::project::HirSelectedCallExpressionDisposition::IndependentOperands(inventory) => Some(inventory),
                             _ => None,
                         })
                     },
@@ -894,6 +843,7 @@ impl Analyzer<'_, '_, '_> {
                             module,
                             owner,
                             function.body(),
+                            function.return_type(),
                             resolved_callable_result(function.return_type(), &self.types)?,
                         ));
                     }
@@ -917,6 +867,7 @@ impl Analyzer<'_, '_, '_> {
                                 module,
                                 owner,
                                 body,
+                                function.return_type(),
                                 resolved_callable_result(function.return_type(), &self.types)?,
                             ));
                         }
@@ -925,8 +876,8 @@ impl Analyzer<'_, '_, '_> {
                 }
             }
         }
-        for (module, owner, body, expected) in bodies {
-            self.validate_function_body_interpretation(module, owner, body, expected)?;
+        for (module, owner, body, declared, expected) in bodies {
+            self.validate_function_body_interpretation(module, owner, body, declared, expected)?;
         }
         for (owner, expected) in expectations {
             let context = self.published_expression_context();
@@ -938,7 +889,9 @@ impl Analyzer<'_, '_, '_> {
             let observed =
                 self.observe_source_type_with_dependencies(&context, owner, checked_type)?;
             if !expected.accepts(&observed) {
-                return Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner });
+                return Err(FinalSemanticAnalysisError::TypeMismatch(
+                    Self::type_mismatch(self.module(owner.module())?, owner, &expected, &observed)?,
+                ));
             }
         }
         Ok(())
@@ -971,6 +924,7 @@ impl Analyzer<'_, '_, '_> {
                     module,
                     view.body().source_item(),
                     function.body(),
+                    function.return_type(),
                     self.registered_callable_result(declaration)?,
                 );
             }
@@ -1009,6 +963,7 @@ impl Analyzer<'_, '_, '_> {
                         module,
                         view.body().source_item(),
                         body,
+                        function.return_type(),
                         self.registered_callable_result(declaration)?,
                     );
                 }
@@ -1052,6 +1007,12 @@ impl Analyzer<'_, '_, '_> {
             }
             _ => return Err(FinalSemanticAnalysisError::InvalidCallableOwner),
         }
+        let declared_result = match item.kind() {
+            HirItemKind::Flow(flow) => flow.result().authored_type(),
+            HirItemKind::Predicate(predicate) => Some(predicate.return_type()),
+            HirItemKind::Proof(proof) => Some(proof.return_type()),
+            _ => None,
+        };
         for (owner, declared) in expectations {
             let context = self.published_expression_context();
             let expected = self.retain_source_value_type(&context, owner, &declared)?;
@@ -1086,6 +1047,13 @@ impl Analyzer<'_, '_, '_> {
                         .declaration_parametric_expectation(&context, owner, &expected, &unbound)?;
                 }
             }
+            let annotate_result =
+                |mut error: FinalSemanticAnalysisError| -> Result<_, FinalSemanticAnalysisError> {
+                    if let FinalSemanticAnalysisError::TypeMismatch(mismatch) = &mut error {
+                        mismatch.attach_result_declaration(module, owner, declared_result)?;
+                    }
+                    Ok(error)
+                };
             let checked = self
                 .evaluate_expression_with_expectation(&context, owner, expectation)
                 .map_err(|error| error.into_public(owner));
@@ -1113,7 +1081,7 @@ impl Analyzer<'_, '_, '_> {
                     }
                     return Err(error);
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(annotate_result(error)?),
             };
             if let Some((pattern, _)) = default_patterns.get(&owner) {
                 // The checked default closes the complete declaration's
@@ -1123,7 +1091,9 @@ impl Analyzer<'_, '_, '_> {
                 let observed =
                     self.observe_source_type_with_dependencies(&context, owner, &checked_type)?;
                 if !declared.accepts(&observed) {
-                    return Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner });
+                    return Err(annotate_result(FinalSemanticAnalysisError::TypeMismatch(
+                        Self::type_mismatch(module, owner, &declared, &observed)?,
+                    ))?);
                 }
             }
         }
@@ -1208,19 +1178,6 @@ impl Analyzer<'_, '_, '_> {
             _ => None,
         })
     }
-}
-
-fn type_report_root_has_wrong_arity(report: &super::TypeResolutionReport, owner: TypeId) -> bool {
-    matches!(report.outcome(), ResolvedTypeRefOutcome::Poisoned(_))
-        && report.outcome().product().nodes().iter().any(|node| {
-            node.node() == owner
-                && matches!(
-                    node.outcome(),
-                    super::TypeNameResolution::Failed(
-                        super::TypeResolutionFailure::WrongArity { .. }
-                    )
-                )
-        })
 }
 
 #[cfg(test)]

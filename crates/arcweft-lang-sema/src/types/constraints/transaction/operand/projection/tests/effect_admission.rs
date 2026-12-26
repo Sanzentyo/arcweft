@@ -11,8 +11,7 @@ use crate::{
         constraints::{
             OriginalRigidScope, TypeConstraintEffectScope, TypeConstraintParameterScope,
             normalization::{
-                ConstraintClosedEffects, ConstraintClosurePolicy, close_type_operand,
-                project_closed_type, seal_type_operand,
+                ConstraintClosurePolicy, close_type_operand, project_closed_type, seal_type_operand,
             },
             references,
         },

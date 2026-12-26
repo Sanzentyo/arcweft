@@ -21,11 +21,11 @@ pub use model::{
     CheckedContentEmission, CheckedContentInsertion, CheckedContentModifier,
     CheckedContentParameter, CheckedContentParameterOrigin, CheckedContentRuby,
     CheckedDialogueContent, CheckedDialogueControl, CheckedDialogueHostEvent, CheckedDialogueMark,
-    CheckedDialogueToken, CheckedDisplayConformance, CheckedDisplayFloatWidth,
-    CheckedDisplayInstantiationError, CheckedDisplayIntegerWidth, CheckedDisplayScalar,
-    CheckedDisplayWitness, CheckedExpressionValueSource, CheckedField, CheckedFieldOrigin,
-    CheckedObjectDepth, CheckedOwnerFields, CheckedRichTextAction, CheckedRichTextOwner,
-    CheckedRichTextProperty, CheckedRichTextReport, CheckedVoiceSource, RichTextDefaultId,
+    CheckedDialogueToken, CheckedDisplayConformance, CheckedDisplayInstantiationError,
+    CheckedDisplayIntegerWidth, CheckedDisplayScalar, CheckedDisplayWitness,
+    CheckedExpressionValueSource, CheckedField, CheckedFieldOrigin, CheckedObjectDepth,
+    CheckedOwnerFields, CheckedRichTextAction, CheckedRichTextOwner, CheckedRichTextProperty,
+    CheckedRichTextReport, CheckedVoiceSource, FloatFormat, RichTextDefaultId,
 };
 pub(crate) use prepared::{
     PreparedCheckedContentCatalog, PreparedCheckedDialogueContent, PreparedCheckedDialogueMark,
@@ -33,5 +33,5 @@ pub(crate) use prepared::{
     PreparedCheckedRichTextAction, PreparedCheckedRichTextCheck, PreparedCheckedRichTextReport,
     PreparedContentApplicationRef,
 };
-pub(crate) use value::parse_color;
+pub(crate) use value::parse_color_literal;
 pub use value::{CheckedColor, CheckedDuration, CheckedRichTextValue, CheckedVec2, Seed32};

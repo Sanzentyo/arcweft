@@ -7,25 +7,29 @@ pub character alice {}
 fn configured() -> CharacterDialogue { @<character.alice>() }
 flow run {
     let speaker = configured()
-    speaker()[Ready[p]]
+    speaker(id=@say.test.configured)[Ready[p]]
 }
 ";
 
 fn assert_source_dialogue_report(output: &CommandOutput) {
     output.assert_success();
-    let report: serde_json::Value = serde_json::from_str(&output.stdout()).expect("runtime report");
-    assert_eq!(report["final_status"], "dialogue", "{report}");
+    let report: serde_json::Value = output.json();
+    assert_eq!(report["outcome"], "pending");
     let steps = report["steps"].as_array().expect("runtime steps");
-    assert!(
-        steps.iter().any(|step| step["flow_events"]
-            .as_array()
-            .expect("flow events")
-            .iter()
-            .any(|event| event
-                .as_str()
-                .is_some_and(|label| label.starts_with("dialogue ")))),
-        "the accepted producer must publish the actual dialogue activation: {report}"
-    );
+    assert_eq!(steps.last().unwrap()["fiber_status"]["kind"], "dialogue");
+    let activations = steps
+        .iter()
+        .flat_map(|step| step["flow_events"].as_array().unwrap())
+        .filter(|event| event["kind"] == "dialogue_line")
+        .collect::<Vec<_>>();
+    let [event] = activations.as_slice() else {
+        panic!("one dialogue activation: {report}")
+    };
+    assert_eq!(event["line"], "say.test.configured");
+    let _: arcweft_core::runtime_id::DialogueActivationId =
+        serde_json::from_value(event["activation"].clone()).unwrap();
+    assert!(event.get("target").is_none());
+    assert!(event.get("values").is_none());
     for step in steps {
         assert_eq!(step["diagnostics"], serde_json::json!([]), "{report}");
     }
@@ -71,12 +75,13 @@ fn headless_dialogue_binds_original_generation_for_entry_and_flow_in_every_tier(
             );
         }
     }
-    fs::remove_file(source).expect("remove source fixture");
 }
 
 #[test]
 fn bundled_dialogue_binds_original_generation_for_report_and_resumable_hosts() {
-    let source = temp_arcw("bundled-dialogue-generation", SOURCE);
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("dialogue.arcw");
+    fs::write(&source, SOURCE).unwrap();
     let bundle_path = source.with_extension("awfb");
     build_bundle(&source, &bundle_path);
     let bytes = fs::read(&bundle_path).expect("read source-owned AWFB");
@@ -95,13 +100,34 @@ fn bundled_dialogue_binds_original_generation_for_report_and_resumable_hosts() {
     };
     let report = arcweft_runtime_host::run_bundle_with_native_adapters(&bundle, &options, &[])
         .expect("bundle report host binds its producer");
-    assert_eq!(report.final_status, "dialogue");
-    assert!(report.steps.iter().all(|step| step.diagnostics.is_empty()));
-    assert!(report.steps.iter().any(|step| {
-        step.flow_events
+    assert_eq!(
+        report.outcome,
+        arcweft_core::engine::FlowRunOutcome::Pending
+    );
+    let observed = |steps: &[arcweft_runtime_host::bundle_runner::BundleRunnerStepSummary]| {
+        assert!(matches!(
+            steps.last().unwrap().fiber_status,
+            arcweft_core::engine::FlowStepState::Dialogue
+        ));
+        assert!(steps.iter().all(|step| step.diagnostics.is_empty()));
+        let activations = steps
             .iter()
-            .any(|event| matches!(event, arcweft_core::plan::FlowEvent::DialogueLine { .. }))
-    }));
+            .flat_map(|step| &step.flow_events)
+            .filter_map(|event| match event {
+                arcweft_core::plan::FlowEvent::DialogueLine {
+                    activation, line, ..
+                } => {
+                    assert_eq!(line.public_label().as_str(), "say.test.configured");
+                    Some(*activation)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [activation] = activations.as_slice() else {
+            panic!("one dialogue activation")
+        };
+        *activation
+    };
     let mut session = arcweft_runtime_host::BundleRunnerSession::with_adapter_installer(
         &bundle,
         &options,
@@ -109,19 +135,7 @@ fn bundled_dialogue_binds_original_generation_for_report_and_resumable_hosts() {
     )
     .expect("resumable host binds its producer");
     while session.step().expect("step admitted bundle").is_some() {}
-    assert_eq!(session.final_status(), "dialogue");
-    assert!(
-        session
-            .steps()
-            .iter()
-            .all(|step| step.diagnostics.is_empty())
-    );
-    assert!(session.steps().iter().any(|step| {
-        step.flow_events
-            .iter()
-            .any(|event| matches!(event, arcweft_core::plan::FlowEvent::DialogueLine { .. }))
-    }));
-
+    assert_eq!(observed(session.steps()), observed(&report.steps));
     let owner = arcweft_core::task::RuntimeProgramOwner::Awbc(
         bundle.admit_runtime_program().unwrap().program_arc(),
     );
@@ -131,6 +145,4 @@ fn bundled_dialogue_binds_original_generation_for_report_and_resumable_hosts() {
         missing_declaration.admit_character_dialogue_runtime(owner),
         Err(arcweft_bundle::BundleCodecError::InvalidCharacterDialogueGeneration { .. })
     ));
-    fs::remove_file(bundle_path).expect("remove AWFB fixture");
-    fs::remove_file(source).expect("remove source fixture");
 }

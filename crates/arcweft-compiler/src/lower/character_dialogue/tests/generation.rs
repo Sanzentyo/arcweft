@@ -306,11 +306,38 @@ entry cli @entry.main { goto @flow.main }
 ",
     )
     .expect_err("display names must be supplied by a real declaration authority");
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic.diagnostic().message().contains(
-            "Character `character.alice` has no accepted display-name declaration for dialogue presentation",
-        )
-    }), "{error:?}");
+    use arcweft_character::presentation_name::CharacterDisplayNameLookupError;
+    let Some(crate::project::ProjectCompileCause::Projection(cause)) = error.cause() else {
+        panic!("{error:?}")
+    };
+    let crate::lower::RuntimeSemanticProjectionError::CharacterDisplayName { source, .. } =
+        cause.as_ref()
+    else {
+        panic!("{cause:?}")
+    };
+    assert!(
+        matches!(source.as_ref(), CharacterDisplayNameLookupError::UnknownCharacter { character }
+        if character.as_str() == "character.alice")
+    );
+    let issue = error
+        .diagnostics()
+        .iter()
+        .find(|issue| {
+            issue
+                .diagnostic()
+                .code()
+                .is_some_and(|code| code.as_str() == "compiler.dialogue.display_name")
+        })
+        .unwrap();
+    let span = issue.diagnostic().labels()[0].span();
+    let document = issue
+        .sources()
+        .iter()
+        .find(|source| source.document().identity() == span.source())
+        .unwrap()
+        .document();
+    span.validate_for(document).unwrap();
+    assert_eq!(&document.text()[span.range().as_range()], "alice[Hello]");
 }
 
 #[test]

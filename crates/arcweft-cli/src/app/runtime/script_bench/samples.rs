@@ -1,5 +1,6 @@
 use super::super::bench::CompletedRuntimeBenchTrace;
-use super::super::expectations::{script_command_diagnostics, script_command_goto};
+use super::super::expectations::{ScriptContext, script_command_diagnostics, script_command_goto};
+use crate::output::script_diagnostic::ScriptIssue;
 use crate::output::{
     ScriptBenchDeterministicSummary, ScriptBenchElapsedSummary, ScriptBenchSectionRunSummary,
     ScriptBenchSectionStatus,
@@ -600,7 +601,9 @@ pub(in crate::app) fn validate_bench_section(
 ) -> ScriptBenchSectionRunSummary {
     let mut diagnostics = Vec::new();
     if !is_known_bench_section(&section.name) {
-        diagnostics.push(format!("unknown bench section `{}`", section.name));
+        diagnostics.push(
+            ScriptIssue::UnknownSection.report(format!("unknown bench section `{}`", section.name)),
+        );
         return ScriptBenchSectionRunSummary::new(
             &section.name,
             ScriptBenchSectionStatus::Unknown,
@@ -611,12 +614,15 @@ pub(in crate::app) fn validate_bench_section(
         return ScriptBenchSectionRunSummary::new(
             &section.name,
             ScriptBenchSectionStatus::Skipped,
-            vec![format!(
-                "adapter-only section requires `{name}` execution; the headless runner has no such adapter"
-            )],
+            vec![ScriptIssue::AdapterRequired { adapter: name.to_string() }.report(format!(
+                "adapter-only section requires `{name}` execution. The headless runner has no such adapter"
+            ))],
         );
     }
-    diagnostics.extend(script_command_diagnostics(&section.body));
+    diagnostics.extend(script_command_diagnostics(
+        &section.body,
+        ScriptContext::Bench,
+    ));
     if !diagnostics.is_empty() {
         return ScriptBenchSectionRunSummary::new(
             &section.name,

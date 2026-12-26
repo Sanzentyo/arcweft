@@ -1,0 +1,34 @@
+entry cli @entry.main { goto @flow.opening }
+
+pub view SideDialogue(dialogue: DialogueView) {
+    RichText(dialogue.content)
+}
+
+pub view PhoneMessage(dialogue: DialogueView) {
+    RichText(dialogue.content)
+}
+
+pub view SideNote(dialogue: DialogueView) {
+    RichText(dialogue.content)
+}
+
+fn flash(color: Color, time: Duration) -> Unit { () }
+fn mark_keyword() -> Unit { () }
+fn mark_important() -> Unit { () }
+
+pub character alice { display = "アリス" }
+pub character narrator { display = "Narrator" }
+pub character bob { display = "ボブ" }
+
+flow opening() {
+    let player_name = "光"
+    let 名前 = "光"
+    let name = "Alice"
+    let score = 42i64
+    let count = 2i32
+    // @example
+}
+
+flow alice_intro() {}
+flow quiet_intro() {}
+flow later() {}

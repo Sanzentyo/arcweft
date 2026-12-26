@@ -29,7 +29,7 @@ use super::node::{
     ChoiceOptionKind, ChoiceOrderFieldKind, ChoiceOutActionKind, ChoiceSelectFieldKind,
     ChoiceStatementKind, ChoiceValueFieldKind, ChoiceViewBodyKind, ChoiceViewFieldKind,
     ChoiceVisibleFieldKind, CloseBraceKind, ColonKind, ErrorNodeKind, ExactAstKind,
-    LetChoiceStatementKind, MissingBodyKind, MissingExpressionKind, OpenBraceKind,
+    MissingBodyKind, MissingExpressionKind, OpenBraceKind,
 };
 use super::source_file::AttachedDelimiterState;
 use super::thread_body::required_nested_thread_flow_body;
@@ -96,32 +96,6 @@ impl AttachedChoiceStatement {
     }
 }
 
-/// Typed binding statement whose initializer is the shared Choice expression.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AttachedLetChoiceStatement {
-    syntax: AstNode<LetChoiceStatementKind>,
-    pattern: super::AttachedPatternNode,
-    expression: AttachedChoiceExpression,
-}
-
-impl AttachedLetChoiceStatement {
-    pub const fn syntax(&self) -> &AstNode<LetChoiceStatementKind> {
-        &self.syntax
-    }
-
-    pub const fn pattern(&self) -> &super::AttachedPatternNode {
-        &self.pattern
-    }
-
-    pub const fn expression(&self) -> &AttachedChoiceExpression {
-        &self.expression
-    }
-
-    pub fn has_recovery(&self) -> bool {
-        pattern_has_recovery(&self.pattern) || self.expression.has_recovery()
-    }
-}
-
 /// Complete typed Choice expression relation shared by direct and `let`
 /// statement owners.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,12 +155,38 @@ impl AttachedChoiceExpression {
     /// omitted optional slot occupies no position. Expressions owned by nested
     /// statements, thread bodies, patterns, and ordinary expression triggers
     /// are deliberately excluded because they retain their own HIR owner.
+    pub fn required_expression_slots(&self) -> Vec<&RequiredStatementExpressionNode> {
+        let mut slots = Vec::new();
+        self.visit_owned(|slot| slots.push(slot), |_| {});
+        slots
+    }
+
+    /// Static candidate sites in lexical preorder, including nested suites.
+    pub fn candidate_items(&self) -> Vec<&AttachedChoiceItem> {
+        let mut candidates = Vec::new();
+        self.visit_owned(
+            |_| {},
+            |item| {
+                if matches!(
+                    item,
+                    AttachedChoiceItem::CompactArm(_) | AttachedChoiceItem::Option(_)
+                ) {
+                    candidates.push(item);
+                }
+            },
+        );
+        candidates
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "the iterative preorder is one exhaustive Choice-owned expression inventory"
     )]
-    pub fn required_expression_slots(&self) -> Vec<&RequiredStatementExpressionNode> {
-        let mut slots = Vec::new();
+    fn visit_owned<'a>(
+        &'a self,
+        mut on_slot: impl FnMut(&'a RequiredStatementExpressionNode),
+        mut on_item: impl FnMut(&'a AttachedChoiceItem),
+    ) {
         let mut work = Vec::new();
         if let Some(plan) = self.plan()
             && let AttachedRequiredChoicePlanBody::Present(body) = plan.body()
@@ -199,7 +199,7 @@ impl AttachedChoiceExpression {
 
         while let Some(next) = work.pop() {
             match next {
-                ChoiceRequiredExpressionWork::Expression(expression) => slots.push(expression),
+                ChoiceRequiredExpressionWork::Expression(expression) => on_slot(expression),
                 ChoiceRequiredExpressionWork::Body(body) => {
                     work.extend(
                         body.items()
@@ -208,64 +208,82 @@ impl AttachedChoiceExpression {
                             .map(ChoiceRequiredExpressionWork::Item),
                     );
                 }
-                ChoiceRequiredExpressionWork::Item(item) => match item {
-                    AttachedChoiceItem::Let(_) | AttachedChoiceItem::Recovered(_) => {}
-                    AttachedChoiceItem::If(expression) => {
-                        if let Some(AttachedRequiredChoiceBody::Present(body)) =
-                            expression.else_body()
-                        {
-                            work.push(ChoiceRequiredExpressionWork::Body(body));
-                        }
-                        for branch in expression.branches().iter().rev() {
-                            if let AttachedRequiredChoiceBody::Present(body) = branch.then_body() {
+                ChoiceRequiredExpressionWork::Item(item) => {
+                    on_item(item);
+                    match item {
+                        AttachedChoiceItem::Let(_)
+                        | AttachedChoiceItem::Fallback { .. }
+                        | AttachedChoiceItem::Recovered(_) => {}
+                        AttachedChoiceItem::If(expression) => {
+                            if let Some(AttachedRequiredChoiceBody::Present(body)) =
+                                expression.else_body()
+                            {
                                 work.push(ChoiceRequiredExpressionWork::Body(body));
                             }
-                            work.push(ChoiceRequiredExpressionWork::Expression(branch.condition()));
-                        }
-                    }
-                    AttachedChoiceItem::For(expression) => {
-                        if let AttachedRequiredChoiceBody::Present(body) = expression.body() {
-                            work.push(ChoiceRequiredExpressionWork::Body(body));
-                        }
-                        work.push(ChoiceRequiredExpressionWork::Expression(
-                            expression.source(),
-                        ));
-                    }
-                    AttachedChoiceItem::Match(expression) => {
-                        if let AttachedRequiredChoiceMatchBody::Present(body) = expression.body() {
-                            for arm in body.arms().iter().rev() {
-                                work.push(ChoiceRequiredExpressionWork::MatchArmBody(arm.body()));
+                            for branch in expression.branches().iter().rev() {
+                                if let AttachedRequiredChoiceBody::Present(body) =
+                                    branch.then_body()
+                                {
+                                    work.push(ChoiceRequiredExpressionWork::Body(body));
+                                }
+                                work.push(ChoiceRequiredExpressionWork::Expression(
+                                    branch.condition(),
+                                ));
                             }
                         }
-                        work.push(ChoiceRequiredExpressionWork::Expression(
-                            expression.scrutinee(),
-                        ));
-                    }
-                    AttachedChoiceItem::Option(expression) => {
-                        if let AttachedRequiredChoiceOptionBody::Present(body) = expression.body() {
-                            work.push(ChoiceRequiredExpressionWork::OptionBody(body));
+                        AttachedChoiceItem::For(expression) => {
+                            if let AttachedRequiredChoiceBody::Present(body) = expression.body() {
+                                work.push(ChoiceRequiredExpressionWork::Body(body));
+                            }
+                            work.push(ChoiceRequiredExpressionWork::Expression(
+                                expression.source(),
+                            ));
                         }
-                        work.push(ChoiceRequiredExpressionWork::Expression(expression.id()));
-                    }
-                    AttachedChoiceItem::OptionFor(expression) => {
-                        if let AttachedRequiredChoiceOptionBody::Present(body) = expression.body() {
-                            work.push(ChoiceRequiredExpressionWork::OptionBody(body));
+                        AttachedChoiceItem::Match(expression) => {
+                            if let AttachedRequiredChoiceMatchBody::Present(body) =
+                                expression.body()
+                            {
+                                for arm in body.arms().iter().rev() {
+                                    work.push(ChoiceRequiredExpressionWork::MatchArmBody(
+                                        arm.body(),
+                                    ));
+                                }
+                            }
+                            work.push(ChoiceRequiredExpressionWork::Expression(
+                                expression.scrutinee(),
+                            ));
                         }
-                        work.push(ChoiceRequiredExpressionWork::Expression(
-                            expression.source(),
-                        ));
-                    }
-                    AttachedChoiceItem::CompactArm(expression) => {
-                        if let AttachedChoiceCompactAction::Out { value, .. } = expression.action()
-                        {
-                            work.push(ChoiceRequiredExpressionWork::Expression(value));
+                        AttachedChoiceItem::Option(expression) => {
+                            if let AttachedRequiredChoiceOptionBody::Present(body) =
+                                expression.body()
+                            {
+                                work.push(ChoiceRequiredExpressionWork::OptionBody(body));
+                            }
+                            work.push(ChoiceRequiredExpressionWork::Expression(expression.id()));
                         }
-                        if let Some(condition) = expression.condition() {
-                            work.push(ChoiceRequiredExpressionWork::Expression(condition));
+                        AttachedChoiceItem::OptionFor(expression) => {
+                            if let AttachedRequiredChoiceOptionBody::Present(body) =
+                                expression.body()
+                            {
+                                work.push(ChoiceRequiredExpressionWork::OptionBody(body));
+                            }
+                            work.push(ChoiceRequiredExpressionWork::Expression(
+                                expression.source(),
+                            ));
                         }
-                        work.push(ChoiceRequiredExpressionWork::Expression(expression.label()));
+                        AttachedChoiceItem::CompactArm(expression) => {
+                            if let AttachedChoiceCompactAction::Out { value, .. } =
+                                expression.action()
+                            {
+                                work.push(ChoiceRequiredExpressionWork::Expression(value));
+                            }
+                            if let Some(condition) = expression.condition() {
+                                work.push(ChoiceRequiredExpressionWork::Expression(condition));
+                            }
+                            work.push(ChoiceRequiredExpressionWork::Expression(expression.label()));
+                        }
                     }
-                },
+                }
                 ChoiceRequiredExpressionWork::MatchArmBody(body) => match body {
                     AttachedChoiceMatchArmBody::Block(body) => {
                         work.push(ChoiceRequiredExpressionWork::Body(body));
@@ -342,7 +360,6 @@ impl AttachedChoiceExpression {
                 },
             }
         }
-        slots
     }
 }
 
@@ -469,6 +486,10 @@ pub enum AttachedChoiceItem {
     Option(AttachedChoiceOption),
     OptionFor(AttachedChoiceOptionFor),
     CompactArm(Box<AttachedChoiceCompactArm>),
+    Fallback {
+        syntax: AstNode<ChoiceGotoActionKind>,
+        target: Box<AttachedRequiredChoiceEntityReference>,
+    },
     Recovered(AstNode<ErrorNodeKind>),
 }
 
@@ -484,6 +505,14 @@ impl AttachedChoiceItem {
             SyntaxKind::ChoiceOption => Ok(Self::Option(attach_choice_option(syntax.cast()?)?)),
             SyntaxKind::ChoiceOptionFor => {
                 Ok(Self::OptionFor(attach_choice_option_for(syntax.cast()?)?))
+            }
+            SyntaxKind::ChoiceGotoAction => {
+                let syntax = syntax.cast::<ChoiceGotoActionKind>()?;
+                let target = Box::new(required_choice_entity_reference(
+                    &syntax,
+                    SyntaxRole::Target,
+                )?);
+                Ok(Self::Fallback { syntax, target })
             }
             SyntaxKind::ChoiceCompactArm => Ok(Self::CompactArm(Box::new(
                 attach_choice_compact_arm(syntax.cast()?)?,
@@ -502,6 +531,7 @@ impl AttachedChoiceItem {
             Self::Option(value) => value.syntax().syntax(),
             Self::OptionFor(value) => value.syntax().syntax(),
             Self::CompactArm(value) => value.syntax().syntax(),
+            Self::Fallback { syntax, .. } => syntax.syntax(),
             Self::Recovered(value) => value.syntax(),
         }
     }
@@ -515,6 +545,9 @@ impl AttachedChoiceItem {
             Self::Option(value) => value.has_recovery(),
             Self::OptionFor(value) => value.has_recovery(),
             Self::CompactArm(value) => value.has_recovery(),
+            Self::Fallback { target, syntax } => {
+                syntax.syntax().has_recovery() || target.has_recovery()
+            }
             Self::Recovered(_) => true,
         }
     }
@@ -756,31 +789,6 @@ impl AstNode<ChoiceStatementKind> {
             .semantics()?;
         Ok(AttachedChoiceStatement {
             syntax: self.clone(),
-            expression,
-        })
-    }
-}
-
-impl AstNode<LetChoiceStatementKind> {
-    pub fn semantics(&self) -> Result<AttachedLetChoiceStatement, SyntaxAccessError> {
-        if self.syntax().children().len() != 2
-            || self
-                .syntax()
-                .children()
-                .iter()
-                .any(|child| !matches!(child.role(), SyntaxRole::Pattern | SyntaxRole::Initializer))
-        {
-            return Err(invalid(self));
-        }
-        let pattern = self
-            .required_family_child::<PatternFamily>(SyntaxRole::Pattern)?
-            .semantic()?;
-        let expression = self
-            .required_exact_child::<ChoiceExpressionKind>(SyntaxRole::Initializer)?
-            .semantics()?;
-        Ok(AttachedLetChoiceStatement {
-            syntax: self.clone(),
-            pattern,
             expression,
         })
     }
@@ -1278,10 +1286,7 @@ fn pattern_has_recovery(pattern: &super::AttachedPatternNode) -> bool {
 fn is_choice_let_kind(kind: SyntaxKind) -> bool {
     matches!(
         kind,
-        SyntaxKind::LetStatement
-            | SyntaxKind::LetElseStatement
-            | SyntaxKind::LetChoiceStatement
-            | SyntaxKind::LetScopeStatement
+        SyntaxKind::LetStatement | SyntaxKind::LetElseStatement | SyntaxKind::LetScopeStatement
     )
 }
 

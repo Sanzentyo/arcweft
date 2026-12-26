@@ -9,9 +9,23 @@ use arcweft_agent_protocol::{
 use arcweft_debug_model::rag::RagContextPack;
 use thiserror::Error;
 
+/// Origin of observations returned by an Agent session. A trace replay
+/// consumes only previously recorded responses and never drives a live target.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AgentObservationSource {
+    #[default]
+    Live,
+    TraceReplay,
+}
+
 /// Target application boundary used by the controller runner.
 pub trait AgentSession {
     type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Reports the response source without connecting to or polling a host.
+    fn observation_source(&self) -> AgentObservationSource {
+        AgentObservationSource::Live
+    }
 
     fn info(&mut self) -> Result<AgentSessionInfo, Self::Error>;
 
@@ -145,6 +159,10 @@ impl ReplayAgentSession {
 
 impl AgentSession for ReplayAgentSession {
     type Error = ReplayAgentSessionError;
+
+    fn observation_source(&self) -> AgentObservationSource {
+        AgentObservationSource::TraceReplay
+    }
 
     fn info(&mut self) -> Result<AgentSessionInfo, Self::Error> {
         Ok(self.session_info.clone())

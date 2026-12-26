@@ -7,13 +7,14 @@
 
 use super::*;
 
+// The reducer and borrowed view are independent test oracles for the
+// production closure algorithm. Keep their traversal out of the compiler.
+#[cfg(test)]
 mod view;
+#[cfg(test)]
 pub(crate) use view::*;
+#[cfg(test)]
 mod reduction;
-pub(crate) use reduction::{
-    ReducedEffectCompletion, ReducedEffectFunction, ReducedEffectPredicate,
-    ReducedEffectPredicateView, ResidualFunctionVariable, ResidualRowExpression,
-};
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ mod tests;
 pub(crate) enum ResidualRowScope {
     Scheme(u64),
     Obligation(usize),
+    #[cfg(test)]
     Output(u64),
 }
 
@@ -30,7 +32,9 @@ impl ResidualRowScope {
         graph: &PreparedEffectDefinitions,
     ) -> &[GenericEffectReference] {
         match self {
-            Self::Scheme(id) | Self::Output(id) => graph.functions[&id].parameters(),
+            Self::Scheme(id) => graph.functions[&id].parameters(),
+            #[cfg(test)]
+            Self::Output(id) => graph.functions[&id].parameters(),
             Self::Obligation(id) => &graph.obligations[id].parameters,
         }
     }
@@ -125,6 +129,7 @@ pub(in crate::effect_row::prepared) enum ResidualClauseSource<'a> {
     },
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(in crate::effect_row::prepared) enum ResidualSourcePredicate<'a> {
     Canonical(&'a EffectPredicate),
@@ -141,6 +146,7 @@ pub(in crate::effect_row::prepared) fn source_scheme(
     }
 }
 
+#[cfg(test)]
 pub(in crate::effect_row::prepared) fn source_body(
     graph: &PreparedEffectDefinitions,
     id: u64,

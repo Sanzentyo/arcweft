@@ -237,7 +237,7 @@ impl<'program> TemplateAdmission<'program, '_> {
         expected: &str,
     ) -> Result<(), RuntimeAwbcTemplateSourceError> {
         let bytes = self.meter.checked_count_sum(actual.len(), expected.len())?;
-        self.meter.charge_work((bytes as u64).div_ceil(32))?;
+        self.meter.charge_source_passes(bytes, 1)?;
         self.check(task, field, actual == expected)
     }
 

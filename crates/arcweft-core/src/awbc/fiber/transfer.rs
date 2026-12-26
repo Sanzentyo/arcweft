@@ -1,9 +1,9 @@
 //! Original Flow transfer custody while invocation cleanup is still running.
 
 use super::{
-    AwbcFiberFrameSnapshot, AwbcFiberReturnPointSnapshot, AwbcRuntimeValueSnapshot, AwbcSaveResult,
-    FiberCursor, FiberFrame, FiberReturnPoint, InertRuntimeValueStorage, RuntimeProgramOwner,
-    RuntimeValue,
+    AwbcFiberReturnPointSnapshot, AwbcRuntimeValueSnapshot, AwbcSaveResult, FiberCursor,
+    FiberFrame, FiberReturnPoint, FrameImage, InertRuntimeValueStorage, RegisterImage,
+    RuntimeProgramOwner, RuntimeValue,
 };
 use super::{AwbcProgram, FiberState, FiberStateError, RuntimeStoredValue};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
@@ -41,10 +41,11 @@ impl<V: RuntimeStoredValue, B: Borrow<RuntimeFunctionEffectInstantiation>, R, G>
 {
     pub(super) fn validate_retained(
         &self,
-        program: &AwbcProgram,
+        code: crate::awbc::verify::ResumeValidation<'_>,
         resources: &mut ValueResourceAdmission,
     ) -> AwbcSaveResult<()> {
         use crate::awbc::schema::{AwbcFrameSlotRole, AwbcFunctionKind, AwbcTerminator};
+        let program = code.program();
         let invalid = || FiberStateError::InvalidFrame;
         let frame = &self.destination;
         let function = program
@@ -82,7 +83,7 @@ impl<V: RuntimeStoredValue, B: Borrow<RuntimeFunctionEffectInstantiation>, R, G>
             }
         }
         frame.validate_retained_values(
-            program,
+            code,
             FiberCursor {
                 function: frame.function,
                 block: function.entry_block,
@@ -291,8 +292,8 @@ impl<V: InertRuntimeValueStorage + Clone, B: Clone> Clone for FiberFlowTransferO
 #[serde(
     deny_unknown_fields,
     bound(
-        serialize = "V: InertRuntimeValueStorage, B: Serialize, FiberFrame<V, B, R, G>: Serialize",
-        deserialize = "V: InertRuntimeValueStorage, B: Deserialize<'de>, FiberFrame<V, B, R, G>: Deserialize<'de>"
+        serialize = "V: InertRuntimeValueStorage, B: Serialize, FiberFrame<V, B, R, G, Registers>: Serialize",
+        deserialize = "V: InertRuntimeValueStorage, B: Deserialize<'de>, FiberFrame<V, B, R, G, Registers>: Deserialize<'de>"
     )
 )]
 pub(in crate::awbc) struct FiberPendingFlowTransfer<
@@ -300,9 +301,10 @@ pub(in crate::awbc) struct FiberPendingFlowTransfer<
     B = std::sync::Arc<crate::program_types::RuntimeFunctionEffectInstantiation>,
     R = FiberReturnPoint,
     G = crate::presentation::RuntimePresentationScopeBinding,
+    Registers = Vec<crate::value::RuntimePlaceStorage<V>>,
 > {
     pub(in crate::awbc) origin: FiberFlowTransferOrigin<V, B>,
-    pub(in crate::awbc) destination: FiberFrame<V, B, R, G>,
+    pub(in crate::awbc) destination: FiberFrame<V, B, R, G, Registers>,
 }
 
 impl<V: InertRuntimeValueStorage + Clone, B: Clone, R: Clone, G: Clone> Clone
@@ -316,18 +318,19 @@ impl<V: InertRuntimeValueStorage + Clone, B: Clone, R: Clone, G: Clone> Clone
     }
 }
 
-pub(super) type AwbcPendingFlowTransferSnapshot = FiberPendingFlowTransfer<
+type AwbcPendingFlowTransferSnapshot<Registers> = FiberPendingFlowTransfer<
     AwbcRuntimeValueSnapshot,
     crate::program_types::RuntimeFunctionEffectInstantiation,
     AwbcFiberReturnPointSnapshot,
     crate::presentation::RuntimePresentationScopeSnapshot,
+    Registers,
 >;
 
 impl FiberPendingFlowTransfer {
-    pub(super) fn snapshot_admitted(
+    pub(super) fn snapshot_admitted<Registers: RegisterImage>(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> AwbcSaveResult<AwbcPendingFlowTransferSnapshot> {
+    ) -> AwbcSaveResult<AwbcPendingFlowTransferSnapshot<Registers>> {
         use FiberFlowTransferOrigin as Origin;
         let origin = match &self.origin {
             Origin::Static { source } => Origin::Static { source: *source },
@@ -347,12 +350,12 @@ impl FiberPendingFlowTransfer {
         };
         Ok(AwbcPendingFlowTransferSnapshot {
             origin,
-            destination: AwbcFiberFrameSnapshot::from_live(&self.destination, owner)?,
+            destination: FrameImage::<Registers>::from_live(&self.destination, owner)?,
         })
     }
 }
 
-impl AwbcPendingFlowTransferSnapshot {
+impl<Registers: RegisterImage> AwbcPendingFlowTransferSnapshot<Registers> {
     pub(super) fn into_live_admitted<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,

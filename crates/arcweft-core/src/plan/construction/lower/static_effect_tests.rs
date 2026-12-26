@@ -80,7 +80,7 @@ fn opaque(source: Snapshot) -> Snapshot {
     let Snapshot::Opaque(opaque) = &mut snapshot else {
         unreachable!()
     };
-    opaque.payload = Box::new(source);
+    *opaque.payload = source;
     snapshot
 }
 fn authority(builder: &RuntimePlanBuilder) -> PlanValueAuthority<'_> {

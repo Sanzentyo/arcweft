@@ -24,59 +24,72 @@ pub(super) fn integer_suffix_type<E: TypeEffectDomain>(
     })
 }
 
-pub(super) fn is_integer<E: TypeEffectDomain>(ty: &TypeKind<E>) -> bool {
-    matches!(
-        ty,
-        TypeKind::I8
-            | TypeKind::I16
-            | TypeKind::I32
-            | TypeKind::I64
-            | TypeKind::I128
-            | TypeKind::ISize
-            | TypeKind::U8
-            | TypeKind::U16
-            | TypeKind::U32
-            | TypeKind::U64
-            | TypeKind::U128
-            | TypeKind::USize
-    )
+/// An integer after sign and destination width have been checked together.
+/// This is the executable value even when the positive magnitude of a signed
+/// minimum could not itself be represented at the destination width.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CheckedInteger {
+    Signed(arcweft_core::value::RuntimeInt),
+    Unsigned(arcweft_core::value::RuntimeUInt),
 }
 
-/// Admission of a non-negative compact-sequence element to its selected
-/// integer primitive. Unary negation is not an element of this compact form,
-/// so signed minima do not need their extra positive magnitude here.
-pub(super) fn nonnegative_integer_magnitude_fits<E: TypeEffectDomain>(
-    magnitude: &HirBigUint,
-    ty: &TypeKind<E>,
-) -> bool {
-    let maximum = match ty {
-        TypeKind::I8 => i8::MAX as u128,
-        TypeKind::I16 => i16::MAX as u128,
-        TypeKind::I32 => i32::MAX as u128,
-        TypeKind::I64 => i64::MAX as u128,
-        TypeKind::I128 => i128::MAX as u128,
-        TypeKind::ISize => isize::MAX as u128,
-        TypeKind::U8 => u8::MAX as u128,
-        TypeKind::U16 => u16::MAX as u128,
-        TypeKind::U32 => u32::MAX as u128,
-        TypeKind::U64 => u64::MAX as u128,
-        TypeKind::U128 => u128::MAX,
-        TypeKind::USize => usize::MAX as u128,
-        _ => return false,
-    };
-    let Some(value) = magnitude
-        .limbs_le()
-        .iter()
-        .rev()
-        .try_fold(0_u128, |value, limb| {
-            value
-                .checked_mul(1_u128 << 32)?
-                .checked_add(u128::from(*limb))
-        })
-    else {
-        return false;
-    };
-    value <= maximum
+impl CheckedInteger {
+    pub fn nonnegative<E: TypeEffectDomain>(
+        magnitude: &HirBigUint,
+        ty: &TypeKind<E>,
+    ) -> Option<Self> {
+        Self::from_magnitude(magnitude, ty, false)
+    }
+
+    pub(super) fn from_magnitude<E: TypeEffectDomain>(
+        magnitude: &HirBigUint,
+        ty: &TypeKind<E>,
+        negated: bool,
+    ) -> Option<Self> {
+        use arcweft_core::value::{
+            RuntimeInt, RuntimeSignedIntWidth as Signed, RuntimeUInt,
+            RuntimeUnsignedIntWidth as Unsigned,
+        };
+        let value = magnitude.to_u128()?;
+        let signed = |width| {
+            let integer = if negated {
+                0_i128.checked_sub_unsigned(value)?
+            } else {
+                i128::try_from(value).ok()?
+            };
+            RuntimeInt::from_i128(width, integer).map(Self::Signed)
+        };
+        let unsigned = |width| {
+            if negated {
+                return None;
+            }
+            RuntimeUInt::from_u128(width, value).map(Self::Unsigned)
+        };
+        match ty {
+            TypeKind::I8 => signed(Signed::I8),
+            TypeKind::I16 => signed(Signed::I16),
+            TypeKind::I32 => signed(Signed::I32),
+            TypeKind::I64 => signed(Signed::I64),
+            TypeKind::I128 => signed(Signed::I128),
+            TypeKind::ISize => signed(Signed::ISize),
+            TypeKind::U8 => unsigned(Unsigned::U8),
+            TypeKind::U16 => unsigned(Unsigned::U16),
+            TypeKind::U32 => unsigned(Unsigned::U32),
+            TypeKind::U64 => unsigned(Unsigned::U64),
+            TypeKind::U128 => unsigned(Unsigned::U128),
+            TypeKind::USize => unsigned(Unsigned::USize),
+            _ => None,
+        }
+    }
+}
+
+impl From<CheckedInteger> for arcweft_core::value::RuntimeValue {
+    fn from(value: CheckedInteger) -> Self {
+        match value {
+            CheckedInteger::Signed(value) => Self::Int(value),
+            CheckedInteger::Unsigned(value) => Self::UInt(value),
+        }
+    }
 }
 
 /// Selects the semantic type of one physically-addressed compact numeric
@@ -87,6 +100,6 @@ pub(super) fn compact_numeric_element_type<E: TypeEffectDomain>(
     expected: Option<&TypeKind<E>>,
 ) -> TypeKind<E> {
     integer_suffix_type(common_suffix)
-        .or_else(|| expected.filter(|ty| is_integer(ty)).cloned())
+        .or_else(|| expected.filter(|ty| ty.is_integer()).cloned())
         .unwrap_or(TypeKind::I64)
 }

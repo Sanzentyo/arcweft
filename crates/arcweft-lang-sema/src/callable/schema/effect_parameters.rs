@@ -145,9 +145,7 @@ impl CallableGenericParameterIssuer {
                 }
                 Task::Finish(shape, count, replacement) => {
                     let children = completed.split_off(completed.len() - count);
-                    let mut ty = shape
-                        .rebuild(children)
-                        .expect("one result for each admitted, resolved structural child");
+                    let mut ty = shape.rebuild(children);
                     if let Some(row) = replacement {
                         let TypeKind::Function { effects, .. } = &mut ty else {
                             unreachable!("only function shapes carry effect rows");

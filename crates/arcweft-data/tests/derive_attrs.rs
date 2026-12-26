@@ -239,3 +239,82 @@ fn internal_tagged_enum_keeps_payload_typed_until_codec_projection() {
         }
     );
 }
+
+#[test]
+fn bare_bytes_selects_binary_storage() {
+    #[derive(ArcweftReflect, ArcweftEncode)]
+    struct Asset {
+        #[arcweft(bytes)]
+        blob: Bytes,
+    }
+
+    let TypeShape::Record { fields, .. } = Asset::shape() else {
+        panic!("expected an asset record");
+    };
+    assert_eq!(fields[0].bytes_format, Some(BytesFormat::Binary));
+    let blob = Bytes::from([0_u8, 255].as_slice());
+    let encoded = Asset { blob: blob.clone() }.encode().unwrap();
+    assert_eq!(
+        encoded,
+        Value::Record([("blob".to_owned(), Value::Bytes(blob))].into())
+    );
+}
+
+#[test]
+fn a_default_factory_fills_missing_fields_and_preserves_explicit_values() {
+    fn default_name() -> String {
+        "system".to_owned()
+    }
+
+    #[derive(ArcweftDecode)]
+    struct Config {
+        #[arcweft(default = "default_name")]
+        name: String,
+    }
+
+    let missing = Config::decode(&Value::Record(std::collections::BTreeMap::new())).unwrap();
+    assert_eq!(missing.name, "system");
+    let present = Config::decode(&Value::Record(
+        [("name".to_owned(), Value::String("player".to_owned()))].into(),
+    ))
+    .unwrap();
+    assert_eq!(present.name, "player");
+}
+
+#[test]
+fn skipped_type_parameters_need_no_codec_and_reflected_fields_keep_their_type() {
+    use arcweft_data::Number;
+    use std::marker::PhantomData;
+
+    struct Marker;
+
+    #[derive(ArcweftEncode, ArcweftDecode)]
+    struct SkippedMarker<T> {
+        id: u32,
+        #[arcweft(skip)]
+        marker: PhantomData<T>,
+    }
+
+    #[derive(ArcweftReflect, ArcweftEncode)]
+    struct GenericShape<T> {
+        value: T,
+    }
+
+    let encoded = SkippedMarker::<Marker> {
+        id: 7,
+        marker: PhantomData,
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(
+        encoded,
+        Value::Record([("id".to_owned(), Value::Number(Number::U(7)))].into())
+    );
+    assert_eq!(SkippedMarker::<Marker>::decode(&encoded).unwrap().id, 7);
+
+    let TypeShape::Record { fields, .. } = GenericShape::<u32>::shape() else {
+        panic!("expected a generic record");
+    };
+    assert_eq!(fields[0].rust_name, "value");
+    assert_eq!(fields[0].shape, u32::shape());
+}

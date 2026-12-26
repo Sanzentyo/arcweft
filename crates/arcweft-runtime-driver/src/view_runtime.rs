@@ -75,7 +75,9 @@ pub use replacement::{
     ViewProgramReplacementError, ViewProgramReplacementOutcome,
 };
 
-pub use style_scope::{BundleViewStyleNode, BundleViewStyleNodeId, BundleViewStyleNodeKind};
+pub use style_scope::{
+    BundleViewStyleNode, BundleViewStyleNodeId, BundleViewStyleNodeKind, ViewStyleScopeError,
+};
 pub use value::BundleViewValueConversionError;
 
 const MAX_VIEW_INSTANCE_PATH_DEPTH: usize = 63;
@@ -152,6 +154,23 @@ impl BundleViewDiagnosticCode {
     }
 }
 
+/// Structured cause of a failed View evaluation when available.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BundleViewDiagnosticCause {
+    Expression {
+        program: arcweft_id::runtime_program::RuntimePureProgramId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trap: Option<arcweft_core::awbc::schema::AwbcTrapCode>,
+    },
+    InputBudget {
+        budget: String,
+    },
+    StyleScope {
+        reason: ViewStyleScopeError,
+    },
+}
+
 /// Typed diagnostic shared by native, Web, headless, and observation adapters.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BundleViewDiagnostic {
@@ -165,6 +184,8 @@ pub struct BundleViewDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<u32>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<BundleViewDiagnosticCause>,
 }
 
 impl BundleViewDiagnostic {
@@ -178,6 +199,7 @@ impl BundleViewDiagnostic {
                 .map(|definition| definition.as_str().to_owned()),
             instruction: None,
             message: error.to_string(),
+            cause: None,
         }
     }
 }

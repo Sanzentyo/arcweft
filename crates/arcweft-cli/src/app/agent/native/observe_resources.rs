@@ -145,39 +145,47 @@ pub(super) fn agent_observe_all_resources(
         .iter()
         .map(|resource| resource.uri.as_str().to_owned())
         .collect::<BTreeSet<_>>();
-    for uri in report.layers.iter().flat_map(|layer| {
-        layer
-            .capture_refs
-            .captures
-            .iter()
-            .map(|capture| capture.uri.as_str())
-    }) {
-        if known.insert(uri.to_owned()) {
-            resources.push(agent_observe_resource_by_uri(report, uri)?);
-        }
-    }
-    for uri in report.views.iter().flat_map(|view| {
-        view.capture_refs
-            .captures
-            .iter()
-            .map(|capture| capture.uri.as_str())
-    }) {
-        if known.insert(uri.to_owned()) {
-            resources.push(agent_observe_resource_by_uri(report, uri)?);
-        }
-    }
-    for uri in report.objects.iter().flat_map(|object| {
-        object
-            .capture_refs
-            .captures
-            .iter()
-            .map(|capture| capture.uri.as_str())
-    }) {
-        if known.insert(uri.to_owned()) {
-            resources.push(agent_observe_resource_by_uri(report, uri)?);
+    for (capture, _) in capture_references(report) {
+        if known.insert(capture.uri.clone()) {
+            resources.push(agent_observe_resource_by_uri(report, &capture.uri)?);
         }
     }
     Ok(resources)
+}
+
+#[derive(Clone, Copy)]
+enum ObservedTarget<'a> {
+    Layer(&'a AgentObservedLayer),
+    View(&'a AgentObservedView),
+    Object(&'a AgentObservedObject),
+}
+
+fn capture_references(
+    report: &AgentObservationReport,
+) -> impl Iterator<Item = (&AgentCaptureRef, ObservedTarget<'_>)> {
+    report
+        .layers
+        .iter()
+        .flat_map(|layer| {
+            layer
+                .capture_refs
+                .captures
+                .iter()
+                .map(move |capture| (capture, ObservedTarget::Layer(layer)))
+        })
+        .chain(report.views.iter().flat_map(|view| {
+            view.capture_refs
+                .captures
+                .iter()
+                .map(move |capture| (capture, ObservedTarget::View(view)))
+        }))
+        .chain(report.objects.iter().flat_map(|object| {
+            object
+                .capture_refs
+                .captures
+                .iter()
+                .map(move |capture| (capture, ObservedTarget::Object(object)))
+        }))
 }
 
 pub(super) fn agent_observe_list_resources(
@@ -189,25 +197,9 @@ pub(super) fn agent_observe_list_resources(
         .iter()
         .map(|resource| resource.uri.as_str().to_owned())
         .collect::<BTreeSet<_>>();
-    for layer in &report.layers {
-        for capture in &layer.capture_refs.captures {
-            if known.insert(capture.uri.clone()) {
-                resources.push(agent_layer_capture_ref_resource(report, layer, capture)?);
-            }
-        }
-    }
-    for view in &report.views {
-        for capture in &view.capture_refs.captures {
-            if known.insert(capture.uri.clone()) {
-                resources.push(agent_view_capture_ref_resource(report, view, capture)?);
-            }
-        }
-    }
-    for object in &report.objects {
-        for capture in &object.capture_refs.captures {
-            if known.insert(capture.uri.clone()) {
-                resources.push(agent_object_capture_ref_resource(report, object, capture)?);
-            }
+    for (capture, target) in capture_references(report) {
+        if known.insert(capture.uri.clone()) {
+            resources.push(agent_capture_ref_resource(report, target, capture)?);
         }
     }
     Ok(resources)
@@ -249,111 +241,45 @@ pub(super) fn agent_observe_base_resources(
     Ok(resources)
 }
 
-pub(super) fn agent_layer_capture_ref_resource(
+fn agent_capture_ref_resource(
     report: &AgentObservationReport,
-    layer: &AgentObservedLayer,
-    capture: &AgentLayerCaptureRef,
+    target: ObservedTarget<'_>,
+    capture: &AgentCaptureRef,
 ) -> Result<AgentResource, ExitCode> {
-    agent_capture_ref_resource(
-        report,
-        AgentCaptureRefResourceSpec {
-            uri: &capture.uri,
-            mime_type: &capture.mime_type,
-            pixel_format: capture.pixel_format,
-            kind: capture.kind,
-            scope: AgentImageScope::Layer {
+    let (scope, object, view) = match target {
+        ObservedTarget::Layer(layer) => (
+            AgentImageScope::Layer {
                 id: layer.id.clone(),
             },
-            page: capture.page,
-            width: capture.width,
-            height: capture.height,
-            object: None,
-            view: None,
-            selected_capture: capture.selected_capture.clone(),
-        },
-    )
-}
-
-pub(super) fn agent_view_capture_ref_resource(
-    report: &AgentObservationReport,
-    view: &AgentObservedView,
-    capture: &AgentViewCaptureRef,
-) -> Result<AgentResource, ExitCode> {
-    agent_capture_ref_resource(
-        report,
-        AgentCaptureRefResourceSpec {
-            uri: &capture.uri,
-            mime_type: &capture.mime_type,
-            pixel_format: capture.pixel_format,
-            kind: capture.kind,
-            scope: AgentImageScope::View {
-                id: view.id.clone(),
-            },
-            page: capture.page,
-            width: capture.width,
-            height: capture.height,
-            object: None,
-            view: Some(AgentImageViewRef::from_observed(view)),
-            selected_capture: capture.selected_capture.clone(),
-        },
-    )
-}
-
-pub(super) fn agent_object_capture_ref_resource(
-    report: &AgentObservationReport,
-    object: &AgentObservedObject,
-    capture: &AgentObjectCaptureRef,
-) -> Result<AgentResource, ExitCode> {
-    agent_capture_ref_resource(
-        report,
-        AgentCaptureRefResourceSpec {
-            uri: &capture.uri,
-            mime_type: &capture.mime_type,
-            pixel_format: capture.pixel_format,
-            kind: capture.kind,
-            scope: AgentImageScope::Object {
+            None,
+            None,
+        ),
+        ObservedTarget::Object(object) => (
+            AgentImageScope::Object {
                 id: object.id.clone(),
             },
-            page: capture.page,
-            width: capture.width,
-            height: capture.height,
-            object: Some(AgentImageObjectRef::from_observed(object)),
-            view: None,
-            selected_capture: capture.selected_capture.clone(),
-        },
-    )
-}
-
-pub(super) struct AgentCaptureRefResourceSpec<'a> {
-    pub(super) uri: &'a str,
-    pub(super) mime_type: &'a str,
-    pub(super) pixel_format: Option<arcweft_agent_protocol::image::AgentImagePixelFormat>,
-    pub(super) kind: AgentImageKind,
-    pub(super) scope: AgentImageScope,
-    pub(super) page: usize,
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) object: Option<AgentImageObjectRef>,
-    pub(super) view: Option<AgentImageViewRef>,
-    pub(super) selected_capture: Option<AgentSelectedCaptureMetadata>,
-}
-
-pub(super) fn agent_capture_ref_resource(
-    report: &AgentObservationReport,
-    spec: AgentCaptureRefResourceSpec<'_>,
-) -> Result<AgentResource, ExitCode> {
+            Some(AgentImageObjectRef::from_observed(object)),
+            None,
+        ),
+        ObservedTarget::View(view) => (
+            AgentImageScope::View {
+                id: view.id.clone(),
+            },
+            None,
+            Some(AgentImageViewRef::from_observed(view)),
+        ),
+    };
     let row_stride_bytes = arcweft_agent_protocol::image::validate_agent_image_format(
-        spec.pixel_format,
-        spec.mime_type,
-        spec.width,
-        spec.height,
+        capture.pixel_format,
+        &capture.mime_type,
+        capture.width,
+        capture.height,
     )
     .map_err(|error| {
         eprintln!("error: capture reference format: {error}");
         ExitCode::FAILURE
     })?;
-    let text_contexts = spec
-        .object
+    let text_contexts = object
         .as_ref()
         .and_then(|object| object.text_context.as_ref())
         .map(|reference| {
@@ -363,32 +289,32 @@ pub(super) fn agent_capture_ref_resource(
                 .expect("capture reference belongs to the observation catalog")
         });
     Ok(AgentResource {
-        uri: AgentResourceUri::new(spec.uri).expect("capture reference URI is nonempty"),
+        uri: AgentResourceUri::new(capture.uri.clone()).expect("capture reference URI is nonempty"),
         kind: AgentResourceKind::Image,
-        mime_type: spec.mime_type.to_owned(),
+        mime_type: capture.mime_type.clone(),
         hash: report.render_hash.clone(),
         image: Some(AgentImageMetadata {
             text_contexts,
-            kind: spec.kind,
+            kind: capture.kind,
             renderer: AgentImageRenderer::Native,
-            scope: spec.scope,
-            composition: spec.kind.default_capture_composition(),
-            page: spec.page,
+            scope,
+            composition: capture.kind.default_capture_composition(),
+            page: capture.page,
             capture_step: report.steps,
             capture_time_millis: agent_capture_time_millis(agent_report_capture_time_seconds(
                 report,
             )),
-            width: spec.width,
-            height: spec.height,
+            width: capture.width,
+            height: capture.height,
             crop_origin: None,
-            pixel_format: spec.pixel_format,
+            pixel_format: capture.pixel_format,
             row_stride_bytes,
             content_bbox: None,
             content_viewport_bbox: None,
             content_pixels: None,
-            object: spec.object,
-            view: spec.view,
-            selected_capture: spec.selected_capture,
+            object,
+            view,
+            selected_capture: capture.selected_capture.clone(),
             diagnostics: Vec::new(),
         }),
         body: AgentResourceBody::Text(String::new()),

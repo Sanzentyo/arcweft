@@ -12,7 +12,7 @@ use crate::grammar::assertion_projection::PendingAssertionProjection;
 use crate::grammar::attribute_projection::PendingOuterAttributeProjection;
 use crate::grammar::budget::{GrammarBudget, GrammarParserDepths};
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::contract_projection::PendingFlowContractClauseProjection;
+use crate::grammar::contract_projection::PendingContractClauseProjection;
 use crate::grammar::declaration_projection::{
     PendingCharacterDeclarationProjection, PendingLayerDeclarationProjection,
 };
@@ -260,6 +260,9 @@ pub(super) struct DocumentParser<'source, 'events> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ExpressionContext {
     Ordinary,
+    /// Predicates, proofs, and contract operands cannot suspend for player input.
+    Contract,
+    Postcondition,
     ViewValue,
     /// A deferred executable body retains value tails while its statements
     /// use runtime grammar, independently of the enclosing declaration.
@@ -270,7 +273,7 @@ impl ExpressionContext {
     pub(super) const fn value(self) -> Self {
         match self {
             Self::Ordinary | Self::ViewValue => Self::Ordinary,
-            Self::RuntimeValue => Self::RuntimeValue,
+            Self::RuntimeValue | Self::Contract | Self::Postcondition => self,
         }
     }
 
@@ -279,13 +282,29 @@ impl ExpressionContext {
     pub(super) const fn lazy_body(self) -> Self {
         match self {
             Self::RuntimeValue => Self::Ordinary,
+            Self::Postcondition | Self::Contract => Self::Contract,
             Self::Ordinary | Self::ViewValue => self,
+        }
+    }
+
+    pub(super) const fn is_contract(self) -> bool {
+        matches!(self, Self::Contract | Self::Postcondition)
+    }
+
+    /// A nested callable has no access to the caller's postcondition snapshots.
+    pub(super) const fn callable_body(self) -> Self {
+        if self.is_contract() {
+            Self::Contract
+        } else {
+            Self::Ordinary
         }
     }
 
     pub(super) const fn block_item_kind(self) -> SyntaxKind {
         match self {
-            Self::Ordinary | Self::ViewValue => SyntaxKind::FunctionItem,
+            Self::Ordinary | Self::ViewValue | Self::Contract | Self::Postcondition => {
+                SyntaxKind::FunctionItem
+            }
             Self::RuntimeValue => SyntaxKind::FlowItem,
         }
     }
@@ -582,10 +601,10 @@ impl<'source, 'events> DocumentParser<'source, 'events> {
         );
     }
 
-    pub(super) fn set_flow_contract_clause_projection(
+    pub(super) fn set_contract_clause_projection(
         &mut self,
         position: Option<usize>,
-        projection: PendingFlowContractClauseProjection,
+        projection: PendingContractClauseProjection,
     ) {
         self.select_start_projection(
             position,
@@ -855,6 +874,34 @@ impl<'source, 'events> DocumentParser<'source, 'events> {
             SyntaxEvent::StartNode { kind, .. } => Some(*kind),
             _ => None,
         }
+    }
+
+    /// Visits direct child projections of a started owner. The owner can still
+    /// be open, e.g. while checking an attribute with completed arguments.
+    pub(super) fn child_projections(
+        &self,
+        owner: usize,
+    ) -> impl Iterator<Item = (usize, SyntaxRole, &PendingStartProjection)> {
+        let mut events = self.events.iter().enumerate().skip(owner + 1);
+        let mut depth = 0_usize;
+        std::iter::from_fn(move || {
+            for (position, event) in events.by_ref() {
+                match event {
+                    SyntaxEvent::StartNode {
+                        role, projection, ..
+                    } => {
+                        depth += 1;
+                        if depth == 1 {
+                            return Some((position, *role, projection));
+                        }
+                    }
+                    SyntaxEvent::FinishNode => depth = depth.checked_sub(1)?,
+                    _ => {}
+                }
+            }
+            None
+        })
+        .fuse()
     }
 
     /// Returns the exact token/insertion range of one balanced completed node.

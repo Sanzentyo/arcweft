@@ -5,7 +5,7 @@ mod character_support;
 use arcweft_bundle::container::{BundleDigest, BundleView, ReadBudget};
 use arcweft_bundle::patch::{BundlePatchArtifact, decode_patch_bundle, encode_patch_bundle};
 use arcweft_bundle::resource_codec::SourceMapSection;
-use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding};
 use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
 use arcweft_core::plan::{
     FlowRuntimeId, RuntimeDialogueContentPlanSeed, RuntimeFlowOpSeed, RuntimeFlowSeed,
@@ -167,7 +167,9 @@ fn step_dialogue_text(owner: &mut WindowedRuntimeOwner) -> Option<String> {
         assert!(
             !step.finished,
             "fixture dialogue finished before a stage appeared: status={}, diagnostics={:?}, events={:?}",
-            step.status_label, step.diagnostics, step.flow_events,
+            step.status_label(),
+            step.diagnostics,
+            step.flow_events,
         );
     }
     None
@@ -356,6 +358,7 @@ fn fixture_bundle_with(display_text: &str) -> ArcweftBundle {
     let source_map = source_map("windowed-ingress.arcw", "flow main { ... }");
     let spec = DialogueContentSpec::try_new(
         line,
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.opening").expect("text key"),
         &template,
         character_support::character_plan(),
@@ -385,13 +388,9 @@ fn fixture_bundle_with(display_text: &str) -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: product_awbc.flow_executables.len(),
-                bytecode_instructions: product_awbc.instructions.len(),
-                line_task_groups: product_awbc.line_task_groups.len(),
-                stream_plans: product_awbc.stream_plans.len(),
             },
         },
         source_map,

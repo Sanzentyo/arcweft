@@ -37,6 +37,10 @@ where
     H: ReplCommandHost + ?Sized,
     T: RuntimeTaskOwner + ?Sized,
 {
+    fn observation_source(&self) -> arcweft_agent_runner::session::AgentObservationSource {
+        self.host.observation_source()
+    }
+
     fn session_info(&mut self) -> ReplCommandHostResult<AgentSessionInfo> {
         self.host.session_info()
     }

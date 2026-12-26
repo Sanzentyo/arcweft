@@ -1,12 +1,15 @@
-use arcweft_bundle::container::{BundleDigest, BundleView, ReadBudget};
-use arcweft_bundle::patch::{BundlePatchArtifact, PatchCompatibility, encode_patch_bundle};
+use arcweft_bundle::container::{
+    ArtifactIdentity, BundleDigest, BundleView, ContainerError, ReadBudget,
+};
+use arcweft_bundle::patch::{
+    BundlePatchArtifact, PatchBundleError, PatchCompatibility, encode_patch_bundle,
+};
 use arcweft_bundle::resource_codec::SourceMapSection;
 use arcweft_bundle::{
     ArcweftBundle, BundleFormat, BundleImageAnimation, BundleImageAsset, BundleImageDimensions,
-    BundleManifest, BundleRuntimeSummary, BundleVirtualFile, BundleVirtualFileRef,
-    BundleVirtualFileSpace,
+    BundleManifest, BundleRuntimeBinding, BundleVirtualFile, BundleVirtualFileRef,
 };
-use arcweft_core::engine::{FlowExit, FlowFiberStatus};
+use arcweft_core::engine::FlowStepState;
 use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
 use arcweft_core::pattern::RuntimeSemanticTypeId;
 use arcweft_core::plan::{
@@ -23,20 +26,24 @@ use arcweft_core::value::{
     RuntimeEntityReference, RuntimeLocalReadMode, RuntimePayload, RuntimeValue,
 };
 use arcweft_dialogue::{DialoguePresentationProfile, DialogueProfileRevision};
-use arcweft_id::{AssetId, AssetVirtualPath, DeclarationIdentityFamily, TextKey};
+use arcweft_id::VirtualPathSpace;
+use arcweft_id::{AssetId, DeclarationIdentityFamily, RelativeVirtualPath, TextKey};
 use arcweft_interaction_model::presentation::{
     ImageObjectAlignment, ImageObjectFit, ImageObjectPlayback, ImageObjectTransform,
 };
 use arcweft_interaction_model::presentation::{PresentationImage, PresentationImageBounds};
 use arcweft_player_native::windowed_patch::{
-    FrameBoundary, PatchEventSource, RestartReason, WindowedPatchEvent, WindowedPatchReport,
+    FrameBoundary, PatchEventSource, WindowedPatchEvent, WindowedPatchReport,
 };
 use arcweft_player_native::{WindowedRuntimeOutcome, WindowedRuntimeOwner};
+use arcweft_player_scene::images::BundleImageCatalogError;
 use arcweft_player_scene::input::InputController;
 use arcweft_render_wgpu::geometry::RenderViewport;
 use arcweft_resource_model::registry::ResourceTypeRegistry;
 use arcweft_runtime_driver::clock::RuntimeClockStep;
-use arcweft_runtime_driver::session::{BundleEntryStart, BundleSessionOptions, BundleStepInput};
+use arcweft_runtime_driver::session::{
+    BundleEntryStart, BundleHotSwapError, BundleSessionOptions, BundleSessionStep, BundleStepInput,
+};
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName, SourceSetRevision};
 use arcweft_text_model::{
@@ -188,18 +195,59 @@ pub struct GeneratedFixtureFile {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SmokeReport {
     pub case_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preflight_rejection: Option<PreflightRejection>,
     pub before: SmokeSnapshot,
     pub outcomes: Vec<WindowedRuntimeOutcomeSnapshot>,
     pub after_commit: SmokeSnapshot,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_observe: Option<SmokeSnapshot>,
-    pub observations: Vec<SmokeObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_foreground: Option<SmokeForeground>,
+}
+
+/// The loader's structured reason, distinct from the window's user-facing text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreflightRejection {
+    WrongBaseArtifact {
+        active: Box<ArtifactIdentity>,
+        expected: Box<ArtifactIdentity>,
+    },
+    TruncatedContainer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct SmokeObservation {
-    pub key: String,
-    pub value: String,
+pub struct SmokeForeground {
+    pub generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_task: Option<SmokeTaskCompletion>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SmokeTaskCompletion {
+    pub generation_at_request: u64,
+    pub generation_after_commit: u64,
+    pub generation_after_completion: Option<u64>,
+    pub completion: SmokeStep,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SmokeStep {
+    pub state: FlowStepState,
+    pub finished: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_value: Option<String>,
+}
+
+impl From<&BundleSessionStep> for SmokeStep {
+    fn from(step: &BundleSessionStep) -> Self {
+        Self {
+            state: FlowStepState::from(&step.fiber_status),
+            finished: step.finished,
+            return_value: step.fiber_status.returned().map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -233,15 +281,14 @@ pub struct SmokeRuntimeSnapshot {
     pub presentation_text: Option<String>,
     pub choice_count: usize,
     pub presentation_image_count: usize,
-    pub last_step_status: Option<String>,
-    pub last_step_finished: Option<bool>,
+    pub last_step: Option<SmokeStep>,
     pub visual_clock: SmokeVisualClockSnapshot,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SmokeVisualClockSnapshot {
     pub identity: u64,
-    pub line: Option<String>,
+    pub line: Option<RuntimeLineId>,
     pub started_at_millis: u64,
     pub visual_time_millis: u64,
 }
@@ -250,7 +297,6 @@ pub struct SmokeVisualClockSnapshot {
 pub struct WindowedPatchReportSnapshot {
     pub state: String,
     pub source: Option<String>,
-    pub message: String,
     pub compatibility: Option<String>,
 }
 
@@ -261,7 +307,6 @@ pub struct WindowedRuntimeOutcomeSnapshot {
     pub compatibility: Option<String>,
     pub content_root: Option<String>,
     pub rejection_source: Option<String>,
-    pub rejection_message: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -275,8 +320,9 @@ pub enum ImageProbeSnapshot {
     UnexpectedCount {
         count: usize,
     },
-    Unavailable {
-        message: String,
+    MissingObjectAsset {
+        object_id: String,
+        asset_id: String,
     },
 }
 
@@ -384,28 +430,27 @@ pub fn assert_fixture_compatibility(fixtures: &WindowedLivePatchFixtures) {
     );
 }
 
-pub fn fixture_manifest_snapshot(fixtures: &WindowedLivePatchFixtures) -> FixtureManifestSnapshot {
-    FixtureManifestSnapshot {
-        schema_version: 1,
-        generated_by: "tools/regenerate-windowed-live-patch-fixtures.rs",
-        source_dir: SOURCE_DIR,
-        bundles: vec![
-            bundle_snapshot(&fixtures.base),
-            bundle_snapshot(&fixtures.content_target),
-            bundle_snapshot(&fixtures.code_generational_target),
-            bundle_snapshot(&fixtures.restart_required_target),
-            bundle_snapshot(&fixtures.wrong_base),
-            bundle_snapshot(&fixtures.await_base),
-            bundle_snapshot(&fixtures.await_code_generational_target),
-        ],
-        patches: vec![
-            patch_snapshot(&fixtures.content_patch),
-            patch_snapshot(&fixtures.code_generational_patch),
-            patch_snapshot(&fixtures.restart_required_patch),
-            patch_snapshot(&fixtures.wrong_base_patch),
-            patch_snapshot(&fixtures.await_code_generational_patch),
-        ],
-        malformed_patch_bytes: fixtures.malformed_patch.len(),
+impl WindowedLivePatchFixtures {
+    pub fn bundles(&self) -> [&BundleFixture; 7] {
+        [
+            &self.base,
+            &self.content_target,
+            &self.code_generational_target,
+            &self.restart_required_target,
+            &self.wrong_base,
+            &self.await_base,
+            &self.await_code_generational_target,
+        ]
+    }
+
+    pub fn patches(&self) -> [&PatchFixture; 5] {
+        [
+            &self.content_patch,
+            &self.code_generational_patch,
+            &self.restart_required_patch,
+            &self.wrong_base_patch,
+            &self.await_code_generational_patch,
+        ]
     }
 }
 
@@ -424,49 +469,36 @@ pub fn generated_fixture_files(
     fixtures: &WindowedLivePatchFixtures,
     reports: &[SmokeReport],
 ) -> Result<Vec<GeneratedFixtureFile>, serde_json::Error> {
-    let mut files = vec![
-        binary_file("base.awfb", fixtures.base.awfb.clone()),
-        binary_file("content_target.awfb", fixtures.content_target.awfb.clone()),
-        binary_file(
-            "code_generational_target.awfb",
-            fixtures.code_generational_target.awfb.clone(),
-        ),
-        binary_file(
-            "restart_required_target.awfb",
-            fixtures.restart_required_target.awfb.clone(),
-        ),
-        binary_file("wrong_base.awfb", fixtures.wrong_base.awfb.clone()),
-        binary_file("await_base.awfb", fixtures.await_base.awfb.clone()),
-        binary_file(
-            "await_code_generational_target.awfb",
-            fixtures.await_code_generational_target.awfb.clone(),
-        ),
-        patch_file(
-            "base_to_content.awfb.patch",
-            fixtures.content_patch.bytes.clone(),
-        ),
-        patch_file(
-            "base_to_code_generational.awfb.patch",
-            fixtures.code_generational_patch.bytes.clone(),
-        ),
-        patch_file(
-            "base_to_restart_required.awfb.patch",
-            fixtures.restart_required_patch.bytes.clone(),
-        ),
-        patch_file(
-            "wrong_base_to_content.awfb.patch",
-            fixtures.wrong_base_patch.bytes.clone(),
-        ),
-        patch_file(
-            "await_base_to_code_generational.awfb.patch",
-            fixtures.await_code_generational_patch.bytes.clone(),
-        ),
-        patch_file("malformed.awfb.patch", fixtures.malformed_patch.clone()),
-        json_file(
-            "reports/fixture-manifest.json",
-            &fixture_manifest_snapshot(fixtures),
-        )?,
-    ];
+    let mut files = Vec::new();
+    let mut manifest = FixtureManifestSnapshot {
+        schema_version: 1,
+        generated_by: "tools/regenerate-windowed-live-patch-fixtures.rs",
+        source_dir: SOURCE_DIR,
+        bundles: Vec::new(),
+        patches: Vec::new(),
+        malformed_patch_bytes: fixtures.malformed_patch.len(),
+    };
+    for bundle in fixtures.bundles() {
+        let snapshot = bundle_snapshot(bundle);
+        files.push(GeneratedFixtureFile {
+            relative_path: snapshot.awfb_path.clone(),
+            bytes: bundle.awfb.clone(),
+        });
+        manifest.bundles.push(snapshot);
+    }
+    for patch in fixtures.patches() {
+        let snapshot = patch_snapshot(patch);
+        files.push(GeneratedFixtureFile {
+            relative_path: snapshot.patch_path.clone(),
+            bytes: patch.bytes.clone(),
+        });
+        manifest.patches.push(snapshot);
+    }
+    files.push(GeneratedFixtureFile {
+        relative_path: format!("{GENERATED_DIR}/patches/malformed.awfb.patch"),
+        bytes: fixtures.malformed_patch.clone(),
+    });
+    files.push(json_file("reports/fixture-manifest.json", &manifest)?);
     for report in reports {
         files.push(json_file(
             &format!("reports/{}.expected.json", report.case_name),
@@ -494,14 +526,16 @@ pub fn content_only_smoke_report(
         if step.finished {
             return Err(format!(
                 "content-only fixture dialogue finished before a stage appeared: status={}, diagnostics={:?}, events={:?}",
-                step.status_label, step.diagnostics, step.flow_events,
+                step.status_label(),
+                step.diagnostics,
+                step.flow_events,
             ));
         }
     }
-    let before = harness.snapshot("content-only-before");
+    let before = harness.snapshot("content-only-before")?;
     harness.push_apply_patch(&fixtures.content_patch, PatchEventSource::EmbeddingApi);
     let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("content-only-after-commit");
+    let after_commit = harness.snapshot("content-only-after-commit")?;
     let started = harness
         .runtime_mut()
         .session_mut()
@@ -521,22 +555,25 @@ pub fn content_only_smoke_report(
         if step.finished {
             return Err(format!(
                 "content-only target dialogue finished before a stage appeared: status={}, diagnostics={:?}, events={:?}",
-                step.status_label, step.diagnostics, step.flow_events,
+                step.status_label(),
+                step.diagnostics,
+                step.flow_events,
             ));
         }
     }
-    let after_observe = harness.snapshot("content-only-after-new-entry");
+    let after_observe = harness.snapshot("content-only-after-new-entry")?;
 
     Ok(SmokeReport {
         case_name: "content-only".to_owned(),
+        preflight_rejection: None,
         before,
         outcomes: outcome_snapshots(&outcomes),
         after_commit,
         after_observe: Some(after_observe),
-        observations: vec![
-            SmokeObservation::new("expected_catalog_rgba", "[0, 0, 255, 255]"),
-            SmokeObservation::generation("new_foreground_generation", started.generation),
-        ],
+        new_foreground: Some(SmokeForeground {
+            generation: started.generation.get(),
+            previous_task: None,
+        }),
     })
 }
 
@@ -544,32 +581,32 @@ pub fn code_generational_smoke_report(
     fixtures: &WindowedLivePatchFixtures,
 ) -> Result<SmokeReport, String> {
     let mut harness = WindowedSmokeHarness::from_awfb(&fixtures.base.awfb)?;
-    let old_generation = harness.runtime().session().active_generation().id;
-    let before = harness.snapshot("code-generational-before");
+    let before = harness.snapshot("code-generational-before")?;
     harness.push_apply_patch(
         &fixtures.code_generational_patch,
         PatchEventSource::EmbeddingApi,
     );
     let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("code-generational-after-commit");
+    let after_commit = harness.snapshot("code-generational-after-commit")?;
     let started = harness
         .runtime_mut()
         .session_mut()
         .start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
         .map_err(|error| error.to_string())?;
     harness.step_runtime(BundleStepInput::default());
-    let after_observe = harness.snapshot("code-generational-after-new-entry");
+    let after_observe = harness.snapshot("code-generational-after-new-entry")?;
 
     Ok(SmokeReport {
         case_name: "code-generational".to_owned(),
+        preflight_rejection: None,
         before,
         outcomes: outcome_snapshots(&outcomes),
         after_commit,
         after_observe: Some(after_observe),
-        observations: vec![
-            SmokeObservation::generation("old_foreground_generation", old_generation),
-            SmokeObservation::generation("new_foreground_generation", started.generation),
-        ],
+        new_foreground: Some(SmokeForeground {
+            generation: started.generation.get(),
+            previous_task: None,
+        }),
     })
 }
 
@@ -589,14 +626,14 @@ pub fn code_generational_task_smoke_report(
         .session()
         .task_generation(task_sequence)
         .ok_or_else(|| "await task was not pinned to a generation".to_owned())?;
-    let before = harness.snapshot("code-generational-task-before");
+    let before = harness.snapshot("code-generational-task-before")?;
 
     harness.push_apply_patch(
         &fixtures.await_code_generational_patch,
         PatchEventSource::EmbeddingApi,
     );
     let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("code-generational-task-after-commit");
+    let after_commit = harness.snapshot("code-generational-task-after-commit")?;
     let task_generation_after_commit = harness
         .runtime()
         .session()
@@ -607,20 +644,19 @@ pub fn code_generational_task_smoke_report(
     let completion = task.ready(RuntimePayload::new(RuntimeValue::String(
         "windowed-smoke-handle".to_owned(),
     )));
-    let delivered = format!(
-        "task {} sequence {} delivered",
-        completion.correlation.task_id, completion.cursor.sequence.0,
-    );
+    let delivered = arcweft_core::task::TaskDelivery::from(&completion);
     let completed = harness.step_runtime(BundleStepInput {
         task_events: vec![completion.into()],
         ..BundleStepInput::default()
     });
-    if !matches!(&completed.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "ready")
-        || completed.diagnostics.as_slice() != [delivered]
+    if completed.fiber_status.returned().is_none()
+        || !completed.diagnostics.is_empty()
+        || completed.task_deliveries.as_slice() != [delivered]
     {
         return Err(format!(
             "original foreground did not accept its task completion: status={}, diagnostics={:?}",
-            completed.status_label, completed.diagnostics,
+            completed.status_label(),
+            completed.diagnostics,
         ));
     }
     let task_generation_after_completion =
@@ -631,35 +667,32 @@ pub fn code_generational_task_smoke_report(
         .start_foreground_entry_on_current_generation(BundleEntryStart::session_default())
         .map_err(|error| error.to_string())?;
     let replacement = harness.step_runtime(BundleStepInput::default());
-    if !matches!(&replacement.fiber_status, FlowFiberStatus::Done(FlowExit::Return(value)) if value == "changed")
-        || !replacement.diagnostics.is_empty()
-    {
+    if replacement.fiber_status.returned().is_none() || !replacement.diagnostics.is_empty() {
         return Err(format!(
             "replacement foreground did not complete: status={}, diagnostics={:?}",
-            replacement.status_label, replacement.diagnostics,
+            replacement.status_label(),
+            replacement.diagnostics,
         ));
     }
-    let after_observe = harness.snapshot("code-generational-task-after-new-entry");
+    let after_observe = harness.snapshot("code-generational-task-after-new-entry")?;
 
     Ok(SmokeReport {
         case_name: "code-generational-task".to_owned(),
+        preflight_rejection: None,
         before,
         outcomes: outcome_snapshots(&outcomes),
         after_commit,
         after_observe: Some(after_observe),
-        observations: vec![
-            SmokeObservation::generation("old_task_generation", old_task_generation),
-            SmokeObservation::generation(
-                "task_generation_after_commit",
-                task_generation_after_commit,
-            ),
-            SmokeObservation::new("old_foreground_completion", completed.status_label),
-            SmokeObservation::new(
-                "task_generation_after_completion",
-                optional_generation(task_generation_after_completion),
-            ),
-            SmokeObservation::generation("new_entry_generation", started.generation),
-        ],
+        new_foreground: Some(SmokeForeground {
+            generation: started.generation.get(),
+            previous_task: Some(SmokeTaskCompletion {
+                generation_at_request: old_task_generation.get(),
+                generation_after_commit: task_generation_after_commit.get(),
+                generation_after_completion: task_generation_after_completion
+                    .map(GenerationId::get),
+                completion: SmokeStep::from(&completed),
+            }),
+        }),
     })
 }
 
@@ -668,69 +701,78 @@ pub fn restart_required_smoke_report(
 ) -> Result<SmokeReport, String> {
     let mut harness = WindowedSmokeHarness::from_awfb(&fixtures.base.awfb)?;
     harness.step_runtime(BundleStepInput::default());
-    let before = harness.snapshot("restart-required-before");
+    let before = harness.snapshot("restart-required-before")?;
     harness.push_apply_patch(
         &fixtures.restart_required_patch,
         PatchEventSource::EmbeddingApi,
     );
     let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("restart-required-after-commit");
+    let after_commit = harness.snapshot("restart-required-after-commit")?;
     harness.step_runtime(BundleStepInput::default());
-    let after_observe = harness.snapshot("restart-required-after-observe");
+    let after_observe = harness.snapshot("restart-required-after-observe")?;
 
     Ok(SmokeReport {
         case_name: "restart-required".to_owned(),
+        preflight_rejection: None,
         before,
         outcomes: outcome_snapshots(&outcomes),
         after_commit,
         after_observe: Some(after_observe),
-        observations: vec![SmokeObservation::new(
-            "restart_reason",
-            RestartReason::RestartRequiredPatch.label(),
-        )],
+        new_foreground: None,
     })
 }
 
 pub fn wrong_base_smoke_report(
     fixtures: &WindowedLivePatchFixtures,
 ) -> Result<SmokeReport, String> {
-    let mut harness = WindowedSmokeHarness::from_awfb(&fixtures.base.awfb)?;
-    harness.step_runtime(BundleStepInput::default());
-    let before = harness.snapshot("wrong-base-before");
-    harness.push_apply_patch(&fixtures.wrong_base_patch, PatchEventSource::EmbeddingApi);
-    let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("wrong-base-after-reject");
-
-    Ok(SmokeReport {
-        case_name: "wrong-base".to_owned(),
-        before,
-        outcomes: outcome_snapshots(&outcomes),
-        after_commit,
-        after_observe: None,
-        observations: Vec::new(),
-    })
+    rejected_patch_report(fixtures, "wrong-base", &fixtures.wrong_base_patch.bytes)
 }
 
 pub fn malformed_smoke_report(fixtures: &WindowedLivePatchFixtures) -> Result<SmokeReport, String> {
+    rejected_patch_report(fixtures, "malformed", &fixtures.malformed_patch)
+}
+
+fn rejected_patch_report(
+    fixtures: &WindowedLivePatchFixtures,
+    case_name: &str,
+    patch: &[u8],
+) -> Result<SmokeReport, String> {
     let mut harness = WindowedSmokeHarness::from_awfb(&fixtures.base.awfb)?;
     harness.step_runtime(BundleStepInput::default());
-    let before = harness.snapshot("malformed-before");
+    let before = harness.snapshot(format!("{case_name}-before"))?;
+    // Inspect the same bytes on the same session without committing anything.
+    // Then exercise the normal queue and frame boundary independently.
+    let rejection = match harness
+        .runtime()
+        .session()
+        .prepare_hot_swap_patch_bytes(&fixtures.base.awfb, patch)
+    {
+        Err(BundleHotSwapError::WrongPatchBaseArtifact { active, expected }) => {
+            PreflightRejection::WrongBaseArtifact { active, expected }
+        }
+        Err(BundleHotSwapError::DecodePatch(PatchBundleError::Container(
+            ContainerError::Truncated,
+        ))) => PreflightRejection::TruncatedContainer,
+        Err(error) => return Err(format!("{case_name}: unexpected patch rejection: {error}")),
+        Ok(_) => return Err(format!("{case_name}: invalid patch was prepared")),
+    };
     harness
         .runtime_mut()
         .push_patch_event(WindowedPatchEvent::ApplyBundle {
-            bytes: fixtures.malformed_patch.clone(),
+            bytes: patch.to_vec(),
             source: PatchEventSource::EmbeddingApi,
         });
     let outcomes = harness.render_then_drain_patch_boundary()?;
-    let after_commit = harness.snapshot("malformed-after-reject");
+    let after_commit = harness.snapshot(format!("{case_name}-after-reject"))?;
 
     Ok(SmokeReport {
-        case_name: "malformed".to_owned(),
+        case_name: case_name.to_owned(),
+        preflight_rejection: Some(rejection),
         before,
         outcomes: outcome_snapshots(&outcomes),
         after_commit,
         after_observe: None,
-        observations: Vec::new(),
+        new_foreground: None,
     })
 }
 
@@ -743,19 +785,6 @@ impl SmokeShellSnapshot {
     }
 }
 
-impl SmokeObservation {
-    fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            key: key.into(),
-            value: value.into(),
-        }
-    }
-
-    fn generation(key: impl Into<String>, generation: GenerationId) -> Self {
-        Self::new(key, generation.get().to_string())
-    }
-}
-
 pub struct WindowedSmokeHarness {
     runtime: WindowedRuntimeOwner,
     window_shell: SmokeWindowShell,
@@ -764,8 +793,7 @@ pub struct WindowedSmokeHarness {
     visual_clock: SmokeVisualClock,
     next_tick: u64,
     prepared_frame_valid: bool,
-    last_step_status: Option<String>,
-    last_step_finished: Option<bool>,
+    last_step: Option<SmokeStep>,
 }
 
 impl WindowedSmokeHarness {
@@ -783,8 +811,7 @@ impl WindowedSmokeHarness {
             visual_clock: SmokeVisualClock::new(7004),
             next_tick: 1,
             prepared_frame_valid: false,
-            last_step_status: None,
-            last_step_finished: None,
+            last_step: None,
         })
     }
 
@@ -804,16 +831,12 @@ impl WindowedSmokeHarness {
             });
     }
 
-    pub fn step_runtime(
-        &mut self,
-        input: BundleStepInput,
-    ) -> arcweft_runtime_driver::session::BundleSessionStep {
+    pub fn step_runtime(&mut self, input: BundleStepInput) -> BundleSessionStep {
         let clock =
             RuntimeClockStep::from_millis(self.next_tick, 16).expect("smoke clock is valid");
         self.next_tick = self.next_tick.saturating_add(1);
         let step = self.runtime.session_mut().step_with_clock(clock, input);
-        self.last_step_status = Some(step.status_label.clone());
-        self.last_step_finished = Some(step.finished);
+        self.last_step = Some(SmokeStep::from(&step));
         step
     }
 
@@ -833,9 +856,9 @@ impl WindowedSmokeHarness {
         Ok(outcomes)
     }
 
-    pub fn snapshot(&self, label: impl Into<String>) -> SmokeSnapshot {
+    pub fn snapshot(&self, label: impl Into<String>) -> Result<SmokeSnapshot, String> {
         let presentation = self.runtime.session().presentation();
-        SmokeSnapshot {
+        Ok(SmokeSnapshot {
             label: label.into(),
             shell: SmokeShellSnapshot {
                 window_shell_id: self.window_shell.identity,
@@ -868,44 +891,43 @@ impl WindowedSmokeHarness {
                     .map(|stage| stage.text().to_owned()),
                 choice_count: presentation.choices.len(),
                 presentation_image_count: presentation.images.len(),
-                last_step_status: self.last_step_status.clone(),
-                last_step_finished: self.last_step_finished,
+                last_step: self.last_step.clone(),
                 visual_clock: self.visual_clock.snapshot(),
             },
             patch_report: patch_report_snapshot(self.runtime.last_patch_report()),
-            direct_image_probe: self.direct_image_probe(),
-        }
+            direct_image_probe: self.direct_image_probe()?,
+        })
     }
 
-    fn direct_image_probe(&self) -> ImageProbeSnapshot {
-        let catalog = match self.runtime.images() {
-            Ok(catalog) => catalog,
-            Err(error) => {
-                return ImageProbeSnapshot::Unavailable {
-                    message: error.to_string(),
-                };
-            }
-        };
-        match catalog.render_images(
-            &[fixture_image_object()],
-            &[],
-            0,
-            fixture_image_probe_viewport(),
-        ) {
-            Ok(rendered) => match rendered.as_slice() {
-                [image] => ImageProbeSnapshot::Rgba {
-                    width: image.frame.width,
-                    height: image.frame.height,
-                    rgba: image.frame.rgba.as_ref().clone(),
+    fn direct_image_probe(&self) -> Result<ImageProbeSnapshot, String> {
+        let catalog = self.runtime.images().map_err(|error| error.to_string())?;
+        Ok(
+            match catalog.render_images(
+                &[fixture_image_object()],
+                &[],
+                0,
+                fixture_image_probe_viewport(),
+            ) {
+                Ok(rendered) => match rendered.as_slice() {
+                    [image] => ImageProbeSnapshot::Rgba {
+                        width: image.frame.width,
+                        height: image.frame.height,
+                        rgba: image.frame.rgba.as_ref().clone(),
+                    },
+                    images => ImageProbeSnapshot::UnexpectedCount {
+                        count: images.len(),
+                    },
                 },
-                images => ImageProbeSnapshot::UnexpectedCount {
-                    count: images.len(),
+                Err(BundleImageCatalogError::MissingObjectAsset {
+                    object_id,
+                    asset_id,
+                }) => ImageProbeSnapshot::MissingObjectAsset {
+                    object_id,
+                    asset_id,
                 },
+                Err(error) => return Err(error.to_string()),
             },
-            Err(error) => ImageProbeSnapshot::Unavailable {
-                message: error.to_string(),
-            },
-        }
+        )
     }
 }
 
@@ -998,7 +1020,7 @@ impl SmokeVisualClock {
     fn snapshot(&self) -> SmokeVisualClockSnapshot {
         SmokeVisualClockSnapshot {
             identity: self.identity,
-            line: self.line.as_ref().map(|line| format!("{line:?}")),
+            line: self.line.clone(),
             started_at_millis: self.started_at_millis,
             visual_time_millis: self.visual_time_millis,
         }
@@ -1066,6 +1088,8 @@ fn patch_fixture(name: &'static str, base: &BundleFixture, target: &BundleFixtur
         BundleView::parse(&target.awfb, ReadBudget::default()).expect("target AWFB parses");
     let artifact = BundlePatchArtifact::from_views(&base_view, &target_view)
         .expect("patch artifact builds from real AWFB views");
+    assert_eq!(artifact.manifest.base_content_root, base.content_root);
+    assert_eq!(artifact.manifest.target_content_root, target.content_root);
     let operation_count = artifact.plan.operations.len();
     let compatibility = artifact.manifest.compatibility;
     let bytes = encode_patch_bundle(&artifact).expect("patch artifact encodes as AWFB patch");
@@ -1237,9 +1261,11 @@ fn dialogue_main_ops(
             ),
         },
         RuntimeFlowOpSeed::Choice {
+            selection: None,
             id: Some("choice.opening".to_owned()),
             options: vec![RuntimeChoiceOptionSeed {
-                id: Some("choice.opening.next".to_owned()),
+                conditions: arcweft_core::plan::ChoiceConditions::unrestricted(),
+                id: arcweft_id::PublicId::try_new("choice.opening.next").unwrap(),
                 label: "Next".to_owned(),
                 target: Some(
                     FlowRuntimeId::from_runtime_target_value("flow.done").expect("flow runtime id"),
@@ -1311,6 +1337,7 @@ fn dialogue_content_catalog(
     let template = fixture_dialogue_template(display_text);
     let spec = DialogueContentSpec::try_new(
         line,
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.opening").expect("text key"),
         &template,
         crate::character_support::character_plan(),
@@ -1362,13 +1389,9 @@ fn bundle_from_runtime_parts(
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: product_awbc.flow_executables.len(),
-                bytecode_instructions: product_awbc.instructions.len(),
-                line_task_groups: product_awbc.line_task_groups.len(),
-                stream_plans: product_awbc.stream_plans.len(),
             },
         },
         source_map,
@@ -1383,14 +1406,14 @@ fn with_optional_fixture_image(bundle: ArcweftBundle, image_bytes: Option<&[u8]>
     match image_bytes {
         Some(bytes) => bundle
             .with_virtual_files([BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "sprite.png".to_owned(),
                 bytes: bytes.to_vec(),
             }])
             .with_image_assets([BundleImageAsset {
                 id: "sprite".to_owned(),
                 file: BundleVirtualFileRef {
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path: "sprite.png".to_owned(),
                 },
                 format: arcweft_bundle::BundleImageFormat::Png,
@@ -1430,7 +1453,7 @@ fn await_bundle(source_label: &str, source: &str) -> ArcweftBundle {
         )
         .expect("typed Need producer types and binding admit");
     let need_local = type_admission.local_ids()[0].clone();
-    let asset_path = AssetVirtualPath::try_new("bg/room.png").expect("asset path is valid");
+    let asset_path = RelativeVirtualPath::try_new("bg/room.png").expect("asset path is valid");
     let asset_id = AssetId::try_from(&asset_path).expect("asset identity derives");
     let asset_reference = RuntimeEntityReference::try_project(
         DeclarationIdentityFamily::Asset,
@@ -1569,13 +1592,9 @@ fn await_bundle(source_label: &str, source: &str) -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: product_awbc.flow_executables.len(),
-                bytecode_instructions: product_awbc.instructions.len(),
-                line_task_groups: product_awbc.line_task_groups.len(),
-                stream_plans: product_awbc.stream_plans.len(),
             },
         },
         source_map(source_label, source),
@@ -1645,13 +1664,9 @@ fn await_replacement_bundle(source_label: &str, source: &str) -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: product_awbc.flow_executables.len(),
-                bytecode_instructions: product_awbc.instructions.len(),
-                line_task_groups: product_awbc.line_task_groups.len(),
-                stream_plans: product_awbc.stream_plans.len(),
             },
         },
         source_map(source_label, source),
@@ -1742,20 +1757,6 @@ fn patch_snapshot(fixture: &PatchFixture) -> PatchFixtureSnapshot {
     }
 }
 
-fn binary_file(name: &str, bytes: Vec<u8>) -> GeneratedFixtureFile {
-    GeneratedFixtureFile {
-        relative_path: format!("{GENERATED_DIR}/{name}"),
-        bytes,
-    }
-}
-
-fn patch_file(name: &str, bytes: Vec<u8>) -> GeneratedFixtureFile {
-    GeneratedFixtureFile {
-        relative_path: format!("{GENERATED_DIR}/patches/{name}"),
-        bytes,
-    }
-}
-
 fn json_file<T: Serialize>(
     name: &str,
     value: &T,
@@ -1790,7 +1791,6 @@ fn outcome_snapshot(outcome: &WindowedRuntimeOutcome) -> WindowedRuntimeOutcomeS
             .rejection_source()
             .map(PatchEventSource::label)
             .map(str::to_owned),
-        rejection_message: outcome.rejection_message().map(str::to_owned),
     }
 }
 
@@ -1802,7 +1802,6 @@ fn patch_report_snapshot(report: &WindowedPatchReport) -> WindowedPatchReportSna
             .as_ref()
             .map(PatchEventSource::label)
             .map(str::to_owned),
-        message: report.message.clone(),
         compatibility: report
             .compatibility
             .map(|compatibility| compatibility.label().to_owned()),
@@ -1811,13 +1810,6 @@ fn patch_report_snapshot(report: &WindowedPatchReport) -> WindowedPatchReportSna
 
 fn digest_string(digest: BundleDigest) -> String {
     digest.to_string()
-}
-
-fn optional_generation(generation: Option<GenerationId>) -> String {
-    generation.map_or_else(
-        || "none".to_owned(),
-        |generation| generation.get().to_string(),
-    )
 }
 
 pub fn summarize_report(report: &SmokeReport) -> String {

@@ -5,9 +5,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::awbc::fiber::FiberState;
-use crate::awbc::fiber::FiberTrap;
-use crate::awbc::schema::{AwbcEntryId, AwbcProgram, AwbcTrapCode};
-use crate::pure::RuntimeCallBackend;
+use crate::awbc::schema::{AwbcEntryId, AwbcProgram};
 #[cfg(test)]
 use crate::root::RootStartup;
 use crate::root::{
@@ -324,15 +322,19 @@ impl AwbcProductStepExecutor {
         self.root.as_ref()
     }
 
-    pub fn acknowledge_root_commands(
+    pub(crate) fn publish_root_commands(
         &mut self,
-        accepted: &[crate::root::RuntimeCommandEnvelope],
-    ) -> Result<(), RootRuntimeError> {
-        match self.root.as_mut() {
-            Some(root) => root.acknowledge_published_commands(accepted),
-            None if accepted.is_empty() => Ok(()),
-            None => Err(RootRuntimeError::CommandAcknowledgementMismatch),
-        }
+        commands: &[crate::root::RuntimeCommandEnvelope],
+        starts: Vec<crate::step::RuntimeHostCallStart>,
+    ) -> Result<Vec<crate::step::RuntimeHostCallRequest>, crate::root::RootCommandDispatchError>
+    {
+        RootRuntime::publish_commands(
+            self.root.as_mut(),
+            commands,
+            starts,
+            self.runtime_generation,
+            &mut self.need_producers,
+        )
     }
 
     pub fn active_entry_snapshot_identity(
@@ -356,60 +358,6 @@ impl AwbcProductStepExecutor {
     #[must_use]
     pub fn root_save_blockers(&self) -> Option<crate::root::RootSaveBlockers> {
         self.root.as_ref().map(RootRuntime::save_blockers)
-    }
-
-    pub(super) fn run_root_phase(
-        &mut self,
-        events: Vec<crate::root::RootEventInput>,
-        output: &mut RuntimeStepOutput,
-        _pure_backend: &mut impl RuntimeCallBackend,
-    ) -> bool {
-        let Some(root) = self.root.as_mut() else {
-            if events.is_empty() {
-                return true;
-            }
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Input,
-                "non-stateful runtime entry cannot accept root events",
-            ));
-            return false;
-        };
-        let result = if root.active().pending_command_count() != 0 {
-            Err(RootRuntimeError::PendingCommandsAwaitingDispatch)
-        } else {
-            root.ingress(
-                events,
-                crate::program_types::RuntimeProgramTypes::Awbc(&self.program),
-            )
-        };
-        match result {
-            Ok(()) => true,
-            Err(error) => {
-                let step_input_rejection = matches!(
-                    &error,
-                    RootRuntimeError::InvalidEvent(_)
-                        | RootRuntimeError::TransitionSequenceExhausted
-                );
-                let runtime_failed = matches!(&error, RootRuntimeError::Failed);
-                let category = if step_input_rejection {
-                    RuntimeDiagnosticCategory::Input
-                } else {
-                    RuntimeDiagnosticCategory::Internal
-                };
-                let message = error.to_string();
-                output
-                    .diagnostics
-                    .push(RuntimeDiagnostic::categorized(category, message.clone()));
-                if runtime_failed {
-                    self.fiber.mark_trapped(FiberTrap {
-                        code: AwbcTrapCode::InternalInvariant,
-                        message: Some(message),
-                        source_map: None,
-                    });
-                }
-                false
-            }
-        }
     }
 }
 
@@ -459,6 +407,32 @@ mod tests {
             budget: crate::step::RuntimeStepBudget { max_ops },
             ..crate::step::RuntimeStepOptions::default()
         }
+    }
+
+    #[test]
+    fn rejected_root_event_accounts_for_deferred_output_without_advancing() {
+        let (_, mut executor) = reducer_fixture();
+        let event = crate::root::RootEventInput::new("invalid record".into());
+        let deferred = crate::root::RootEventInput::new("carry forward".into());
+        let result = executor.step(
+            crate::step::RuntimeStepInput {
+                root_events: vec![event],
+                deferred_root_events: vec![deferred.clone()],
+                ..Default::default()
+            },
+            options(1),
+        );
+        assert_eq!(result.stats.executed_ops, 0);
+        assert_eq!(result.stats.root_events_in, 1);
+        assert_eq!(result.stats.root_events_deferred, 1);
+        assert_eq!(result.output.requests.root_events_next_step, vec![deferred]);
+        assert_eq!(result.stats.diagnostics, 1);
+        assert_eq!(
+            result.output.diagnostics[0].category,
+            RuntimeDiagnosticCategory::Input
+        );
+        let resumed = executor.step(crate::step::RuntimeStepInput::default(), options(0));
+        assert_eq!(resumed.output.diagnostics, []);
     }
 
     #[test]
@@ -576,8 +550,7 @@ mod tests {
         executor = recovered;
         assert!(matches!(
             error,
-            AwbcProductStepBuildError::RestoreSnapshot { ref message }
-                if message.contains("main fiber")
+            AwbcProductStepBuildError::RestoreSnapshot { .. }
         ));
         assert_eq!(executor.inert_rollback_image().unwrap(), original);
         executor = executor.restore_rollback_image(original.clone()).unwrap();

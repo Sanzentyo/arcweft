@@ -24,8 +24,12 @@ impl RuntimePureInputType {
             9 => Self::U64,
             10 => Self::U128,
             11 => Self::USize,
-            12 => Self::F32,
-            13 => Self::F64,
+            32..=u8::MAX => {
+                match arcweft_primitives::float::FloatFormat::from_semantic_tag(tag - 32) {
+                    Some(format) => Self::Float(format),
+                    None => return None,
+                }
+            }
             14 => Self::Value,
             _ => return None,
         })
@@ -45,8 +49,7 @@ impl RuntimePureInputType {
             Self::U64 => 9,
             Self::U128 => 10,
             Self::USize => 11,
-            Self::F32 => 12,
-            Self::F64 => 13,
+            Self::Float(format) => 32 + format.semantic_tag(),
             Self::Value => 14,
         }
     }
@@ -68,8 +71,12 @@ impl RuntimePureOutputType {
             10 => Self::U64,
             11 => Self::U128,
             12 => Self::USize,
-            13 => Self::F32,
-            14 => Self::F64,
+            32..=u8::MAX => {
+                match arcweft_primitives::float::FloatFormat::from_semantic_tag(tag - 32) {
+                    Some(format) => Self::Float(format),
+                    None => return None,
+                }
+            }
             15 => Self::Value,
             _ => return None,
         })
@@ -90,8 +97,7 @@ impl RuntimePureOutputType {
             Self::U64 => 10,
             Self::U128 => 11,
             Self::USize => 12,
-            Self::F32 => 13,
-            Self::F64 => 14,
+            Self::Float(format) => 32 + format.semantic_tag(),
             Self::Value => 15,
         }
     }

@@ -357,7 +357,9 @@ fn function_body_sources_reject_truncations_ordinals_flags_effects_and_unreserve
             &resources(),
             &mut meter()
         ),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     let effect = bytes
         .windows(b"log.write".len())
@@ -386,7 +388,9 @@ fn function_body_sources_reject_truncations_ordinals_flags_effects_and_unreserve
     let mut insufficient = vec![9];
     assert!(matches!(
         encoded.append_to(&mut insufficient),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(insufficient, [9]);
 }

@@ -7,7 +7,7 @@ use crate::entry::{
 };
 use crate::pattern::{
     RuntimeCheckedType, RuntimeOpaqueTypeAdmission, RuntimeSemanticTypeId,
-    RuntimeSemanticTypeIdentityEncoder,
+    RuntimeSemanticTypeIdentityEncoder, RuntimeSemanticTypeTag,
 };
 use crate::plan::{
     FlowRuntimeId, RuntimeAgentOperationalType, RuntimeArrayLength, RuntimeBoundTypeReference,
@@ -521,7 +521,7 @@ fn visit_program_strings(program: &mut AwbcProgram, visitor: &mut dyn FnMut(&mut
         visit_optional_string_id(&mut choice.public_id, visitor);
     }
     for option in &mut program.choice_options {
-        visit_optional_string_id(&mut option.public_id, visitor);
+        visit_string_id(&mut option.public_id, visitor);
         visit_string_id(&mut option.label, visitor);
     }
     for content in &mut program.content_units {
@@ -602,8 +602,7 @@ fn visit_runtime_type_strings(
         | AwbcRuntimeTypeShape::UInt(_)
         | AwbcRuntimeTypeShape::Bytes
         | AwbcRuntimeTypeShape::Never
-        | AwbcRuntimeTypeShape::F32
-        | AwbcRuntimeTypeShape::F64
+        | AwbcRuntimeTypeShape::Float(_)
         | AwbcRuntimeTypeShape::String
         | AwbcRuntimeTypeShape::Color
         | AwbcRuntimeTypeShape::Char
@@ -614,10 +613,7 @@ fn visit_runtime_type_strings(
         | AwbcRuntimeTypeShape::Tuple(_)
         | AwbcRuntimeTypeShape::Sequence { .. }
         | AwbcRuntimeTypeShape::Choice(_)
-        | AwbcRuntimeTypeShape::MatrixF32
-        | AwbcRuntimeTypeShape::MatrixF64
-        | AwbcRuntimeTypeShape::TensorF32
-        | AwbcRuntimeTypeShape::TensorF64
+        | AwbcRuntimeTypeShape::DenseNumeric(_)
         | AwbcRuntimeTypeShape::Range(_)
         | AwbcRuntimeTypeShape::Iterator(_)
         | AwbcRuntimeTypeShape::Array { .. }
@@ -641,6 +637,9 @@ fn visit_constant_strings(constant: &mut AwbcConstant, visitor: &mut dyn FnMut(&
         | AwbcConstant::Bool(_)
         | AwbcConstant::Int { .. }
         | AwbcConstant::UInt { .. }
+        | AwbcConstant::F16Bits(_)
+        | AwbcConstant::BF16Bits(_)
+        | AwbcConstant::F128Bits(_)
         | AwbcConstant::F32Bits(_)
         | AwbcConstant::F64Bits(_)
         | AwbcConstant::Color(_)
@@ -882,7 +881,7 @@ impl AwbcSyntheticRuntimeTypeKind {
     pub fn semantic_identity(&self) -> RuntimeSemanticTypeId {
         let mut encoder = RuntimeSemanticTypeIdentityEncoder::new();
         match self {
-            Self::Dynamic => encoder.write_tag(0xff00),
+            Self::Dynamic => encoder.write_tag(RuntimeSemanticTypeTag::AwbcDynamic),
         }
         encoder.finish()
     }
@@ -903,7 +902,7 @@ impl AwbcStructuralRuntimeTypeKind {
         let mut encoder = RuntimeSemanticTypeIdentityEncoder::new();
         match self {
             Self::Record { public_id, fields } => {
-                encoder.write_tag(0xff20);
+                encoder.write_tag(RuntimeSemanticTypeTag::AwbcRecord);
                 match public_id {
                     Some(public_id) => {
                         encoder.write_u8(1);
@@ -932,8 +931,7 @@ pub enum AwbcRuntimeTypeShape {
     Bool,
     Int(AwbcSignedIntKind),
     UInt(AwbcUnsignedIntKind),
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Color,
     Char,
@@ -990,10 +988,7 @@ pub enum AwbcRuntimeTypeShape {
     /// Closed Agent runtime family. Exact semantic identity remains in the
     /// runtime-plan facts; this type selects the executable value carrier.
     Agent(AwbcAgentTypeShape),
-    MatrixF32,
-    MatrixF64,
-    TensorF32,
-    TensorF64,
+    DenseNumeric(crate::math::RuntimeDenseNumericType),
     Range(AwbcTypeId),
     Iterator(AwbcTypeId),
     Array {
@@ -1104,8 +1099,7 @@ impl AwbcRuntimeTypeShape {
             | Self::Bool
             | Self::Int(_)
             | Self::UInt(_)
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::String
             | Self::Color
             | Self::Char
@@ -1115,10 +1109,7 @@ impl AwbcRuntimeTypeShape {
             | Self::AgentValue
             | Self::PresentationResource(_)
             | Self::Agent(AwbcAgentTypeShape::Leaf(_))
-            | Self::MatrixF32
-            | Self::MatrixF64
-            | Self::TensorF32
-            | Self::TensorF64
+            | Self::DenseNumeric(_)
             | Self::Dynamic => {}
         }
     }
@@ -1203,6 +1194,9 @@ pub enum AwbcConstant {
         kind: AwbcUnsignedIntKind,
         bits: [u8; 16],
     },
+    F16Bits(u16),
+    BF16Bits(u16),
+    F128Bits(#[serde(with = "crate::value::float_storage_serde::quad_bits")] u128),
     F32Bits(u32),
     F64Bits(u64),
     String(AwbcStringId),
@@ -1655,7 +1649,7 @@ pub struct AwbcFormatAttemptOperand {
 /// The `RuntimeFmtParameterId` domain is owned by `value`, which intentionally
 /// has no Serde dependency on the AWBC wire schema. This adapter keeps its
 /// stable source-order coordinate numeric in the structured AWBC contract.
-mod runtime_fmt_parameter_id {
+pub(in crate::awbc) mod runtime_fmt_parameter_id {
     use crate::value::RuntimeFmtParameterId;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -2799,6 +2793,14 @@ awbc_u8_enum! {
         ExplicitPanic = 8,
         InternalInvariant = 9,
         RetainedSessionLimit = 10,
+        MissingRegistryValue = 11,
+        NoSelectableOption = 12,
+        FunctionFallthrough = 13,
+        ArgumentCount = 14,
+        InvalidFanoutLimit = 15,
+        CopyOfAffineValue = 16,
+        FiberIdentityOverflow = 17,
+        IntegerSumOutOfRange = 18,
     }
 }
 
@@ -3360,9 +3362,9 @@ pub struct AwbcChoice {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AwbcChoiceOption {
-    pub public_id: Option<AwbcStringId>,
+    pub public_id: AwbcStringId,
     pub label: AwbcStringId,
-    pub condition: Option<AwbcFunctionId>,
+    pub conditions: crate::plan::ChoiceConditions<AwbcRegisterId>,
     pub target: Option<AwbcFunctionId>,
     pub out_effect: Option<AwbcEffectPlanId>,
     pub effects: Vec<AwbcEffectPlanId>,
@@ -3801,25 +3803,22 @@ pub enum AwbcRouteBindingSource {
 
 impl From<crate::math::RuntimeDenseNumericType> for AwbcRuntimeTypeShape {
     fn from(dense: crate::math::RuntimeDenseNumericType) -> Self {
-        use crate::math::{RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width};
-        match dense {
-            Dense::Matrix(Width::F32) => Self::MatrixF32,
-            Dense::Matrix(Width::F64) => Self::MatrixF64,
-            Dense::Tensor(Width::F32) => Self::TensorF32,
-            Dense::Tensor(Width::F64) => Self::TensorF64,
-        }
+        Self::DenseNumeric(dense)
     }
 }
 
-impl AwbcRuntimeTypeShape {
-    pub fn dense_numeric_type(&self) -> Option<crate::math::RuntimeDenseNumericType> {
-        use crate::math::{RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width};
-        match self {
-            Self::MatrixF32 => Some(Dense::Matrix(Width::F32)),
-            Self::MatrixF64 => Some(Dense::Matrix(Width::F64)),
-            Self::TensorF32 => Some(Dense::Tensor(Width::F32)),
-            Self::TensorF64 => Some(Dense::Tensor(Width::F64)),
-            _ => None,
+impl From<arcweft_primitives::float::FloatOperand> for AwbcRuntimeTypeShape {
+    fn from(value: arcweft_primitives::float::FloatOperand) -> Self {
+        use arcweft_primitives::float::{FloatFormat, FloatOperand as Operand};
+        match value {
+            Operand::Number(format) => Self::Float(format),
+            Operand::Bits(FloatFormat::F16 | FloatFormat::BF16) => {
+                Self::UInt(AwbcUnsignedIntKind::U16)
+            }
+            Operand::Bits(FloatFormat::F128) => Self::UInt(AwbcUnsignedIntKind::U128),
+            Operand::Bits(FloatFormat::F32) => Self::UInt(AwbcUnsignedIntKind::U32),
+            Operand::Bits(FloatFormat::F64) => Self::UInt(AwbcUnsignedIntKind::U64),
+            Operand::Bool => Self::Bool,
         }
     }
 }

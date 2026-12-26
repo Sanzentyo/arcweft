@@ -12,7 +12,7 @@ entry cli @entry.main {
   goto @flow.curried_call_groups
 }
 
-flow curried_call_groups {
+flow curried_call_groups() -> i64 {
   let tupled: (i64, i64, i64) = tuple_tail(1i64, 2i64)(3i64)
   let sum: i64 = chain(1i64)(2i64)(3i64, 4i64)
 

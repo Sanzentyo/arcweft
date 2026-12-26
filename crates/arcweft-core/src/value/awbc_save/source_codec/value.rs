@@ -156,6 +156,18 @@ impl Writer<'_> {
                 self.tag(3)?;
                 self.unsigned(value)
             }
+            RuntimeScalarView::F16(value) => {
+                self.tag(25)?;
+                self.u16(value.to_bits())
+            }
+            RuntimeScalarView::BF16(value) => {
+                self.tag(26)?;
+                self.u16(value.to_bits())
+            }
+            RuntimeScalarView::F128(value) => {
+                self.tag(27)?;
+                self.bytes(&value.to_bits().to_le_bytes())
+            }
             RuntimeScalarView::F32(value) => {
                 self.tag(4)?;
                 self.u32(value.to_bits())
@@ -244,6 +256,19 @@ impl Reader<'_, '_> {
             3 => {
                 let value = self.unsigned()?;
                 materialize.then_some(Value::UInt(value))
+            }
+            25 => {
+                let value = self.u16()?;
+                materialize.then_some(Value::F16(value))
+            }
+            26 => {
+                let value = self.u16()?;
+                materialize.then_some(Value::BF16(value))
+            }
+            27 => {
+                let value =
+                    u128::from_le_bytes(self.take(16)?.try_into().expect("binary128 width"));
+                materialize.then_some(Value::F128(value))
             }
             4 => {
                 let value = self.u32()?;

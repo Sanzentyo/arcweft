@@ -335,7 +335,7 @@ fn while_evidence(
     exact_statement_synthetic_expressions(slots, arenas, owner, &expected_synthetics)?;
     let recovery = condition_poisoned
         .then_some(thread_child(HirThreadStmtChildRole::Condition))
-        .or_else(|| body_recovery);
+        .or(body_recovery);
     Some(empty_statement(recovery))
 }
 
@@ -422,7 +422,7 @@ fn while_let_evidence(
         .then_some(thread_child(HirThreadStmtChildRole::Pattern))
         .or_else(|| scrutinee_poisoned.then_some(thread_child(HirThreadStmtChildRole::Scrutinee)))
         .or_else(|| guard_poisoned.then_some(thread_child(HirThreadStmtChildRole::Guard)))
-        .or_else(|| body_recovery);
+        .or(body_recovery);
     Some(empty_statement(recovery))
 }
 
@@ -528,12 +528,12 @@ fn for_evidence(
     {
         expected_synthetics.push(expected);
     }
-    if let (Some(key), Some(owner_key)) = (attached.key(), statement.key()) {
-        if let Some(expected) = missing_operand_key(key, owner_key, |insertion| {
+    if let (Some(key), Some(owner_key)) = (attached.key(), statement.key())
+        && let Some(expected) = missing_operand_key(key, owner_key, |insertion| {
             HirStmtRecoveryOperandSlot::ForKey { insertion }
-        }) {
-            expected_synthetics.push(expected);
-        }
+        })
+    {
+        expected_synthetics.push(expected);
     }
     exact_statement_synthetic_expressions(slots, arenas, owner, &expected_synthetics)?;
     let recovery = pattern_poisoned

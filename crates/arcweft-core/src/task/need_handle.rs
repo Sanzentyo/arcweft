@@ -112,6 +112,7 @@ impl RuntimeNeedHandleSaveSnapshot {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn into_live(
         self,
         owner: &super::RuntimeProgramOwner,

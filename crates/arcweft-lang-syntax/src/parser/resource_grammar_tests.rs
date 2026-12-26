@@ -101,32 +101,37 @@ fn malformed_resource_headers_have_owned_recovery_ranges() {
     );
     let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
     let entries = built.index().entries();
-    let codes = built
-        .diagnostics()
-        .iter()
-        .map(PendingSyntaxDiagnostic::code)
-        .collect::<Vec<_>>();
-
     assert_eq!(kind_count(entries, SyntaxKind::ResourceDeclarationItem), 4);
     assert_eq!(kind_count(entries, SyntaxKind::MissingName), 1);
     assert_eq!(kind_count(entries, SyntaxKind::MissingType), 1);
     assert_eq!(kind_count(entries, SyntaxKind::MissingBody), 1);
     assert_eq!(kind_count(entries, SyntaxKind::ProofItem), 1);
-    for expected in [
-        "syntax.resource.missing_name",
-        "syntax.resource.relative_declaration_id",
-        "syntax.resource.missing_colon",
-        "syntax.resource.missing_type",
-        "syntax.resource.missing_body",
-    ] {
-        assert!(codes.contains(&expected), "missing {expected}: {codes:?}");
-    }
-    assert!(
-        built
-            .diagnostics()
-            .iter()
-            .filter(|diagnostic| diagnostic.code().starts_with("syntax.resource.missing_"))
-            .all(|diagnostic| diagnostic.range().is_empty())
+    let after = |prefix: &str| {
+        let at = source.find(prefix).unwrap() + prefix.len();
+        SourceRange::new(at, at)
+    };
+    let before = |text: &str| {
+        let at = source.find(text).unwrap();
+        SourceRange::new(at, at)
+    };
+    let span = |text: &str| {
+        let at = source.find(text).unwrap();
+        SourceRange::new(at, at + text.len())
+    };
+    let diagnostics = built
+        .diagnostics()
+        .iter()
+        .map(|issue| (issue.code(), issue.range()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            ("syntax.resource.missing_name", after("res ")),
+            ("syntax.resource.relative_declaration_id", span("@.room")),
+            ("syntax.resource.missing_colon", after("res @.room room ")),
+            ("syntax.resource.missing_type", after("res no_type: ")),
+            ("syntax.resource.missing_body", before("proof next")),
+        ]
     );
     assert_eq!(built.green().to_string(), source);
 }

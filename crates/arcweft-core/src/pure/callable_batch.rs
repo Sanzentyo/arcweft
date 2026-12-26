@@ -1,6 +1,6 @@
 //! Borrowed physical projection of an admitted callable and its actual call.
 //! The original FunctionSite and every whole formal remain the authority.
-use super::{RuntimePureFunctionRef, RuntimePureScalar, runtime_value_as_scalar};
+use super::{RuntimePureFunctionRef, RuntimePureScalar};
 use crate::pattern::RuntimePatternKind;
 use crate::plan::{
     FlowOp, RuntimeCallableAttachedContract, RuntimeCallableInputSource,
@@ -91,7 +91,7 @@ pub(crate) fn project_numeric_map<'a>(
             let value = mapping.retained().get(position as usize)?;
             value.ownership().permits_copy().then_some(())?;
             Some(Input {
-                source: RuntimeNumericInput::Constant(runtime_value_as_scalar(value)?),
+                source: RuntimeNumericInput::Constant(RuntimePureScalar::project(value)?),
                 ty,
             })
         }
@@ -107,7 +107,7 @@ pub(crate) fn project_numeric_map<'a>(
             }
             RuntimeFunctionInputSource::Parameter { position, .. } => (arguments, position),
         };
-        let Some(value) = sources.get(position as usize).copied().and_then(&source) else {
+        let Some(value) = sources.get(position as usize).copied().and_then(source) else {
             return Ok(None);
         };
         let Some(declaration) = plan.local_declarations().get(input.input_local()) else {
@@ -270,13 +270,13 @@ pub(crate) fn project_numeric_map<'a>(
             }
             RuntimeFunctionInputSource::Parameter { position, .. } => (arguments, position),
         };
-        let Some(value) = sources.get(position as usize).copied().and_then(&source) else {
+        let Some(value) = sources.get(position as usize).copied().and_then(source) else {
             return Ok(None);
         };
-        if !plan
+        if plan
             .local_declarations()
             .get(input.input_local())
-            .is_some_and(|row| row.ty() == value.ty)
+            .is_none_or(|row| row.ty() != value.ty)
             || input.pattern().ty() != value.ty
         {
             return Ok(None);
@@ -285,12 +285,12 @@ pub(crate) fn project_numeric_map<'a>(
     }
     selected_projection(plan, *function, full, forwarding_ops)
 }
-fn selected_projection<'a>(
-    plan: &'a Arc<RuntimePlan>,
+fn selected_projection(
+    plan: &Arc<RuntimePlan>,
     site: crate::runtime_id::RuntimeFunctionSiteId,
     inputs: Vec<Input>,
     forwarding_ops: usize,
-) -> Result<Option<RuntimeNumericProjection<'a>>, RuntimeEvalError> {
+) -> Result<Option<RuntimeNumericProjection<'_>>, RuntimeEvalError> {
     let Some(body) = plan.function_sites().get(site) else {
         return Ok(None);
     };
@@ -328,7 +328,7 @@ fn expression_input_at_depth(
             (expression.ty() == input.ty).then_some(input.source)?
         }
         RuntimeExprKind::Value(value) if value.ownership().permits_copy() => {
-            RuntimeNumericInput::Constant(runtime_value_as_scalar(value)?)
+            RuntimeNumericInput::Constant(RuntimePureScalar::project(value)?)
         }
         // Numeric Copy values may be moved by the admitted call. The projection
         // neither clones affine locals nor changes the actual transfer contract.
@@ -382,7 +382,7 @@ fn forwarding_value(
         }
         RuntimeExprKind::Value(value) if value.ownership().permits_copy() => {
             ForwardingValue::Input(Input {
-                source: RuntimeNumericInput::Constant(runtime_value_as_scalar(value)?),
+                source: RuntimeNumericInput::Constant(RuntimePureScalar::project(value)?),
                 ty: expression.ty(),
             })
         }

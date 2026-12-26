@@ -49,10 +49,9 @@ pub(in crate::plan) enum RuntimeHostCallSourceError {
     },
     #[error("Host call source arithmetic overflow")]
     Arithmetic,
-    #[error("Host call source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("Host call source has trailing bytes at byte {offset}")]
-    Trailing { offset: usize },
+    #[error("Host call source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("Host call source {kind} coordinate {actual} is outside its {maximum} rows")]
     Reference {
         kind: &'static str,
@@ -71,8 +70,6 @@ pub(in crate::plan) enum RuntimeHostCallSourceError {
     Pattern(#[source] Box<RuntimePatternSourceError>),
     #[error("Host call source construction failed: {0}")]
     Construction(#[source] Box<RuntimePlanBuildError>),
-    #[error("Host call source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeHostCallSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -108,12 +105,7 @@ impl Error {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeHostCallSourceLimits,
     footprint: Footprint,
@@ -208,7 +200,7 @@ impl<'a> PreparedRuntimeHostCallSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut counts = Counts::new(limits)?;
             let mut cursor = reading::Cursor::new(bytes);
             let row = cursor.row(&mut counts)?;
@@ -376,13 +368,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
-    Ok(())
 }

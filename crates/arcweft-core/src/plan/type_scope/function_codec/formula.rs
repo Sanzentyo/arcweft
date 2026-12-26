@@ -1,11 +1,13 @@
 //! Specialization arguments use the same membership/decision grammar as a
 //! function contract, interpreted in their actual target lexical scope.
 
+#[cfg(test)]
+use super::RuntimeTypeBinder;
 use super::{
     Counts, EffectFormula, FunctionScope, Reader, RuntimeBoundEffectReference,
     RuntimeFunctionTypeContract, RuntimeFunctionTypeSourceError as Error,
-    RuntimeFunctionTypeSourceLimits, RuntimeTypeBinder, RuntimeTypeScopeRef, TaskSemanticMeter,
-    Writer, charge_passes, limit,
+    RuntimeFunctionTypeSourceLimits, RuntimeTypeScopeRef, TaskSemanticMeter, TaskSourceFrame,
+    Writer, limit,
 };
 use crate::effect_row::DecisionEncoding;
 
@@ -84,6 +86,7 @@ impl PreparedRuntimeEffectFormulaSource<'_> {
 }
 
 impl Formula {
+    #[cfg(test)]
     pub(in crate::plan) fn prepare_source_encoding<'a>(
         &'a self,
         scope: impl Into<RuntimeTypeScopeRef<'a>>,
@@ -94,14 +97,14 @@ impl Formula {
         self.count_source_encoding(
             FunctionScope::new(scope.into(), RuntimeTypeBinder::EMPTY)?,
             limits,
-            Some(meter),
+            Some(&mut meter.source_frame(3)),
         )
     }
     fn count_source_encoding<'a>(
         &'a self,
         scope: FunctionScope<'a>,
         limits: RuntimeFunctionTypeSourceLimits,
-        mut meter: Option<&mut TaskSemanticMeter>,
+        mut meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeEffectFormulaEncoding<'a>, Error> {
         let result = (|| {
             let mut writer =
@@ -114,9 +117,6 @@ impl Formula {
                 .nodes
                 .checked_add(writer.counts.overrides)
                 .ok_or(Error::Arithmetic)?;
-            if let Some(meter) = &mut meter {
-                charge_passes(meter, encoded_bytes, 2)?;
-            }
             Ok(PreparedRuntimeEffectFormulaEncoding {
                 formula: self,
                 scope,
@@ -133,6 +133,7 @@ impl Formula {
         }
         result
     }
+    #[cfg(test)]
     pub(in crate::plan) fn preflight_source<'a>(
         bytes: &'a [u8],
         scope: impl Into<RuntimeTypeScopeRef<'a>>,
@@ -142,7 +143,7 @@ impl Formula {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_passes(meter, bytes.len(), 3)?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             Self::preflight_source_in_frame(bytes, scope, limits)
         })();
         if result.is_err() {
@@ -150,6 +151,7 @@ impl Formula {
         }
         result
     }
+    #[cfg(test)]
     pub(in crate::plan) fn preflight_source_in_frame<'a>(
         bytes: &'a [u8],
         scope: impl Into<RuntimeTypeScopeRef<'a>>,
@@ -193,30 +195,13 @@ impl RuntimeFunctionTypeContract {
         argument: &'a Formula,
         incoming: impl Into<RuntimeTypeScopeRef<'a>>,
         limits: RuntimeFunctionTypeSourceLimits,
+        meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeEffectFormulaEncoding<'a>, Error> {
         argument.count_source_encoding(
             FunctionScope::new(incoming.into(), self.binder())?,
             limits,
-            None,
+            meter,
         )
-    }
-
-    pub(in crate::plan) fn prepare_argument_source_encoding<'a>(
-        &self,
-        argument: &'a Formula,
-        incoming: impl Into<RuntimeTypeScopeRef<'a>>,
-        limits: RuntimeFunctionTypeSourceLimits,
-        meter: &mut TaskSemanticMeter,
-    ) -> Result<PreparedRuntimeEffectFormulaEncoding<'a>, Error> {
-        meter.status()?;
-        let result = FunctionScope::new(incoming.into(), self.binder());
-        match result {
-            Ok(scope) => argument.count_source_encoding(scope, limits, Some(meter)),
-            Err(error) => {
-                meter.reject_owner();
-                Err(error)
-            }
-        }
     }
 
     pub(in crate::plan) fn preflight_argument_source_in_frame<'a>(
@@ -233,7 +218,7 @@ impl RuntimeFunctionTypeContract {
     }
 }
 
-impl Writer<'_, '_> {
+impl Writer<'_, '_, '_> {
     fn formula(&mut self, formula: &Formula) -> Result<(), Error> {
         self.tag(1)?;
         formula.encode(self)

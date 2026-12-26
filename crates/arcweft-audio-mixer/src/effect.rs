@@ -235,7 +235,11 @@ impl Biquad {
         let alpha = omega.sin() / (2.0 * q);
         let (b0, b1, b2) = match self.mode {
             BiquadMode::LowPass => ((1.0 - cosine) * 0.5, 1.0 - cosine, (1.0 - cosine) * 0.5),
-            BiquadMode::HighPass => ((1.0 + cosine) * 0.5, -(1.0 + cosine), (1.0 + cosine) * 0.5),
+            BiquadMode::HighPass => (
+                f32::midpoint(1.0, cosine),
+                -(1.0 + cosine),
+                f32::midpoint(1.0, cosine),
+            ),
         };
         let a0 = 1.0 + alpha;
         self.b0 = b0 / a0;
@@ -246,7 +250,7 @@ impl Biquad {
     }
 
     fn process(&mut self, stereo: &mut [f32]) {
-        for frame in stereo.chunks_exact_mut(2) {
+        for frame in stereo.as_chunks_mut::<2>().0 {
             for (channel, sample) in frame.iter_mut().enumerate() {
                 let input = *sample;
                 let output = self.b0 * input + self.z1[channel];
@@ -287,7 +291,7 @@ impl Compressor {
     }
 
     fn process(&mut self, stereo: &mut [f32]) {
-        for frame in stereo.chunks_exact_mut(2) {
+        for frame in stereo.as_chunks_mut::<2>().0 {
             let level = frame[0].abs().max(frame[1].abs());
             let coefficient = if level > self.envelope {
                 self.attack
@@ -421,7 +425,7 @@ impl Reverb {
     }
 
     fn process(&mut self, stereo: &mut [f32]) {
-        for frame in stereo.chunks_exact_mut(2) {
+        for frame in stereo.as_chunks_mut::<2>().0 {
             let input = (frame[0] + frame[1]) * 0.25;
             let left = self
                 .left
@@ -455,7 +459,7 @@ impl Limiter {
     }
 
     fn process(&mut self, stereo: &mut [f32]) {
-        for frame in stereo.chunks_exact_mut(2) {
+        for frame in stereo.as_chunks_mut::<2>().0 {
             let peak = frame[0].abs().max(frame[1].abs());
             let required = if peak > self.ceiling {
                 self.ceiling / peak

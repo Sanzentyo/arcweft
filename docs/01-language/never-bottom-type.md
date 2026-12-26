@@ -4,7 +4,7 @@ Arcweft has a bottom type. Its canonical name is `Never`; the advanced Rust-like
 
 `Never` / `!` is the type of expressions that never produce a value in the current continuation.
 
-```arcw
+```arcw module
 fn impossible() -> Never {
     panic("unreachable")
 }
@@ -16,7 +16,7 @@ fn impossible_short() -> ! {
 
 Examples:
 
-```arcw
+```arcw design
 return Err(.MissingRoute)
 goto @flow.title
 break route
@@ -30,7 +30,7 @@ loop { tick() }
 
 Expression-oriented control flow requires a bottom type. Without it, these common forms cannot type-check cleanly:
 
-```arcw
+```arcw design
 let route = if let .Some(route) = state.route_override {
     route
 } else {
@@ -42,7 +42,7 @@ The `else` branch does not return a `Ref<Flow>`; it leaves the current continuat
 
 Similarly:
 
-```arcw
+```arcw design
 let value = match maybe_value {
     .Some(v) => v
     .None => return Err(.MissingValue)
@@ -71,7 +71,7 @@ This applies to:
 
 ## Diverging expressions
 
-```arcw
+```arcw design
 return expr      // exits current fn / flow / parser
 goto @flow.x     // exits current flow segment with FlowExit.Goto
 break expr       // exits nearest loop; if loop-valued, contributes expr type
@@ -85,7 +85,7 @@ abort line       // cancel current line and diverge from line continuation
 
 A `loop` with no reachable `break` has type `!`.
 
-```arcw
+```arcw design
 fn never_returns() -> ! {
     loop {
         wait_frame()
@@ -95,7 +95,7 @@ fn never_returns() -> ! {
 
 A `loop` with `break expr` has the unified type of all break expressions.
 
-```arcw
+```arcw design
 let route = loop {
     let event = wait_event()
     match event {
@@ -120,7 +120,7 @@ continuation. A call whose result is `Never`, a loop with no reachable `break`,
 and an `if` or `match` whose every reachable arm has type `Never` satisfy the
 same requirement. No special spelling of the last statement is required.
 
-```arcw
+```arcw design
 let .Some(route) = state.route_override else {
     goto @flow.title
 }
@@ -128,7 +128,7 @@ let .Some(route) = state.route_override else {
 
 Invalid:
 
-```arcw
+```arcw error route-value sema.let_else.continues
 let .Some(route) = state.route_override else {
     @flow.title
 }
@@ -140,13 +140,13 @@ Use `match` or `unwrap_or` for fallback values.
 
 The `try` operator produces `!` on the error branch and `T` on the success branch.
 
-```arcw
+```arcw design
 let image = try load_image()   // Ok(image) => image, Err(e) => return Err(e)
 ```
 
 Conceptually:
 
-```arcw
+```arcw design
 let image = match load_image() {
     .Ok(v) => v
     .Err(e) => return Err(e)

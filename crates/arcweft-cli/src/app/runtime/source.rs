@@ -1,6 +1,6 @@
 use super::profile::{ProfileCompiledRuntimePlan, compile_profile_runtime_plan};
 use super::steps::RuntimeBundleAssets;
-use crate::app::bundle::compile_bundle_from_profile_runtime_plan_with_adapter;
+use crate::app::bundle::BundleInputs;
 use crate::app::project::{
     SourceSelection, native_host_policy_for_selection_with_adapter, semantic_context_for_selection,
 };
@@ -9,10 +9,11 @@ use crate::output::{
     RuntimeProfileCompiler, RuntimeProfilePhase,
 };
 use arcweft_adapter_context::standard;
-use arcweft_bundle::{BundleArtifact, BundleVirtualFileSpace};
+use arcweft_bundle::BundleArtifact;
 use arcweft_compiler::project::CompiledProject;
 use arcweft_core::task::GenerationId;
 use arcweft_host_adapter::HostCallPolicy;
+use arcweft_id::VirtualPathSpace;
 use arcweft_source::SourceDocument;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -74,12 +75,13 @@ pub(in crate::app) fn source_runtime_program_from_compiled(
         awbc: AwbcProfileStats::from(&compiled.product_awbc),
         aot: AotProfileStats::from(&compiled.aot_stats),
     };
-    let bundle = compile_bundle_from_profile_runtime_plan_with_adapter(
+    let bundle = BundleInputs::collect(
         selection,
-        compiled,
-        vec![BundleVirtualFileSpace::Asset],
-        adapter_override,
+        &compiled.compiled,
+        &source_document,
+        [VirtualPathSpace::Asset],
     )?
+    .compile(compiled, adapter_override)?
     .bundle;
     let product = bundle.admit_runtime_program().map_err(|error| {
         eprintln!("error: source runtime executable admission failed: {error}");

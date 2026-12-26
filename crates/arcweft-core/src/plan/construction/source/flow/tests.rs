@@ -240,6 +240,7 @@ fn round_trip_flow_source(plan: &RuntimePlan) -> RuntimePlan {
         defers: &[],
         tasks: &[],
     };
+    let handles = handles.authenticate(&mut source, bounds).unwrap();
     let seeds = prepared
         .materialize(&mut source, &handles, &mut resources())
         .unwrap();
@@ -322,6 +323,7 @@ fn flow_source_preserves_transfer_order_and_rejects_duplicate_coordinates_before
         defers: &[],
         tasks: &[],
     };
+    let handles = handles.authenticate(&mut construction, bounds).unwrap();
     let seeds = PreparedRuntimeFlowSource::preflight(
         encoded.bytes(),
         bounds,
@@ -410,6 +412,7 @@ fn flow_source_checks_aggregate_quotas_and_preserves_terminal_resource_failure()
         defers: &[],
         tasks: &[],
     };
+    let handles = handles.authenticate(&mut source, exact).unwrap();
     assert!(
         !prepared
             .materialize(&mut source, &handles, &mut resources())
@@ -497,7 +500,9 @@ fn flow_source_rejects_truncation_bad_prefixes_unknown_operations_and_insufficie
     trailing.push(0);
     assert!(matches!(
         PreparedRuntimeFlowSource::preflight(&trailing, bounds, &resources(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     for tag in [0, 3, 21, 23, 25, 27, 30, 44, 47, 48, u8::MAX] {
         let mut bytes = DOMAIN.to_vec();
@@ -514,7 +519,9 @@ fn flow_source_rejects_truncation_bad_prefixes_unknown_operations_and_insufficie
     let mut output = Vec::new();
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert!(output.is_empty());
 }
@@ -543,7 +550,9 @@ fn flow_source_authenticates_complete_task_namespace_before_materialization() {
         let prepared =
             PreparedRuntimeFlowSource::preflight(&bytes, bounds, &resources(), &mut source.meter)
                 .unwrap();
-        let result = prepared.materialize(&mut source, &handles, &mut resources());
+        let result = handles
+            .authenticate(&mut source, bounds)
+            .and_then(|handles| prepared.materialize(&mut source, &handles, &mut resources()));
         if foreign {
             assert!(matches!(result, Err(Error::Handle { kind: "task" })));
             assert!(source.meter.status().is_err());
@@ -551,6 +560,91 @@ fn flow_source_authenticates_complete_task_namespace_before_materialization() {
             assert!(result.unwrap().is_empty());
         }
     }
+}
+
+#[test]
+fn flow_batch_charges_the_complete_namespace_once_and_rejects_cross_issuer_reuse() {
+    let plan = fixture(Some(true));
+    let mut bounds = limits(&plan);
+    bounds.task_count = 17;
+    let (mut first, _) = source(&plan);
+    let (mut second, _) = source(&plan);
+    let tasks = (0..bounds.task_count)
+        .map(|_| {
+            let _ = second.builder.reserve_task_plan().unwrap();
+            first.builder.reserve_task_plan().unwrap()
+        })
+        .collect::<Vec<_>>();
+    let expression = empty_expression_handles();
+    let handles = RuntimeFlowSourceHandles {
+        expression: &expression,
+        contents: &[],
+        defers: &[],
+        tasks: &tasks,
+    };
+    let before = first.meter.totals().0;
+    let authenticated = handles.authenticate(&mut first, bounds).unwrap();
+    assert_eq!(first.meter.totals().0 - before, tasks.len() as u64);
+
+    let empty = plan
+        .encode_flow_source(&[], limits(&plan), &resources(), &mut meter())
+        .unwrap();
+    for _ in 0..8 {
+        let frame = PreparedRuntimeFlowSource::preflight(
+            empty.bytes(),
+            bounds,
+            &resources(),
+            &mut first.meter,
+        )
+        .unwrap();
+        let before = first.meter.totals().0;
+        assert!(
+            frame
+                .materialize(&mut first, &authenticated, &mut resources())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            first.meter.totals().0 - before,
+            (empty.bytes().len() as u64).div_ceil(32)
+        );
+    }
+    let frame = PreparedRuntimeFlowSource::preflight(
+        empty.bytes(),
+        bounds,
+        &resources(),
+        &mut second.meter,
+    )
+    .unwrap();
+    assert!(matches!(
+        frame.materialize(&mut second, &authenticated, &mut resources()),
+        Err(Error::Handle {
+            kind: "construction issuer"
+        })
+    ));
+    assert!(second.meter.status().is_err());
+    assert!(first.meter.status().is_ok());
+
+    let wrong_namespace = RuntimeFlowSourceLimits {
+        task_count: 0,
+        ..bounds
+    };
+    let frame = PreparedRuntimeFlowSource::preflight(
+        empty.bytes(),
+        wrong_namespace,
+        &resources(),
+        &mut first.meter,
+    )
+    .unwrap();
+    assert!(matches!(
+        frame.materialize(&mut first, &authenticated, &mut resources()),
+        Err(Error::Namespace {
+            kind: "task",
+            expected: 0,
+            actual: 17
+        })
+    ));
+    assert!(first.meter.status().is_err());
 }
 
 #[test]
@@ -605,6 +699,7 @@ fn flow_source_preflights_deep_prefixes_iteratively_and_retains_zero_based_line_
         defers: &[],
         tasks: &[],
     };
+    let handles = handles.authenticate(&mut source, bounds).unwrap();
     let seed =
         PreparedRuntimeFlowSource::preflight(&bytes, bounds, &resources(), &mut source.meter)
             .unwrap()

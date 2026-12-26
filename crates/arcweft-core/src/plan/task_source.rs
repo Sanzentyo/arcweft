@@ -13,10 +13,16 @@ mod program_body;
 pub use artifact::{
     RuntimeTaskSourceArtifact, RuntimeTaskSourceArtifactError, RuntimeTaskSourceArtifactLimits,
 };
+#[cfg(test)]
 pub(crate) use program::{
-    RuntimeAwbcHostSourceError, RuntimeAwbcHostSourceField, RuntimeAwbcProgramSourceError,
-    RuntimeAwbcSelectedSourceError, RuntimeAwbcSelectedSourceField, RuntimeAwbcTemplateSourceError,
-    RuntimeAwbcTemplateSourceField, RuntimeTaskSourceProgram, RuntimeTaskSourceProgramError,
+    RuntimeAwbcHostSourceError, RuntimeAwbcHostSourceField, RuntimeAwbcTemplateSourceError,
+    RuntimeAwbcTemplateSourceField,
+};
+pub(crate) use program::{
+    RuntimeAwbcProgramSourceError, RuntimeTaskSourceProgram, RuntimeTaskSourceProgramError,
+};
+pub use program::{
+    RuntimeAwbcSourceTypeError, RuntimeAwbcSourceTypeField, RuntimeAwbcTimeoutSourceError,
 };
 pub use program_body::{RuntimeProgramTaskBodyRef, RuntimeTaskSourceReadContext};
 #[cfg(test)]
@@ -37,7 +43,7 @@ use super::{
 };
 use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum RuntimeTaskSourceError {
     #[error("Task source coordinate does not belong to this completed program")]
     ForeignCoordinate,

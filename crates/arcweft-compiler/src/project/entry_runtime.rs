@@ -62,6 +62,17 @@ pub(crate) enum EntryRuntimeProjectionError {
     InvalidRoutePlan { entry: String, reason: String },
 }
 
+impl EntryRuntimeProjectionError {
+    pub(super) fn diagnostic(&self) -> arcweft_source::Diagnostic {
+        let code = match self {
+            Self::MissingCommandPolicy { .. } => "compiler.entry.missing_command_policy",
+            _ => "compiler.entry_runtime_projection",
+        };
+        arcweft_source::Diagnostic::new(arcweft_source::DiagnosticSeverity::Error, self.to_string())
+            .with_code(code)
+    }
+}
+
 /// Owns typed schema and budget projection into the runtime vocabulary.
 pub(crate) struct EntryRuntimeProjection;
 

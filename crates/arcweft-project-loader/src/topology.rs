@@ -6,6 +6,7 @@ mod id;
 mod loader;
 mod model;
 
+pub use budget::ProfileModuleSyntaxDiagnostics;
 pub use id::{
     ProfileTopologyIdError, ProfileTopologyLogicalPath, ProfileTopologyOwnerId,
     ProfileTopologyPathError, ProfileTopologyResourceId,

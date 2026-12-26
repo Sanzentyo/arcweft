@@ -71,10 +71,9 @@ pub(in crate::plan) enum RuntimeExpressionSourceError {
     },
     #[error("expression source arithmetic overflow")]
     Arithmetic,
-    #[error("expression source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("expression source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("expression source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("expression source has invalid {kind} at {offset}")]
     Invalid { kind: &'static str, offset: usize },
     #[error("expression source {kind} reference {actual} is outside 1..={maximum}")]
@@ -105,8 +104,6 @@ pub(in crate::plan) enum RuntimeExpressionSourceError {
     Name(#[from] arcweft_id::DeclarationNameError),
     #[error("expression source custom dialogue field is invalid: {0}")]
     DialogueField(#[from] arcweft_interaction_model::dialogue::CharacterDialogueCustomFieldIdError),
-    #[error("expression source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeExpressionSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -298,8 +295,8 @@ impl RuntimeExpr {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = cursor::Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = cursor::Cursor::with_limits(bytes, limits);
             let nodes = cursor.header()?;
             let mut counts = Counts::new(limits, nodes)?;
             let mut scopes = Vec::with_capacity(nodes);
@@ -367,14 +364,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

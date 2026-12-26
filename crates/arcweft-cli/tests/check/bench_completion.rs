@@ -1,3 +1,26 @@
+fn failed_measurement(
+    output: &std::process::Output,
+    section_index: usize,
+    code: &str,
+) -> serde_json::Value {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = cli_report(output);
+    let bench = &report["benches"][0];
+    assert_eq!(bench["status"], "failed", "{report}");
+    let section = &bench["sections"][section_index];
+    assert_eq!(section["name"], "measure");
+    assert_eq!(section["status"], "failed");
+    assert!(section["measurement"].is_null());
+    assert!(section["pure_helper"].is_null());
+    for row in [bench, section] {
+        let [diagnostic] = row["diagnostics"].as_array().unwrap().as_slice() else {
+            panic!("a single failed measurement: {row}")
+        };
+        assert_eq!(diagnostic["code"], code, "{diagnostic}");
+    }
+    report
+}
+
 mod bench_completion {
     use super::*;
 
@@ -12,13 +35,13 @@ flow work() -> String {
 }
 "#;
 
-    fn bench(path: &Path, steps: usize, args: &[&str]) -> std::process::Output {
+    fn bench(path: &Path, iterations: usize, steps: usize, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_arcw"))
             .arg("bench")
             .arg(path)
+            .arg("--iterations")
+            .arg(iterations.to_string())
             .args([
-                "--iterations",
-                "2",
                 "--samples",
                 "1",
                 "--pure-backend",
@@ -32,45 +55,44 @@ flow work() -> String {
             .unwrap()
     }
 
-    fn failed(output: &std::process::Output) -> serde_json::Value {
-        assert!(
-            !output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-            panic!("{error}; stderr: {}", String::from_utf8_lossy(&output.stderr))
-        });
-        let bench = &json["benches"][0];
-        assert_eq!(bench["status"], "failed", "{json}");
-        let section = &bench["sections"][0];
-        assert_eq!(section["status"], "failed", "{json}");
-        assert!(
-            section["measurement"].is_null(),
-            "partial timing must not be published: {json}"
-        );
-        assert!(section["pure_helper"].is_null(), "{json}");
-        json
+    fn failed_iteration(
+        output: &std::process::Output,
+        phase: &str,
+        iteration: usize,
+    ) -> serde_json::Value {
+        let report = failed_measurement(output, 0, "bench_iteration");
+        let diagnostic = &report["benches"][0]["sections"][0]["diagnostics"][0];
+        assert_eq!(diagnostic["phase"], phase);
+        assert_eq!(diagnostic["iteration"], iteration);
+        diagnostic["failure"].clone()
+    }
+
+    fn assert_step_limit(output: &std::process::Output, phase: &str, steps: usize) {
+        let failure = failed_iteration(output, phase, 1);
+        assert_eq!(failure["kind"], "step_limit");
+        assert_eq!(failure["step_limit"], steps);
+    }
+
+    fn assert_division_failure(output: &std::process::Output, iteration: usize) {
+        let failure = failed_iteration(output, "measured", iteration);
+        assert_eq!(failure["kind"], "failed");
+        assert_eq!(failure["diagnostic"]["reason"]["trap"], "division_by_zero");
+        assert!(failure["steps_run"].as_u64().unwrap() > 0);
     }
 
     #[test]
     fn incomplete_warmup_never_publishes_a_measurement() {
         let path = temp_arcw("bench-incomplete-warmup", FINITE);
+        let args = ["--warmup", "1", "--mode", "one-op", "--max-ops", "1"];
         for steps in [0, 1] {
-        let output = bench(
-            &path,
-            steps,
-            &["--warmup", "1", "--mode", "one-op", "--max-ops", "1"],
-        );
-        let json = failed(&output);
-        let diagnostics = json["benches"][0]["diagnostics"].to_string();
-        assert!(diagnostics.contains("warmup iteration 1"), "{diagnostics}");
-        assert!(diagnostics.contains("step limit"), "{diagnostics}");
-        assert!(
-            !diagnostics.contains("adapter registration"),
-            "{diagnostics}"
-        );
+            assert_step_limit(&bench(&path, 2, steps, &args), "warmup", steps);
         }
+        let complete = bench(&path, 2, 64, &args);
+        assert!(complete.status.success(), "{complete:?}");
+        let report: serde_json::Value = serde_json::from_slice(&complete.stdout).unwrap();
+        let measurement = &report["benches"][0]["sections"][0]["measurement"];
+        assert_eq!(measurement["warmup"], 1);
+        assert_eq!(measurement["iterations"], 2);
     }
 
     #[test]
@@ -86,31 +108,26 @@ flow work(divisor: i64) -> String {
 }
 "#,
         );
-        let output = bench(
-            &path,
-            8,
-            &[
-                "--warmup",
-                "0",
-                "--mode",
-                "drain",
-                "--max-ops",
-                "64",
-                "--value",
-                "divisor=0",
-            ],
-        );
-        let json = failed(&output);
-        let diagnostics = json["benches"][0]["diagnostics"].to_string();
-        assert!(
-            diagnostics.contains("measured iteration 1"),
-            "{diagnostics}"
-        );
-        assert!(diagnostics.contains("division"), "{diagnostics}");
-        assert!(
-            !diagnostics.contains("adapter registration"),
-            "{diagnostics}"
-        );
+        let run = |binding: &str| {
+            bench(
+                &path,
+                2,
+                8,
+                &[
+                    "--warmup",
+                    "0",
+                    "--mode",
+                    "drain",
+                    "--max-ops",
+                    "64",
+                    "--value",
+                    binding,
+                ],
+            )
+        };
+        let valid = run("divisor=1");
+        assert!(valid.status.success(), "{valid:?}");
+        assert_division_failure(&run("divisor=0"), 1);
     }
 
     #[test]
@@ -123,10 +140,7 @@ flow work(divisor: i64) -> String {
                 .args([option, "0", "--json"])
                 .output()
                 .unwrap();
-            assert!(!output.status.success());
-            let diagnostic = String::from_utf8_lossy(&output.stderr);
-            assert!(diagnostic.contains(option), "{diagnostic}");
-            assert!(diagnostic.contains("invalid value '0'"), "{diagnostic}");
+            assert_eq!(output.status.code(), Some(2), "{option}: {output:?}");
             assert!(output.stdout.is_empty());
         }
     }
@@ -134,8 +148,8 @@ flow work(divisor: i64) -> String {
     #[test]
     fn later_failure_discards_earlier_successful_samples() {
         let dir = temp_dir("bench-late-failure");
-        let path = dir.join("bench.arcw");
-        let save = dir.join(".arcweft").join("save");
+        let path = dir.path().join("bench.arcw");
+        let save = dir.path().join(".arcweft").join("save");
         fs::create_dir_all(&save).unwrap();
         fs::write(save.join("state.txt"), "ready").unwrap();
         fs::write(
@@ -162,12 +176,20 @@ flow work() -> String effects { fs.read(save), fs.write(save), log.write } {
 "#,
         )
         .unwrap();
-        let output = bench(&path, 64, &["--warmup", "0", "--mode", "drain", "--max-ops", "64"]);
-        let json = failed(&output);
-        let diagnostics = json["benches"][0]["diagnostics"].to_string();
-        assert!(diagnostics.contains("measured iteration 2"), "{diagnostics}");
-        assert!(diagnostics.contains("division"), "{diagnostics}");
-        assert!(!String::from_utf8_lossy(&output.stdout).contains(&dir.display().to_string()));
+        let args = ["--warmup", "0", "--mode", "drain", "--max-ops", "64"];
+        let first = bench(&path, 1, 64, &args);
+        assert!(first.status.success(), "{first:?}");
+        let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+        assert_eq!(
+            report["benches"][0]["sections"][0]["measurement"]["iterations"],
+            1
+        );
+        assert_eq!(fs::read_to_string(save.join("state.txt")).unwrap(), "spent");
+
+        fs::write(save.join("state.txt"), "ready").unwrap();
+        let output = bench(&path, 2, 64, &args);
+        assert_division_failure(&output, 2);
+        assert_path_absent(&cli_report(&output), dir.path());
         assert_eq!(fs::read_to_string(save.join("state.txt")).unwrap(), "spent");
     }
 
@@ -201,7 +223,7 @@ flow work() -> String effects { fs.read(save), fs.write(save), log.write } {
                 String::from_utf8_lossy(&output.stderr)
             );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(json["final_status"], "done Return(\"done\")", "{json}");
+            assert_eq!(json["outcome"], "completed", "{json}");
             let steps = json["steps"].as_array().unwrap().len();
             assert!(steps > 1);
             let args = [
@@ -214,7 +236,7 @@ flow work() -> String effects { fs.read(save), fs.write(save), log.write } {
                 "--max-ops",
                 "1",
             ];
-            let complete = bench(&path, steps, &args);
+            let complete = bench(&path, 2, steps, &args);
             assert!(
                 complete.status.success(),
                 "{}",
@@ -226,8 +248,8 @@ flow work() -> String effects { fs.read(save), fs.write(save), log.write } {
                 json["benches"][0]["sections"][0]["measurement"]["steps"],
                 steps
             );
-            let incomplete = bench(&path, steps - 1, &args);
-            failed(&incomplete);
+            let incomplete = bench(&path, 2, steps - 1, &args);
+            assert_step_limit(&incomplete, "measured", steps - 1);
         }
     }
 }

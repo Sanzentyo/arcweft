@@ -862,33 +862,8 @@ impl StagedHirModuleTransaction<'_> {
             ruby,
         );
         let source_site = self.slots.resolve_staged(owner)?.source_site().clone();
-        let reservations = recipe
-            .keys()?
-            .into_iter()
-            .map(|key| {
-                self.arenas.expressions().reserve_synthetic(
-                    &mut self.slots,
-                    key,
-                    source_site.clone(),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let ids = std::array::from_fn(|index| reservations[index].id());
-        let payloads = recipe.payloads(ids)?;
-        for (reservation, payload) in reservations.into_iter().zip(payloads) {
-            if reservation.is_first_touch() {
-                self.arenas
-                    .expressions()
-                    .finalize(&mut self.slots, reservation, payload)?;
-            } else if self
-                .arenas
-                .expressions()
-                .resolve_staged(&self.slots, reservation.id())?
-                != &payload
-            {
-                return Err(HirInvariantFailure::InvalidArenaCommit.into());
-            }
-        }
+        let ids = self
+            .stage_desugared_expressions(source_site, recipe.keys()?, |ids| recipe.payloads(ids))?;
         Ok(ids[2])
     }
 }

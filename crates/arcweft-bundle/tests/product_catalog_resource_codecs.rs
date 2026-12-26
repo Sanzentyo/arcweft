@@ -10,8 +10,7 @@ use arcweft_bundle::resource_codec::{
 };
 use arcweft_bundle::{
     ArcweftBundle, BundleFormat, BundleImageAnimation, BundleImageAsset, BundleImageDimensions,
-    BundleManifest, BundleRuntimeSummary, BundleVirtualFile, BundleVirtualFileRef,
-    BundleVirtualFileSpace,
+    BundleManifest, BundleRuntimeBinding, BundleVirtualFile, BundleVirtualFileRef,
 };
 use arcweft_core::awbc::schema::{
     AwbcBlock, AwbcBlockId, AwbcEffectSetId, AwbcEntry, AwbcEntryKind, AwbcEntryTarget,
@@ -22,6 +21,7 @@ use arcweft_core::awbc::schema::{
 };
 use arcweft_core::effect::RuntimeArtifactFingerprint;
 use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable};
+use arcweft_id::VirtualPathSpace;
 use arcweft_interaction_model::audio::{AudioBusId, AudioLoopMode, AudioResourceId, GainDbMilli};
 use arcweft_interaction_model::presentation::{
     ImageObjectAlignment, ImageObjectFit, ImageObjectPlayback, ImageObjectTransform,
@@ -216,7 +216,7 @@ fn product_catalog_common_budget_failures_are_reported() {
 fn asset_catalog_budget_bounds_raw_bytes_without_rejecting_canonical_json_expansion() {
     let section = CompactAssetCatalogSection {
         virtual_files: vec![BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "fonts/portable-font.bin".to_owned(),
             bytes: vec![u8::MAX; 4 * 1024 * 1024 + 1],
         }],
@@ -234,7 +234,7 @@ fn asset_catalog_budget_bounds_raw_bytes_without_rejecting_canonical_json_expans
     let budget = ProductCatalogBudget::default();
     let over_budget = CompactAssetCatalogSection {
         virtual_files: vec![BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "fonts/too-large.bin".to_owned(),
             bytes: vec![0; budget.virtual_file_bytes + 1],
         }],
@@ -278,12 +278,12 @@ fn envelope_with_extra_field(envelope: &ProductResourceEnvelope, field: Resource
 
 fn fixture_bundle() -> ArcweftBundle {
     let image_file = BundleVirtualFile {
-        space: BundleVirtualFileSpace::Asset,
+        space: VirtualPathSpace::Asset,
         path: "images/logo.webp".to_owned(),
         bytes: b"webp-bytes".to_vec(),
     };
     let audio_file = BundleVirtualFile {
-        space: BundleVirtualFileSpace::Asset,
+        space: VirtualPathSpace::Asset,
         path: "audio/opening.wav".to_owned(),
         bytes: b"wav-bytes".to_vec(),
     };
@@ -297,14 +297,10 @@ fn fixture_bundle() -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
                     .expect("non-zero runtime artifact fingerprint"),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: 1,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map("main.arcw", "flow main { return \"ok\" }"),
@@ -316,7 +312,7 @@ fn fixture_bundle() -> ArcweftBundle {
     .with_image_assets([BundleImageAsset {
         id: "asset.view.logo".to_owned(),
         file: BundleVirtualFileRef {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "images/logo.webp".to_owned(),
         },
         format: arcweft_bundle::BundleImageFormat::WebP,

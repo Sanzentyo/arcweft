@@ -48,10 +48,10 @@ pub(crate) enum ScannedDialogueSurfaceKind {
     },
     Ruby(ScannedDialogueRuby),
     Interpolation {
-        form: ScannedInterpolationForm,
         open: TextRange,
         payload: TextRange,
-        close: TextRange,
+        /// A bare path ends at the last identifier, without a closing token.
+        close: Option<TextRange>,
     },
     /// A `#` content escape whose head and optional attached body are parsed
     /// by their owning grammars.  The body is deliberately kept out of the
@@ -97,11 +97,6 @@ impl ScannedDialogueRuby {
 pub(crate) enum ScannedRubyForm {
     Natural,
     AsciiExplicit,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ScannedInterpolationForm {
-    HashBracket,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,15 +161,7 @@ pub(crate) fn scan_dialogue_surface(
         '\\' => scan_escape(tail, start),
         '|' => scan_ascii_explicit_ruby(bounded, start),
         '｜' => scan_natural_ruby(bounded, start),
-        '#' if tail.starts_with("#[") => scan_interpolation(
-            bounded,
-            start,
-            "#[",
-            '[',
-            ']',
-            ScannedInterpolationForm::HashBracket,
-        ),
-        '#' => scan_content_application(bounded, start),
+        '#' => scan_hash_escape(bounded, start),
         _ => None,
     }
 }
@@ -257,43 +244,46 @@ fn scan_ascii_explicit_ruby(source: &str, start: usize) -> Option<ScannedDialogu
     ))
 }
 
-fn scan_interpolation(
-    source: &str,
-    start: usize,
-    spelling: &str,
-    open_character: char,
-    close_character: char,
-    form: ScannedInterpolationForm,
-) -> Option<ScannedDialogueSurface> {
-    source.get(start..)?.starts_with(spelling).then_some(())?;
-    let payload_start = start + spelling.len();
-    let close = balanced_close(source, payload_start, open_character, close_character)?;
-    let end = close + close_character.len_utf8();
+fn scan_hash_escape(source: &str, start: usize) -> Option<ScannedDialogueSurface> {
+    let hash_end = start + '#'.len_utf8();
+    if source.get(hash_end..)?.starts_with('[') {
+        let payload_start = hash_end + '['.len_utf8();
+        let close = balanced_close(source, payload_start, '[', ']')?;
+        let end = close + ']'.len_utf8();
+        return Some(scanned(
+            TextRange::new(start, end),
+            ScannedDialogueSurfaceKind::Interpolation {
+                open: TextRange::new(start, payload_start),
+                payload: TextRange::new(payload_start, close),
+                close: Some(TextRange::new(close, end)),
+            },
+            0,
+            0,
+        ));
+    }
+
+    let head = scan_content_expression_head(source, hash_end)?;
+    let hash = TextRange::new(start, hash_end);
+    let expression = TextRange::new(hash_end, head.end);
+    let Some(callee) = head.call else {
+        return Some(scanned(
+            TextRange::new(start, head.end),
+            ScannedDialogueSurfaceKind::Interpolation {
+                open: hash,
+                payload: expression,
+                close: None,
+            },
+            0,
+            0,
+        ));
+    };
+    let body = scan_content_application_body(source, head.end, &callee);
+    let end = body.map_or(head.end, ScannedContentApplicationBody::end);
     Some(scanned(
         TextRange::new(start, end),
-        ScannedDialogueSurfaceKind::Interpolation {
-            form,
-            open: TextRange::new(start, payload_start),
-            payload: TextRange::new(payload_start, close),
-            close: TextRange::new(close, end),
-        },
-        0,
-        0,
-    ))
-}
-
-fn scan_content_application(source: &str, start: usize) -> Option<ScannedDialogueSurface> {
-    let hash_end = start.checked_add('#'.len_utf8())?;
-    let (head_end, has_call, callee) = scan_content_expression_head(source, hash_end)?;
-    let body = has_call
-        .then(|| scan_content_application_body(source, head_end, &callee))
-        .flatten();
-    let end = body.map_or(head_end, ScannedContentApplicationBody::end);
-    (hash_end < end).then_some(scanned(
-        TextRange::new(start, end),
         ScannedDialogueSurfaceKind::ContentApplication {
-            hash: TextRange::new(start, hash_end),
-            head: TextRange::new(hash_end, head_end),
+            hash,
+            head: expression,
             callee,
             body,
         },
@@ -326,64 +316,52 @@ fn scan_content_application_body(
     })
 }
 
+struct ContentExpressionHead {
+    end: usize,
+    call: Option<ScannedContentApplicationCallee>,
+}
+
+fn identifier_end(source: &str, start: usize) -> Option<usize> {
+    let identifier = source.get(start..)?;
+    let first = identifier
+        .chars()
+        .next()
+        .filter(|&ch| is_identifier_start(ch))?;
+    let rest = &identifier[first.len_utf8()..];
+    Some(source.len() - rest.trim_start_matches(is_identifier_continue).len())
+}
+
 /// Finds the deterministic lexical boundary handed to the ordinary Pratt
 /// parser for a `#` escape. All heads use the same expression boundary rule;
 /// the reserved raw callee retains its distinct no-parse body grammar.
-fn scan_content_expression_head(
-    source: &str,
-    start: usize,
-) -> Option<(usize, bool, ScannedContentApplicationCallee)> {
-    let mut cursor = start;
-    let first = source.get(cursor..)?.chars().next()?;
-    if !is_identifier_start(first) {
-        return None;
-    }
-    cursor = cursor.checked_add(first.len_utf8())?;
-    while let Some(character) = source.get(cursor..).and_then(|tail| tail.chars().next()) {
-        if !is_identifier_continue(character) {
-            break;
-        }
-        cursor = cursor.checked_add(character.len_utf8())?;
-    }
-    let first_end = cursor;
-
-    let mut qualified = false;
+fn scan_content_expression_head(source: &str, start: usize) -> Option<ContentExpressionHead> {
+    let first_end = identifier_end(source, start)?;
+    let mut cursor = first_end;
     loop {
-        let separator_len = if source.get(cursor..)?.starts_with('.') {
-            '.'.len_utf8()
-        } else if source.get(cursor..)?.starts_with("::") {
-            "::".len()
-        } else {
+        let rest = source.get(cursor..)?;
+        let Some(segment) = rest.strip_prefix('.').or_else(|| rest.strip_prefix("::")) else {
             break;
         };
-        qualified = true;
-        let segment_start = cursor.checked_add(separator_len)?;
-        let segment = source.get(segment_start..)?.chars().next()?;
-        if !is_identifier_start(segment) {
+        let Some(end) = identifier_end(source, source.len() - segment.len()) else {
             break;
-        }
-        cursor = segment_start.checked_add(segment.len_utf8())?;
-        while let Some(character) = source.get(cursor..).and_then(|tail| tail.chars().next()) {
-            if !is_identifier_continue(character) {
-                break;
-            }
-            cursor = cursor.checked_add(character.len_utf8())?;
-        }
+        };
+        cursor = end;
     }
 
-    while source
-        .get(cursor..)
-        .and_then(|tail| tail.chars().next())
-        .is_some_and(char::is_whitespace)
-    {
-        cursor = cursor.checked_add(source.get(cursor..)?.chars().next()?.len_utf8())?;
-    }
-    let has_call = source.get(cursor..)?.starts_with('(');
-    if has_call {
-        cursor = balanced_close(source, cursor + '('.len_utf8(), '(', ')')
-            .and_then(|close| close.checked_add(')'.len_utf8()))
-            .unwrap_or(source.len());
-    }
+    // Only consume horizontal whitespace if it belongs to a call. In particular
+    // a following point action or a new dialogue line owns its own separator.
+    let arguments = source
+        .get(cursor..)?
+        .trim_start_matches(|ch: char| ch.is_whitespace() && !matches!(ch, '\n' | '\r'));
+    let Some(payload) = arguments.strip_prefix('(') else {
+        return Some(ContentExpressionHead {
+            end: cursor,
+            call: None,
+        });
+    };
+    let end = balanced_close(source, source.len() - payload.len(), '(', ')')
+        .map_or(source.len(), |close| close + ')'.len_utf8());
+    let qualified = cursor != first_end;
     let callee = if qualified {
         ScannedContentApplicationCallee::Qualified
     } else if source.get(start..first_end)? == "raw" {
@@ -393,7 +371,10 @@ fn scan_content_expression_head(
             crate::name::SyntaxName::try_new(source.get(start..first_end)?).ok()?,
         )
     };
-    Some((cursor, has_call, callee))
+    Some(ContentExpressionHead {
+        end,
+        call: Some(callee),
+    })
 }
 
 /// Ordinary expression strings use double quotes; an apostrophe introduces
@@ -478,11 +459,11 @@ fn content_bracket_close(source: &str, start: usize) -> Option<usize> {
                     cursor = balanced_close(source, after_hash + 1, '[', ']')?.checked_add(1)?;
                     continue;
                 }
-                if let Some((end, has_call, callee)) =
-                    scan_content_expression_head(source, after_hash)
-                {
-                    cursor = end;
-                    if has_call && source.get(cursor..)?.starts_with('[') {
+                if let Some(head) = scan_content_expression_head(source, after_hash) {
+                    cursor = head.end;
+                    if let Some(callee) = head.call
+                        && source.get(cursor..)?.starts_with('[')
+                    {
                         if matches!(callee, ScannedContentApplicationCallee::RawLiteral) {
                             cursor =
                                 balanced_close(source, cursor + 1, '[', ']')?.checked_add(1)?;
@@ -503,7 +484,7 @@ fn content_bracket_close(source: &str, start: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScannedDialogueSurfaceKind, ScannedInterpolationForm, scan_dialogue_surface};
+    use super::{ScannedDialogueSurfaceKind, scan_dialogue_surface};
     use crate::ast::common::TextRange;
 
     #[test]
@@ -558,7 +539,7 @@ mod tests {
             ("｜漢字《かんじ》", "ruby"),
             ("|[base](ruby)", "ruby"),
             ("#[actor.name]", "interpolation"),
-            ("#name", "content_application"),
+            ("#name", "interpolation"),
             ("#call(args)[#nested()[text]]", "content_application"),
         ] {
             let surface = scan_dialogue_surface(source, 0, source.len()).expect(source);
@@ -574,10 +555,7 @@ mod tests {
                 )),
                 "interpolation" => assert!(matches!(
                     surface.kind(),
-                    ScannedDialogueSurfaceKind::Interpolation {
-                        form: ScannedInterpolationForm::HashBracket,
-                        ..
-                    }
+                    ScannedDialogueSurfaceKind::Interpolation { .. }
                 )),
                 "content_application" => assert!(matches!(
                     surface.kind(),
@@ -585,6 +563,35 @@ mod tests {
                 )),
                 _ => panic!("unexpected expected surface `{expected}`"),
             }
+        }
+    }
+
+    #[test]
+    fn shorthand_consumes_complete_identifiers_but_never_following_text_or_actions() {
+        for (head, tail) in [
+            ("#name", "。[p]"),
+            ("#name", "."),
+            ("#name", " [p]"),
+            ("#名前", "　[p]"),
+            ("#名前", "\n(text)"),
+            ("#名前さん", "、"),
+            ("#profile.display_name", "[p]"),
+            ("#module::value", "!"),
+            ("#name", ". [p]"),
+        ] {
+            let source = format!("「{head}{tail}");
+            let start = "「".len();
+            let surface = scan_dialogue_surface(&source, start, source.len()).expect(&source);
+            let ScannedDialogueSurfaceKind::Interpolation {
+                payload,
+                close: None,
+                ..
+            } = surface.kind()
+            else {
+                panic!("expected a shorthand interpolation for {source}");
+            };
+            assert_eq!(&source[payload.as_range()], &head[1..]);
+            assert_eq!(&source[surface.end()..], tail);
         }
     }
 

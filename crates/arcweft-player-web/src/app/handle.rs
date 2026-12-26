@@ -4,7 +4,7 @@ use super::environment::{
 use super::event_loop;
 use super::patch::{ArcweftWebPatchOutcome, WebPatchError};
 use super::registry::{self, WebPlayerControl};
-use super::{GpuState, PlayerState, WebPlayerError};
+use super::{PlayerPhase, PlayerState, WebPlayerError};
 use crate::clock::LogicalClockQuantizer;
 use crate::edit_context::WebEditContextFeatureDetection;
 use crate::host::BrowserTaskBroker;
@@ -93,8 +93,7 @@ pub fn create_arcweft_player_with_options(
     font_bytes: Vec<u8>,
     options: JsValue,
 ) -> Result<ArcweftWebPlayerHandle, JsValue> {
-    let options = web_player_options_from_js(&options)
-        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let options = web_player_options_from_js(&options).map_err(WebPlayerError::into_js_value)?;
     create(canvas_id, bundle_bytes, font_bytes, options).map_err(WebPlayerError::into_js_value)
 }
 
@@ -148,20 +147,16 @@ fn create(
     let state = PlayerState {
         canvas,
         window: None,
-        gpu: GpuState::Uninitialized,
+        phase: PlayerPhase::Uninitialized,
         session,
         base_awfb_bytes: bundle_bytes,
         broker,
         audio: super::audio::BrowserAudio::new(),
-        line_voice: Default::default(),
+        line_voice: arcweft_runtime_driver::line_voice::LineVoiceAudio::default(),
         line_voice_outcomes: Vec::new(),
         audio_activation_required: false,
         images,
-        input: {
-            let mut input = InputController::default();
-            input.enable_dialogue_backlog();
-            input
-        },
+        input: InputController::for_player(),
         frame_planner: PlayerFramePlannerState::new(),
         text_input,
         keyboard_modifiers: ModifiersState::default(),
@@ -171,7 +166,6 @@ fn create(
         clock,
         font_set: Some(font_set),
         prepared: None,
-        fatal: None,
     };
     let control = registry::create_control(canvas_id, state)?;
     if let Err(error) = event_loop::attach(&control) {
@@ -334,7 +328,7 @@ impl ArcweftWebPlayerHandle {
                 .map_err(|_| WebPatchError::Busy)?;
             let state = player
                 .as_mut()
-                .filter(|state| state.fatal.is_none())
+                .filter(|state| !state.is_failed())
                 .ok_or(WebPatchError::Closed)?;
             state.apply_patch(&bytes)
         })();
@@ -354,6 +348,7 @@ impl ArcweftWebPlayerHandle {
             })?;
         let state = player
             .as_mut()
+            .filter(|state| !state.is_failed())
             .ok_or_else(|| WebEnvironmentError::player_closed(self.id).into_js_value())?;
         let update = state
             .session

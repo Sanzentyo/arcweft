@@ -99,7 +99,7 @@ fn semantic_lease_survives_call_rejection_without_committing_compile_cache() {
     let mut cache = RecordingCache::default();
     let error = compile_project_with_cache(&mut session, &project, &parsed, &context, &mut cache)
         .expect_err("invalid call cannot publish an executable");
-    assert_eq!(error.stage(), ProjectCompileStage::TypeCheck.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::TypeCheck);
     let lease = error.compilation_lease().unwrap();
     let ProjectCompilationLease::Analyzed(analysis) = lease else {
         panic!("completed analysis survives semantic admission failure");

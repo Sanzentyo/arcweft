@@ -1,12 +1,10 @@
 //! Fresh-session projection of persisted runtime assertion failures.
 
-use arcweft_core::effect::{
-    RuntimeArtifactFingerprint, RuntimeAssertionFailure, RuntimeAssertionProfile,
-};
+use arcweft_core::effect::{RuntimeArtifactFingerprint, RuntimeAssertionFailure};
 
 use crate::assertion_identity::{
-    AssertionConditionIndex, RuntimeAssertionFault, RuntimeAssertionFaultIdentity,
-    RuntimeAssertionInventory, RuntimeAssertionMode, RuntimeAssertionProjectionError,
+    RuntimeAssertionFault, RuntimeAssertionFaultIdentity, RuntimeAssertionInventory,
+    RuntimeAssertionProjectionError,
 };
 
 pub(crate) fn project_failure(
@@ -26,17 +24,16 @@ pub(crate) fn project_failure(
     let site = inventory
         .site(guard)
         .ok_or(RuntimeAssertionProjectionError::UnknownGuard { guard })?;
-    if !profile_matches_mode(observed.profile(), site.mode()) {
+    if observed.profile() != site.source().profile(site.mode()) {
         return Err(RuntimeAssertionProjectionError::ProfileModeMismatch {
             guard,
             profile: observed.profile(),
             mode: site.mode(),
         });
     }
-    let condition = AssertionConditionIndex::try_new(site.condition().get().into(), 64)?;
     let identity = RuntimeAssertionFaultIdentity::new(
-        site.statement(),
-        condition,
+        site.source(),
+        site.condition(),
         site.mode(),
         site.condition_span().clone(),
     );
@@ -46,18 +43,4 @@ pub(crate) fn project_failure(
         site.presentation().clone(),
         observed,
     ))
-}
-
-const fn profile_matches_mode(
-    profile: RuntimeAssertionProfile,
-    mode: RuntimeAssertionMode,
-) -> bool {
-    matches!(
-        (profile, mode),
-        (RuntimeAssertionProfile::Always, RuntimeAssertionMode::Check)
-            | (
-                RuntimeAssertionProfile::DebugOnly,
-                RuntimeAssertionMode::Debug
-            )
-    )
 }

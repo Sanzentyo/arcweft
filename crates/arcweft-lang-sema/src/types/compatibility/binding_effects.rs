@@ -189,10 +189,11 @@ fn match_alternatives<'a, D: TypeEffectDomain, C: TypeProjectionControl>(
     for declared in declared {
         let mut matching = None;
         for (index, actual) in actual.iter().enumerate() {
-            if !used.contains(&index) && corresponding_shape(declared, actual, depth, control)? {
-                if matching.replace((index, actual)).is_some() {
-                    return Ok(None);
-                }
+            if !used.contains(&index)
+                && corresponding_shape(declared, actual, depth, control)?
+                && matching.replace((index, actual)).is_some()
+            {
+                return Ok(None);
             }
         }
         let Some((index, actual)) = matching else {

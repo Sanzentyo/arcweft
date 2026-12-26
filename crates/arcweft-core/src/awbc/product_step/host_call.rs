@@ -117,8 +117,7 @@ impl ProductHostCallReply<RuntimePayload> {
             Ok(value) => Ok(AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
                 value.value(),
                 owner,
-            )
-            .map_err(reply_error)?),
+            )?),
             Err(error) => Err(error.clone()),
         };
         Ok(ProductHostCallReply {
@@ -136,8 +135,7 @@ impl ProductHostCallReply<AwbcRuntimeValueSnapshot> {
         let outcome = match self.outcome {
             Ok(value) => Ok(value
                 .into_admitted_runtime_value(context)
-                .map(RuntimePayload::from)
-                .map_err(reply_error)?),
+                .map(RuntimePayload::from)?),
             Err(error) => Err(error),
         };
         Ok(ProductHostCallReply {
@@ -147,9 +145,9 @@ impl ProductHostCallReply<AwbcRuntimeValueSnapshot> {
     }
 }
 
-fn reply_error(error: impl std::fmt::Display) -> AwbcProductStepBuildError {
+fn reply_error(message: &'static str) -> AwbcProductStepBuildError {
     AwbcProductStepBuildError::RestoreSnapshot {
-        message: error.to_string(),
+        message: message.into(),
     }
 }
 
@@ -316,8 +314,7 @@ impl AwbcProductStepExecutor {
             .len()
             .checked_add(self.queued_host_call_replies.len())
             .ok_or_else(|| reply_error("host-call reply count is exhausted"))?;
-        self.admit_queued_host_call_replies(total, &mut admission)
-            .map_err(reply_error)?;
+        self.admit_queued_host_call_replies(total, &mut admission)?;
         let mut receipts = BTreeMap::new();
         let limit = admission.work().limits().max_sequence_items as usize;
         for receipt in self.pending_host_call_receipts() {
@@ -357,8 +354,7 @@ impl AwbcProductStepExecutor {
                 result.outcome.as_ref().map(|value| value.value().into()),
                 expected,
                 &mut admission,
-            )
-            .map_err(reply_error)?;
+            )?;
             admitted.push(receipt);
         }
         self.queued_host_call_replies.extend(
@@ -737,7 +733,7 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
                 )
                 .is_ok_and(|producer| producer == spec.producer)
         {
-            return Err(invalid());
+            return Err(AwbcProductStepBuildError::HostCallReceipt { call });
         }
         self.issued.insert(pending.sequence, (pending, result));
         Ok(())
@@ -748,9 +744,7 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
         replies: &[ProductHostCallReply<AwbcRuntimeValueSnapshot>],
         admission: &mut RuntimeRetainedValueAdmission,
     ) -> Result<(), AwbcProductStepBuildError> {
-        admission
-            .validate_metadata_collection(replies.len())
-            .map_err(reply_error)?;
+        admission.validate_metadata_collection(replies.len())?;
         let mut previous = None;
         for reply in replies {
             let sequence = reply.receipt.sequence;
@@ -762,9 +756,7 @@ impl<'a, 'image> HostCallRestore<'a, 'image> {
                 .ok_or_else(|| {
                     reply_error("saved host-call reply has no unique original receipt")
                 })?;
-            reply
-                .admit_value(*expected, admission)
-                .map_err(reply_error)?;
+            reply.admit_value(*expected, admission)?;
             previous = Some(sequence);
         }
         Ok(())

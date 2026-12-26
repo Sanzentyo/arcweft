@@ -17,53 +17,22 @@ pub(super) struct Row<'a> {
     pub end: super::Footprint,
 }
 
-pub(super) struct Cursor<'a> {
-    pub bytes: &'a [u8],
-    pub offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
+    pub(super) fn i32(&mut self) -> Result<i32, Error> {
+        Ok(i32::from_le_bytes(self.fixed::<4>()?))
     }
-    pub fn raw(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    pub fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    pub fn i32(&mut self) -> Result<i32, Error> {
-        Ok(i32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source i32 width"),
-        ))
-    }
-    pub fn digest(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.raw(32)?.try_into().expect("source digest width"))
-    }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let count = self.u32()? as usize;
-        self.raw(count)
-    }
-    pub fn text(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
     }
-    pub fn flag(&mut self, kind: &'static str) -> Result<bool, Error> {
+    pub(super) fn flag(&mut self, kind: &'static str) -> Result<bool, Error> {
         match self.byte()? {
             0 => Ok(false),
             1 => Ok(true),
             tag => Err(Error::Tag { kind, tag }),
         }
     }
-    pub fn positive(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
+    pub(super) fn positive(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
         let actual = self.u32()?;
         if actual == 0 || actual as usize > maximum {
             return Err(Error::Reference {
@@ -74,7 +43,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(actual)
     }
-    pub fn zero_based(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
+    pub(super) fn zero_based(&mut self, kind: &'static str, maximum: usize) -> Result<u32, Error> {
         let actual = self.u32()?;
         if actual as usize >= maximum {
             return Err(Error::Reference {
@@ -85,7 +54,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(actual)
     }
-    pub fn header(&mut self) -> Result<(usize, usize), Error> {
+    pub(super) fn header(&mut self) -> Result<(usize, usize), Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
@@ -95,16 +64,7 @@ impl<'a> Cursor<'a> {
         }
         Ok((self.u32()? as usize, self.u32()? as usize))
     }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::Trailing {
-                offset: self.offset,
-            })
-        }
-    }
-    pub fn operation(
+    pub(super) fn operation(
         &mut self,
         counts: &mut Counts,
         resources: &ValueResourceAdmission,
@@ -154,7 +114,7 @@ impl<'a> Cursor<'a> {
         row.end = counts.footprint;
         Ok(row)
     }
-    pub fn value(&mut self) -> Result<(u8, &'a [u8]), Error> {
+    pub(super) fn value(&mut self) -> Result<(u8, &'a [u8]), Error> {
         let kind = self.byte()?;
         if kind > 1 {
             return Err(Error::Tag {

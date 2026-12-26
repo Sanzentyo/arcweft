@@ -36,12 +36,12 @@ use crate::callable::{
     ActionCallableId, AgentIntrinsicSignatureId, BuiltinCallableId, CallableName,
     CallableParameterIndex, CallableSchemaError, CapabilityCallableId, CapacityMethodId,
     CollectionMethodId, DialogueCallableId, DialogueCallableResultContext, DialogueCalleeIdentity,
-    DialogueSchemaContext, DomainMethodId, FloatWidth, FxSourceConstructor, IntegerMethodId,
-    LineContextMethodId, LineScheduleCallableId, MathCallableId, OptionConstructorKind,
-    PRODUCTION_CALLABLE_LIMITS, PresentationArgumentRole, PresentationArgumentValuePolicy,
-    PresentationCallableId, PresentationHandleMethodId, ReductionConstructorKind,
-    ResolvedCharacterOwner, ResultConstructorKind, StageMethodId, StandardMapFamily,
-    StdFloatCallableId, StdFloatOperation, VectorDimensions,
+    DialogueSchemaContext, DomainMethodId, FxSourceConstructor, IntegerMethodId,
+    LineContextMethodId, LineScheduleCallableId, OptionConstructorKind, PRODUCTION_CALLABLE_LIMITS,
+    PresentationArgumentRole, PresentationArgumentValuePolicy, PresentationCallableId,
+    PresentationHandleMethodId, ReductionConstructorKind, ResolvedCharacterOwner,
+    ResultConstructorKind, StageMethodId, StandardTransform, StdFloatCallableId,
+    TransformOperation, VectorDimensions,
 };
 use crate::registration::{CompileTimeScalarTypeRoleId, RegisteredCompileTimeScalarTypes};
 use arcweft_presentation::fx::{
@@ -133,10 +133,10 @@ pub(in crate::callable) fn dialogue_schema(
                 closed(),
             )
         }
-        (DialogueCallableId::ContentApplication, DialogueCalleeIdentity::Character { .. })
-        | (
+        (
             DialogueCallableId::ContentApplication,
-            DialogueCalleeIdentity::CharacterDialogue { .. },
+            DialogueCalleeIdentity::Character { .. }
+            | DialogueCalleeIdentity::CharacterDialogue { .. },
         ) => {
             let target = match context.callee {
                 DialogueCalleeIdentity::Character { .. } => {
@@ -324,9 +324,10 @@ fn content_parameter_type(
         RichTextValueKind::Text => scalar(CompileTimeScalarTypeRoleId::Text),
         RichTextValueKind::Color => scalar(CompileTimeScalarTypeRoleId::Color),
         RichTextValueKind::FontFamily => scalar(CompileTimeScalarTypeRoleId::FontFamily),
-        RichTextValueKind::Vec2 => {
-            TypeKind::FixedVector(FixedVectorType::new(VectorDimensions::Two, TypeKind::F32))
-        }
+        RichTextValueKind::Vec2 => TypeKind::FixedVector(FixedVectorType::new(
+            VectorDimensions::Two,
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+        )),
         RichTextValueKind::Seed32 => TypeKind::U32,
         RichTextValueKind::Fx => TypeKind::CompileTimeFx(CompileTimeFxType::Abstract),
         RichTextValueKind::Selector(_) => {
@@ -600,7 +601,12 @@ impl BuiltinCallableId {
             // result therefore cannot be represented by this world-free
             // schema; callers must use `world_signature_schema` below.
             Self::Rgb => return None,
-            Self::Sin | Self::Cos => homogeneous(1, &TypeKind::F32, TypeKind::F32, validator),
+            Self::Sin | Self::Cos => homogeneous(
+                1,
+                &TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                validator,
+            ),
             Self::Vector { dimensions } => {
                 let arity = match dimensions {
                     VectorDimensions::Two => 2,
@@ -609,26 +615,16 @@ impl BuiltinCallableId {
                 };
                 homogeneous(
                     arity,
-                    &TypeKind::F32,
-                    TypeKind::FixedVector(FixedVectorType::new(*dimensions, TypeKind::F32)),
+                    &TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                    TypeKind::FixedVector(FixedVectorType::new(
+                        *dimensions,
+                        TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                    )),
                     validator,
                 )
             }
             Self::Math(id) => {
-                use arcweft_core::math::{
-                    RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width,
-                };
-                let dense = match id {
-                    MathCallableId::MatMulF32 | MathCallableId::MatrixAddF32 => {
-                        Dense::Matrix(Width::F32)
-                    }
-                    MathCallableId::MatMulF64 | MathCallableId::MatrixAddF64 => {
-                        Dense::Matrix(Width::F64)
-                    }
-                    MathCallableId::TensorAddF32 => Dense::Tensor(Width::F32),
-                    MathCallableId::TensorAddF64 => Dense::Tensor(Width::F64),
-                };
-                let ty = TypeKind::DenseNumeric(dense);
+                let ty = TypeKind::DenseNumeric(id.ty());
                 homogeneous(2, &ty, ty.clone(), validator)
             }
             Self::StdFloat(id) => std_float_schema(*id, validator),
@@ -758,43 +754,13 @@ fn std_float_schema(
     id: StdFloatCallableId,
     validator: CallableValidator,
 ) -> CallableSignatureSchema {
-    let width = match id.width() {
-        FloatWidth::F32 => TypeKind::F32,
-        FloatWidth::F64 => TypeKind::F64,
-    };
-    let bits = match id.width() {
-        FloatWidth::F32 => TypeKind::U32,
-        FloatWidth::F64 => TypeKind::U64,
-    };
-    let (arity, input, result) = match id.operation() {
-        StdFloatOperation::Powf | StdFloatOperation::Atan2 => (2, width.clone(), width.clone()),
-        StdFloatOperation::MulAdd => (3, width.clone(), width.clone()),
-        StdFloatOperation::IsNan
-        | StdFloatOperation::IsInfinite
-        | StdFloatOperation::IsFinite
-        | StdFloatOperation::IsSignPositive
-        | StdFloatOperation::IsSignNegative => (1, width.clone(), TypeKind::Bool),
-        StdFloatOperation::ToBits => (1, width.clone(), bits.clone()),
-        StdFloatOperation::FromBits => (1, bits, width.clone()),
-        StdFloatOperation::ToF32 => (1, width.clone(), TypeKind::F32),
-        StdFloatOperation::ToF64 => (1, width.clone(), TypeKind::F64),
-        StdFloatOperation::Abs
-        | StdFloatOperation::Floor
-        | StdFloatOperation::Ceil
-        | StdFloatOperation::Round
-        | StdFloatOperation::Trunc
-        | StdFloatOperation::Fract
-        | StdFloatOperation::Sqrt
-        | StdFloatOperation::Sin
-        | StdFloatOperation::Cos
-        | StdFloatOperation::Tan
-        | StdFloatOperation::Exp
-        | StdFloatOperation::Exp2
-        | StdFloatOperation::Ln
-        | StdFloatOperation::Log2
-        | StdFloatOperation::Log10 => (1, width.clone(), width),
-    };
-    homogeneous(arity, &input, result, validator)
+    let signature = id.signature();
+    homogeneous(
+        usize::from(signature.arity),
+        &TypeKind::float_operand(signature.input),
+        TypeKind::float_operand(signature.output),
+        validator,
+    )
 }
 
 impl ReductionConstructorKind {
@@ -902,44 +868,40 @@ impl OptionConstructorKind {
     }
 }
 
+fn sum_accumulator(item: &TypeKind) -> Option<arcweft_primitives::SumAccumulator> {
+    use arcweft_primitives::SumAccumulator;
+    match item {
+        TypeKind::Float(format) => Some(SumAccumulator::Float(*format)),
+        item if item.is_integer() => Some(SumAccumulator::I64),
+        _ => None,
+    }
+}
+
 impl CollectionMethodId {
     pub(crate) fn resolve_for_receiver(
         receiver: &TypeKind,
         method: &CallableName,
         arity: usize,
     ) -> Option<Self> {
-        if method.as_str() == "traverse" {
-            return (arity == 1
-                && matches!(
-                    receiver,
-                    TypeKind::Vec(_)
-                        | TypeKind::Array { .. }
-                        | TypeKind::Slice(_)
-                        | TypeKind::Seq(_)
-                ))
-            .then(|| Self::Traverse {
+        Some(match (method.as_str(), receiver, arity) {
+            (
+                "traverse",
+                TypeKind::Vec(_) | TypeKind::Array { .. } | TypeKind::Slice(_) | TypeKind::Seq(_),
+                1,
+            ) => Self::Traverse {
                 source: receiver.clone(),
-            });
-        }
-        if method.as_str() == "parallel" {
-            return (arity == 1 && matches!(receiver, TypeKind::Traversal { .. })).then(|| {
-                Self::Parallel {
-                    traversal: receiver.clone(),
-                }
-            });
-        }
-        if method.as_str() == "collect" {
-            if arity != 0 {
-                return None;
-            }
-            let (TypeKind::Vec(item) | TypeKind::Seq(item)) = receiver else {
-                return None;
-            };
-            return Some(Self::Collect {
+            },
+            ("parallel", TypeKind::Traversal { .. }, 1) => Self::Parallel {
+                traversal: receiver.clone(),
+            },
+            ("collect", TypeKind::Vec(item) | TypeKind::Seq(item), 0) => Self::Collect {
                 item: item.as_ref().clone(),
-            });
-        }
-        Self::resolve(method)
+            },
+            ("len", _, _) => Self::Len,
+            ("sum", _, _) => Self::Sum(sum_accumulator(&sequence_item(receiver)?)?),
+            ("contains", _, _) => Self::Contains,
+            _ => return None,
+        })
     }
 
     pub(crate) fn signature_schema(&self, receiver: &TypeKind) -> Option<CallableSignatureSchema> {
@@ -1068,16 +1030,15 @@ impl CollectionMethodId {
             Self::Len if !matches!(receiver, TypeKind::String) => {
                 empty(TypeKind::USize, &[], validator)
             }
-            Self::Filter => one_positional(
-                "predicate",
-                TypeKind::function([item], TypeKind::Bool),
-                receiver.clone(),
-                &[],
-                validator,
-            ),
-            Self::Sum if item.is_integer() => empty(TypeKind::I64, &[], validator),
+            Self::Sum(accumulator) if Some(*accumulator) == sum_accumulator(&item) => {
+                let result = match accumulator {
+                    arcweft_primitives::SumAccumulator::I64 => TypeKind::I64,
+                    arcweft_primitives::SumAccumulator::Float(format) => TypeKind::Float(*format),
+                };
+                empty(result, &[], validator)
+            }
             Self::Contains => one_positional("item", item, TypeKind::Bool, &[], validator),
-            Self::Len | Self::Sum => return None,
+            Self::Len | Self::Sum(_) => return None,
             Self::Collect { .. } | Self::Traverse { .. } | Self::Parallel { .. } => {
                 unreachable!("parameterized collection schemas returned above")
             }
@@ -1085,24 +1046,35 @@ impl CollectionMethodId {
     }
 }
 
-impl StandardMapFamily {
+impl StandardTransform {
     pub(crate) fn signature_schema(self) -> CallableSignatureSchema {
-        let generic_owner = LanguageIntrinsicGenericOwner::StandardMap(self);
+        let generic_owner = LanguageIntrinsicGenericOwner::StandardTransform(self);
         let owner = GenericParameterOwnerId::LanguageIntrinsic(generic_owner);
         let input = generic(owner.clone(), 0);
-        let output = generic(owner.clone(), 1);
+        let operation = self.operation();
+        let output = match operation {
+            TransformOperation::Map => generic(owner.clone(), 1),
+            TransformOperation::Filter => input.clone(),
+        };
         let error = generic(owner.clone(), 2);
         let length = GenericConstParameterId::new(owner, 0);
         let (receiver, result) = match self {
-            Self::Vec => (
+            Self::Vec(_) => (
                 TypeKind::Vec(Box::new(input.clone())),
                 TypeKind::Vec(Box::new(output.clone())),
             ),
-            Self::Seq => (
+            Self::Seq(_) => (
                 TypeKind::Seq(Box::new(input.clone())),
                 TypeKind::Seq(Box::new(output.clone())),
             ),
-            Self::Array => (
+            Self::Array(TransformOperation::Filter) => (
+                TypeKind::Array {
+                    item: Box::new(input.clone()),
+                    len: crate::types::ArrayLength::generic_parameter(length.clone()),
+                },
+                TypeKind::Vec(Box::new(output.clone())),
+            ),
+            Self::Array(TransformOperation::Map) => (
                 TypeKind::Array {
                     item: Box::new(input.clone()),
                     len: crate::types::ArrayLength::generic_parameter(length.clone()),
@@ -1112,15 +1084,15 @@ impl StandardMapFamily {
                     len: crate::types::ArrayLength::generic_parameter(length),
                 },
             ),
-            Self::Slice => (
+            Self::Slice(_) => (
                 TypeKind::Slice(Box::new(input.clone())),
                 TypeKind::Vec(Box::new(output.clone())),
             ),
-            Self::Option => (
+            Self::OptionMap => (
                 TypeKind::Option(Box::new(input.clone())),
                 TypeKind::Option(Box::new(output.clone())),
             ),
-            Self::Result => (
+            Self::ResultMap => (
                 TypeKind::Result {
                     ok: Box::new(input.clone()),
                     error: Box::new(error.clone()),
@@ -1130,11 +1102,11 @@ impl StandardMapFamily {
                     error: Box::new(error),
                 },
             ),
-            Self::Need => (
+            Self::NeedMap => (
                 TypeKind::Need(Box::new(input.clone())),
                 TypeKind::Need(Box::new(output.clone())),
             ),
-            Self::Parser => (
+            Self::ParserMap => (
                 TypeKind::Parser {
                     item: Box::new(input.clone()),
                     error: Box::new(error.clone()),
@@ -1144,7 +1116,7 @@ impl StandardMapFamily {
                     error: Box::new(error),
                 },
             ),
-            Self::Stream => (
+            Self::StreamMap => (
                 TypeKind::Stream {
                     item: Box::new(input.clone()),
                     error: Box::new(error.clone()),
@@ -1162,41 +1134,47 @@ impl StandardMapFamily {
                 CallableGroupKind::Initial,
                 vec![required_positional(
                     0,
-                    "mapping",
-                    TypeKind::function([input], output),
+                    operation.parameter_name(),
+                    TypeKind::function(
+                        [input],
+                        match operation {
+                            TransformOperation::Map => output,
+                            TransformOperation::Filter => TypeKind::Bool,
+                        },
+                    ),
                 )],
                 &PRODUCTION_CALLABLE_LIMITS,
             )
-            .expect("standard map callback group is canonical"),
+            .expect("standard transformation callback group is canonical"),
             CallableParameterGroup::try_new(
                 crate::callable::CallableGroupIndex::try_from_usize(1)
-                    .expect("standard map receiver group is representable"),
+                    .expect("standard transformation receiver group is representable"),
                 CallableGroupKind::Curried,
                 vec![required_positional(0, "self", receiver)],
                 &PRODUCTION_CALLABLE_LIMITS,
             )
-            .expect("standard map receiver group is canonical"),
+            .expect("standard transformation receiver group is canonical"),
         ];
         CallableSignatureSchema::try_new(
             groups,
             result,
             CallableEffectSchema::fixed(EffectRow::closed(EffectSet::new())),
             closed(),
-            CallableValidator::StandardMap(self),
+            CallableValidator::StandardTransform(self),
             CallableGenericParameterIssuer::language_intrinsic(
                 generic_owner,
                 type_count,
                 const_count,
             )
-            .expect("standard map generic inventory is canonical"),
+            .expect("standard transformation generic inventory is canonical"),
             &PRODUCTION_CALLABLE_LIMITS,
         )
         .and_then(|schema| {
             schema.with_extension_receiver(CallableExtensionReceiver::new(
                 crate::callable::CallableGroupIndex::try_from_usize(1)
-                    .expect("standard map receiver group is representable"),
+                    .expect("standard transformation receiver group is representable"),
                 CallableParameterIndex::try_from_usize(0)
-                    .expect("standard map receiver parameter is representable"),
+                    .expect("standard transformation receiver parameter is representable"),
             ))
         })
         .and_then(|schema| {
@@ -1210,7 +1188,7 @@ impl StandardMapFamily {
                 Ok(schema)
             }
         })
-        .expect("standard map schema has one canonical explicit receiver")
+        .expect("standard transformation schema has one canonical explicit receiver")
     }
 }
 
@@ -1250,7 +1228,11 @@ impl DomainMethodId {
     pub(crate) fn signature_schema(&self, receiver: &TypeKind) -> Option<CallableSignatureSchema> {
         let validator = CallableValidator::Domain(self.clone());
         Some(match self {
-            Self::FxSampleOrdinalPhase => empty(TypeKind::F32, &[], validator),
+            Self::FxSampleOrdinalPhase => empty(
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                &[],
+                validator,
+            ),
             Self::ObservedObjectRequireRole => one_positional(
                 "role",
                 TypeKind::String,
@@ -1591,14 +1573,15 @@ fn fx_static_type(
             FxRuntimeType::Bool => scalar(CompileTimeScalarTypeRoleId::Bool),
             FxRuntimeType::I32 => scalar(CompileTimeScalarTypeRoleId::Int),
             FxRuntimeType::U32 => TypeKind::U32,
-            FxRuntimeType::F32 => TypeKind::F32,
+            FxRuntimeType::F32 => TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
             FxRuntimeType::Length => scalar(CompileTimeScalarTypeRoleId::Length),
             FxRuntimeType::Angle => scalar(CompileTimeScalarTypeRoleId::Angle),
             FxRuntimeType::Seconds => scalar(CompileTimeScalarTypeRoleId::Duration),
             FxRuntimeType::Color => scalar(CompileTimeScalarTypeRoleId::Color),
-            FxRuntimeType::Vec2 => {
-                TypeKind::FixedVector(FixedVectorType::new(VectorDimensions::Two, TypeKind::F32))
-            }
+            FxRuntimeType::Vec2 => TypeKind::FixedVector(FixedVectorType::new(
+                VectorDimensions::Two,
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+            )),
             FxRuntimeType::Transform2D => {
                 let id = standard_nominal_id("Transform2D");
                 let record = nominal_catalog
@@ -2656,7 +2639,7 @@ mod tests {
             let scope = roles
                 .groups()
                 .iter()
-                .flat_map(|group| group.parameters())
+                .flat_map(CallableParameterGroup::parameters)
                 .any(|parameter| {
                     parameter.consumer()
                         == &CallableParameterConsumer::Presentation(PresentationArgumentRole::Scope)
@@ -2980,14 +2963,14 @@ mod tests {
                     .value_type()
                     .expect("Result constructor publishes a value result")
                     .source_label()
-                    .contains("_")
+                    .contains('_')
             );
         }
     }
 
     #[test]
     fn standard_map_and_fx_exists_reject_untyped_receiver_fallbacks() {
-        let map = StandardMapFamily::Vec.signature_schema();
+        let map = StandardTransform::Vec(TransformOperation::Map).signature_schema();
         let TypeKind::Vec(item) = map.value_type().expect("map publishes a value result") else {
             panic!("map preserves the concrete collection constructor")
         };
@@ -2998,7 +2981,9 @@ mod tests {
         assert_eq!(
             item.owner(),
             &GenericParameterOwnerId::LanguageIntrinsic(
-                LanguageIntrinsicGenericOwner::StandardMap(StandardMapFamily::Vec)
+                LanguageIntrinsicGenericOwner::StandardTransform(StandardTransform::Vec(
+                    TransformOperation::Map
+                ))
             )
         );
         assert_eq!(item.ordinal(), 1);
@@ -3038,7 +3023,7 @@ mod tests {
 
     #[test]
     fn standard_map_family_owns_all_nine_generic_receiver_result_schemas() {
-        for family in StandardMapFamily::ALL {
+        for family in StandardTransform::MAPS {
             let schema = family.signature_schema();
             assert_eq!(schema.groups().len(), 2);
             assert_eq!(
@@ -3048,7 +3033,10 @@ mod tests {
                     CallableParameterIndex::try_from_usize(0).expect("first parameter"),
                 ))
             );
-            assert_eq!(schema.validator(), &CallableValidator::StandardMap(family));
+            assert_eq!(
+                schema.validator(),
+                &CallableValidator::StandardTransform(family)
+            );
 
             let TypeKind::Function {
                 params,
@@ -3076,7 +3064,7 @@ mod tests {
             assert_eq!(
                 input.owner(),
                 &GenericParameterOwnerId::LanguageIntrinsic(
-                    LanguageIntrinsicGenericOwner::StandardMap(family)
+                    LanguageIntrinsicGenericOwner::StandardTransform(family)
                 )
             );
 
@@ -3088,17 +3076,27 @@ mod tests {
                 receiver,
                 schema.value_type().expect("map publishes a value result"),
             ) {
-                (StandardMapFamily::Vec, TypeKind::Vec(source), TypeKind::Vec(result))
-                | (StandardMapFamily::Seq, TypeKind::Seq(source), TypeKind::Seq(result))
-                | (StandardMapFamily::Option, TypeKind::Option(source), TypeKind::Option(result))
-                | (StandardMapFamily::Need, TypeKind::Need(source), TypeKind::Need(result)) => {
-                    assert_eq!(source.as_ref(), &TypeKind::generic_parameter(input.clone()));
-                    assert_eq!(
-                        result.as_ref(),
-                        &TypeKind::generic_parameter(output.clone())
-                    );
-                }
-                (StandardMapFamily::Slice, TypeKind::Slice(source), TypeKind::Vec(result)) => {
+                (
+                    StandardTransform::Vec(TransformOperation::Map),
+                    TypeKind::Vec(source),
+                    TypeKind::Vec(result),
+                )
+                | (
+                    StandardTransform::Seq(TransformOperation::Map),
+                    TypeKind::Seq(source),
+                    TypeKind::Seq(result),
+                )
+                | (
+                    StandardTransform::OptionMap,
+                    TypeKind::Option(source),
+                    TypeKind::Option(result),
+                )
+                | (StandardTransform::NeedMap, TypeKind::Need(source), TypeKind::Need(result))
+                | (
+                    StandardTransform::Slice(TransformOperation::Map),
+                    TypeKind::Slice(source),
+                    TypeKind::Vec(result),
+                ) => {
                     assert_eq!(source.as_ref(), &TypeKind::generic_parameter(input.clone()));
                     assert_eq!(
                         result.as_ref(),
@@ -3106,7 +3104,7 @@ mod tests {
                     );
                 }
                 (
-                    StandardMapFamily::Array,
+                    StandardTransform::Array(TransformOperation::Map),
                     TypeKind::Array {
                         item: source,
                         len: source_len,
@@ -3124,7 +3122,7 @@ mod tests {
                     assert_eq!(source_len, result_len);
                 }
                 (
-                    StandardMapFamily::Result,
+                    StandardTransform::ResultMap,
                     TypeKind::Result {
                         ok: source,
                         error: source_error,
@@ -3135,7 +3133,7 @@ mod tests {
                     },
                 )
                 | (
-                    StandardMapFamily::Parser,
+                    StandardTransform::ParserMap,
                     TypeKind::Parser {
                         item: source,
                         error: source_error,
@@ -3146,7 +3144,7 @@ mod tests {
                     },
                 )
                 | (
-                    StandardMapFamily::Stream,
+                    StandardTransform::StreamMap,
                     TypeKind::Stream {
                         item: source,
                         error: source_error,

@@ -19,7 +19,7 @@ pub enum IdentifierError {
 /// Public Arcweft entity identifier.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct PublicId(String);
+pub struct PublicId(#[serde(deserialize_with = "deserialize_nonempty")] String);
 
 /// Canonical identity of one symbol in the accepted Agent project graph.
 ///
@@ -28,17 +28,17 @@ pub struct PublicId(String);
 /// graph identities.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct AgentProjectGraphSymbolId(String);
+pub struct AgentProjectGraphSymbolId(#[serde(deserialize_with = "deserialize_nonempty")] String);
 
 /// Canonical identity of an ordinary Arcweft callable declaration.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct CallableId(String);
+pub struct CallableId(#[serde(deserialize_with = "deserialize_nonempty")] String);
 
 /// Content or program hash encoded with its algorithm prefix.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct StableHash(String);
+pub struct StableHash(#[serde(deserialize_with = "deserialize_nonempty")] String);
 
 /// Agent run identifier.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -48,7 +48,7 @@ pub struct AgentRunId(String);
 /// Target Agent session identifier.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct SessionId(String);
+pub struct SessionId(#[serde(deserialize_with = "deserialize_nonempty")] String);
 
 /// Checked Agent resource URI.
 ///
@@ -77,6 +77,58 @@ impl PublicId {
 }
 
 impl AgentProjectGraphSymbolId {
+    /// Root of the accepted project graph.
+    #[must_use]
+    pub fn summary() -> Self {
+        Self("project:summary".to_owned())
+    }
+
+    /// A declaration with a globally unique public identity.
+    #[must_use]
+    pub fn public_entity(id: &arcweft_id::PublicId) -> Self {
+        Self(format!("project:entity:public:{}", id.as_str()))
+    }
+
+    /// A module-local flow, keyed by its declaration instead of its display label.
+    #[must_use]
+    pub fn structural_flow(declaration: &[u8; 32]) -> Self {
+        Self(format!(
+            "project:entity:flow:v1:{}",
+            blake3::Hash::from_bytes(*declaration)
+        ))
+    }
+
+    /// A declared action within its owning entity.
+    #[must_use]
+    pub fn action(&self, action: &str) -> Self {
+        Self(format!("{self}:action:{action}"))
+    }
+
+    /// A project callable with a resolved declaration identity.
+    #[must_use]
+    pub fn callable(declaration: &[u8; 32]) -> Self {
+        Self(format!(
+            "project:callable:v1:{}",
+            blake3::Hash::from_bytes(*declaration)
+        ))
+    }
+
+    /// A callable supplied by the selected environment.
+    #[must_use]
+    pub fn environment_callable(declaration: &[u8; 32]) -> Self {
+        Self(format!(
+            "project:environment-callable:v1:{}",
+            blake3::Hash::from_bytes(*declaration)
+        ))
+    }
+
+    /// A named query in the project's debug interface.
+    #[must_use]
+    pub fn debug_query(name: &str) -> Self {
+        Self(format!("project:debug_query:{name}"))
+    }
+
+    /// Validates an externally supplied graph key without reinterpreting its namespace.
     pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
         nonempty(value).map(Self)
     }
@@ -114,14 +166,7 @@ impl StableHash {
     /// Encodes one canonical BLAKE3 digest using the artifact hash spelling.
     #[must_use]
     pub fn from_blake3_bytes(bytes: [u8; 32]) -> Self {
-        use std::fmt::Write as _;
-
-        let mut value = String::with_capacity("blake3:".len() + bytes.len() * 2);
-        value.push_str("blake3:");
-        for byte in bytes {
-            write!(value, "{byte:02x}").expect("writing to String cannot fail");
-        }
-        Self(value)
+        Self(format!("blake3:{}", blake3::Hash::from_bytes(bytes)))
     }
 }
 
@@ -281,6 +326,10 @@ impl PartialEq<&str> for AgentResourceUri {
     }
 }
 
+fn deserialize_nonempty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    nonempty(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
 fn nonempty(value: impl Into<String>) -> Result<String, IdentifierError> {
     let value = value.into();
     if value.is_empty() {
@@ -321,6 +370,21 @@ fn canonical_agent_run_id(value: String) -> Result<String, IdentifierError> {
 #[cfg(test)]
 mod tests {
     use super::{AgentResourceUri, AgentRunId, IdentifierError};
+
+    #[test]
+    fn identifier_decoding_preserves_the_constructor_invariant() {
+        fn round_trip<T: serde::de::DeserializeOwned + serde::Serialize>() {
+            assert!(serde_json::from_value::<T>(serde_json::json!("")).is_err());
+            let raw = serde_json::json!("表示名.1");
+            let id = serde_json::from_value::<T>(raw.clone()).unwrap();
+            assert_eq!(serde_json::to_value(id).unwrap(), raw);
+        }
+        round_trip::<super::PublicId>();
+        round_trip::<super::AgentProjectGraphSymbolId>();
+        round_trip::<super::CallableId>();
+        round_trip::<super::StableHash>();
+        round_trip::<super::SessionId>();
+    }
 
     #[test]
     fn agent_run_id_accepts_canonical_segments() {

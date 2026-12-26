@@ -3,7 +3,7 @@
 use super::super::RuntimePlanSourceConstruction;
 use super::super::expression::RuntimeExpressionSourceHandles;
 use super::reading::{Cursor, Row};
-use super::{Counts, Error, PreparedRuntimeStreamSources, charge};
+use super::{Counts, Error, PreparedRuntimeStreamSources};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId};
 use crate::plan::{
@@ -27,7 +27,7 @@ impl PreparedRuntimeStreamSources<'_> {
             if !source.builder.stream_plans.is_empty() {
                 return Err(Error::Namespace);
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             let mut cursor = Cursor::new(self.bytes);
             let mut counts = Counts::new(self.limits);
             let n = cursor.header(&mut counts)?;

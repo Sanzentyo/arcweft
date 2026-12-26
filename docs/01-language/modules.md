@@ -2,7 +2,7 @@
 
 ## mod
 
-```arcw
+```arcw design
 mod game.logic.affection
 mod crate.game.routes.opening
 mod self.routes.opening
@@ -11,7 +11,7 @@ mod super.shared
 
 item はデフォルト private。
 
-```arcw
+```arcw design
 fn internal_helper(...) -> ...
 pub fn public_helper(...) -> ...
 pub(crate) fn crate_helper(...) -> ...
@@ -20,7 +20,7 @@ pub(super) fn parent_helper(...) -> ...
 
 ## use
 
-```arcw
+```arcw design
 use game.prelude.*
 use game.logic.affection.{affection_of, has_affection_at_least}
 use game.view.settings as settings_view
@@ -49,13 +49,13 @@ ModulePath :=
     ("crate" "." | "self" "." | "super" "." | "parent" ".")? IdentPath
 ```
 
-```arcw
+```arcw module
 mod parent.shared
 ```
 
 normalizes to:
 
-```arcw
+```arcw module
 mod super.shared
 ```
 
@@ -65,32 +65,32 @@ and choice option IDs.
 Family-relative entity references such as `@flow:.next` are also expression /
 reference syntax, not module path syntax.
 
-```arcw
+```arcw design
 alice(id=@.greeting):       // relative dialogue line ID
 use self.characters.alice // module-relative import
 ```
 
 This is invalid:
 
-```arcw
+```arcw error module syntax.parse
 use .characters.{alice}
 ```
 
 Write:
 
-```arcw
+```arcw design
 use self.characters.{alice}
 ```
 
 If `parent.` is accepted in `use`, it normalizes the same way:
 
-```arcw
+```arcw design
 use parent.common.{route_gate}
 ```
 
 to:
 
-```arcw
+```arcw design
 use super.common.{route_gate}
 ```
 
@@ -124,7 +124,7 @@ module, and a re-export cannot widen the visibility of its target.
 
 DSL、Rust、WASM、precompile 生成物を統一する。
 
-```arcw
+```arcw design
 pub struct ModuleItem {
     pub entity_id: EntityId,
     pub public_id: PublicId,
@@ -136,7 +136,7 @@ pub struct ModuleItem {
 }
 ```
 
-```arcw
+```arcw design
 pub enum ItemOrigin {
     DslSource(SourceAnchor),
     MacroGenerated(MacroExpansionId),

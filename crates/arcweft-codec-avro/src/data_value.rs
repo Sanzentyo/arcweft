@@ -117,8 +117,35 @@ impl<'a> DataDatum<'a> {
                 | TypeShape::U32,
                 Value::Number(number),
             ) => writer.integer(integer(number, shape.as_ref())?),
-            (TypeShape::F32, Value::Number(Number::F32(value))) => writer.float(*value),
-            (TypeShape::F64, Value::Number(Number::F64(value))) => writer.double(*value),
+            (
+                TypeShape::Float(arcweft_data::FloatFormat::F16),
+                Value::Number(Number::F16(value)),
+            ) => writer.float(value.to_f32()),
+            (
+                TypeShape::Float(arcweft_data::FloatFormat::BF16),
+                Value::Number(Number::BF16(value)),
+            ) => writer.float(value.to_f32()),
+            (
+                TypeShape::Float(arcweft_data::FloatFormat::F128),
+                Value::Number(Number::F128(value)),
+            ) => {
+                if value.is_finite() {
+                    writer.bytes(&value.to_le_bytes())
+                } else {
+                    Err(DataError::new(
+                        DataErrorKind::InvalidEncoding,
+                        "Avro floats must be finite",
+                    ))
+                }
+            }
+            (
+                TypeShape::Float(arcweft_data::FloatFormat::F32),
+                Value::Number(Number::F32(value)),
+            ) => writer.float(*value),
+            (
+                TypeShape::Float(arcweft_data::FloatFormat::F64),
+                Value::Number(Number::F64(value)),
+            ) => writer.double(*value),
             _ => Err(DataError::invalid_type(
                 shape.type_name(),
                 self.value.type_name(),

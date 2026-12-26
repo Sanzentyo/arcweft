@@ -1,0 +1,15 @@
+fn increment(x: i32) -> i32
+requires x < 100i32
+ensures check result == old(x) + 1i32
+ensures prove result <= 100i32
+{
+    x + 1i32
+}
+
+entry cli @entry.main { goto @flow.main }
+
+flow main() -> i32
+ensures result == 42i32
+{
+    return increment(41i32)
+}

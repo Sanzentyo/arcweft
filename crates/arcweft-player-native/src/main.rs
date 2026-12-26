@@ -1,5 +1,6 @@
-use arcweft_bundle::ArcweftBundle;
+use arcweft_bundle::{ArcweftBundle, BundleCodecError, BundleFormat};
 use arcweft_player_native::{NativePatchEndpoint, run_bundle_headless, run_bundle_windowed};
+use arcweft_player_native::{NativePatchEndpointError, NativePlayerError};
 #[cfg(feature = "dev-capture")]
 use arcweft_player_native::{
     NativePlayerCaptureMetadata, NativePlayerCaptureRequest, NativePlayerFrameCapture,
@@ -10,7 +11,8 @@ use clap::Parser;
 #[cfg(feature = "dev-capture")]
 use clap::ValueEnum;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
@@ -20,26 +22,26 @@ struct Args {
     #[arg(long)]
     headless: bool,
     /// Emit JSON in headless mode.
-    #[arg(long)]
+    #[arg(long, requires = "headless")]
     json: bool,
     /// Maximum runtime steps.
     #[arg(long, default_value_t = 64)]
     steps: usize,
     /// Capture the first resolved frame through native offscreen readback.
     #[cfg(feature = "dev-capture")]
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, requires_all = ["capture_out", "headless"])]
     capture: Option<NativeCaptureFormat>,
     /// Capture output path for --capture.
     #[cfg(feature = "dev-capture")]
-    #[arg(long)]
+    #[arg(long, requires = "capture")]
     capture_out: Option<PathBuf>,
     /// Native capture width in pixels.
     #[cfg(feature = "dev-capture")]
-    #[arg(long, default_value_t = 960)]
+    #[arg(long, requires = "capture", default_value_t = 960)]
     capture_width: u32,
     /// Native capture height in pixels.
     #[cfg(feature = "dev-capture")]
-    #[arg(long, default_value_t = 540)]
+    #[arg(long, requires = "capture", default_value_t = 540)]
     capture_height: u32,
     /// Apply an `arcw run --watch` patch transport sidecar before running.
     #[arg(long)]
@@ -57,7 +59,7 @@ enum NativeCaptureFormat {
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    match run(&args) {
+    match run(&args, io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
@@ -66,45 +68,73 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<(), String> {
-    run_bundle(args)
+#[derive(Debug, thiserror::Error)]
+enum CommandError {
+    #[error(transparent)]
+    Bundle(#[from] BundleCodecError),
+    #[error(transparent)]
+    Patch(Box<NativePatchEndpointError>),
+    #[error(transparent)]
+    Player(#[from] NativePlayerError),
+    #[error("failed to read bundle {path}: {source}")]
+    ReadBundle { path: PathBuf, source: io::Error },
+    #[error("failed to write headless report: {0}")]
+    Report(#[from] io::Error),
+    #[error("failed to write JSON report: {0}")]
+    Json(#[from] serde_json::Error),
+    #[cfg(feature = "dev-capture")]
+    #[error(transparent)]
+    Capture(#[from] arcweft_player_native::NativePlayerCaptureError),
+    #[cfg(feature = "dev-capture")]
+    #[error("failed to encode PNG capture: {0}")]
+    Png(#[from] png::EncodingError),
+    #[cfg(feature = "dev-capture")]
+    #[error("failed to write capture {path}: {source}")]
+    WriteCapture { path: PathBuf, source: io::Error },
 }
 
-fn run_bundle(args: &Args) -> Result<(), String> {
-    ensure_extension(
-        &args.path,
-        "awfb",
-        "native player expects an .awfb product bundle",
-    )?;
-    let mut bytes =
-        fs::read(&args.path).map_err(|error| format!("failed to read bundle file: {error}"))?;
-    let session_options = BundleSessionOptions::for_player();
-    if let Some(transport) = args.patch_transport.as_ref() {
-        let mut endpoint = NativePatchEndpoint::from_awfb_bytes(bytes, session_options.clone())
-            .map_err(|error| error.to_string())?;
-        endpoint
-            .apply_patch_transport_path(transport)
-            .map_err(|error| error.to_string())?;
-        bytes = endpoint.active_awfb_bytes().to_vec();
+impl From<NativePatchEndpointError> for CommandError {
+    fn from(error: NativePatchEndpointError) -> Self {
+        Self::Patch(Box::new(error))
     }
-    let bundle = ArcweftBundle::from_product_path_slice_with_resource_types(
-        &args.path,
-        &bytes,
-        session_options.engine_resource_types.as_ref(),
-    )
-    .map_err(|error| error.to_string())?;
-    run_bundle_program(args, bundle)
 }
 
-fn run_bundle_program(args: &Args, bundle: ArcweftBundle) -> Result<(), String> {
-    if args.headless {
-        let report = run_bundle_headless(&bundle, args.steps).map_err(|error| error.to_string())?;
-        #[cfg(feature = "dev-capture")]
-        let report = attach_native_capture(args, &bundle, report)?;
-        write_headless_report(args, &report)?;
+fn run(args: &Args, mut out: impl Write) -> Result<(), CommandError> {
+    BundleFormat::require_product_path(&args.path)?;
+    let bytes = fs::read(&args.path).map_err(|source| CommandError::ReadBundle {
+        path: args.path.clone(),
+        source,
+    })?;
+    let options = BundleSessionOptions::for_player();
+    let mut endpoint;
+    let product = if let Some(transport) = &args.patch_transport {
+        endpoint = NativePatchEndpoint::from_awfb_bytes(bytes, options.clone())?;
+        endpoint.apply_patch_transport_path(transport)?;
+        endpoint.active_awfb_bytes()
+    } else {
+        &bytes
+    };
+    let bundle = ArcweftBundle::from_awfb_slice_with_resource_types(
+        product,
+        &options.engine_resource_types,
+    )?;
+    if !args.headless {
+        run_bundle_windowed(bundle, args.steps)?;
         return Ok(());
     }
-    run_bundle_windowed(bundle, args.steps).map_err(|error| error.to_string())
+    let report = run_bundle_headless(&bundle, args.steps)?;
+    #[cfg(feature = "dev-capture")]
+    let report = attach_native_capture(args, &bundle, report)?;
+    if args.json {
+        serde_json::to_writer_pretty(&mut out, &report)?;
+        writeln!(out)?;
+    } else {
+        for frame in &report.frames {
+            writeln!(out, "{} {}", frame.line.public_label(), frame.text)?;
+        }
+    }
+    out.flush()?;
+    Ok(())
 }
 
 #[cfg(feature = "dev-capture")]
@@ -112,20 +142,20 @@ fn attach_native_capture(
     args: &Args,
     bundle: &ArcweftBundle,
     mut report: arcweft_player_native::HeadlessPlayerReport,
-) -> Result<arcweft_player_native::HeadlessPlayerReport, String> {
-    if let Some(format) = args.capture {
-        let capture_out = args
-            .capture_out
-            .as_ref()
-            .ok_or_else(|| "--capture requires --capture-out".to_owned())?;
+) -> Result<arcweft_player_native::HeadlessPlayerReport, CommandError> {
+    if let Some((format, capture_out)) = args.capture.zip(args.capture_out.as_ref()) {
         let capture = capture_bundle_frame(
             bundle,
             NativePlayerCaptureRequest::new(args.capture_width, args.capture_height, args.steps),
-        )
-        .map_err(|error| error.to_string())?;
-        let bytes = native_capture_bytes(format, &capture)?;
-        fs::write(capture_out, bytes)
-            .map_err(|error| format!("failed to write capture: {error}"))?;
+        )?;
+        let bytes = match format {
+            NativeCaptureFormat::Png => encode_png(&capture)?,
+            NativeCaptureFormat::RawRgba => capture.rgba,
+        };
+        fs::write(capture_out, bytes).map_err(|source| CommandError::WriteCapture {
+            path: capture_out.clone(),
+            source,
+        })?;
         report.native_capture = Some(NativePlayerCaptureMetadata {
             renderer: "shared_offscreen_wgpu".to_owned(),
             format: format.resource_name().to_owned(),
@@ -141,56 +171,16 @@ fn attach_native_capture(
     Ok(report)
 }
 
-fn write_headless_report(
-    args: &Args,
-    report: &arcweft_player_native::HeadlessPlayerReport,
-) -> Result<(), String> {
-    if args.json {
-        serde_json::to_writer_pretty(std::io::stdout(), report)
-            .map_err(|error| format!("failed to write JSON: {error}"))?;
-        println!();
-    } else {
-        for frame in &report.frames {
-            println!("{} {}", frame.line.public_label(), frame.text);
-        }
-    }
-    Ok(())
-}
-
-fn ensure_extension(path: &Path, expected: &str, message: &str) -> Result<(), String> {
-    if path.extension().and_then(|extension| extension.to_str()) == Some(expected) {
-        return Ok(());
-    }
-    Err(format!("{message}: {}", path.display()))
-}
-
 #[cfg(feature = "dev-capture")]
-fn native_capture_bytes(
-    format: NativeCaptureFormat,
-    capture: &NativePlayerFrameCapture,
-) -> Result<Vec<u8>, String> {
-    match format {
-        NativeCaptureFormat::RawRgba => Ok(capture.rgba.clone()),
-        NativeCaptureFormat::Png => encode_png(capture),
-    }
-}
-
-#[cfg(feature = "dev-capture")]
-fn encode_png(capture: &NativePlayerFrameCapture) -> Result<Vec<u8>, String> {
+fn encode_png(capture: &NativePlayerFrameCapture) -> Result<Vec<u8>, png::EncodingError> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, capture.width, capture.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|error| format!("failed to encode PNG capture: {error}"))?;
-        writer
-            .write_image_data(&capture.rgba)
-            .map_err(|error| format!("failed to encode PNG capture: {error}"))?;
-        writer
-            .finish()
-            .map_err(|error| format!("failed to encode PNG capture: {error}"))?;
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&capture.rgba)?;
+        writer.finish()?;
     }
     Ok(bytes)
 }
@@ -209,7 +199,7 @@ impl NativeCaptureFormat {
 mod tests {
     use super::*;
     use arcweft_bundle::resource_codec::SourceMapSection;
-    use arcweft_bundle::{ARCWEFT_BUNDLE_SCHEMA_VERSION, BundleManifest, BundleRuntimeSummary};
+    use arcweft_bundle::{BundleManifest, BundleRuntimeBinding, container::ContainerError};
     use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
     use arcweft_core::plan::{
         FlowRuntimeId, RuntimeFlowOpSeed, RuntimeFlowSeed, RuntimePlanBuilder,
@@ -217,111 +207,110 @@ mod tests {
     use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
     use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
     use arcweft_text_model::DialogueContentCatalog;
-    use std::{
-        process,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use clap::error::ErrorKind;
+    use std::path::Path;
 
     fn fixture_runtime_artifact_fingerprint() -> arcweft_core::effect::RuntimeArtifactFingerprint {
         arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
             .expect("fixture runtime artifact fingerprint is non-zero")
     }
 
-    fn args_for(path: &str) -> Args {
-        Args {
-            headless: true,
-            json: true,
-            steps: 1,
-            #[cfg(feature = "dev-capture")]
-            capture: None,
-            #[cfg(feature = "dev-capture")]
-            capture_out: None,
-            #[cfg(feature = "dev-capture")]
-            capture_width: 64,
-            #[cfg(feature = "dev-capture")]
-            capture_height: 64,
-            patch_transport: None,
-            path: PathBuf::from(path),
-        }
+    fn headless(path: &Path) -> Result<Vec<u8>, CommandError> {
+        let args = Args::try_parse_from([
+            Path::new("arcweft-player-native"),
+            Path::new("--headless"),
+            Path::new("--json"),
+            path,
+        ])
+        .unwrap();
+        let mut output = Vec::new();
+        run(&args, &mut output)?;
+        Ok(output)
     }
 
     #[test]
-    fn default_input_requires_awfb_bundle() {
-        let args = args_for("game.arcw");
-        let error = run(&args).expect_err("source input must not be accepted by default");
+    fn source_input_is_rejected_before_reading_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("game.arcw");
+        assert!(matches!(headless(&source),
+            Err(CommandError::Bundle(BundleCodecError::ExpectedProductAwfbPath { path })) if path == source
+        ));
+        let product = dir.path().join("game.awfb");
+        assert!(matches!(headless(&product),
+            Err(CommandError::ReadBundle { path, source }) if path == product && source.kind() == io::ErrorKind::NotFound
+        ));
+    }
 
-        assert!(error.contains("native player expects an .awfb product bundle"));
+    #[test]
+    fn json_output_requires_headless_mode() {
+        let error = Args::try_parse_from(["player", "--json", "game.awfb"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
     }
 
     #[cfg(not(feature = "dev-capture"))]
     #[test]
     fn capture_option_requires_dev_capture_feature() {
-        let result = Args::try_parse_from([
-            "arcweft-player-native",
-            "--headless",
-            "--capture",
-            "png",
-            "game.awfb",
-        ]);
-
-        assert!(result.is_err());
+        let error = Args::try_parse_from(["player", "--headless", "--capture", "png", "game.awfb"])
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]
-    fn default_bundle_mode_runs_awfb_without_source_flag() {
-        let path = temp_awfb_path("bundle-mode-runs");
+    fn awfb_input_runs_the_embedded_program_and_rejects_inspection_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.awfb");
         let bundle = minimal_bundle();
-        fs::write(
-            &path,
-            bundle
-                .to_format_bytes(arcweft_bundle::BundleFormat::Awfb)
-                .expect("bundle encodes"),
-        )
-        .expect("bundle fixture writes");
-        let mut args = args_for(path.to_str().expect("temp path is utf8"));
-        args.json = false;
-        args.steps = 8;
+        fs::write(&path, bundle.to_format_bytes(BundleFormat::Awfb).unwrap()).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&headless(&path).unwrap()).unwrap();
+        assert_eq!(report["runtime"]["executor"], "awbc_product");
+        assert_eq!(
+            report["runtime"]["bytecode_instructions"],
+            bundle.product_awbc().program().instructions.len()
+        );
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
 
-        let result = run(&args);
-        let _ = fs::remove_file(&path);
-
-        result.expect("bundle mode runs an .awfb program");
-    }
-
-    #[test]
-    fn product_awfb_input_does_not_fall_back_to_json_export() {
-        let path = temp_awfb_path("legacy-json-is-not-product-awfb");
-        let bundle = minimal_bundle();
-        fs::write(&path, bundle.to_json_bytes().expect("legacy json encodes"))
-            .expect("legacy json fixture writes");
-        let args = args_for(path.to_str().expect("temp path is utf8"));
-
-        let error = run(&args).expect_err("product .awfb input must require AWFB magic");
-        let _ = fs::remove_file(&path);
-
-        assert!(error.contains("AWFB"));
-        assert!(error.contains("magic"));
+        fs::write(&path, bundle.to_json_bytes().unwrap()).unwrap();
+        assert!(matches!(
+            headless(&path),
+            Err(CommandError::Bundle(BundleCodecError::Container(
+                ContainerError::BadMagic
+            )))
+        ));
     }
 
     #[cfg(feature = "dev-capture")]
     #[test]
-    fn capture_mode_requires_capture_out() {
-        let path = temp_awfb_path("capture-requires-out");
-        let bundle = minimal_bundle();
-        fs::write(
-            &path,
-            bundle
-                .to_format_bytes(arcweft_bundle::BundleFormat::Awfb)
-                .expect("bundle encodes"),
-        )
-        .expect("bundle fixture writes");
-        let mut args = args_for(path.to_str().expect("temp path is utf8"));
-        args.capture = Some(NativeCaptureFormat::Png);
-
-        let error = run(&args).expect_err("capture mode requires output path");
-        let _ = fs::remove_file(&path);
-
-        assert!(error.contains("--capture requires --capture-out"));
+    fn capture_requires_a_headless_format_and_destination_together() {
+        let parse = |options: &[&str]| {
+            Args::try_parse_from(
+                ["player", "game.awfb"]
+                    .into_iter()
+                    .chain(options.iter().copied()),
+            )
+        };
+        for options in [
+            &["--headless", "--capture", "png"][..],
+            &["--headless", "--capture-out", "frame.png"],
+            &["--capture", "png", "--capture-out", "frame.png"],
+            &["--headless", "--capture-width", "512"],
+            &["--headless", "--capture-height", "512"],
+        ] {
+            assert_eq!(
+                parse(options).unwrap_err().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{options:?}"
+            );
+        }
+        let args = parse(&[
+            "--headless",
+            "--capture",
+            "png",
+            "--capture-out",
+            "frame.png",
+        ])
+        .unwrap();
+        assert_eq!(args.capture, Some(NativeCaptureFormat::Png));
+        assert_eq!(args.capture_out.as_deref(), Some(Path::new("frame.png")));
     }
 
     fn minimal_bundle() -> ArcweftBundle {
@@ -392,13 +381,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 1,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("bundle-mode-runs.arcw", "flow main { return \"done\" }"),
@@ -416,16 +401,5 @@ mod tests {
         )
         .expect("source document");
         SourceMapSection::try_from_documents(&[&document]).expect("source map")
-    }
-
-    fn temp_awfb_path(label: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time is after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "arcweft-player-native-{label}-{}-{nanos}-v{ARCWEFT_BUNDLE_SCHEMA_VERSION}.awfb",
-            process::id()
-        ))
     }
 }

@@ -26,7 +26,7 @@ arcweft-resource-model = { workspace = true }
 arcweft-text-model = { workspace = true }
 arcweft-view = { workspace = true }
 blake3.workspace = true
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

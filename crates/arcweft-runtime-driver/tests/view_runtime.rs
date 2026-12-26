@@ -133,6 +133,7 @@ fn dialogue_frame(
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         RuntimeLineId::from_runtime_line_value(line).expect("runtime line identity"),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new(line.replacen("say.", "text.", 1)).expect("text key"),
         &template,
         support::character_plan("character.test"),
@@ -682,7 +683,7 @@ fn hot_reload_definition_removal_retires_repeat_nested_mounts_atomically() {
         .map(|mount| mount.mount)
         .collect::<BTreeSet<_>>();
     assert_eq!(repeated_children.len(), 2);
-    assert!(
+    assert_eq!(
         initial_frame
             .mounts
             .iter()
@@ -695,8 +696,8 @@ fn hot_reload_definition_removal_retires_repeat_nested_mounts_atomically() {
                     ] if *repeat_site == evaluation_site(1) && *call_site == evaluation_site(2)
                 )
             })
-            .count()
-            == 2
+            .count(),
+        2
     );
 
     let before = runtime.snapshot().unwrap();
@@ -1550,10 +1551,14 @@ fn style_scope_rejects_inline_patch_on_non_rendered_definition_root() {
         BundleViewDiagnosticCode::InvalidControlFlow
     );
     assert_eq!(frame.diagnostics[0].instruction, None);
-    assert!(
-        frame.diagnostics[0]
-            .message
-            .contains("only establish named Style sheets")
+    assert_eq!(
+        frame.diagnostics[0].cause,
+        Some(
+            arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::StyleScope {
+                reason:
+                    arcweft_runtime_driver::view_runtime::ViewStyleScopeError::InlineDefinitionStyle,
+            }
+        ),
     );
 }
 
@@ -1728,7 +1733,15 @@ fn branch_reacts_per_mount_and_missing_input_never_uses_placeholder() {
         rejected.diagnostics[0].code,
         BundleViewDiagnosticCode::InputType
     );
-    assert!(rejected.diagnostics[0].message.contains("encoded_bytes"));
+    assert_eq!(
+        rejected.diagnostics[0].cause,
+        Some(
+            arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::InputBudget {
+                budget: "encoded_bytes".into()
+            }
+        )
+    );
+    assert!(rejected.mounts.is_empty());
     assert_eq!(runtime.snapshot().unwrap(), before);
     let mut invalid = before.clone();
     invalid.view_root_bindings.extend(aggregate);
@@ -1768,6 +1781,14 @@ fn branch_reacts_per_mount_and_missing_input_never_uses_placeholder() {
         rejected.diagnostics[0].code,
         BundleViewDiagnosticCode::InputType
     );
+    assert_eq!(
+        rejected.diagnostics[0].cause,
+        Some(
+            arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::InputBudget {
+                budget: "string_bytes".into()
+            }
+        )
+    );
     assert!(rejected.mounts.is_empty());
     assert_eq!(runtime.snapshot().unwrap(), before);
 
@@ -1777,11 +1798,12 @@ fn branch_reacts_per_mount_and_missing_input_never_uses_placeholder() {
         value: oversized,
     });
     assert!(matches!(
-        runtime.restore(&invalid, std::slice::from_ref(&mounted)),
-        Err(BundleViewRuntimeError::Save(
-            arcweft_runtime_driver::view_runtime::ViewSaveError::InvalidRuntimeBinding { .. }
-        ))
-    ));
+    runtime.restore(&invalid, std::slice::from_ref(&mounted)),
+    Err(BundleViewRuntimeError::Save(
+        arcweft_runtime_driver::view_runtime::ViewSaveError::InvalidRuntimeBinding { source }
+    )) if matches!(*source, arcweft_core::value::AwbcRuntimeValueSnapshotError::Resource(
+        arcweft_core::entry::RuntimeSchemaError::BudgetExceeded { budget: "string_bytes" }
+    ))));
     assert_eq!(runtime.snapshot().unwrap(), before);
 
     let mut invalid = before.clone();
@@ -2001,17 +2023,22 @@ fn view_save_round_trips_stable_nested_owners_and_allocator_stays_fresh() {
         &mount.owner,
         SavedViewOwner::Arcweft { revision, .. } if revision == accepted_revision
     )));
-    let persisted = serde_json::to_string(
-        &snapshot
-            .mounts
-            .iter()
-            .map(|mount| &mount.owner)
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    assert!(!persisted.contains("\"registry\""));
-    assert!(!persisted.contains("\"definition\""));
-    assert!(!persisted.contains("\"rust\""));
+    for mount in &snapshot.mounts {
+        let SavedViewOwner::Arcweft {
+            view,
+            program,
+            revision,
+        } = &mount.owner
+        else {
+            panic!("expected a bundle-owned mount");
+        };
+        assert_eq!(
+            serde_json::to_value(&mount.owner).unwrap(),
+            serde_json::json!({
+                "kind": "arcweft", "view": view, "program": program, "revision": revision,
+            })
+        );
+    }
 
     let mut restored = AcceptedBundleViewRuntime::try_new_with_awbc(
         ValidatedViewProduct::try_new(
@@ -2802,6 +2829,7 @@ fn typed_dialogue_display_frame() -> LineDisplayFrame {
 
 fn dialogue_view_state(identity: u64) -> DialogueViewState {
     DialogueViewState {
+        read: false,
         occurrence: DialogueViewOccurrence {
             presentation: DialoguePresentationId::new(identity),
             entry: DialogueEntryId::new(identity),
@@ -2905,6 +2933,7 @@ fn standard_dialogue_handler_seals_once_reseals_on_capture_change_and_rejects_st
         view: &view,
         frame: &frame,
         state: DialogueViewState {
+            read: false,
             occurrence: DialogueViewOccurrence {
                 presentation: DialoguePresentationId::new(1),
                 entry: DialogueEntryId::new(2),
@@ -3390,18 +3419,18 @@ fn repeat_fixture_awbc(
         ),
     ] {
         let start = u32::try_from(program.instructions.len()).unwrap();
-        if ordinal == 1 {
-            if let Some(value) = constant_key {
-                let constant = AwbcConstantId(u32::try_from(program.constants.len()).unwrap());
-                program.constants.push(AwbcConstant::Int {
-                    kind: AwbcSignedIntKind::I32,
-                    bits: i128::from(value).to_le_bytes(),
-                });
-                program.instructions.push(AwbcInstruction::LoadConst {
-                    dst: AwbcRegisterId(0),
-                    constant,
-                });
-            }
+        if ordinal == 1
+            && let Some(value) = constant_key
+        {
+            let constant = AwbcConstantId(u32::try_from(program.constants.len()).unwrap());
+            program.constants.push(AwbcConstant::Int {
+                kind: AwbcSignedIntKind::I32,
+                bits: i128::from(value).to_le_bytes(),
+            });
+            program.instructions.push(AwbcInstruction::LoadConst {
+                dst: AwbcRegisterId(0),
+                constant,
+            });
         }
         program.signatures.push(AwbcSignature {
             params: inputs.clone(),

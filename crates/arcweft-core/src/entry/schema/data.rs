@@ -40,8 +40,7 @@ impl TryFrom<&TypeShape> for RuntimeTypeSchema {
             TypeShape::U64 => Self::U64,
             TypeShape::U128 => Self::U128,
             TypeShape::Usize => Self::USize,
-            TypeShape::F32 => Self::F32,
-            TypeShape::F64 => Self::F64,
+            TypeShape::Float(format) => Self::Float(*format),
             TypeShape::String => Self::String,
             TypeShape::Char => Self::Char,
             TypeShape::Bytes { format } => Self::Bytes {

@@ -59,7 +59,7 @@ impl HirEnumItem {
                 HirEnumVariantPayload::Unit => {}
                 HirEnumVariantPayload::Tuple(payload) => validate_type(expected, *payload)?,
                 HirEnumVariantPayload::Record(fields) => {
-                    for field in fields.iter() {
+                    for field in fields {
                         validate_type(expected, field.ty())?;
                     }
                 }

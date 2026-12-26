@@ -1,51 +1,74 @@
 #[path = "support/cli.rs"]
 mod cli;
-#[path = "support/release_trust_fixture.rs"]
+#[path = "../../../tests/support/release_trust.rs"]
 mod release_trust_fixture;
-#[path = "support/temp.rs"]
-mod temp;
 
+use arcweft_bundle::container::BundleDigest;
 use cli::CommandOutput;
-use release_trust_fixture::{CHANNEL, KEY_EPOCH, ReleaseTrustCase, build_release_trust_fixture};
+use release_trust_fixture::{
+    BAD_DIGEST_PAYLOAD, CHANNEL, EXTERNAL_PAYLOAD, KEY_EPOCH, REJECTIONS, ReleaseTrustCase,
+    SHORT_PAYLOAD, build_release_trust_fixture,
+};
 use serde_json::Value;
 use std::path::Path;
 
 #[test]
 fn release_verify_json_success_reports_machine_readable_evidence() {
     let fixture = build_release_trust_fixture(ReleaseTrustCase::SuccessCacheHit);
-    let output = run_verify(&fixture, CHANNEL, "required-residency");
+    let output = run_verify(&fixture.archive_path, &fixture.cache_root, CHANNEL);
     output.assert_success();
-    let json = parse_stdout_json(&output);
+    let json = output.json();
 
     assert_eq!(json["success"], Value::Bool(true));
     assert!(contains_code(&json, "base_signature_valid"));
     assert!(contains_code(&json, "patch_signature_valid"));
     assert!(contains_code(&json, "external_payload_verified"));
+    let payload = &json["payloads"][0];
+    assert_eq!(payload["state"], "verified");
+    assert_eq!(
+        payload["fetch_report"]["decoded_size"],
+        EXTERNAL_PAYLOAD.len()
+    );
+    assert!(payload.get("reason").is_none());
 }
 
 #[test]
 fn release_verify_json_failure_still_prints_typed_evidence() {
-    let cases = [
-        (
-            ReleaseTrustCase::MissingPatchSignature,
-            "missing_patch_signature",
-        ),
-        (
-            ReleaseTrustCase::ExternalPayloadMissing,
-            "external_payload_missing",
-        ),
-        (
-            ReleaseTrustCase::DetachedSignatureTranscriptMismatch,
-            "detached_signature_transcript_mismatch",
-        ),
-    ];
-
-    for (case, expected_code) in cases {
+    for &(case, expected_code) in REJECTIONS {
         let fixture = build_release_trust_fixture(case);
-        let output = run_verify(&fixture, CHANNEL, "required-residency");
-        output.assert_failure();
-        let json = parse_stdout_json(&output);
+        let output = run_verify(&fixture.archive_path, &fixture.cache_root, CHANNEL);
+        output.assert_exit(1);
+        let json = output.json();
         assert_eq!(json["success"], Value::Bool(false));
+        let payload = &json["payloads"][0];
+        match case {
+            ReleaseTrustCase::ExternalPayloadDigestMismatch => {
+                assert_eq!(payload["state"], "invalid");
+                let digest = |bytes: &[u8]| serde_json::to_value(BundleDigest::of(bytes)).unwrap();
+                assert_eq!(
+                    payload["reason"],
+                    serde_json::json!({
+                        "kind":"digest_mismatch",
+                        "expected": digest(EXTERNAL_PAYLOAD),
+                        "actual": digest(BAD_DIGEST_PAYLOAD),
+                    })
+                );
+            }
+            ReleaseTrustCase::ExternalPayloadSizeMismatch => {
+                assert_eq!(payload["state"], "invalid");
+                assert_eq!(
+                    payload["reason"],
+                    serde_json::json!({
+                        "kind":"byte_length_mismatch", "expected":EXTERNAL_PAYLOAD.len(), "actual":SHORT_PAYLOAD.len(),
+                    })
+                );
+            }
+            ReleaseTrustCase::ExternalPayloadMissing => {
+                assert_eq!(payload["state"], "missing_bytes");
+                assert!(payload.get("fetch_report").is_none());
+            }
+            _ => {}
+        }
         assert!(
             contains_code(&json, expected_code),
             "missing {expected_code} in {json:#}"
@@ -56,9 +79,9 @@ fn release_verify_json_failure_still_prints_typed_evidence() {
 #[test]
 fn release_verify_json_wrong_policy_is_failure_for_same_archive() {
     let fixture = build_release_trust_fixture(ReleaseTrustCase::SuccessCacheHit);
-    let output = run_verify(&fixture, "seq02-9-wrong-channel", "required-residency");
-    output.assert_failure();
-    let json = parse_stdout_json(&output);
+    let output = run_verify(&fixture.archive_path, &fixture.cache_root, "other-channel");
+    output.assert_exit(1);
+    let json = output.json();
     assert_eq!(json["success"], Value::Bool(false));
     assert!(contains_code(&json, "wrong_signing_policy"));
 }
@@ -67,10 +90,10 @@ fn release_verify_json_wrong_policy_is_failure_for_same_archive() {
 fn release_publish_remote_dry_run_json_does_not_write_objects() {
     let fixture = build_release_trust_fixture(ReleaseTrustCase::SuccessFileMirror);
     let remote_root = fixture.root().join("remote-dry-run");
-    let output = CommandOutput::run(publish_args(fixture.root(), &remote_root, true, true))
+    let output = CommandOutput::run(publish_args(fixture.root(), &remote_root, true))
         .expect("arcw release publish dry-run runs");
     output.assert_success();
-    let json = parse_stdout_json(&output);
+    let json = output.json();
 
     assert_eq!(json["mode"], Value::String("dry_run".to_owned()));
     assert_eq!(json["success"], Value::Bool(true));
@@ -91,49 +114,26 @@ fn release_publish_remote_dry_run_json_does_not_write_objects() {
 fn release_publish_remote_json_then_release_verify_json_succeeds() {
     let fixture = build_release_trust_fixture(ReleaseTrustCase::SuccessFileMirror);
     let remote_root = fixture.root().join("remote-publish");
-    let output = CommandOutput::run(publish_args(fixture.root(), &remote_root, false, true))
+    let output = CommandOutput::run(publish_args(fixture.root(), &remote_root, false))
         .expect("arcw release publish runs");
     output.assert_success();
-    let publish_json = parse_stdout_json(&output);
+    let publish_json = output.json();
     assert_eq!(publish_json["success"], Value::Bool(true));
 
-    let verify_output = CommandOutput::run([
-        "release".to_owned(),
-        "verify".to_owned(),
-        "--archive".to_owned(),
-        remote_root.join("game.awfr").display().to_string(),
-        "--cache-root".to_owned(),
-        fixture.cache_root.display().to_string(),
-        "--policy".to_owned(),
-        "release-consume".to_owned(),
-        "--channel".to_owned(),
-        CHANNEL.to_owned(),
-        "--key-epoch-min".to_owned(),
-        KEY_EPOCH.to_string(),
-        "--key-epoch-max".to_owned(),
-        (KEY_EPOCH + 1).to_string(),
-        "--payload-mode".to_owned(),
-        "required-residency".to_owned(),
-        "--json".to_owned(),
-    ])
-    .expect("arcw release verify runs");
+    let verify_output = run_verify(&remote_root.join("game.awfr"), &fixture.cache_root, CHANNEL);
     verify_output.assert_success();
-    let verify_json = parse_stdout_json(&verify_output);
+    let verify_json = verify_output.json();
     assert_eq!(verify_json["success"], Value::Bool(true));
 }
 
-fn run_verify(
-    fixture: &release_trust_fixture::BuiltReleaseTrustFixture,
-    channel: &str,
-    payload_mode: &str,
-) -> CommandOutput {
+fn run_verify(archive: &Path, cache: &Path, channel: &str) -> CommandOutput {
     CommandOutput::run([
         "release".to_owned(),
         "verify".to_owned(),
         "--archive".to_owned(),
-        fixture.archive_path.display().to_string(),
+        archive.display().to_string(),
         "--cache-root".to_owned(),
-        fixture.cache_root.display().to_string(),
+        cache.display().to_string(),
         "--policy".to_owned(),
         "release-consume".to_owned(),
         "--channel".to_owned(),
@@ -143,20 +143,10 @@ fn run_verify(
         "--key-epoch-max".to_owned(),
         (KEY_EPOCH + 1).to_string(),
         "--payload-mode".to_owned(),
-        payload_mode.to_owned(),
+        "required-residency".to_owned(),
         "--json".to_owned(),
     ])
     .expect("arcw release verify runs")
-}
-
-fn parse_stdout_json(output: &CommandOutput) -> Value {
-    serde_json::from_str(&output.stdout()).unwrap_or_else(|error| {
-        panic!(
-            "stdout should be JSON: {error}\nstdout:\n{}\nstderr:\n{}",
-            output.stdout(),
-            output.stderr()
-        )
-    })
 }
 
 fn contains_code(json: &Value, expected_code: &str) -> bool {
@@ -167,7 +157,7 @@ fn contains_code(json: &Value, expected_code: &str) -> bool {
     })
 }
 
-fn publish_args(root: &Path, remote_root: &Path, dry_run: bool, json: bool) -> Vec<String> {
+fn publish_args(root: &Path, remote_root: &Path, dry_run: bool) -> Vec<String> {
     let mut args = vec![
         "release".to_owned(),
         "publish".to_owned(),
@@ -192,9 +182,7 @@ fn publish_args(root: &Path, remote_root: &Path, dry_run: bool, json: bool) -> V
     if dry_run {
         args.push("--dry-run".to_owned());
     }
-    if json {
-        args.push("--json".to_owned());
-    }
+    args.push("--json".to_owned());
     args
 }
 

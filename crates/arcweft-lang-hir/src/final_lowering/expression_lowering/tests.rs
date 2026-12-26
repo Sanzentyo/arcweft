@@ -2,9 +2,7 @@ use core::num::NonZeroU32;
 use std::sync::Arc;
 
 use arcweft_lang_syntax::ast::module_path::CanonicalModulePath;
-use arcweft_lang_syntax::attachment::node::{
-    FunctionBodyKind, LetChoiceStatementKind, LetStatementKind,
-};
+use arcweft_lang_syntax::attachment::node::{FunctionBodyKind, LetStatementKind};
 use arcweft_lang_syntax::attachment::{
     AttachedExpressionNode, DeclarationBodyNode, LetInitializerNode, StatementNode,
 };
@@ -210,13 +208,6 @@ fn attached_expressions(parsed: &ParsedSource) -> Vec<AttachedExpressionNode> {
                     LetInitializerNode::Expression(initializer) => initializer,
                     LetInitializerNode::Missing(_) => panic!("test initializer is authored"),
                 }
-            } else if let Ok(binding) = statement.cast::<LetChoiceStatementKind>() {
-                return binding
-                    .semantics()
-                    .expect("let-choice semantics")
-                    .expression()
-                    .expression_node()
-                    .expect("let-choice attached expression");
             } else {
                 panic!("test statement must bind an ordinary or Choice expression")
             };
@@ -811,6 +802,15 @@ fn attached_e14_through_e17_publish_exact_children_forms_and_source_roles() {
         panic!("E15 pipe payload");
     };
     assert_ne!(pipe.left(), pipe.right());
+    assert_eq!(pipe.implicit_application(), Some(pipe.right()));
+    let HirExprKind::Call(call) = expression(&module, pipe.right()).kind() else {
+        panic!("pipeline needs a single application")
+    };
+    assert_eq!(call.arguments().len(), 1);
+    assert!(matches!(
+        expression(&module, pipe.written_right()).kind(),
+        HirExprKind::Path(_)
+    ));
 
     let HirExprKind::Try(tried) = expression(&module, owners[2]).kind() else {
         panic!("E16 try payload");

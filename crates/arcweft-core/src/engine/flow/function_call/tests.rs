@@ -147,8 +147,12 @@ fn native_function_frame_round_trips_its_original_caller_operation() {
         panic!("saved caller binds its result")
     };
     *source = position.source_operation(&live.plan).unwrap();
+    let site = frame.site;
     let error = Engine::from_rollback_image(round_trip(redirected), &owner).unwrap_err();
-    assert!(error.contains("no original caller operation"), "{error}");
+    assert_eq!(
+        error,
+        crate::engine::NativeSnapshotError::MissingCaller { site }.into()
+    );
     assert_eq!(live.inert_rollback_image().unwrap(), original);
 
     let mut restored = Engine::from_rollback_image(round_trip(original), &owner).unwrap();
@@ -1096,10 +1100,16 @@ fn scalar_executable_function_root_preserves_full_formals_budget_rollback_and_re
         VmPureFunctionBackend.evaluate(&request),
         Err(RuntimeEvalError::UnsupportedPure { .. })
     ));
-    assert!(
-        VmPureFunctionBackend
-            .evaluate_invocation(&request, crate::step::RuntimeStepBudget { max_ops: 1 })
-            .is_err()
+    let failure = VmPureFunctionBackend
+        .evaluate_invocation(&request, crate::step::RuntimeStepBudget { max_ops: 1 })
+        .unwrap_err();
+    assert!(matches!(
+        failure,
+        RuntimeEvalError::PureBudgetExhausted { max_ops: 1, .. }
+    ));
+    assert_eq!(
+        crate::step::RuntimeDiagnostic::from(failure).category,
+        crate::step::RuntimeDiagnosticCategory::Budget
     );
     assert_eq!(
         request.bindings().len(),
@@ -1252,23 +1262,14 @@ fn scalar_executable_declined_division_retains_the_engine_failure_transaction() 
         budget: crate::step::RuntimeStepBudget { max_ops: 1 },
         ..Default::default()
     };
-    let expected = RuntimeEvalError::RecoverableExpression(
-        crate::value::RuntimeExpressionFailure::DivisionByZero,
-    )
-    .to_string();
+    let expected = crate::step::RuntimeTrapCode::DivisionByZero;
     let mut failed = false;
     for _ in 0..16 {
         let result = engine.step(Default::default(), options);
         assert!(result.stats.executed_ops <= 1);
-        if let crate::engine::FlowFiberStatus::Failed(message) = result.fiber_status {
-            assert_eq!(message, expected);
-            assert!(
-                result
-                    .output
-                    .diagnostics
-                    .iter()
-                    .any(|row| row.message == expected)
-            );
+        if let crate::engine::FlowFiberStatus::Failed(diagnostic) = result.fiber_status {
+            assert_eq!(diagnostic.trap_code(), Some(expected));
+            assert_eq!(result.output.diagnostics, [diagnostic]);
             failed = true;
             break;
         }
@@ -1333,7 +1334,6 @@ fn aot_exhausted_executable_frame_retains_native_fallthrough_rejection_and_clean
         budget: crate::step::RuntimeStepBudget { max_ops: 8 },
         ..Default::default()
     };
-    let expected = RuntimeEvalError::FunctionFallthrough { site }.to_string();
     for linear in [false, true] {
         let mut engine = Engine::for_function_invocation(function, vec![]).unwrap();
         let mut backend = crate::pure::VmRuntimePureCallBackend::default();
@@ -1348,16 +1348,14 @@ fn aot_exhausted_executable_frame_retains_native_fallthrough_rejection_and_clean
             result.stats.executed_ops, 2,
             "the Noop and owning fallthrough dispatch are both charged"
         );
-        assert!(
-            matches!(result.fiber_status, crate::engine::FlowFiberStatus::Failed(ref message) if message == &expected)
+        let crate::engine::FlowFiberStatus::Failed(diagnostic) = result.fiber_status else {
+            panic!("a function that exhausts its body needs an explicit return");
+        };
+        assert_eq!(
+            diagnostic.trap_code(),
+            Some(crate::step::RuntimeTrapCode::FunctionFallthrough)
         );
-        assert!(
-            result
-                .output
-                .diagnostics
-                .iter()
-                .any(|row| row.message == expected)
-        );
+        assert_eq!(result.output.diagnostics, [diagnostic]);
         assert!(
             engine.fiber.frame.control_stack.is_empty(),
             "the original function frame is unwound"
@@ -1443,25 +1441,25 @@ mod synchronous_executable_boundary_tests {
             .admit_header_and_packet(site, &mut admission())
             .expect("a live expression invocation keeps its original function owner");
         let suspended = FunctionReturnContinuationRollbackImage::Expression;
-        let expected =
-            "a synchronous expression invocation cannot resume without its live evaluator";
+        let expected = crate::value::AwbcRuntimeValueSnapshotError::from(
+            crate::engine::NativeSnapshotError::SynchronousInvocation,
+        );
         assert_eq!(
             suspended
                 .admit_header_and_packet(site, &mut admission())
-                .unwrap_err()
-                .to_string(),
+                .unwrap_err(),
             expected,
-            "the inert header is rejected before projecting a caller packet"
         );
-        assert!(
+        assert_eq!(
             FunctionReturnContinuation::Expression
                 .snapshot_with_admitted_packet(&owner)
-                .is_err()
+                .unwrap_err(),
+            expected,
         );
         assert_eq!(
             FunctionReturnContinuation::from_image_with_admitted_packet(suspended, &owner)
                 .unwrap_err(),
-            expected
+            expected,
         );
         let frame = FlowControlStackEntry {
             kind: FlowControlStackEntryKind::FunctionCall(FunctionCallFrame::new(
@@ -1471,7 +1469,6 @@ mod synchronous_executable_boundary_tests {
         };
         assert!(frame.inert_rollback_image(&owner).is_err());
     }
-    use crate::math::{DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64};
     use crate::pure::{
         RuntimeExternalCallContext, RuntimeI32Args, RuntimeI64Args, RuntimePureFunctionRef,
         RuntimePureScalarInteger,
@@ -1481,59 +1478,10 @@ mod synchronous_executable_boundary_tests {
 
     struct NoPhysicalCalls;
     impl crate::pure::RuntimeMathCallBackend for NoPhysicalCalls {
-        fn call_math_matmul_f32(
-            &mut self,
-            _lhs: &DenseMatrixF32,
-            _rhs: &DenseMatrixF32,
-        ) -> Result<DenseMatrixF32, RuntimeEvalError> {
+        fn record_scalar_math(&mut self, _: usize, _: usize) {
             panic!(
                 "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_math_matrix_add_f32(
-            &mut self,
-            _lhs: &DenseMatrixF32,
-            _rhs: &DenseMatrixF32,
-        ) -> Result<DenseMatrixF32, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_math_tensor_add_f32(
-            &mut self,
-            _lhs: &DenseTensorF32,
-            _rhs: &DenseTensorF32,
-        ) -> Result<DenseTensorF32, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_math_matmul_f64(
-            &mut self,
-            _lhs: &DenseMatrixF64,
-            _rhs: &DenseMatrixF64,
-        ) -> Result<DenseMatrixF64, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_math_matrix_add_f64(
-            &mut self,
-            _lhs: &DenseMatrixF64,
-            _rhs: &DenseMatrixF64,
-        ) -> Result<DenseMatrixF64, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_math_tensor_add_f64(
-            &mut self,
-            _lhs: &DenseTensorF64,
-            _rhs: &DenseTensorF64,
-        ) -> Result<DenseTensorF64, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
+            );
         }
     }
     impl crate::pure::RuntimePureCallBackend for NoPhysicalCalls {
@@ -1901,41 +1849,21 @@ mod synchronous_executable_boundary_tests {
                 "synchronous executable ingress must not invoke a physical backend without a caller budget"
             )
         }
-        fn call_f32_slice(
+        fn call_float_slice<T: crate::pure::RuntimePureFloat>(
             &mut self,
             _helper: RuntimePureFunctionRef<'_>,
-            _args: &[f32],
-        ) -> Result<Option<f32>, RuntimeEvalError> {
+            _args: &[T],
+        ) -> Result<Option<T>, RuntimeEvalError> {
             panic!(
                 "synchronous executable ingress must not invoke a physical backend without a caller budget"
             )
         }
-        fn call_f32_flat_batch(
+        fn call_float_flat_batch<T: crate::pure::RuntimePureFloat>(
             &mut self,
             _helper: RuntimePureFunctionRef<'_>,
-            _flat_inputs: &[f32],
+            _flat_inputs: &[T],
             _arity: usize,
-            _out: &mut [f32],
-        ) -> Result<(), RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_f64_slice(
-            &mut self,
-            _helper: RuntimePureFunctionRef<'_>,
-            _args: &[f64],
-        ) -> Result<Option<f64>, RuntimeEvalError> {
-            panic!(
-                "synchronous executable ingress must not invoke a physical backend without a caller budget"
-            )
-        }
-        fn call_f64_flat_batch(
-            &mut self,
-            _helper: RuntimePureFunctionRef<'_>,
-            _flat_inputs: &[f64],
-            _arity: usize,
-            _out: &mut [f64],
+            _out: &mut [T],
         ) -> Result<(), RuntimeEvalError> {
             panic!(
                 "synchronous executable ingress must not invoke a physical backend without a caller budget"
@@ -1985,8 +1913,8 @@ mod synchronous_executable_boundary_tests {
             )
             .unwrap_err();
         assert!(
-            matches!(error, RuntimeEvalError::UnsupportedPure { ref name, ref reason }
-            if name == "structured.function" && reason == "an executable runtime function requires function-call control transfer")
+            matches!(error, RuntimeEvalError::UnsupportedPure { ref name, .. }
+            if name == "structured.function")
         );
         assert_eq!(
             engine.inert_rollback_image().unwrap(),

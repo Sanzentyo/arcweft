@@ -138,6 +138,7 @@ impl<'g> EffectPredicateObservation<'g> {
     pub(crate) fn region_is_universal(&self, region: EffectPredicateRegion) -> bool {
         self.region(region).is_constant(true)
     }
+    #[cfg(test)]
     pub(crate) fn total_truth(&self) -> Option<bool> {
         if self.yes.is_constant(true) {
             Some(true)

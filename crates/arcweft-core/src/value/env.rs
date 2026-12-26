@@ -9,6 +9,7 @@ use crate::runtime_id::RuntimeLocalDeclarationId;
 use crate::runtime_id::RuntimePresentationBankId;
 use crate::scope::RuntimeScopeIdentity;
 use crate::task::RuntimeProgramOwner;
+use crate::value::AwbcRuntimeValueSnapshotError;
 
 struct PreparedCaptureEnvironment {
     environment: RuntimeEnv,
@@ -285,22 +286,21 @@ impl RuntimeEnv {
     pub(crate) fn inert_rollback_image(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeEnvRollbackImage, String> {
+    ) -> Result<RuntimeEnvRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.admit_retained(
             RuntimePresentationBankId::Root,
             &mut super::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             ),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.snapshot_admitted(owner)
     }
 
     pub(crate) fn snapshot_admitted(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeEnvRollbackImage, String> {
+    ) -> Result<RuntimeEnvRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(RuntimeEnvRollbackImage {
             assignment_discards: self.assignment_discards.clone(),
             spare_scopes: Vec::new(),
@@ -314,8 +314,7 @@ impl RuntimeEnv {
                             .presentation_scope
                             .as_ref()
                             .map(|grant| grant.snapshot_admitted(owner))
-                            .transpose()
-                            .map_err(|error| error.to_string())?,
+                            .transpose()?,
                         flow_registry: scope.flow_registry.clone(),
                         function_context: scope.function_context.clone(),
                         slots: scope
@@ -326,12 +325,11 @@ impl RuntimeEnv {
                                     .value
                                     .snapshot_admitted_for_program(owner)
                                     .map(|value| RuntimeLocalSlot::new(binding.local, value))
-                                    .map_err(|error| error.to_string())
                             })
-                            .collect::<Result<_, String>>()?,
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
         })
     }
 
@@ -339,16 +337,14 @@ impl RuntimeEnv {
     pub(crate) fn from_rollback_image(
         image: RuntimeEnvRollbackImage,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_retained(
-                RuntimePresentationBankId::Root,
-                &mut super::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_retained(
+            RuntimePresentationBankId::Root,
+            &mut super::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+        )?;
         image.into_admitted_live(owner)
     }
 }
@@ -357,7 +353,7 @@ impl RuntimeEnvRollbackImage {
     pub(crate) fn into_admitted_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeEnv, String> {
+    ) -> Result<RuntimeEnv, AwbcRuntimeValueSnapshotError> {
         let image = self;
         let env = RuntimeEnv {
             scopes: image
@@ -374,15 +370,11 @@ impl RuntimeEnvRollbackImage {
                         slots: scope
                             .slots
                             .into_iter()
-                            .map(|binding| {
-                                binding
-                                    .into_admitted_live_for_program(owner)
-                                    .map_err(|error| error.to_string())
-                            })
-                            .collect::<Result<_, String>>()?,
+                            .map(|binding| binding.into_admitted_live_for_program(owner))
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             spare_scopes: Vec::new(),
             assignment_discards: image.assignment_discards,
         };
@@ -705,9 +697,7 @@ impl<V, G> RuntimeEnv<V, G> {
                         slot.local()
                     )));
                 }
-                let ty = plan
-                    .local_type_in_context(slot.local(), instantiation)
-                    .map_err(|error| invalid(error.to_string()))?;
+                let ty = plan.local_type_in_context(slot.local(), instantiation)?;
                 slot.storage()
                     .validate_program_type(
                         crate::value::ownership::RuntimeValueOwnershipRequirement::Owned,
@@ -723,10 +713,10 @@ impl<V, G> RuntimeEnv<V, G> {
                         ) {
                             error.into()
                         } else {
-                            invalid(format!(
-                                "rollback local {} has invalid typed place storage: {error}",
-                                slot.local()
-                            ))
+                            super::AwbcRuntimeValueSnapshotError::LocalStorage {
+                                local: slot.local(),
+                                source: Box::new(error),
+                            }
                         }
                     })?;
             }
@@ -1148,7 +1138,7 @@ impl RuntimeEnv {
         let path = place.fields();
         let value = binding
             .value
-            .field_mut(&path)
+            .field_mut(path)
             .ok_or(RuntimeEvalError::UninitializedLocal(local))?;
         match value {
             RuntimeValue::Seq(sequence) => Ok(sequence),
@@ -1191,7 +1181,7 @@ impl RuntimeEnv {
             let path = place.fields();
             if !slot
                 .value
-                .matches_displacement(&path, assignment.displacement())
+                .matches_displacement(path, assignment.displacement())
             {
                 return Err(RuntimeEvalError::UninitializedLocal(place.local()));
             }
@@ -1243,6 +1233,7 @@ impl RuntimeEnv {
         Ok(displaced)
     }
 
+    #[cfg(test)]
     /// Runtime-owned destinations have dynamic occupancy, unlike a checked
     /// source assignment with its sealed post-RHS initialization contour.
     pub(crate) fn assign_runtime_place(
@@ -1820,8 +1811,23 @@ mod tests {
             ])
             .into();
         let error = RuntimeEnv::from_rollback_image(invalid_callable, &owner).unwrap_err();
-        assert!(error.contains("invalid typed place storage"), "{error}");
-        assert!(error.contains("$[0]"), "{error}");
+        let crate::value::AwbcRuntimeValueSnapshotError::LocalStorage {
+            local: rejected,
+            source,
+        } = error
+        else {
+            panic!("unexpected place rejection: {error:?}");
+        };
+        assert_eq!(rejected, declaration);
+        let crate::program_types::RuntimeProgramTypeError::PlanValue(error) = *source else {
+            panic!("expected the original Plan type to reject the callable");
+        };
+        assert!(
+            matches!(*error, crate::plan::RuntimePlanValueAdmissionError::Value {
+            source: crate::entry::RuntimeSchemaError::Type { ref path, actual: "function", .. }, ..
+        } if path == "$[0]"),
+            "{error:?}"
+        );
         assert_eq!(env.inert_rollback_image(&owner).unwrap(), image);
         let mut invalid_capture = env.try_capture_unrestricted(&[declaration]).unwrap();
         invalid_capture.set(declaration, RuntimeValue::Bool(true));

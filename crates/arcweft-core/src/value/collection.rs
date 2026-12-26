@@ -1,12 +1,15 @@
 //! Typed collection operations over the admitted runtime storage families.
 
-use super::{RuntimeEvalError, RuntimeIntrinsic, RuntimeValue};
+use super::{
+    FloatFormat, RuntimeDeterministicNumeric, RuntimeEvalError, RuntimeIntrinsic, RuntimeSeq,
+    RuntimeValue, SumAccumulator,
+};
 
 impl RuntimeIntrinsic {
     pub(crate) const fn is_core_collection_intrinsic(self) -> bool {
         matches!(
             self,
-            Self::CoreFanoutInputs | Self::CoreSeqLen | Self::CoreSeqSum
+            Self::CoreFanoutInputs | Self::CoreSeqLen | Self::CoreSeqSum(_)
         )
     }
 }
@@ -53,10 +56,56 @@ pub(crate) fn evaluate_collection_intrinsic(
     };
     let result = match intrinsic {
         RuntimeIntrinsic::CoreSeqLen => RuntimeValue::usize(sequence.len() as u64),
-        RuntimeIntrinsic::CoreSeqSum => RuntimeValue::i64(sequence.into_checked_sum_as_i64()?),
+        RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64) => {
+            RuntimeValue::i64(sequence.into_checked_sum_as_i64()?)
+        }
+        RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format)) => {
+            sequence.float_sum(format)?
+        }
         _ => unreachable!("the closed collection intrinsic family was checked above"),
     };
     Ok(Some(result))
+}
+
+impl RuntimeSeq {
+    /// Fold in logical order, with the same rounding as a scalar addition.
+    /// The selected accumulator fixes the empty result even for unboxed storage.
+    fn float_sum(&self, format: FloatFormat) -> Result<RuntimeValue, RuntimeEvalError> {
+        let mismatch = || {
+            collection_error(
+                RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format)),
+                "collection element does not match the floating-point accumulator",
+            )
+        };
+        macro_rules! sum {
+            ($variant:ident, $slice:ident) => {{
+                let total = if let Some(items) = self.$slice() {
+                    items
+                        .iter()
+                        .copied()
+                        .fold(Default::default(), RuntimeDeterministicNumeric::add)
+                } else {
+                    self.as_values().ok_or_else(mismatch)?.iter().try_fold(
+                        Default::default(),
+                        |total, item| {
+                            let RuntimeValue::$variant(value) = item else {
+                                return Err(mismatch());
+                            };
+                            Ok(RuntimeDeterministicNumeric::add(total, *value))
+                        },
+                    )?
+                };
+                RuntimeValue::$variant(total)
+            }};
+        }
+        Ok(match format {
+            FloatFormat::F16 => sum!(F16, as_f16_slice),
+            FloatFormat::BF16 => sum!(BF16, as_bf16_slice),
+            FloatFormat::F32 => sum!(F32, as_f32_slice),
+            FloatFormat::F64 => sum!(F64, as_f64_slice),
+            FloatFormat::F128 => sum!(F128, as_f128_slice),
+        })
+    }
 }
 
 fn collection_error(intrinsic: RuntimeIntrinsic, reason: &str) -> RuntimeEvalError {
@@ -70,6 +119,28 @@ fn collection_error(intrinsic: RuntimeIntrinsic, reason: &str) -> RuntimeEvalErr
 mod tests {
     use super::*;
     use crate::value::*;
+
+    #[test]
+    fn float_sums_use_the_selected_format_even_when_empty() {
+        for format in FloatFormat::ALL {
+            let op = RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format));
+            assert_eq!(RuntimeIntrinsic::from_label(op.as_label()), Some(op));
+            assert_eq!(
+                RuntimeIntrinsic::from_source_tag(op.semantic_tag()),
+                Some(op)
+            );
+            let run = |values| op.evaluate_values(&mut vec![RuntimeValue::Seq(values)]);
+            let zero = format.round_integer(0, false);
+            let one = format.round_integer(1, false);
+            assert_eq!(run(RuntimeSeq::Values(Vec::new())), Ok(Some(zero.into())));
+            let pair = RuntimeSeq::Values(vec![one.into(), one.into()]);
+            assert_eq!(run(pair), Ok(Some(format.round_integer(2, false).into())));
+            assert!(run(RuntimeSeq::Values(vec![one.into(), RuntimeValue::i64(1)])).is_err());
+            let dense = RuntimeSeq::dense_bf16(vec![BF16::ONE, BF16::ONE]);
+            assert_eq!(run(dense).is_ok(), format == FloatFormat::BF16);
+        }
+        assert_eq!(RuntimeIntrinsic::from_source_tag([3, u8::MAX]), None);
+    }
 
     #[test]
     fn fanout_inputs_reject_invalid_limits_before_consuming_affine_source() {
@@ -127,7 +198,11 @@ mod tests {
     fn assert_sum(receiver: RuntimeValue, expected: i64) {
         let mut args = vec![receiver];
         assert_eq!(
-            evaluate_collection_intrinsic(RuntimeIntrinsic::CoreSeqSum, &mut args).unwrap(),
+            evaluate_collection_intrinsic(
+                RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64),
+                &mut args
+            )
+            .unwrap(),
             Some(RuntimeValue::i64(expected)),
         );
         assert!(
@@ -136,15 +211,15 @@ mod tests {
         );
     }
 
-    fn assert_first_rejection(receiver: RuntimeValue, expected: &str) {
+    fn assert_first_rejection(receiver: RuntimeValue, expected: RuntimeEvalError) {
         let mut args = vec![receiver];
         assert_eq!(
-            evaluate_collection_intrinsic(RuntimeIntrinsic::CoreSeqSum, &mut args).unwrap_err(),
-            RuntimeEvalError::UnsupportedBinary {
-                op: "+",
-                lhs: "int".into(),
-                rhs: expected.into(),
-            },
+            evaluate_collection_intrinsic(
+                RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64),
+                &mut args
+            )
+            .unwrap_err(),
+            expected,
         );
         assert!(
             args.is_empty(),
@@ -250,7 +325,10 @@ mod tests {
                 RuntimeValue::i128(i128::MAX),
             ]),
         ] {
-            assert_first_rejection(receiver, &first_signed.to_string());
+            assert_first_rejection(
+                receiver,
+                RuntimeEvalError::SignedSumOutOfRange(RuntimeInt::I128(first_signed)),
+            );
         }
         for receiver in [
             runtime_sequence_dense_u128(vec![7, first_unsigned, u128::MAX]),
@@ -260,21 +338,46 @@ mod tests {
                 RuntimeValue::u128(u128::MAX),
             ]),
         ] {
-            assert_first_rejection(receiver, &first_unsigned.to_string());
+            assert_first_rejection(
+                receiver,
+                RuntimeEvalError::UnsignedSumOutOfRange(RuntimeUInt::U128(first_unsigned)),
+            );
         }
         let first_u64 = i64::MAX as u64 + 1;
-        for receiver in [
-            runtime_sequence_dense_u64(vec![7, first_u64, u64::MAX]),
-            runtime_sequence_dense_usize(vec![7, first_u64, u64::MAX]),
+        for (receiver, rejected) in [
+            (
+                runtime_sequence_dense_u64(vec![7, first_u64, u64::MAX]),
+                RuntimeUInt::U64(first_u64),
+            ),
+            (
+                runtime_sequence_dense_usize(vec![7, first_u64, u64::MAX]),
+                RuntimeUInt::USize(first_u64),
+            ),
         ] {
-            assert_first_rejection(receiver, &first_u64.to_string());
+            assert_first_rejection(receiver, RuntimeEvalError::UnsignedSumOutOfRange(rejected));
         }
     }
 
     #[test]
-    fn collection_sum_rejects_noninteger_storage_with_the_canonical_binary_error() {
-        assert_first_rejection(runtime_sequence_dense_units(2), "()");
-        assert_first_rejection(runtime_sequence_dense_bool(vec![true, false]), "true");
+    fn collection_sum_rejects_noninteger_storage_at_addition() {
+        for receiver in [
+            runtime_sequence_dense_units(2),
+            runtime_sequence_dense_bool(vec![true, false]),
+            runtime_sequence_values(vec![RuntimeValue::i64(1), RuntimeValue::Bool(false)]),
+        ] {
+            let mut args = vec![receiver];
+            assert!(matches!(
+                evaluate_collection_intrinsic(
+                    RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64),
+                    &mut args
+                ),
+                Err(RuntimeEvalError::UnsupportedBinary {
+                    op: RuntimeBinaryOp::Add,
+                    ..
+                })
+            ));
+            assert!(args.is_empty());
+        }
     }
 
     #[test]
@@ -289,9 +392,15 @@ mod tests {
         ] {
             let before = args.clone();
             assert_eq!(
-                evaluate_collection_intrinsic(RuntimeIntrinsic::CoreSeqSum, &mut args).unwrap_err(),
+                evaluate_collection_intrinsic(
+                    RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64),
+                    &mut args
+                )
+                .unwrap_err(),
                 RuntimeEvalError::UnsupportedPure {
-                    name: RuntimeIntrinsic::CoreSeqSum.as_label().into(),
+                    name: RuntimeIntrinsic::CoreSeqSum(SumAccumulator::I64)
+                        .as_label()
+                        .into(),
                     reason: "expected exactly one collection receiver".into(),
                 },
             );

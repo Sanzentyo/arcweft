@@ -198,13 +198,7 @@ impl<A: TypeConstraintAccounting, D: ConstraintDomain> TypeConstraintContext<'_,
         &mut self,
         rigid: OriginalRigidScope<'_>,
     ) -> Result<OriginalProducerContext, TypeConstraintError> {
-        self.original_producer_context(&Arc::new(FixtureOriginalSource::Declared {
-            identity: Arc::new(()),
-            types: rigid.types.into(),
-            consts: rigid.consts.into(),
-            effects: rigid.effects.into(),
-            imported: rigid.imported.cloned(),
-        }))
+        self.original_producer_context(&Arc::new(FixtureOriginalSource::declared(rigid)))
     }
     /// Reserve the source/header and frame work before projecting or sharing
     /// the declaration transport. Only its own formals are quantified; the
@@ -312,6 +306,19 @@ enum FixtureOriginalSource {
         effects: Box<[GenericEffectReference]>,
         imported: Option<ImportedGenericParameterScopeLease>,
     },
+}
+
+#[cfg(test)]
+impl FixtureOriginalSource {
+    fn declared(rigid: OriginalRigidScope<'_>) -> Self {
+        Self::Declared {
+            identity: Arc::new(()),
+            types: rigid.types.into(),
+            consts: rigid.consts.into(),
+            effects: rigid.effects.into(),
+            imported: rigid.imported.cloned(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -549,13 +556,13 @@ mod tests {
             effects: &[],
             imported: None,
         };
-        let first = context
-            .fixture_original_context_with_rigid(rigid())
-            .unwrap();
+        let source = Arc::new(FixtureOriginalSource::declared(rigid()));
+        let first = context.original_producer_context(&source).unwrap();
+        let same_source = context.original_producer_context(&source).unwrap();
         let second = context
             .fixture_original_context_with_rigid(rigid())
             .unwrap();
-        assert_eq!(first, first.clone());
+        assert_eq!(first, same_source);
         assert_ne!(first, second);
         assert!(first.admits_parameter(&reference.clone().into()));
         let duplicates = [reference.clone(), reference];

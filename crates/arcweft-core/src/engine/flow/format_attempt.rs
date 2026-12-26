@@ -586,6 +586,10 @@ mod tests {
         else {
             panic!("active format operand remains in the frame");
         };
+        let invalid = crate::engine::NativeSnapshotError::FormatOperand {
+            attempt: frame.attempt,
+            next: frame.next_operand,
+        };
         let active = frame.active.as_mut().unwrap();
         active.source = active
             .caller_pending_ops
@@ -595,10 +599,9 @@ mod tests {
             .unwrap()
             .source_operation(&engine.plan)
             .unwrap();
-        assert!(
-            Engine::from_rollback_image(round_trip(redirected), &owner)
-                .unwrap_err()
-                .contains("original source-order frontier")
+        assert_eq!(
+            Engine::from_rollback_image(round_trip(redirected), &owner).unwrap_err(),
+            invalid.into()
         );
 
         for duplicate in [false, true] {
@@ -609,10 +612,9 @@ mod tests {
                 queue.push_back(marker.clone());
                 queue.push_back(marker);
             }
-            assert!(
-                Engine::from_rollback_image(round_trip(forged), &owner)
-                    .unwrap_err()
-                    .contains("queued resume markers")
+            assert_eq!(
+                Engine::from_rollback_image(round_trip(forged), &owner).unwrap_err(),
+                crate::engine::NativeSnapshotError::ResumeMarkers.into()
             );
         }
 

@@ -28,40 +28,34 @@ pub(crate) use scoped::PreparedEffectScopedConstraint;
 mod constraints;
 use relation::PreparedEffectDefinitions;
 mod scope;
-pub(crate) use scope::{PreparedEffectReadScope, PreparedEffectScopeEdit};
+pub(crate) use scope::PreparedEffectReadScope;
 mod functions;
 use functions::{Function, FunctionRef};
 mod completion;
-pub(crate) use completion::residual::{
-    EffectResidualPredicate, EffectResidualPredicateView, ReducedEffectCompletion,
-    ReducedEffectFunction, ReducedEffectPredicate, ReducedEffectPredicateView, ResidualFunction,
-    ResidualFunctionBody, ResidualFunctionRole, ResidualFunctionVariable,
-    ResidualPreparedPredicate, ResidualPreparedPredicateView, ResidualPreparedRow,
-    ResidualPreparedRowView, ResidualRowExpression, ResidualRowScope,
-};
+#[cfg(test)]
+pub(crate) use completion::residual::{EffectResidualPredicateView, ResidualFunctionRole};
+
 pub(crate) use completion::{
-    BoundScopedEffectCompletion, GuardedEffectFunction, PreparedEffectImportedRef,
-    PreparedEffectImportedRelation, PreparedEffectScopedBinding, ScopedEffectCompletion,
+    BoundScopedEffectCompletion, PreparedEffectImportedRef, ScopedEffectCompletion,
 };
 pub(crate) use functions::{
     PreparedEffectParameterScope, PreparedEffectUnknownEligibility, PreparedEffectUnknownRef,
 };
 mod scoped;
 pub(crate) use closure::{
-    ConstantEffectProduct, EffectPredicateObservation, EffectPredicateRegion, EffectRowObservation,
-    EffectRowRegion, GuardedEffectPredicate, GuardedEffectRow, PreparedEffectActualInputs,
-    PreparedEffectCompletion, PreparedEffectRowProjection, PreparedEffectTerms,
-    PrincipalEffectClosure,
+    ConstantEffectProduct, PreparedEffectActualInputs, PreparedEffectCompletion,
+    PreparedEffectRowProjection, PreparedEffectTerms, PrincipalEffectClosure,
 };
+#[cfg(test)]
+pub(crate) use closure::{EffectPredicateRegion, EffectRowRegion};
 pub(crate) use declaration::PreparedEffectDeclaration;
 use scoped::ScopedObligation;
 mod substitution;
 pub(crate) use substitution::PreparedEffectTermEdit;
 mod transaction;
-pub(crate) use transaction::{
-    PreparedEffectCheckpoint, PreparedEffectDelta, PreparedEffectReplayMismatch,
-    PreparedEffectReplayRoot, PreparedEffectRestoreFailure,
-};
+pub(crate) use transaction::{PreparedEffectCheckpoint, PreparedEffectDelta};
+#[cfg(test)]
+pub(crate) use transaction::{PreparedEffectReplayMismatch, PreparedEffectReplayRoot};
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

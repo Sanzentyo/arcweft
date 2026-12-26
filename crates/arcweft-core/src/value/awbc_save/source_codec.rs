@@ -14,7 +14,7 @@ mod tests;
 use super::AwbcRuntimeValueSnapshot;
 use crate::entry::RuntimeSchemaLimits;
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter, TaskSourceFrame};
 use crate::value::{RuntimeValue, RuntimeValueView};
 
 const DOMAIN: &[u8] = b"arcweft.runtime.literal-source.v1\0";
@@ -349,6 +349,7 @@ impl PreparedRuntimeLiteralSource<'_> {
 }
 
 impl AwbcRuntimeValueSnapshot {
+    #[cfg(test)]
     pub(crate) fn prepare_literal_source_encoding<'a>(
         &'a self,
         limits: RuntimeLiteralSourceLimits,
@@ -368,7 +369,7 @@ impl AwbcRuntimeValueSnapshot {
         meter.status()?;
         let result = (|| {
             Counts::limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_source(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let values = resources.work().limits();
             let mut reader = Reader::new(bytes, limits, values, meter);
             reader.frame(false)?;
@@ -437,7 +438,7 @@ impl<'a> RuntimeValueView<'a> {
 
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     length: usize,
     counts: Counts,
 }
@@ -451,7 +452,7 @@ impl<'a> Writer<'a> {
     ) -> Self {
         Self {
             output,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(3)),
             length: 0,
             counts: Counts::new(limits, values),
         }
@@ -467,7 +468,7 @@ impl<'a> Writer<'a> {
             self.counts.limits.encoded_bytes,
         )?;
         if let Some(meter) = &mut self.meter {
-            charge_source(meter, bytes.len())?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);
@@ -479,6 +480,9 @@ impl<'a> Writer<'a> {
     }
     fn boolean(&mut self, value: bool) -> Result<(), RuntimeLiteralSourceError> {
         self.tag(u8::from(value))
+    }
+    fn u16(&mut self, value: u16) -> Result<(), RuntimeLiteralSourceError> {
+        self.bytes(&value.to_le_bytes())
     }
     fn u32(&mut self, value: u32) -> Result<(), RuntimeLiteralSourceError> {
         self.bytes(&value.to_le_bytes())
@@ -497,7 +501,7 @@ impl<'a> Writer<'a> {
     fn node(&mut self, depth: usize) -> Result<(), RuntimeLiteralSourceError> {
         self.counts.node(depth)?;
         if let Some(meter) = &mut self.meter {
-            meter.charge_work(1)?;
+            meter.visit_node()?;
         }
         Ok(())
     }
@@ -558,6 +562,11 @@ impl<'a, 'meter> Reader<'a, 'meter> {
                 offset,
             }),
         }
+    }
+    fn u16(&mut self) -> Result<u16, RuntimeLiteralSourceError> {
+        Ok(u16::from_le_bytes(
+            self.take(2)?.try_into().expect("two source bytes"),
+        ))
     }
     fn u32(&mut self) -> Result<u32, RuntimeLiteralSourceError> {
         Ok(u32::from_le_bytes(
@@ -635,17 +644,4 @@ impl<'a, 'meter> Reader<'a, 'meter> {
         }
         Ok(value)
     }
-}
-
-fn charge_source(
-    meter: &mut TaskSemanticMeter,
-    bytes: usize,
-) -> Result<(), RuntimeLiteralSourceError> {
-    let bytes = u64::try_from(bytes).map_err(|_| RuntimeLiteralSourceError::Arithmetic)?;
-    meter.charge_work(
-        bytes
-            .checked_mul(3)
-            .ok_or(RuntimeLiteralSourceError::Arithmetic)?,
-    )?;
-    Ok(())
 }

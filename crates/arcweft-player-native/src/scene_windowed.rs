@@ -247,10 +247,12 @@ enum NativeSceneWindowError {
         #[source]
         source: std::io::Error,
     },
-    #[error("failed to encode native player session save: {message}")]
-    NativePlayerSessionSaveEncode { message: String },
-    #[error("failed to decode native player session save: {message}")]
-    NativePlayerSessionSaveDecode { message: String },
+    #[error("failed to encode native player session save: {0}")]
+    NativePlayerSessionSaveEncode(#[source] arcweft_data::DataError),
+    #[error("failed to decode native player session save: {0}")]
+    NativePlayerSessionSaveDecode(#[source] arcweft_data::DataError),
+    #[error("native restore archive has {actual} generations, exceeding the limit of {limit}")]
+    ArchiveGenerationLimit { actual: usize, limit: usize },
     #[error("player input snapshot restore failed: {0}")]
     InputSnapshot(#[from] InputControllerSnapshotError),
     #[error("platform wheel input normalization failed: {0}")]
@@ -367,11 +369,7 @@ impl NativePlayerSessionSave {
             NATIVE_PLAYER_SESSION_SAVE_SCHEMA_VERSION,
             &arcweft_save::SaveDecodeOptions::default(),
         )
-        .map_err(
-            |error| NativeSceneWindowError::NativePlayerSessionSaveDecode {
-                message: error.to_string(),
-            },
-        )
+        .map_err(NativeSceneWindowError::NativePlayerSessionSaveDecode)
     }
 }
 
@@ -853,18 +851,9 @@ fn surrounding_excerpt_range(text: &str, cursor: usize, anchor: usize) -> Option
     if last.saturating_sub(first) > max_len {
         return None;
     }
-    let mut start = last.saturating_sub(max_len);
-    while start < first && !text.is_char_boundary(start) {
-        start = start.saturating_add(1);
-    }
-    if start > first {
-        start = first;
-    }
-    let mut end = text.len().min(start.saturating_add(max_len));
-    while end > last && !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    if end < last || start > end {
+    let start = text.ceil_char_boundary(last.saturating_sub(max_len));
+    let end = text.floor_char_boundary(start.saturating_add(max_len));
+    if start > first || end < last {
         return None;
     }
     Some((start, end))
@@ -1015,8 +1004,7 @@ fn restored_windowed_runtime_and_input(
         entry: options.entry.clone(),
         ..BundleSessionOptions::for_player()
     };
-    let mut input = InputController::default();
-    input.enable_dialogue_backlog();
+    let mut input = InputController::for_player();
     let Some(path) = options.session_load.as_deref() else {
         let runtime = WindowedRuntimeOwner::from_bundle_with_desktop_backend(
             bundle,
@@ -1032,8 +1020,9 @@ fn restored_windowed_runtime_and_input(
     let limit =
         arcweft_core::entry::RuntimeSchemaLimits::engine_default().max_sequence_items as usize;
     if options.session_archives.len() > limit {
-        return Err(NativeSceneWindowError::NativePlayerSessionSaveDecode {
-            message: "native restore archive exceeds the generation collection limit".into(),
+        return Err(NativeSceneWindowError::ArchiveGenerationLimit {
+            actual: options.session_archives.len(),
+            limit,
         });
     }
     let archived = options
@@ -1101,11 +1090,7 @@ fn save_native_player_session(
         arcweft_save::SaveSchemaId::new(NATIVE_PLAYER_SESSION_SAVE_SCHEMA_ID),
         NATIVE_PLAYER_SESSION_SAVE_SCHEMA_VERSION,
     )
-    .map_err(
-        |error| NativeSceneWindowError::NativePlayerSessionSaveEncode {
-            message: error.to_string(),
-        },
-    )?;
+    .map_err(NativeSceneWindowError::NativePlayerSessionSaveEncode)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1140,6 +1125,14 @@ mod tests {
             input: InputControllerSnapshot::default(),
             next_tick: std::num::NonZeroU64::new(2).unwrap(),
         };
+        let bytes = arcweft_save::encode_typed_json_save(
+            &save,
+            arcweft_save::SaveSchemaId::new(NATIVE_PLAYER_SESSION_SAVE_SCHEMA_ID),
+            NATIVE_PLAYER_SESSION_SAVE_SCHEMA_VERSION,
+        )
+        .unwrap();
+        assert_eq!(NativePlayerSessionSave::decode(&bytes).unwrap(), save);
+
         let mut payload = serde_json::to_value(save).unwrap();
         payload
             .as_object_mut()
@@ -1155,8 +1148,14 @@ mod tests {
         .unwrap();
 
         let error = NativePlayerSessionSave::decode(&bytes).unwrap_err();
-
-        assert!(error.to_string().contains("predecessor"));
+        let super::NativeSceneWindowError::NativePlayerSessionSaveDecode(error) = error else {
+            panic!("unexpected save rejection: {error:?}");
+        };
+        assert_eq!(error.kind(), &arcweft_data::DataErrorKind::UnknownField);
+        assert_eq!(
+            error.path(),
+            &arcweft_data::DataPath::root().field("predecessor")
+        );
     }
 
     #[test]

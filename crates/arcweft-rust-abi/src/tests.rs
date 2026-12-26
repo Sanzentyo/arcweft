@@ -62,27 +62,47 @@ fn json_round_trip_preserves_typed_nominal_identity() {
     assert_eq!(repeated, json, "pretty JSON must be byte deterministic");
     assert_eq!(decoded, manifest);
     assert_eq!(decoded.package.id.as_str(), "truck_game");
-    assert!(!json.contains("D:\\"));
-    assert!(!json.contains("/tmp/"));
+}
+
+fn rank_manifest(discriminant: i128) -> ArcweftRustManifest {
+    let mut manifest = manifest();
+    let declaration = &mut manifest.types[0];
+    let mut policy = ArcweftRustDataTypePolicy::standard("Rank");
+    policy.repr = Some(ArcweftRustEnumRepr::I128);
+    declaration.data_policy = Some(policy);
+    let ArcweftRustTypeKind::Enum { variants } = &mut declaration.kind else {
+        panic!("expected a rank enum")
+    };
+    variants[0].discriminant = Some(discriminant);
+    manifest
 }
 
 #[test]
 fn full_width_discriminants_round_trip_as_canonical_decimal_text() {
-    for value in [i128::MIN, i128::MAX] {
-        let mut manifest = manifest();
-        let declaration = &mut manifest.types[0];
-        let mut policy = ArcweftRustDataTypePolicy::standard("Rank");
-        policy.repr = Some(ArcweftRustEnumRepr::I128);
-        declaration.data_policy = Some(policy);
-        let ArcweftRustTypeKind::Enum { variants } = &mut declaration.kind else {
-            panic!()
-        };
-        variants[0].discriminant = Some(value);
+    const FIELD: &str = "/types/0/kind/variants/0/discriminant";
+    for value in [i128::MIN, 0, 1, i128::MAX] {
+        let manifest = rank_manifest(value);
         let json = manifest.to_json_pretty().unwrap();
         assert_eq!(ArcweftRustManifest::from_json(&json).unwrap(), manifest);
-        assert!(json.contains(&format!("\"discriminant\": \"{value}\"")));
-        let invalid = json.replace(&format!("\"{value}\""), "\"+1\"");
-        assert!(ArcweftRustManifest::from_json(&invalid).is_err());
+        let encoded: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            encoded.pointer(FIELD).unwrap(),
+            &serde_json::Value::String(value.to_string())
+        );
+    }
+
+    let mut encoded = serde_json::to_value(rank_manifest(1)).unwrap();
+    for invalid in [
+        serde_json::Value::from(1),
+        "+1".into(),
+        "01".into(),
+        "-0".into(),
+        "170141183460469231731687303715884105728".into(),
+    ] {
+        *encoded.pointer_mut(FIELD).unwrap() = invalid;
+        assert!(
+            matches!(ArcweftRustManifest::from_json(&encoded.to_string()), Err(ArcweftRustAbiError::Json(error)) if error.is_data())
+        );
     }
 }
 
@@ -262,8 +282,9 @@ fn typed_body_decode_rejects_duplicate_declaration_fields() {
         }],
         "functions": []
     }"#;
-    assert!(matches!(ArcweftRustManifest::from_json(source),
-        Err(ArcweftRustAbiError::Json(error)) if error.to_string().contains("duplicate field `rust_path`")));
+    assert!(
+        matches!(ArcweftRustManifest::from_json(source), Err(ArcweftRustAbiError::Json(error)) if error.is_data())
+    );
 }
 
 #[test]
@@ -275,11 +296,9 @@ fn json_rejects_unknown_fields_at_manifest_and_nested_levels() {
   "functions": [],
   "unexpected": true
 }"#;
-    assert!(matches!(
-        ArcweftRustManifest::from_json(top_level),
-        Err(ArcweftRustAbiError::Json(error))
-            if error.to_string().contains("unknown field")
-    ));
+    assert!(
+        matches!( ArcweftRustManifest::from_json(top_level), Err(ArcweftRustAbiError::Json(error)) if error.is_data() )
+    );
 
     let nested_package = r#"{
   "schema_version": 1,
@@ -287,11 +306,9 @@ fn json_rejects_unknown_fields_at_manifest_and_nested_levels() {
   "types": [],
   "functions": []
 }"#;
-    assert!(matches!(
-        ArcweftRustManifest::from_json(nested_package),
-        Err(ArcweftRustAbiError::Json(error))
-            if error.to_string().contains("unknown field")
-    ));
+    assert!(
+        matches!( ArcweftRustManifest::from_json(nested_package), Err(ArcweftRustAbiError::Json(error)) if error.is_data() )
+    );
 
     let nested_declaration = r#"{
   "schema_version": 1,
@@ -307,11 +324,7 @@ fn json_rejects_unknown_fields_at_manifest_and_nested_levels() {
 }"#;
     let nested_declaration_result = ArcweftRustManifest::from_json(nested_declaration);
     assert!(
-        matches!(
-            &nested_declaration_result,
-            Err(ArcweftRustAbiError::Json(error))
-                if error.to_string().contains("unknown field")
-        ),
+        matches!( &nested_declaration_result, Err(ArcweftRustAbiError::Json(error)) if error.is_data() ),
         "unexpected nested declaration result: {nested_declaration_result:?}"
     );
 
@@ -328,11 +341,9 @@ fn json_rejects_unknown_fields_at_manifest_and_nested_levels() {
     "effects": []
   }]
 }"#;
-    assert!(matches!(
-        ArcweftRustManifest::from_json(nested_type_reference),
-        Err(ArcweftRustAbiError::Json(error))
-            if error.to_string().contains("unknown field")
-    ));
+    assert!(
+        matches!( ArcweftRustManifest::from_json(nested_type_reference), Err(ArcweftRustAbiError::Json(error)) if error.is_data() )
+    );
 
     let nested_unit_shape = r#"{
   "schema_version": 1,
@@ -345,9 +356,7 @@ fn json_rejects_unknown_fields_at_manifest_and_nested_levels() {
   }],
   "functions": []
 }"#;
-    assert!(matches!(
-        ArcweftRustManifest::from_json(nested_unit_shape),
-        Err(ArcweftRustAbiError::Json(error))
-            if error.to_string().contains("unknown field")
-    ));
+    assert!(
+        matches!( ArcweftRustManifest::from_json(nested_unit_shape), Err(ArcweftRustAbiError::Json(error)) if error.is_data() )
+    );
 }

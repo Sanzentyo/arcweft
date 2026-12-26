@@ -1,17 +1,14 @@
 use super::{
-    RuntimeExternalCallBackend, RuntimeExternalCallContext, RuntimeFixedArgs, RuntimeFloat32Args,
-    RuntimeFloat64Args, RuntimeI32Args, RuntimeI64Args, RuntimeMathCallBackend,
-    RuntimePureCallBackend, RuntimePureFunctionRef, RuntimePureRepeatedI64Batch,
-    RuntimePureScalarInteger, VmRuntimePureCallBackend,
+    RuntimeExternalCallBackend, RuntimeExternalCallContext, RuntimeFloatBatch, RuntimeI32Args,
+    RuntimeI64Args, RuntimeMathCallBackend, RuntimePureCallBackend, RuntimePureFunctionRef,
+    RuntimePureRepeatedI64Batch, RuntimePureScalarInteger, VmRuntimePureCallBackend,
 };
-use crate::math::{DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64};
 use crate::pattern::RuntimeSemanticTypeId;
-use crate::plan::{RuntimePureInputType, RuntimePureOutputType};
+use crate::plan::RuntimePureOutputType;
 use crate::step::RuntimePureCallStats;
 use crate::task::RuntimeProgramOwner;
 use crate::value::{
-    RuntimeCallTarget, RuntimeEvalError, RuntimeExactInteger, RuntimeIntrinsic, RuntimeValue,
-    runtime_value_label,
+    RuntimeCallTarget, RuntimeEvalError, RuntimeExactInteger, RuntimeValue, runtime_value_label,
 };
 use arcweft_interaction_model::dialogue::{
     CharacterDialogueOperation, CharacterDialoguePatchField,
@@ -111,6 +108,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         if helper.body.is_executable() {
             return Ok(None);
         }
+        helper.validate_numeric_call(RuntimePureOutputType::I32, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_stack_packs += 1;
@@ -129,13 +127,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         if helper.body.is_executable() {
             return Ok(None);
         }
-        if args.len() > RuntimeI32Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI32Args::MAX,
-                found: args.len(),
-            });
-        }
+        helper.validate_numeric_call(RuntimePureOutputType::I32, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);
@@ -152,23 +144,12 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         out: &mut [i32],
     ) -> Result<(), RuntimeEvalError> {
-        if arity > RuntimeI32Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI32Args::MAX,
-                found: arity,
-            });
-        }
-        if flat_inputs.len() != out.len().saturating_mul(arity) {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure flat batch expected {} input value(s), got {}",
-                    out.len().saturating_mul(arity),
-                    flat_inputs.len()
-                ),
-            });
-        }
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I32,
+            flat_inputs.len(),
+            arity,
+            out.len(),
+        )?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += out.len();
         self.stats.flat_batch_calls += 1;
@@ -206,23 +187,12 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         rows: usize,
     ) -> Result<i64, RuntimeEvalError> {
-        if arity > RuntimeI32Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI32Args::MAX,
-                found: arity,
-            });
-        }
-        if flat_inputs.len() != rows.saturating_mul(arity) {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure flat batch expected {} input value(s), got {}",
-                    rows.saturating_mul(arity),
-                    flat_inputs.len()
-                ),
-            });
-        }
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I32,
+            flat_inputs.len(),
+            arity,
+            rows,
+        )?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += rows;
         self.stats.flat_batch_calls += 1;
@@ -390,24 +360,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         if helper.body.is_executable() {
             return Ok(None);
         }
-        if args.len() > RuntimeFixedArgs::<T>::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeFixedArgs::<T>::MAX,
-                found: args.len(),
-            });
-        }
-        if helper.output_type != T::OUTPUT_TYPE
-            || !helper
-                .inputs
-                .iter()
-                .all(|input| input.abi() == T::INPUT_TYPE)
-        {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: "exact integer call type does not match helper signature".to_owned(),
-            });
-        }
+        helper.validate_numeric_call(T::OUTPUT_TYPE, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);
@@ -424,7 +377,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         out: &mut [T],
     ) -> Result<(), RuntimeEvalError> {
-        validate_exact_int_flat_batch_shape::<T>(helper, flat_inputs.len(), arity, out.len())?;
+        helper.validate_numeric_batch(T::OUTPUT_TYPE, flat_inputs.len(), arity, out.len())?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += out.len();
         self.stats.flat_batch_calls += 1;
@@ -462,7 +415,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         rows: usize,
     ) -> Result<i64, RuntimeEvalError> {
-        validate_exact_int_flat_batch_shape::<T>(helper, flat_inputs.len(), arity, rows)?;
+        helper.validate_numeric_batch(T::OUTPUT_TYPE, flat_inputs.len(), arity, rows)?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += rows;
         self.stats.flat_batch_calls += 1;
@@ -477,9 +430,8 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
                 let value =
                     self.scratch
                         .evaluate_exact_int_slice::<T>(helper.plan(), helper.id(), &[])?;
-                sum = sum.wrapping_add(
-                    T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64(helper.name)?,
-                );
+                sum = sum
+                    .wrapping_add(T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64()?);
             }
             return Ok(sum);
         }
@@ -487,9 +439,8 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
             let value =
                 self.scratch
                     .evaluate_exact_int_slice::<T>(helper.plan(), helper.id(), row)?;
-            sum = sum.wrapping_add(
-                T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64(helper.name)?,
-            );
+            sum =
+                sum.wrapping_add(T::try_from_runtime_value(helper.name, value)?.try_sum_as_i64()?);
         }
         Ok(sum)
     }
@@ -502,6 +453,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         if helper.body.is_executable() {
             return Ok(None);
         }
+        helper.validate_numeric_call(RuntimePureOutputType::I64, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_stack_packs += 1;
@@ -525,13 +477,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         if helper.body.is_executable() {
             return Ok(None);
         }
-        if args.len() > RuntimeI64Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI64Args::MAX,
-                found: args.len(),
-            });
-        }
+        helper.validate_numeric_call(RuntimePureOutputType::I64, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);
@@ -552,16 +498,7 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         rows: &[RuntimeI64Args],
         out: &mut [i64],
     ) -> Result<(), RuntimeEvalError> {
-        if rows.len() != out.len() {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure batch expected {} output slot(s), got {}",
-                    rows.len(),
-                    out.len()
-                ),
-            });
-        }
+        helper.validate_i64_rows(rows, out.len())?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += rows.len();
         self.stats.pure_calls += rows.len();
@@ -597,23 +534,12 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         out: &mut [i64],
     ) -> Result<(), RuntimeEvalError> {
-        if arity > RuntimeI64Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI64Args::MAX,
-                found: arity,
-            });
-        }
-        if flat_inputs.len() != out.len().saturating_mul(arity) {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure flat batch expected {} input value(s), got {}",
-                    out.len().saturating_mul(arity),
-                    flat_inputs.len()
-                ),
-            });
-        }
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I64,
+            flat_inputs.len(),
+            arity,
+            out.len(),
+        )?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += out.len();
         self.stats.flat_batch_calls += 1;
@@ -669,23 +595,12 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         arity: usize,
         rows: usize,
     ) -> Result<i64, RuntimeEvalError> {
-        if arity > RuntimeI64Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeI64Args::MAX,
-                found: arity,
-            });
-        }
-        if flat_inputs.len() != rows.saturating_mul(arity) {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure flat batch expected {} input value(s), got {}",
-                    rows.saturating_mul(arity),
-                    flat_inputs.len()
-                ),
-            });
-        }
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I64,
+            flat_inputs.len(),
+            arity,
+            rows,
+        )?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += rows;
         self.stats.flat_batch_calls += 1;
@@ -755,144 +670,41 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
         Ok(sum)
     }
 
-    fn call_f32_slice(
+    fn call_float_slice<T: crate::pure::RuntimePureFloat>(
         &mut self,
         helper: RuntimePureFunctionRef<'_>,
-        args: &[f32],
-    ) -> Result<Option<f32>, RuntimeEvalError> {
+        args: &[T],
+    ) -> Result<Option<T>, RuntimeEvalError> {
         if helper.body.is_executable() {
             return Ok(None);
         }
-        if args.len() > RuntimeFloat32Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeFloat32Args::MAX,
-                found: args.len(),
-            });
-        }
+        helper.validate_numeric_call(T::OUTPUT, args.len())?;
         self.stats.pure_calls += 1;
         self.stats.vm_calls += 1;
         self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);
-        let value = self
-            .scratch
-            .evaluate_f32_slice(helper.plan(), helper.id(), args)?;
-        runtime_value_into_f32_result(helper, value).map(Some)
+        self.scratch.evaluate_float_slice(helper, args).map(Some)
     }
 
-    fn call_f32_flat_batch(
+    fn call_float_flat_batch<T: crate::pure::RuntimePureFloat>(
         &mut self,
         helper: RuntimePureFunctionRef<'_>,
-        flat_inputs: &[f32],
+        flat_inputs: &[T],
         arity: usize,
-        out: &mut [f32],
+        out: &mut [T],
     ) -> Result<(), RuntimeEvalError> {
-        validate_float_flat_batch_shape(
-            helper,
-            RuntimePureInputType::F32,
-            RuntimePureOutputType::F32,
-            RuntimeFloat32Args::MAX,
-            flat_inputs.len(),
-            arity,
-            out.len(),
-        )?;
+        let bytes = std::mem::size_of_val(out);
+        let rows = out.len();
+        let batch = RuntimeFloatBatch::new(helper, flat_inputs, arity, out)?;
         self.stats.batch_calls += 1;
-        self.stats.batch_items += out.len();
+        self.stats.batch_items += rows;
         self.stats.flat_batch_calls += 1;
-        self.stats.flat_batch_items += out.len();
+        self.stats.flat_batch_items += rows;
         self.stats.flat_batch_bytes_borrowed += std::mem::size_of_val(flat_inputs);
-        self.stats.pure_calls += out.len();
-        self.stats.vm_calls += out.len();
+        self.stats.pure_calls += rows;
+        self.stats.vm_calls += rows;
         self.stats.arg_bytes_borrowed += std::mem::size_of_val(flat_inputs);
-        self.stats.result_bytes_copied += std::mem::size_of_val(out);
-        if arity == 0 {
-            return out.iter_mut().try_for_each(|slot| {
-                let value = self
-                    .scratch
-                    .evaluate_f32_slice(helper.plan(), helper.id(), &[])?;
-                *slot = runtime_value_into_f32_result(helper, value)?;
-                Ok(())
-            });
-        }
-        flat_inputs
-            .chunks_exact(arity)
-            .zip(out.iter_mut())
-            .try_for_each(|(row, slot)| {
-                let value = self
-                    .scratch
-                    .evaluate_f32_slice(helper.plan(), helper.id(), row)?;
-                *slot = runtime_value_into_f32_result(helper, value)?;
-                Ok(())
-            })
-    }
-
-    fn call_f64_slice(
-        &mut self,
-        helper: RuntimePureFunctionRef<'_>,
-        args: &[f64],
-    ) -> Result<Option<f64>, RuntimeEvalError> {
-        if helper.body.is_executable() {
-            return Ok(None);
-        }
-        if args.len() > RuntimeFloat64Args::MAX {
-            return Err(RuntimeEvalError::TooManyPureArgs {
-                helper: helper.name.to_owned(),
-                max: RuntimeFloat64Args::MAX,
-                found: args.len(),
-            });
-        }
-        self.stats.pure_calls += 1;
-        self.stats.vm_calls += 1;
-        self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);
-        let value = self
-            .scratch
-            .evaluate_f64_slice(helper.plan(), helper.id(), args)?;
-        runtime_value_into_f64_result(helper, value).map(Some)
-    }
-
-    fn call_f64_flat_batch(
-        &mut self,
-        helper: RuntimePureFunctionRef<'_>,
-        flat_inputs: &[f64],
-        arity: usize,
-        out: &mut [f64],
-    ) -> Result<(), RuntimeEvalError> {
-        validate_float_flat_batch_shape(
-            helper,
-            RuntimePureInputType::F64,
-            RuntimePureOutputType::F64,
-            RuntimeFloat64Args::MAX,
-            flat_inputs.len(),
-            arity,
-            out.len(),
-        )?;
-        self.stats.batch_calls += 1;
-        self.stats.batch_items += out.len();
-        self.stats.flat_batch_calls += 1;
-        self.stats.flat_batch_items += out.len();
-        self.stats.flat_batch_bytes_borrowed += std::mem::size_of_val(flat_inputs);
-        self.stats.pure_calls += out.len();
-        self.stats.vm_calls += out.len();
-        self.stats.arg_bytes_borrowed += std::mem::size_of_val(flat_inputs);
-        self.stats.result_bytes_copied += std::mem::size_of_val(out);
-        if arity == 0 {
-            return out.iter_mut().try_for_each(|slot| {
-                let value = self
-                    .scratch
-                    .evaluate_f64_slice(helper.plan(), helper.id(), &[])?;
-                *slot = runtime_value_into_f64_result(helper, value)?;
-                Ok(())
-            });
-        }
-        flat_inputs
-            .chunks_exact(arity)
-            .zip(out.iter_mut())
-            .try_for_each(|(row, slot)| {
-                let value = self
-                    .scratch
-                    .evaluate_f64_slice(helper.plan(), helper.id(), row)?;
-                *slot = runtime_value_into_f64_result(helper, value)?;
-                Ok(())
-            })
+        self.stats.result_bytes_copied += bytes;
+        batch.evaluate(|args| self.scratch.evaluate_float_slice(helper, args))
     }
 
     fn call_values(
@@ -925,82 +737,8 @@ impl<E: RuntimeExternalCallBackend> RuntimePureCallBackend for VmRuntimePureCall
 }
 
 impl<E> RuntimeMathCallBackend for VmRuntimePureCallBackend<E> {
-    fn call_math_matmul_f32(
-        &mut self,
-        lhs: &DenseMatrixF32,
-        rhs: &DenseMatrixF32,
-    ) -> Result<DenseMatrixF32, RuntimeEvalError> {
+    fn record_scalar_math(&mut self, _: usize, _: usize) {
         self.stats.math_calls += 1;
-        lhs.matmul_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathMatmulF32.as_label().to_owned(),
-                reason: error.to_string(),
-            })
-    }
-
-    fn call_math_matrix_add_f32(
-        &mut self,
-        lhs: &DenseMatrixF32,
-        rhs: &DenseMatrixF32,
-    ) -> Result<DenseMatrixF32, RuntimeEvalError> {
-        self.stats.math_calls += 1;
-        lhs.add_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathMatrixAddF32.as_label().to_owned(),
-                reason: error.to_string(),
-            })
-    }
-
-    fn call_math_tensor_add_f32(
-        &mut self,
-        lhs: &DenseTensorF32,
-        rhs: &DenseTensorF32,
-    ) -> Result<DenseTensorF32, RuntimeEvalError> {
-        self.stats.math_calls += 1;
-        lhs.add_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathTensorAddF32.as_label().to_owned(),
-                reason: error.to_string(),
-            })
-    }
-
-    fn call_math_matmul_f64(
-        &mut self,
-        lhs: &DenseMatrixF64,
-        rhs: &DenseMatrixF64,
-    ) -> Result<DenseMatrixF64, RuntimeEvalError> {
-        self.stats.math_calls += 1;
-        lhs.matmul_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathMatmulF64.as_label().to_owned(),
-                reason: error.to_string(),
-            })
-    }
-
-    fn call_math_matrix_add_f64(
-        &mut self,
-        lhs: &DenseMatrixF64,
-        rhs: &DenseMatrixF64,
-    ) -> Result<DenseMatrixF64, RuntimeEvalError> {
-        self.stats.math_calls += 1;
-        lhs.add_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathMatrixAddF64.as_label().to_owned(),
-                reason: error.to_string(),
-            })
-    }
-
-    fn call_math_tensor_add_f64(
-        &mut self,
-        lhs: &DenseTensorF64,
-        rhs: &DenseTensorF64,
-    ) -> Result<DenseTensorF64, RuntimeEvalError> {
-        self.stats.math_calls += 1;
-        lhs.add_scalar(rhs)
-            .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                name: RuntimeIntrinsic::MathTensorAddF64.as_label().to_owned(),
-                reason: error.to_string(),
-            })
     }
 }
 
@@ -1042,110 +780,4 @@ fn runtime_value_into_i32_result(
     value: RuntimeValue,
 ) -> Result<i32, RuntimeEvalError> {
     i32::try_from_runtime_value(helper.name, value)
-}
-
-fn runtime_value_into_f32_result(
-    helper: RuntimePureFunctionRef<'_>,
-    value: RuntimeValue,
-) -> Result<f32, RuntimeEvalError> {
-    match value {
-        RuntimeValue::F32(value) => Ok(value),
-        value => Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure f32 result expected f32, got {}",
-                runtime_value_label(&value)
-            ),
-        }),
-    }
-}
-
-fn runtime_value_into_f64_result(
-    helper: RuntimePureFunctionRef<'_>,
-    value: RuntimeValue,
-) -> Result<f64, RuntimeEvalError> {
-    match value {
-        RuntimeValue::F64(value) => Ok(value),
-        value => Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure f64 result expected f64, got {}",
-                runtime_value_label(&value)
-            ),
-        }),
-    }
-}
-
-fn validate_exact_int_flat_batch_shape<T: RuntimePureScalarInteger>(
-    helper: RuntimePureFunctionRef<'_>,
-    flat_input_len: usize,
-    arity: usize,
-    rows: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arity > RuntimeFixedArgs::<T>::MAX {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: RuntimeFixedArgs::<T>::MAX,
-            found: arity,
-        });
-    }
-    if helper.output_type != T::OUTPUT_TYPE
-        || !helper
-            .inputs
-            .iter()
-            .all(|input| input.abi() == T::INPUT_TYPE)
-    {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: "exact integer batch type does not match helper signature".to_owned(),
-        });
-    }
-    if flat_input_len != rows.saturating_mul(arity) {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure flat batch expected {} input value(s), got {}",
-                rows.saturating_mul(arity),
-                flat_input_len
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn validate_float_flat_batch_shape(
-    helper: RuntimePureFunctionRef<'_>,
-    input_type: RuntimePureInputType,
-    output_type: RuntimePureOutputType,
-    max_arity: usize,
-    flat_input_len: usize,
-    arity: usize,
-    rows: usize,
-) -> Result<(), RuntimeEvalError> {
-    if arity > max_arity {
-        return Err(RuntimeEvalError::TooManyPureArgs {
-            helper: helper.name.to_owned(),
-            max: max_arity,
-            found: arity,
-        });
-    }
-    if helper.output_type != output_type
-        || !helper.inputs.iter().all(|input| input.abi() == input_type)
-    {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: "float batch type does not match helper signature".to_owned(),
-        });
-    }
-    if flat_input_len != rows.saturating_mul(arity) {
-        return Err(RuntimeEvalError::UnsupportedPure {
-            name: helper.name.to_owned(),
-            reason: format!(
-                "pure flat batch expected {} input value(s), got {}",
-                rows.saturating_mul(arity),
-                flat_input_len
-            ),
-        });
-    }
-    Ok(())
 }

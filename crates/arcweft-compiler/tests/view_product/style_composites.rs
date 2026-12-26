@@ -376,7 +376,11 @@ fn native_style_composite_source_rejects_invalid_binding_domains_precision_and_t
             let error = project_view_fixture(&source, "arcweft-test://style-composite-rejection")
                 .compile()
                 .expect_err(value);
-            assert_eq!(error.stage(), "type-check", "{kind} = {value}: {error:?}");
+            assert_eq!(
+                error.stage(),
+                arcweft_compiler::project::ProjectCompileStage::TypeCheck,
+                "{kind} = {value}: {error:?}"
+            );
         }
     }
 }
@@ -387,7 +391,10 @@ fn native_style_composite_duplicate_named_arguments_are_rejected_at_hir_readines
     let error = project_view_fixture(source, "arcweft-test://style-duplicate-named-argument")
         .compile()
         .unwrap_err();
-    assert_eq!(error.stage(), "readiness");
+    assert_eq!(
+        error.stage(),
+        arcweft_compiler::project::ProjectCompileStage::Readiness
+    );
 }
 
 #[test]
@@ -422,5 +429,8 @@ fn native_style_composite_token_constants_enforce_cycles_and_the_native_depth_bo
     let error = project_view_fixture(source, "arcweft-test://style-composite-cycle")
         .compile()
         .unwrap_err();
-    assert_eq!(error.stage(), "type-check");
+    assert_eq!(
+        error.stage(),
+        arcweft_compiler::project::ProjectCompileStage::TypeCheck
+    );
 }

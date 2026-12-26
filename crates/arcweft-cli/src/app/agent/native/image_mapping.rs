@@ -54,15 +54,7 @@ pub(super) fn agent_capture_uri(
     extension: &str,
     options: &AgentObserveOptions,
 ) -> String {
-    let name = if let Some(view_id) = &options.view {
-        agent_scoped_capture_name("view", view_id, default_name)
-    } else if let Some(object_id) = &options.object {
-        agent_scoped_capture_name("object", object_id, default_name)
-    } else if let Some(layer) = &options.layer {
-        agent_scoped_capture_name("layer", layer, default_name)
-    } else {
-        default_name.to_owned()
-    };
+    let name = agent_capture_name(&options.scope, default_name);
     agent_frame_capture_uri_for_page(
         &report.session_id,
         report.tick,
@@ -70,15 +62,6 @@ pub(super) fn agent_capture_uri(
         extension,
         options.page.unwrap_or(0),
     )
-}
-
-pub(super) fn agent_frame_capture_uri(
-    session_id: &str,
-    tick: usize,
-    name: &str,
-    extension: &str,
-) -> String {
-    agent_frame_capture_uri_for_page(session_id, tick, name, extension, 0)
 }
 
 pub(super) fn agent_frame_capture_uri_for_page(
@@ -104,29 +87,59 @@ pub(super) fn agent_frame_capture_uri_base(
     format!("arcweft://session/{session_id}/frame/{tick}/{name}.{extension}")
 }
 
-pub(super) fn agent_scoped_capture_name(prefix: &str, scope: &str, default_name: &str) -> String {
-    let scope = agent_uri_component(scope);
-    if default_name == "color" {
-        format!("{prefix}.{scope}")
-    } else {
-        format!("{prefix}.{scope}.{default_name}")
+pub(super) fn agent_capture_name(scope: &AgentImageScope, name: &str) -> String {
+    match scope {
+        AgentImageScope::Viewport => name.to_owned(),
+        AgentImageScope::View { id } => agent_scoped_capture_name("view", id, name),
+        AgentImageScope::Layer { id } => agent_scoped_capture_name("layer", id, name),
+        AgentImageScope::Object { id } => agent_scoped_capture_name("object", id, name),
     }
 }
 
-pub(super) fn agent_uri_component(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-    let mut component = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-') {
-            component.push(char::from(byte));
-        } else {
-            component.push('%');
-            component.push(char::from(HEX[usize::from(byte >> 4)]));
-            component.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
+pub(super) fn agent_scoped_capture_name(prefix: &str, scope: &str, default_name: &str) -> String {
+    let component = agent_capture_component(scope);
+    if default_name == "color" {
+        format!("{prefix}.{component}")
+    } else {
+        format!("{prefix}.{component}.{default_name}")
     }
-    component
+}
+
+const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'-');
+
+pub(super) fn agent_uri_component(value: &str) -> String {
+    percent_encoding::utf8_percent_encode(value, COMPONENT).to_string()
+}
+
+/// A terminal attachment label in an ID must never be read as the requested attachment.
+fn agent_capture_component(id: &str) -> String {
+    let last = id.rsplit('.').next().unwrap_or_default();
+    if [
+        AgentObserveCaptureKind::Mask,
+        AgentObserveCaptureKind::ObjectId,
+    ]
+    .into_iter()
+    .any(|kind| last == kind.resource_name())
+    {
+        let prefix = &id[..id.len() - last.len()];
+        return format!(
+            "{}%{:02X}{}",
+            agent_uri_component(prefix),
+            last.as_bytes()[0],
+            &last[1..]
+        );
+    }
+    agent_uri_component(id)
+}
+
+pub(super) fn decode_capture_component(encoded: &str) -> Option<String> {
+    let id = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .ok()?;
+    (!id.is_empty() && agent_capture_component(&id) == encoded).then(|| id.into_owned())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,16 +237,17 @@ pub(super) fn agent_ceil_viewport_f32(value: f32, viewport_extent: u32) -> u32 {
     agent_clamp_viewport_f32(value.ceil(), viewport_extent)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the caller has selected the pixel rounding mode and unsigned casts saturate at both ends"
+)]
 pub(super) fn agent_clamp_viewport_f32(value: f32, viewport_extent: u32) -> u32 {
     if !value.is_finite() {
         return 0;
     }
-    let max = viewport_extent
-        .max(1)
-        .to_string()
-        .parse::<f32>()
-        .unwrap_or(f32::MAX);
-    value.clamp(0.0, max).to_string().parse().unwrap_or(0)
+    // Clamp in pixels. Large viewport sizes cannot round-trip through f32.
+    (value as u32).min(viewport_extent.max(1))
 }
 
 pub(super) fn agent_object_layers(object: &AgentObservedObject) -> Vec<String> {
@@ -336,7 +350,6 @@ pub(super) fn agent_observed_views(
                     tick,
                     &view_id,
                     &bbox,
-                    objects.len(),
                     object_refs,
                 ),
             })
@@ -364,122 +377,16 @@ pub(super) fn agent_view_capture_refs(
     tick: usize,
     view_id: &str,
     bbox: &AgentBBox,
-    object_count: usize,
     object_refs: Vec<String>,
-) -> AgentViewCaptureRefs {
-    let name = agent_scoped_capture_name("view", view_id, "color");
-    let object_id_name = agent_scoped_capture_name("view", view_id, "object-id");
-    let mask_name = agent_scoped_capture_name("view", view_id, "mask");
+) -> AgentCaptureRefs {
     let source = AgentCaptureSourceIdentity::View {
         id: view_id.to_owned(),
         parent_id: None,
-        object_count,
+        object_count: object_refs.len(),
         object_refs,
     };
-    AgentViewCaptureRefs {
-        captures: vec![
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_view_capture_ref(AgentViewCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source,
-            }),
-        ],
-    }
-}
-
-struct AgentViewCaptureRefSpec<'a> {
-    session_id: &'a str,
-    tick: usize,
-    name: &'a str,
-    image_kind: AgentObserveImageKind,
-    kind: AgentImageKind,
-    bbox: &'a AgentBBox,
-    source: AgentCaptureSourceIdentity,
-}
-
-fn agent_view_capture_ref(spec: AgentViewCaptureRefSpec<'_>) -> AgentViewCaptureRef {
-    let scope = match &spec.source {
-        AgentCaptureSourceIdentity::View { id, .. } => AgentCaptureScope::View(id.clone()),
-        AgentCaptureSourceIdentity::Viewport { .. }
-        | AgentCaptureSourceIdentity::Layer { .. }
-        | AgentCaptureSourceIdentity::Object { .. } => {
-            AgentCaptureScope::View(spec.name.to_owned())
-        }
-    };
-    AgentViewCaptureRef {
-        kind: spec.kind,
-        uri: agent_frame_capture_uri(
-            spec.session_id,
-            spec.tick,
-            spec.name,
-            spec.image_kind.extension(),
-        ),
-        mime_type: spec.image_kind.mime_type().to_owned(),
-        pixel_format: spec.image_kind.pixel_format(),
-        page: 0,
-        width: spec.bbox.width.max(1),
-        height: spec.bbox.height.max(1),
-        selected_capture: Some(agent_selected_capture_metadata_for_ref(
-            AgentSelectedCaptureMetadataSpec {
-                scope: &scope,
-                kind: spec.kind,
-                composition: spec.kind.default_capture_composition(),
-                unclipped: spec.bbox,
-                clipped: spec.bbox,
-                source: spec.source,
-                mask: None,
-                viewport: None,
-            },
-        )),
+    AgentCaptureRefs {
+        captures: agent_capture_refs(session_id, tick, 0, bbox, &source),
     }
 }
 
@@ -509,265 +416,90 @@ pub(super) fn agent_layer_capture_refs(
     layer_id: &str,
     bbox: &AgentBBox,
     object_count: usize,
-) -> AgentLayerCaptureRefs {
-    let name = agent_scoped_capture_name("layer", layer_id, "color");
-    let object_id_name = agent_scoped_capture_name("layer", layer_id, "object-id");
-    let mask_name = agent_scoped_capture_name("layer", layer_id, "mask");
+) -> AgentCaptureRefs {
     let source = AgentCaptureSourceIdentity::Layer {
         id: layer_id.to_owned(),
         object_count,
     };
-    AgentLayerCaptureRefs {
-        captures: vec![
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_layer_capture_ref(AgentLayerCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source,
-            }),
-        ],
+    AgentCaptureRefs {
+        captures: agent_capture_refs(session_id, tick, 0, bbox, &source),
     }
 }
 
-struct AgentLayerCaptureRefSpec<'a> {
-    session_id: &'a str,
-    tick: usize,
-    name: &'a str,
-    image_kind: AgentObserveImageKind,
-    kind: AgentImageKind,
-    bbox: &'a AgentBBox,
-    source: AgentCaptureSourceIdentity,
-}
-
-fn agent_layer_capture_ref(spec: AgentLayerCaptureRefSpec<'_>) -> AgentLayerCaptureRef {
-    let source = spec.source;
-    let layer_id = match &source {
-        AgentCaptureSourceIdentity::Layer { id, .. } => id.clone(),
-        AgentCaptureSourceIdentity::Viewport { .. }
-        | AgentCaptureSourceIdentity::View { .. }
-        | AgentCaptureSourceIdentity::Object { .. } => spec.name.to_owned(),
-    };
-    let scope = AgentCaptureScope::Layer(layer_id.clone());
-    AgentLayerCaptureRef {
-        kind: spec.kind,
-        uri: agent_frame_capture_uri(
-            spec.session_id,
-            spec.tick,
-            spec.name,
-            spec.image_kind.extension(),
-        ),
-        mime_type: spec.image_kind.mime_type().to_owned(),
-        pixel_format: spec.image_kind.pixel_format(),
-        page: 0,
-        width: spec.bbox.width.max(1),
-        height: spec.bbox.height.max(1),
-        selected_capture: Some(agent_selected_capture_metadata_for_ref(
-            AgentSelectedCaptureMetadataSpec {
-                scope: &scope,
-                kind: spec.kind,
-                composition: spec.kind.default_capture_composition(),
-                unclipped: spec.bbox,
-                clipped: spec.bbox,
-                source,
-                mask: None,
-                viewport: None,
-            },
-        )),
-    }
-}
-
-pub(super) fn agent_object_capture_refs(
-    session_id: &str,
-    tick: usize,
-    object_id: &str,
-    bbox: &AgentBBox,
-) -> AgentObjectCaptureRefs {
-    agent_object_capture_refs_with_source(
-        session_id,
-        tick,
-        object_id,
-        bbox,
-        AgentCaptureSourceIdentity::Object {
-            id: object_id.to_owned(),
-            parent_id: None,
-            entity: None,
-            layer: String::new(),
-            role: String::new(),
-            object_layer: None,
-            object_depth: None,
-            rich_text: None,
-        },
-    )
-}
-
-pub(super) fn agent_object_capture_refs_with_source(
-    session_id: &str,
-    tick: usize,
-    object_id: &str,
-    bbox: &AgentBBox,
-    source: AgentCaptureSourceIdentity,
-) -> AgentObjectCaptureRefs {
-    let name = agent_scoped_capture_name("object", object_id, "color");
-    let object_id_name = agent_scoped_capture_name("object", object_id, "object-id");
-    let mask_name = agent_scoped_capture_name("object", object_id, "mask");
+/// Color is stable even before any image resources have been published.
+pub(super) fn agent_object_capture_refs(id: &str) -> AgentObjectCaptureRefs {
     AgentObjectCaptureRefs {
-        object_id_color: agent_object_id_rgba_color(object_id),
-        captures: vec![
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Color,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &object_id_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::ObjectId,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::Png,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source: source.clone(),
-            }),
-            agent_object_capture_ref(AgentObjectCaptureRefSpec {
-                session_id,
-                tick,
-                name: &mask_name,
-                image_kind: AgentObserveImageKind::RawRgba,
-                kind: AgentImageKind::Mask,
-                bbox,
-                source,
-            }),
-        ],
+        object_id_color: agent_object_id_rgba_color(id),
+        captures: Vec::new(),
     }
 }
 
-struct AgentObjectCaptureRefSpec<'a> {
-    session_id: &'a str,
+pub(super) fn with_object_captures(
+    mut object: AgentObservedObject,
     tick: usize,
-    name: &'a str,
-    image_kind: AgentObserveImageKind,
-    kind: AgentImageKind,
-    bbox: &'a AgentBBox,
-    source: AgentCaptureSourceIdentity,
+    page: usize,
+) -> AgentObservedObject {
+    object.capture_refs.captures = agent_capture_refs(
+        "cli",
+        tick,
+        page,
+        &object.bbox,
+        &AgentCaptureSourceIdentity::from_object(&object),
+    );
+    object
 }
 
-fn agent_object_capture_ref(spec: AgentObjectCaptureRefSpec<'_>) -> AgentObjectCaptureRef {
-    let scope = match &spec.source {
-        AgentCaptureSourceIdentity::Object { id, .. } => AgentCaptureScope::Object(id.clone()),
-        AgentCaptureSourceIdentity::Viewport { .. }
-        | AgentCaptureSourceIdentity::View { .. }
-        | AgentCaptureSourceIdentity::Layer { .. } => {
-            AgentCaptureScope::Object(spec.name.to_owned())
+fn agent_capture_refs(
+    session_id: &str,
+    tick: usize,
+    page: usize,
+    bbox: &AgentBBox,
+    source: &AgentCaptureSourceIdentity,
+) -> Vec<AgentCaptureRef> {
+    let scope = source.scope();
+    let mut captures = Vec::with_capacity(6);
+    for attachment in [
+        AgentObserveCaptureKind::Color,
+        AgentObserveCaptureKind::ObjectId,
+        AgentObserveCaptureKind::Mask,
+    ] {
+        let kind = agent_image_kind(attachment);
+        let name = agent_capture_name(&scope, attachment.resource_name());
+        let selected = agent_selected_capture_metadata_for_ref(AgentSelectedCaptureMetadataSpec {
+            kind,
+            composition: kind.default_capture_composition(),
+            unclipped: bbox,
+            clipped: bbox,
+            source: source.clone(),
+            mask: None,
+            viewport: None,
+        });
+        for (format, metadata) in [
+            (AgentObserveImageKind::Png, selected.clone()),
+            (AgentObserveImageKind::RawRgba, selected),
+        ] {
+            captures.push(AgentCaptureRef {
+                kind,
+                uri: agent_frame_capture_uri_for_page(
+                    session_id,
+                    tick,
+                    &name,
+                    format.extension(),
+                    page,
+                ),
+                mime_type: format.mime_type().to_owned(),
+                pixel_format: format.pixel_format(),
+                page,
+                width: bbox.width.max(1),
+                height: bbox.height.max(1),
+                selected_capture: Some(metadata),
+            });
         }
-    };
-    AgentObjectCaptureRef {
-        kind: spec.kind,
-        uri: agent_frame_capture_uri(
-            spec.session_id,
-            spec.tick,
-            spec.name,
-            spec.image_kind.extension(),
-        ),
-        mime_type: spec.image_kind.mime_type().to_owned(),
-        pixel_format: spec.image_kind.pixel_format(),
-        page: 0,
-        width: spec.bbox.width.max(1),
-        height: spec.bbox.height.max(1),
-        selected_capture: Some(agent_selected_capture_metadata_for_ref(
-            AgentSelectedCaptureMetadataSpec {
-                scope: &scope,
-                kind: spec.kind,
-                composition: spec.kind.default_capture_composition(),
-                unclipped: spec.bbox,
-                clipped: spec.bbox,
-                source: spec.source,
-                mask: None,
-                viewport: None,
-            },
-        )),
     }
+    captures
 }
 
 pub(super) struct AgentSelectedCaptureMetadataSpec<'a> {
-    pub(super) scope: &'a AgentCaptureScope,
     pub(super) kind: AgentImageKind,
     pub(super) composition: AgentImageComposition,
     pub(super) unclipped: &'a AgentBBox,
@@ -780,49 +512,43 @@ pub(super) struct AgentSelectedCaptureMetadataSpec<'a> {
 pub(super) fn agent_selected_capture_metadata_for_ref(
     spec: AgentSelectedCaptureMetadataSpec<'_>,
 ) -> AgentSelectedCaptureMetadata {
+    let scope = spec.source.scope();
     let clipped_rect = agent_layout_rect_from_bbox(spec.clipped);
     let mask = spec.mask.or_else(|| {
-        (!matches!(spec.scope, AgentCaptureScope::Viewport)).then(|| AgentSelectedCaptureMask {
+        (!matches!(scope, AgentImageScope::Viewport)).then(|| AgentSelectedCaptureMask {
             availability: AgentCaptureMaskAvailability::default(),
             basis: LayoutCoordinateSpace::Output,
             bounds: clipped_rect,
-            object_ids: match spec.scope {
-                AgentCaptureScope::Object(object_id) => vec![object_id.clone()],
-                AgentCaptureScope::Viewport
-                | AgentCaptureScope::View(_)
-                | AgentCaptureScope::Layer(_) => Vec::new(),
+            object_ids: match &scope {
+                AgentImageScope::Object { id: object_id } => vec![object_id.clone()],
+                AgentImageScope::Viewport
+                | AgentImageScope::View { .. }
+                | AgentImageScope::Layer { .. } => Vec::new(),
             },
-            layer_ids: match spec.scope {
-                AgentCaptureScope::Layer(layer_id) => vec![layer_id.clone()],
-                AgentCaptureScope::Viewport
-                | AgentCaptureScope::View(_)
-                | AgentCaptureScope::Object(_) => Vec::new(),
+            layer_ids: match &scope {
+                AgentImageScope::Layer { id: layer_id } => vec![layer_id.clone()],
+                AgentImageScope::Viewport
+                | AgentImageScope::View { .. }
+                | AgentImageScope::Object { .. } => Vec::new(),
             },
             has_object_id_attachment: true,
             has_alpha_mask: spec.kind == AgentImageKind::Mask,
         })
     });
-    let metadata = LayoutCaptureMetadata {
+    AgentSelectedCaptureMetadata {
         renderer: CaptureRendererKind::SharedWgpuPreparedFrame,
-        scope: agent_layout_capture_scope(spec.scope),
-        composition: agent_layout_capture_composition(spec.composition),
+        scope,
+        composition: spec.composition,
         coordinate_basis: LayoutCoordinateSpace::Output,
         crop: CaptureCropBounds {
             basis: LayoutCoordinateSpace::Output,
             unclipped: agent_layout_rect_from_bbox(spec.unclipped),
             clipped: clipped_rect,
         },
-        mask: mask.as_ref().map(|mask| LayoutCaptureMaskMetadata {
-            basis: mask.basis,
-            bounds: mask.bounds,
-            object_ids: mask.object_ids.clone(),
-            layer_ids: mask.layer_ids.clone(),
-            has_object_id_attachment: mask.has_object_id_attachment,
-            has_alpha_mask: mask.has_alpha_mask,
-        }),
+        mask,
+        source: spec.source,
         fit_transform: agent_fit_transform_for_selected_capture(spec.viewport),
-    };
-    AgentSelectedCaptureMetadata::from_layout(metadata, spec.source).with_mask(mask)
+    }
 }
 
 pub(super) fn agent_fit_transform_for_selected_capture(
@@ -846,32 +572,6 @@ pub(super) fn agent_fit_transform_for_selected_capture(
     .fit_transform_metadata(LayoutCoordinateSpace::Output, LayoutCoordinateSpace::Output)
 }
 
-pub(super) fn agent_layout_capture_scope(scope: &AgentCaptureScope) -> LayoutCaptureScope {
-    match scope {
-        AgentCaptureScope::Viewport => LayoutCaptureScope::Viewport,
-        AgentCaptureScope::View(id) => LayoutCaptureScope::View { id: id.clone() },
-        AgentCaptureScope::Layer(id) => LayoutCaptureScope::Layer { id: id.clone() },
-        AgentCaptureScope::Object(id) => LayoutCaptureScope::Object { id: id.clone() },
-    }
-}
-
-pub(super) const fn agent_layout_capture_composition(
-    composition: AgentImageComposition,
-) -> LayoutCaptureComposition {
-    match composition {
-        AgentImageComposition::Framebuffer => LayoutCaptureComposition::Framebuffer,
-        AgentImageComposition::OverlayVector => LayoutCaptureComposition::OverlayVector,
-        AgentImageComposition::FramebufferCrop => LayoutCaptureComposition::FramebufferCrop,
-        AgentImageComposition::ObjectIdAttachment => LayoutCaptureComposition::ObjectIdAttachment,
-        AgentImageComposition::MaskAttachment => LayoutCaptureComposition::MaskAttachment,
-        AgentImageComposition::MaskedFramebufferCrop => {
-            LayoutCaptureComposition::MaskedFramebufferCrop
-        }
-        AgentImageComposition::IsolatedRegions => LayoutCaptureComposition::IsolatedRegions,
-        AgentImageComposition::DebugGeometry => LayoutCaptureComposition::DebugGeometry,
-    }
-}
-
 pub(super) fn agent_layout_rect_from_bbox(bbox: &AgentBBox) -> LayoutRect {
     LayoutRect::new(
         LayoutPoint::new(agent_u32_to_f32(bbox.x), agent_u32_to_f32(bbox.y)),
@@ -882,8 +582,12 @@ pub(super) fn agent_layout_rect_from_bbox(bbox: &AgentBBox) -> LayoutRect {
     )
 }
 
-pub(super) fn agent_u32_to_f32(value: u32) -> f32 {
-    value.to_string().parse().unwrap_or(f32::MAX)
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "layout uses binary32 coordinates and rounds integer pixels to that grid"
+)]
+pub(super) const fn agent_u32_to_f32(value: u32) -> f32 {
+    value as f32
 }
 
 pub(super) fn agent_overlay_svg(
@@ -925,4 +629,21 @@ pub(super) fn escape_xml(value: &str) -> String {
 
 pub(super) fn hash_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::*;
+
+    #[test]
+    fn pixel_rounding_clamps_after_rounding_without_losing_the_integer_limit() {
+        assert_eq!(agent_floor_viewport_f32(1.9, 8), 1);
+        assert_eq!(agent_ceil_viewport_f32(1.1, 8), 2);
+        assert_eq!(agent_round_viewport_f32(1.5, 8), 2);
+        assert_eq!(agent_clamp_viewport_f32(-4.0, 8), 0);
+        assert_eq!(agent_clamp_viewport_f32(f32::NAN, 8), 0);
+        assert_eq!(agent_clamp_viewport_f32(f32::INFINITY, 8), 0);
+        assert_eq!(agent_clamp_viewport_f32(f32::MAX, 16_777_217), 16_777_217);
+        assert_eq!(agent_clamp_viewport_f32(f32::MAX, u32::MAX), u32::MAX);
+    }
 }

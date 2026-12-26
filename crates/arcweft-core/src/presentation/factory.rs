@@ -184,12 +184,7 @@ impl RuntimePresentationFactoryCall {
         &self,
         count: usize,
     ) -> Result<(), RuntimePresentationFactoryCallError> {
-        if count != self.inputs.len() {
-            return Err(RuntimePresentationFactoryCallError::Arguments {
-                expected: self.inputs.len(),
-                actual: count,
-            });
-        }
+        self.validate_input_count(count)?;
         // A public scope name is not a dynamic lexical grant. Until the Source
         // capability producer is connected, reject rather than minting custody.
         if self.scope_input.is_some() {
@@ -607,7 +602,7 @@ impl RuntimePresentationFactoryCall {
         }
     }
 }
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimePresentationFactoryCallError {
     #[error("presentation argument {index} has an invalid executable ABI: {reason}")]
     InputLayout { index: usize, reason: &'static str },

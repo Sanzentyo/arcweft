@@ -1,26 +1,22 @@
-use crate::ast::common::TextRange;
 use crate::attachment::{
-    AttachedAttributeArgument, AttachedAttributeValue, AttachedDeclarationPublicId,
-    AttachedFlowIdSyntax, AttachedFlowIdentity, AttachedInnerAttribute, AttachedItemPrefix,
-    AttachedOuterAttribute, AttachedRequiredFlowBody, AttachedRetainedName, AttachedStyleId,
-    SyntaxAccessError, SyntaxNodeHandle, TypedItemNode,
+    AttachedDeclarationPublicId, AttachedFlowIdSyntax, AttachedFlowIdentity,
+    AttachedInnerAttribute, AttachedItemPrefix, AttachedOuterAttribute, AttachedRequiredFlowBody,
+    AttachedRetainedName, AttachedStyleId, SyntaxAccessError, SyntaxNodeHandle, TypedItemNode,
 };
-use crate::expressions::{ExpressionComponentRole, ExpressionProjection};
+use crate::expressions::ExpressionProjection;
 use crate::grammar::kinds::SyntaxKind;
-use crate::id_ref::{AuthoredIdRef, AuthoredIdRoot, SyntaxIdRefPart, SyntaxIdRefSyntax};
+use crate::id_ref::{AuthoredIdRef, AuthoredIdRoot, SyntaxIdRefPrefix, SyntaxIdRefSyntax};
 use crate::incremental::ParsedSource;
 use arcweft_source::{
     Diagnostic, DiagnosticApplicability, DiagnosticLabel, DiagnosticSeverity, DiagnosticSuggestion,
-    SourceDocument, SourceEdit, SourceRange,
+    SourceEdit, SourceSpan,
 };
 
 /// Syntax-level lint emitted before full name resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyntaxLint {
     code: SyntaxLintCode,
-    message: String,
-    range: TextRange,
-    suggestions: Vec<SyntaxLintSuggestion>,
+    diagnostic: Diagnostic,
 }
 
 /// Stable categories for editor and CLI filtering.
@@ -32,21 +28,6 @@ pub enum SyntaxLintCode {
     DeclBindingMismatch,
     ExplicitDeclId,
     GeneratedSurfaceForm,
-}
-
-/// Source edit attached to a syntax lint before the source name is known.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SyntaxLintEdit {
-    range: TextRange,
-    replacement: String,
-}
-
-/// Concrete syntax lint suggestion that can become a terminal patch, LSP fix, or Agent action.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SyntaxLintSuggestion {
-    message: String,
-    edits: Vec<SyntaxLintEdit>,
-    applicability: DiagnosticApplicability,
 }
 
 impl SyntaxLintCode {
@@ -81,45 +62,35 @@ impl SyntaxLintCode {
         }
     }
 
-    pub const fn default_severity(self) -> SyntaxLintSeverity {
+    pub const fn default_severity(self) -> DiagnosticSeverity {
         match self {
-            Self::DeclBindingMismatch => SyntaxLintSeverity::Error,
+            Self::DeclBindingMismatch => DiagnosticSeverity::Error,
             Self::DeepDotRunRelativeId
             | Self::FlowIdModuleMismatch
-            | Self::RedundantDeclIdentity => SyntaxLintSeverity::Warning,
-            Self::GeneratedSurfaceForm => SyntaxLintSeverity::Information,
-            Self::ExplicitDeclId => SyntaxLintSeverity::Hint,
+            | Self::RedundantDeclIdentity => DiagnosticSeverity::Warning,
+            Self::GeneratedSurfaceForm => DiagnosticSeverity::Info,
+            Self::ExplicitDeclId => DiagnosticSeverity::Hint,
         }
     }
 }
 
 const _: [(); SyntaxLintCode::ALL.len()] = [(); 6];
 
-/// Default severity for a syntax lint before user lint-level overrides.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SyntaxLintSeverity {
-    Error,
-    Warning,
-    Information,
-    Hint,
+/// Source-only metadata resolved by the attribute grammar. Arguments never name
+/// values in the enclosing scope. Provenance itself stays in the syntax tree.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SyntaxLintDirective {
+    Allow(Box<[SyntaxLintCode]>),
+    Generated { argument_count: usize },
+    Invalid,
 }
 
-impl SyntaxLintSeverity {
-    pub const fn label(self) -> &'static str {
+impl SyntaxLintDirective {
+    pub const fn argument_count(&self) -> usize {
         match self {
-            Self::Error => "error",
-            Self::Warning => "warning",
-            Self::Information => "info",
-            Self::Hint => "hint",
-        }
-    }
-
-    pub const fn diagnostic_severity(self) -> DiagnosticSeverity {
-        match self {
-            Self::Error => DiagnosticSeverity::Error,
-            Self::Warning => DiagnosticSeverity::Warning,
-            Self::Information => DiagnosticSeverity::Info,
-            Self::Hint => DiagnosticSeverity::Hint,
+            Self::Allow(codes) => codes.len(),
+            Self::Generated { argument_count } => *argument_count,
+            Self::Invalid => 0,
         }
     }
 }
@@ -172,7 +143,6 @@ fn lint_character(
     lint_retained_identity(
         "character",
         declaration.header(),
-        None,
         declaration.prefix(),
         source_attrs,
         lints,
@@ -193,7 +163,7 @@ fn lint_proof(
             "proof",
             value.as_str(),
             name.as_str(),
-            text_range(syntax.range()),
+            syntax.source_span(),
             declaration.prefix(),
             source_attrs,
             lints,
@@ -222,7 +192,7 @@ fn lint_style(
             "style",
             &id,
             name,
-            text_range(syntax.range()),
+            syntax.source_span(),
             declaration.prefix(),
             source_attrs,
             lints,
@@ -251,30 +221,45 @@ fn lint_flow(
         && let Some(reference) = valid_id(reference)
     {
         let id = authored_id_text(reference);
-        let id_range = text_range(public_id.syntax().range());
+        let id_span = public_id.syntax().source_span();
         if let Some(name) = name {
-            lint_decl_identity("flow", &id, name, id_range, prefix, source_attrs, lints);
+            lint_decl_identity(
+                "flow",
+                &id,
+                name,
+                id_span.clone(),
+                prefix,
+                source_attrs,
+                lints,
+            );
         } else if let Some(name) = id.rsplit('.').next() {
-            lint_explicit_decl_id("flow", &id, name, id_range, prefix, source_attrs, lints);
+            lint_explicit_decl_id(
+                "flow",
+                &id,
+                name,
+                id_span.clone(),
+                prefix,
+                source_attrs,
+                lints,
+            );
         }
-        if module_tail
-            != reference
+        if let Some(module_tail) = module_tail
+            && reference
                 .segments()
                 .last()
-                .map(crate::id_ref::AuthoredIdSegment::as_str)
+                .is_some_and(|tail| tail.as_str() != module_tail)
             && !allows_lint(prefix, source_attrs, SyntaxLintCode::FlowIdModuleMismatch)
         {
             lints.push(SyntaxLint::new(
                 SyntaxLintCode::FlowIdModuleMismatch,
-                format!(
-                    "flow id `{id}` does not follow module tail `{}`",
-                    module_tail.unwrap_or_default()
-                ),
-                id_range,
+                format!("flow id `{id}` does not follow module tail `{module_tail}`"),
+                id_span,
             ));
         }
     }
-    if let AttachedRequiredFlowBody::Present(body) = declaration.body() {
+    if let AttachedRequiredFlowBody::Present(body) = declaration.body()
+        && !allows_lint(prefix, source_attrs, SyntaxLintCode::DeepDotRunRelativeId)
+    {
         lint_choice_id_subtrees(&body.syntax().syntax(), lints)?;
     }
     Ok(())
@@ -286,19 +271,19 @@ fn lint_retained_item<K: crate::attachment::ExactAstKind>(
     source_attrs: &[AttachedInnerAttribute],
     lints: &mut Vec<SyntaxLint>,
 ) -> Result<(), SyntaxAccessError> {
-    let Some(header) = TypedItemNode::from_syntax(item.syntax())?.declaration_header()? else {
+    let typed = TypedItemNode::from_syntax(item.syntax())?;
+    let Some(header) = typed.declaration_header()? else {
         return Ok(());
     };
     let header = header.retained_semantics()?;
-    let prefix = TypedItemNode::from_syntax(item.syntax())?.attached_prefix()?;
-    lint_retained_identity(kind, &header, None, &prefix, source_attrs, lints);
+    let prefix = typed.attached_prefix()?;
+    lint_retained_identity(kind, &header, &prefix, source_attrs, lints);
     Ok(())
 }
 
 fn lint_retained_identity(
     kind: &str,
     header: &crate::attachment::AttachedRetainedHeader,
-    preferred_name: Option<&str>,
     prefix: &AttachedItemPrefix,
     source_attrs: &[AttachedInnerAttribute],
     lints: &mut Vec<SyntaxLint>,
@@ -306,19 +291,24 @@ fn lint_retained_identity(
     let AttachedDeclarationPublicId::Explicit { syntax, value } = header.public_id() else {
         return;
     };
-    let name = preferred_name.or_else(|| match header.name() {
-        AttachedRetainedName::Resolved { value, .. }
-        | AttachedRetainedName::Derived { value, .. } => Some(value.as_str()),
-        AttachedRetainedName::Missing { .. } | AttachedRetainedName::Invalid { .. } => None,
-    });
-    let Some(name) = name else {
-        return;
+    let name = match header.name() {
+        AttachedRetainedName::Resolved { value: binding, .. } => {
+            let binding = binding.as_str();
+            // A retained public ID is independent of the full local binding path.
+            // Only a binding the compiler could derive from the ID is redundant.
+            if value.last_segment() != Some(binding) {
+                return;
+            }
+            binding
+        }
+        AttachedRetainedName::Derived { value, .. } => value.as_str(),
+        AttachedRetainedName::Missing { .. } | AttachedRetainedName::Invalid { .. } => return,
     };
     lint_decl_identity(
         kind,
         value.as_str(),
         name,
-        text_range(syntax.range()),
+        syntax.source_span(),
         prefix,
         source_attrs,
         lints,
@@ -329,7 +319,7 @@ fn lint_decl_identity(
     kind: &str,
     id: &str,
     name: &str,
-    range: TextRange,
+    span: SourceSpan,
     prefix: &AttachedItemPrefix,
     source_attrs: &[AttachedInnerAttribute],
     lints: &mut Vec<SyntaxLint>,
@@ -339,7 +329,7 @@ fn lint_decl_identity(
     };
     if id_tail == name {
         if is_generated(prefix, source_attrs) {
-            lint_generated_surface_form(kind, id, name, range, prefix, source_attrs, lints);
+            lint_generated_surface_form(kind, id, name, span, prefix, source_attrs, lints);
             return;
         }
         if allows_lint(prefix, source_attrs, SyntaxLintCode::RedundantDeclIdentity) {
@@ -348,7 +338,7 @@ fn lint_decl_identity(
         lints.push(SyntaxLint::new(
             SyntaxLintCode::RedundantDeclIdentity,
             format!("`{kind} @{id} {name}` repeats the same declaration identity twice"),
-            range,
+            span,
         ));
     } else {
         lints.push(SyntaxLint::new(
@@ -356,7 +346,7 @@ fn lint_decl_identity(
             format!(
                 "`{kind} @{id} {name}` binds declaration id `{id}` to mismatched name `{name}`"
             ),
-            range,
+            span,
         ));
     }
 }
@@ -365,13 +355,13 @@ fn lint_explicit_decl_id(
     kind: &str,
     id: &str,
     name: &str,
-    range: TextRange,
+    span: SourceSpan,
     prefix: &AttachedItemPrefix,
     source_attrs: &[AttachedInnerAttribute],
     lints: &mut Vec<SyntaxLint>,
 ) {
     if is_generated(prefix, source_attrs) {
-        lint_generated_surface_form(kind, id, name, range, prefix, source_attrs, lints);
+        lint_generated_surface_form(kind, id, name, span, prefix, source_attrs, lints);
         return;
     }
     if allows_lint(prefix, source_attrs, SyntaxLintCode::ExplicitDeclId) {
@@ -379,15 +369,13 @@ fn lint_explicit_decl_id(
     }
     let compact = compact_decl_name(kind, id, name);
     lints.push(
-        SyntaxLint::new(
+        SyntaxLint::replacement(
             SyntaxLintCode::ExplicitDeclId,
             format!("`{kind} @{id}` spells the default declaration family explicitly; `{kind} {compact}` is the compact authoring form"),
-            range,
-        )
-        .with_suggestion(SyntaxLintSuggestion::machine_applicable(
+            span,
             format!("replace explicit `@{id}` with compact `{compact}`"),
-            SyntaxLintEdit::new(range, compact),
-        )),
+            compact,
+        ),
     );
 }
 
@@ -403,7 +391,7 @@ fn lint_generated_surface_form(
     kind: &str,
     id: &str,
     name: &str,
-    range: TextRange,
+    span: SourceSpan,
     prefix: &AttachedItemPrefix,
     source_attrs: &[AttachedInnerAttribute],
     lints: &mut Vec<SyntaxLint>,
@@ -414,18 +402,28 @@ fn lint_generated_surface_form(
     lints.push(SyntaxLint::new(
         SyntaxLintCode::GeneratedSurfaceForm,
         format!("`{kind} @{id} {name}` is a generated or fully elaborated declaration surface"),
-        range,
+        span,
     ));
 }
 
-fn is_generated(prefix: &AttachedItemPrefix, source_attrs: &[AttachedInnerAttribute]) -> bool {
+fn lint_directives<'a>(
+    prefix: &'a AttachedItemPrefix,
+    source_attrs: &'a [AttachedInnerAttribute],
+) -> impl Iterator<Item = &'a SyntaxLintDirective> {
     prefix
         .attributes()
         .iter()
-        .any(|attribute| outer_attribute_name_is(attribute, "generated"))
-        || source_attrs
-            .iter()
-            .any(|attribute| inner_attribute_name_is(attribute, "generated"))
+        .filter_map(AttachedOuterAttribute::lint_directive)
+        .chain(
+            source_attrs
+                .iter()
+                .filter_map(AttachedInnerAttribute::lint_directive),
+        )
+}
+
+fn is_generated(prefix: &AttachedItemPrefix, source_attrs: &[AttachedInnerAttribute]) -> bool {
+    lint_directives(prefix, source_attrs)
+        .any(|directive| matches!(directive, SyntaxLintDirective::Generated { .. }))
 }
 
 fn allows_lint(
@@ -433,70 +431,9 @@ fn allows_lint(
     source_attrs: &[AttachedInnerAttribute],
     code: SyntaxLintCode,
 ) -> bool {
-    prefix
-        .attributes()
-        .iter()
-        .any(|attribute| outer_attribute_allows_lint(attribute, code))
-        || source_attrs
-            .iter()
-            .any(|attribute| inner_attribute_allows_lint(attribute, code))
-}
-
-fn outer_attribute_name_is(attribute: &AttachedOuterAttribute, expected: &str) -> bool {
-    attribute_name_is(attribute.path(), expected)
-}
-
-fn inner_attribute_name_is(attribute: &AttachedInnerAttribute, expected: &str) -> bool {
-    attribute_name_is(attribute.path(), expected)
-}
-
-fn attribute_name_is(path: &crate::attachment::source_file::AttachedPath, expected: &str) -> bool {
-    matches!(
-        path.root(),
-        crate::attachment::source_file::AttachedPathRoot::ImplicitCrate
-    ) && path.missing_name().is_none()
-        && path.segments().len() == 1
-        && path.segments()[0].source_text() == expected
-}
-
-fn outer_attribute_allows_lint(attribute: &AttachedOuterAttribute, code: SyntaxLintCode) -> bool {
-    attribute_name_is(attribute.path(), "allow")
-        && attribute_arguments_allow(attribute.arguments(), code)
-}
-
-fn inner_attribute_allows_lint(attribute: &AttachedInnerAttribute, code: SyntaxLintCode) -> bool {
-    attribute_name_is(attribute.path(), "allow")
-        && attribute_arguments_allow(attribute.arguments(), code)
-}
-
-fn attribute_arguments_allow(
-    arguments: &[AttachedAttributeArgument],
-    code: SyntaxLintCode,
-) -> bool {
-    arguments.iter().any(|argument| {
-        attribute_argument_is(argument, code.domain_name())
-            || attribute_argument_is(argument, code.stable_code())
-    })
-}
-
-fn attribute_argument_is(argument: &AttachedAttributeArgument, expected: &str) -> bool {
-    let AttachedAttributeValue::Authored(expression) = argument.value() else {
-        return false;
-    };
-    let Some(path) = expression.path() else {
-        return false;
-    };
-    if !matches!(
-        path.root(),
-        crate::attachment::source_file::AttachedPathRoot::ImplicitCrate
-    ) || path.missing_name().is_some()
-    {
-        return false;
-    }
-    path.segments()
-        .iter()
-        .map(crate::attachment::source_file::AttachedPathSegment::source_text)
-        .eq(expected.split("::"))
+    code.default_severity() != DiagnosticSeverity::Error
+        && lint_directives(prefix, source_attrs)
+            .any(|directive| matches!(directive, SyntaxLintDirective::Allow(codes) if codes.contains(&code)))
 }
 
 fn attached_module_tail(source: &ParsedSource) -> Result<Option<String>, SyntaxAccessError> {
@@ -576,15 +513,7 @@ fn lint_entity_reference(
     let AuthoredIdRoot::Relative { parent_depth } = reference_value.root() else {
         return Ok(());
     };
-    if *parent_depth < 2 {
-        return Ok(());
-    }
-    let Some(first_parent) = expression.component(ExpressionComponentRole::EntityReference(
-        SyntaxIdRefPart::ParentMarker { ordinal: 0 },
-    )) else {
-        return Err(SyntaxAccessError::InvalidExpressionProjection { id: syntax.id() });
-    };
-    if syntax.source_text_for_range(first_parent.range()) != "." {
+    if *parent_depth < 2 || reference.shape().prefix() != SyntaxIdRefPrefix::DotRun {
         return Ok(());
     }
     let suffix = reference_value
@@ -594,19 +523,17 @@ fn lint_entity_reference(
         .collect::<Vec<_>>()
         .join(".");
     let replacement = explicit_super_relative_id(*parent_depth, &suffix);
-    let range = text_range(expression.whole_source_span().range());
+    let span = expression.whole_source_span();
     lints.push(
-        SyntaxLint::new(
+        SyntaxLint::replacement(
             SyntaxLintCode::DeepDotRunRelativeId,
             format!(
                 "`@...{suffix}` is accepted but hand-written source should prefer explicit `{replacement}`"
             ),
-            range,
-        )
-        .with_suggestion(SyntaxLintSuggestion::machine_applicable(
+            span,
             format!("replace dot-run relative id with `{replacement}`"),
-            SyntaxLintEdit::new(range, replacement),
-        )),
+            replacement,
+        ),
     );
     Ok(())
 }
@@ -615,120 +542,43 @@ fn explicit_super_relative_id(parent_depth: usize, suffix: &str) -> String {
     format!("@{}.{}", vec!["super"; parent_depth].join("."), suffix)
 }
 
-const fn text_range(range: SourceRange) -> TextRange {
-    TextRange::new(range.start(), range.end())
-}
-
 impl SyntaxLint {
-    fn new(code: SyntaxLintCode, message: String, range: TextRange) -> Self {
-        Self {
-            code,
-            message,
-            range,
-            suggestions: Vec::new(),
-        }
+    fn new(code: SyntaxLintCode, message: String, span: SourceSpan) -> Self {
+        let diagnostic = Diagnostic::new(code.default_severity(), message)
+            .with_code(code.stable_code())
+            .with_label(DiagnosticLabel::primary(
+                span,
+                Some(code.domain_name().to_owned()),
+            ));
+        Self { code, diagnostic }
     }
 
-    #[must_use]
-    fn with_suggestion(mut self, suggestion: SyntaxLintSuggestion) -> Self {
-        self.suggestions.push(suggestion);
-        self
+    fn replacement(
+        code: SyntaxLintCode,
+        message: String,
+        span: SourceSpan,
+        help: String,
+        replacement: String,
+    ) -> Self {
+        let suggestion =
+            DiagnosticSuggestion::new(help, DiagnosticApplicability::MachineApplicable)
+                .with_edit(SourceEdit::new(span.clone(), replacement));
+        let mut lint = Self::new(code, message, span);
+        lint.diagnostic = lint.diagnostic.with_suggestion(suggestion);
+        lint
     }
 
     pub const fn code(&self) -> SyntaxLintCode {
         self.code
     }
 
-    pub const fn severity(&self) -> SyntaxLintSeverity {
-        self.code.default_severity()
+    pub const fn severity(&self) -> DiagnosticSeverity {
+        self.diagnostic.severity()
     }
 
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    pub const fn range(&self) -> &TextRange {
-        &self.range
-    }
-
-    pub fn suggestions(&self) -> &[SyntaxLintSuggestion] {
-        &self.suggestions
-    }
-
-    /// Builds a structured diagnostic for CLI, LSP, and Agent tooling.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `document` is not the exact source document from which this
-    /// lint diagnostic was produced.
-    pub fn diagnostic(&self, document: &SourceDocument) -> Diagnostic {
-        let span = document
-            .span(SourceRange::new(self.range.start(), self.range.end()))
-            .expect("a syntax lint range belongs to the document that was linted");
-        self.suggestions.iter().fold(
-            Diagnostic::new(self.severity().diagnostic_severity(), self.message.clone())
-                .with_code(self.code.stable_code())
-                .with_label(DiagnosticLabel::primary(
-                    span,
-                    Some(self.code.domain_name().to_owned()),
-                )),
-            |diagnostic, suggestion| diagnostic.with_suggestion(suggestion.diagnostic(document)),
-        )
-    }
-}
-
-impl SyntaxLintEdit {
-    fn new(range: TextRange, replacement: impl Into<String>) -> Self {
-        Self {
-            range,
-            replacement: replacement.into(),
-        }
-    }
-
-    pub const fn range(&self) -> &TextRange {
-        &self.range
-    }
-
-    pub fn replacement(&self) -> &str {
-        &self.replacement
-    }
-
-    fn source_edit(&self, document: &SourceDocument) -> SourceEdit {
-        SourceEdit::new(
-            document
-                .span(SourceRange::new(self.range.start(), self.range.end()))
-                .expect("a syntax lint edit belongs to the document that was linted"),
-            self.replacement.clone(),
-        )
-    }
-}
-
-impl SyntaxLintSuggestion {
-    fn machine_applicable(message: impl Into<String>, edit: SyntaxLintEdit) -> Self {
-        Self {
-            message: message.into(),
-            edits: vec![edit],
-            applicability: DiagnosticApplicability::MachineApplicable,
-        }
-    }
-
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    pub fn edits(&self) -> &[SyntaxLintEdit] {
-        &self.edits
-    }
-
-    pub const fn applicability(&self) -> DiagnosticApplicability {
-        self.applicability
-    }
-
-    fn diagnostic(&self, document: &SourceDocument) -> DiagnosticSuggestion {
-        self.edits.iter().fold(
-            DiagnosticSuggestion::new(self.message.clone(), self.applicability),
-            |suggestion, edit| suggestion.with_edit(edit.source_edit(document)),
-        )
+    /// The diagnostic and its edits belong to the original attached revision.
+    pub const fn diagnostic(&self) -> &Diagnostic {
+        &self.diagnostic
     }
 }
 
@@ -782,37 +632,37 @@ mod tests {
                 SyntaxLintCode::DeepDotRunRelativeId,
                 "AWF0001",
                 "id::deep_dot_run",
-                SyntaxLintSeverity::Warning,
+                DiagnosticSeverity::Warning,
             ),
             (
                 SyntaxLintCode::FlowIdModuleMismatch,
                 "AWF0002",
                 "id::flow_module_mismatch",
-                SyntaxLintSeverity::Warning,
+                DiagnosticSeverity::Warning,
             ),
             (
                 SyntaxLintCode::RedundantDeclIdentity,
                 "AWF0101",
                 "style::redundant_decl_identity",
-                SyntaxLintSeverity::Warning,
+                DiagnosticSeverity::Warning,
             ),
             (
                 SyntaxLintCode::DeclBindingMismatch,
                 "AWF0102",
                 "identity::decl_binding_mismatch",
-                SyntaxLintSeverity::Error,
+                DiagnosticSeverity::Error,
             ),
             (
                 SyntaxLintCode::ExplicitDeclId,
                 "AWF0103",
                 "style::explicit_decl_id",
-                SyntaxLintSeverity::Hint,
+                DiagnosticSeverity::Hint,
             ),
             (
                 SyntaxLintCode::GeneratedSurfaceForm,
                 "AWF0104",
                 "style::generated_surface_form",
-                SyntaxLintSeverity::Information,
+                DiagnosticSeverity::Info,
             ),
         ];
 
@@ -851,13 +701,10 @@ mod tests {
         };
         assert_eq!(attribute.path().segments()[0].source_text(), "allow");
         assert_eq!(attribute.arguments().len(), 2);
-        assert!(attribute_arguments_allow(
-            attribute.arguments(),
-            SyntaxLintCode::FlowIdModuleMismatch
-        ));
-        assert!(attribute_arguments_allow(
-            attribute.arguments(),
-            SyntaxLintCode::RedundantDeclIdentity
+        assert!(matches!(
+            attribute.lint_directive(),
+            Some(SyntaxLintDirective::Allow(codes))
+                if **codes == [SyntaxLintCode::FlowIdModuleMismatch, SyntaxLintCode::RedundantDeclIdentity]
         ));
         assert_eq!(
             attribute.syntax().source_span().source(),
@@ -1036,6 +883,26 @@ proof @proof.http_requests local_requests {
     }
 
     #[test]
+    fn character_public_id_and_local_binding_can_be_independent() {
+        for name in ["アリス", "speaker"] {
+            let source =
+                format!(r#"pub character @character.alice {name} {{ display = "Alice" }}"#);
+            assert!(lint_codes(&source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn retained_public_ids_allow_independent_local_paths() {
+        for source in [
+            "pub action @action:.feedback.submit feedback.send(value: i64)",
+            "pub action @action:.feedback.submit feedback.submit(value: i64)",
+            "pub view @view.Main Screen() {}",
+        ] {
+            assert!(lint_codes(source).is_empty(), "{source}");
+        }
+    }
+
+    #[test]
     fn explicit_character_id_derives_binding_for_identity_lint() {
         let codes = lint_codes(
             r"
@@ -1113,18 +980,98 @@ flow @flow.opening start {
     }
 
     #[test]
-    fn allow_attribute_suppresses_flow_module_mismatch() {
-        let codes = lint_codes(
-            r"
-mod route.opening
+    fn invalid_directives_diagnose_the_operand_without_applying_a_partial_policy() {
+        for (argument, code) in [
+            ("id::unknown_lint", "syntax.attribute.unknown_lint"),
+            ("compute(AWF0002)", "syntax.attribute.lint_argument"),
+            ("reason = AWF0002", "syntax.attribute.lint_argument"),
+        ] {
+            for (header, marker, module) in [
+                ("", "#!", "\nmod route.opening"),
+                ("mod route.opening\n", "#", ""),
+            ] {
+                let source = format!(
+                    "{header}{marker}[allow(AWF0002, {argument})]{module}\nflow @flow.prologue {{}}"
+                );
+                let parsed = parse_lint_fixture(&source);
+                let [error] = parsed.diagnostics() else {
+                    panic!("one attribute diagnostic for {source}")
+                };
+                assert_eq!(error.code(), code);
+                assert_eq!(&source[error.primary().range().as_range()], argument);
+                assert!(
+                    lint_id_policy(&parsed)
+                        .unwrap()
+                        .iter()
+                        .any(|lint| lint.code() == SyntaxLintCode::FlowIdModuleMismatch)
+                );
+            }
+        }
+    }
 
-#[allow(id::flow_module_mismatch)]
-flow @flow.prologue {
-}
-",
+    #[test]
+    fn provenance_requires_distinct_keys_and_complete_metadata_operands() {
+        for (arguments, expected, rejected) in [
+            (
+                r#"tool = "arcw", tool = "other""#,
+                "syntax.attribute.duplicate_key",
+                r#"tool = "other""#,
+            ),
+            (
+                "tool = make()",
+                "syntax.attribute.lint_argument",
+                "tool = make()",
+            ),
+        ] {
+            let source = format!("#[generated({arguments})]\nflow @flow.opening opening {{}}");
+            let parsed = parse_lint_fixture(&source);
+            let [error] = parsed.diagnostics() else {
+                panic!("one diagnostic for {source}")
+            };
+            assert_eq!(error.code(), expected);
+            assert_eq!(&source[error.primary().range().as_range()], rejected);
+            let warnings = lint_id_policy(&parsed).unwrap();
+            assert!(
+                matches!(warnings.as_slice(), [warning] if warning.code() == SyntaxLintCode::RedundantDeclIdentity)
+            );
+        }
+    }
+
+    #[test]
+    fn lint_controls_apply_to_choice_ids_but_cannot_hide_binding_errors() {
+        let flow = r#"flow opening {
+    choice {
+        @...ending "Next" -> @flow.ending
+    }
+}"#;
+        for control in ["#[allow(id::deep_dot_run)]", "#![allow(AWF0001)]"] {
+            let parsed = parse_lint_fixture(format!("{control}\n{flow}"));
+            assert!(parsed.diagnostics().is_empty());
+            assert!(lint_id_policy(&parsed).unwrap().is_empty());
+        }
+        assert_eq!(
+            lint_codes("#[allow(AWF0102)]\nflow @flow.opening start {}"),
+            [SyntaxLintCode::DeclBindingMismatch]
         );
+    }
 
-        assert!(!codes.contains(&SyntaxLintCode::FlowIdModuleMismatch));
+    #[test]
+    fn flow_module_mismatch_requires_a_declared_module_and_respects_suppression() {
+        for (source, mismatch) in [
+            ("flow @flow.prologue {}", false),
+            ("mod route.prologue\nflow @flow.prologue {}", false),
+            ("mod route.opening\nflow @flow.prologue {}", true),
+            (
+                "mod route.opening\n#[allow(id::flow_module_mismatch)]\nflow @flow.prologue {}",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                lint_codes(source).contains(&SyntaxLintCode::FlowIdModuleMismatch),
+                mismatch,
+                "{source}",
+            );
+        }
     }
 
     #[test]
@@ -1156,11 +1103,12 @@ flow @flow.generated generated {
 ",
         );
 
-        assert!(parsed.diagnostics().iter().any(|error| {
-            error
-                .message()
-                .contains("inner source attribute must appear before")
-        }));
+        assert!(
+            parsed
+                .diagnostics()
+                .iter()
+                .any(|error| { error.code() == "syntax.source.late_inner_attribute" })
+        );
         assert!(parsed.inner_attributes().unwrap().is_empty());
         let codes = lint_id_policy(&parsed)
             .expect("lint projection")
@@ -1171,39 +1119,76 @@ flow @flow.generated generated {
         assert!(!codes.contains(&SyntaxLintCode::GeneratedSurfaceForm));
     }
 
-    #[test]
-    fn explicit_decl_id_has_stable_hint_code() {
-        let source = r"
-flow @flow.opening {
-}
-";
-        let parsed = parse_lint_fixture(source);
-        let lint = lint_id_policy(&parsed)
-            .expect("lint projection")
-            .into_iter()
-            .find(|lint| lint.code() == SyntaxLintCode::ExplicitDeclId)
-            .expect("explicit id lint");
+    fn machine_edit(lint: &SyntaxLint) -> &SourceEdit {
+        let diagnostic = lint.diagnostic();
+        let [suggestion] = diagnostic.suggestions() else {
+            panic!("expected one suggestion for {:?}", lint.code())
+        };
+        assert_eq!(
+            suggestion.applicability(),
+            DiagnosticApplicability::MachineApplicable
+        );
+        let [edit] = suggestion.edits() else {
+            panic!("expected one replacement for {:?}", lint.code())
+        };
+        assert_eq!(Some(edit.span()), diagnostic.span());
+        edit
+    }
 
-        assert_eq!(lint.code().stable_code(), "AWF0103");
-        assert_eq!(lint.code().domain_name(), "style::explicit_decl_id");
-        assert_eq!(lint.severity(), SyntaxLintSeverity::Hint);
-        let diagnostic = lint.diagnostic(parsed.document());
-        assert_eq!(diagnostic.severity(), DiagnosticSeverity::Hint);
-        assert_eq!(
-            diagnostic
-                .code()
-                .map(arcweft_source::DiagnosticCode::as_str),
-            Some("AWF0103")
-        );
-        assert_eq!(
-            diagnostic.labels()[0].message(),
-            Some("style::explicit_decl_id")
-        );
-        assert_eq!(diagnostic.suggestions().len(), 1);
-        assert_eq!(
-            diagnostic.suggestions()[0].edits()[0].replacement(),
-            "opening"
-        );
+    #[test]
+    fn applying_a_syntax_fix_removes_the_lint_and_invalidates_the_old_edit() {
+        for (code, before, after) in [
+            (
+                SyntaxLintCode::ExplicitDeclId,
+                "flow @flow.opening {}",
+                "flow opening {}",
+            ),
+            (
+                SyntaxLintCode::DeepDotRunRelativeId,
+                r#"flow opening {
+    choice {
+        @...ending "Next" -> @flow.ending
+    }
+}"#,
+                r#"flow opening {
+    choice {
+        @super.super.ending "Next" -> @flow.ending
+    }
+}"#,
+            ),
+        ] {
+            let initial = parse_lint_fixture(before);
+            let lints = lint_id_policy(&initial).unwrap();
+            let lint = lints.iter().find(|lint| lint.code() == code).unwrap();
+            let diagnostic = lint.diagnostic();
+            diagnostic.validate_source(initial.document()).unwrap();
+            assert_eq!(diagnostic.code().unwrap().as_str(), code.stable_code());
+            assert_eq!(diagnostic.severity(), code.default_severity());
+            let edit = machine_edit(lint);
+            let fixed = edit.apply(initial.document()).unwrap();
+            assert_eq!(fixed, after);
+            let current = parse_lint_fixture(fixed);
+            assert!(
+                current.diagnostics().is_empty(),
+                "{:?}",
+                current.diagnostics()
+            );
+            assert!(
+                !lint_id_policy(&current)
+                    .unwrap()
+                    .iter()
+                    .any(|lint| lint.code() == code)
+            );
+            let stale = arcweft_source::SourceSpanValidationError::WrongRevision {
+                expected: current.document().identity().revision(),
+                actual: initial.document().identity().revision(),
+            };
+            assert_eq!(
+                diagnostic.validate_source(current.document()).unwrap_err(),
+                stale
+            );
+            assert_eq!(edit.apply(current.document()).unwrap_err(), stale);
+        }
     }
 
     #[test]
@@ -1218,22 +1203,12 @@ style @.chapter_two {
 ",
         );
         let lints = lint_id_policy(&parsed).expect("lint projection");
-        let explicit = lints
+        let replacements = lints
             .iter()
             .filter(|lint| lint.code() == SyntaxLintCode::ExplicitDeclId)
+            .map(|lint| machine_edit(lint).replacement())
             .collect::<Vec<_>>();
-
-        assert_eq!(explicit.len(), 2);
-        assert!(
-            explicit
-                .iter()
-                .any(|lint| lint.message().contains("style sample.pulse_sprite"))
-        );
-        assert!(
-            explicit
-                .iter()
-                .any(|lint| lint.message().contains("style chapter_two"))
-        );
+        assert_eq!(replacements, ["sample.pulse_sprite", "chapter_two"]);
     }
 
     #[test]
@@ -1267,57 +1242,5 @@ flow opening {
         );
 
         assert!(!codes.contains(&SyntaxLintCode::ExplicitDeclId));
-    }
-
-    #[test]
-    fn explicit_id_lint_carries_machine_applicable_suggestion() {
-        let parsed = parse_lint_fixture("flow @flow.opening {\n}\n");
-        let lint = lint_id_policy(&parsed)
-            .expect("lint projection")
-            .into_iter()
-            .find(|lint| lint.code() == SyntaxLintCode::ExplicitDeclId)
-            .expect("explicit id lint");
-
-        assert_eq!(lint.suggestions().len(), 1);
-        assert_eq!(lint.suggestions()[0].edits()[0].replacement(), "opening");
-    }
-
-    #[test]
-    fn deep_dot_run_lint_carries_explicit_super_suggestion() {
-        let parsed = parse_lint_fixture(
-            r#"
-flow @flow.opening opening {
-    choice {
-        @...ending "Next" -> @flow.ending
-    }
-}
-"#,
-        );
-        let lint = lint_id_policy(&parsed)
-            .expect("lint projection")
-            .into_iter()
-            .find(|lint| lint.code() == SyntaxLintCode::DeepDotRunRelativeId)
-            .expect("deep dot-run lint");
-
-        assert_eq!(lint.suggestions().len(), 1);
-        assert_eq!(
-            lint.suggestions()[0].edits()[0].replacement(),
-            "@super.super.ending"
-        );
-    }
-
-    #[test]
-    fn explicit_super_relative_id_is_not_reclassified_as_a_dot_run() {
-        let codes = lint_codes(
-            r#"
-flow @flow.opening opening {
-    choice {
-        @super.super.ending "Next" -> @flow.ending
-    }
-}
-"#,
-        );
-
-        assert!(!codes.contains(&SyntaxLintCode::DeepDotRunRelativeId));
     }
 }

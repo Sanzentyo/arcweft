@@ -29,7 +29,7 @@ enum NativeCodeFrontier {
 /// copy any part of the executable operation.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(super) struct NativeSourceOperation {
+pub(crate) struct NativeSourceOperation {
     position: NativeCodeCursor,
 }
 

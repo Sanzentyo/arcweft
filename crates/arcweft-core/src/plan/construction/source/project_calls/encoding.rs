@@ -1,8 +1,6 @@
 //! Both counted passes borrow the actual admitted call site and child owners.
 
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimeProjectCallSourceLimits, charge, limit, reference,
-};
+use super::{Counts, DOMAIN, Error, RuntimeProjectCallSourceLimits, limit, reference};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::RuntimePattern;
 use crate::plan::{
@@ -12,45 +10,14 @@ use crate::plan::{
 use crate::task::semantic::TaskSemanticMeter;
 use crate::value::RuntimeExpr;
 
-pub(in crate::plan) struct EncodedRuntimeProjectCallSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeProjectCallSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimeProjectCallSite {
     pub(in crate::plan) fn encode_source(
         &self,
         limits: RuntimeProjectCallSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeProjectCallSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let mut counts = Counts::new(limits)?;
@@ -61,7 +28,7 @@ impl RuntimeProjectCallSite {
             };
             emit(self, &mut writer, &mut counts, resources, meter)?;
             let length = writer.length;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits)?;
             let mut writer = Writer {
@@ -72,10 +39,7 @@ impl RuntimeProjectCallSite {
             emit(self, &mut writer, &mut emitted, resources, meter)?;
             debug_assert_eq!(writer.length, length);
             debug_assert_eq!(counts.footprint, emitted.footprint);
-            Ok(EncodedRuntimeProjectCallSource {
-                bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

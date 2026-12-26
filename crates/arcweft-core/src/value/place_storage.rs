@@ -52,7 +52,9 @@ impl<'de> Deserialize<'de> for RuntimePlaceStorage<RuntimeValue> {
     serialize = "T: Serialize, RuntimePlaceStorage<T>: Serialize",
     deserialize = "T: Deserialize<'de>, RuntimePlaceStorage<T>: Deserialize<'de>"
 ))]
+#[derive(Default)]
 enum PlaceState<T> {
+    #[default]
     Vacant,
     Initialized(T),
     Record {
@@ -99,7 +101,7 @@ impl<T> RuntimePlaceStorage<T> {
     pub(crate) fn validate_record_headers(
         &self,
         owner: Option<&crate::task::RuntimeProgramOwner>,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::AwbcRuntimeValueSnapshotError> {
         let mut admission = match owner {
             Some(owner) => super::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
@@ -110,7 +112,6 @@ impl<T> RuntimePlaceStorage<T> {
             ),
         };
         self.admit_record_headers(&mut admission)
-            .map_err(|error| error.to_string())
     }
 
     /// Partial-place headers borrow the enclosing metadata/work allowance.
@@ -193,9 +194,7 @@ impl<T> RuntimePlaceStorage<T> {
     }
 
     pub fn take(&mut self) -> Option<T> {
-        if self.as_ref().is_none() {
-            return None;
-        }
+        self.as_ref()?;
         match std::mem::take(&mut self.state) {
             PlaceState::Initialized(value) => Some(value),
             _ => unreachable!("preflight requires an initialized complete value"),
@@ -311,12 +310,6 @@ impl<T> TryFrom<PlaceState<T>> for RuntimePlaceStorage<T> {
     }
 }
 
-impl<T> Default for PlaceState<T> {
-    fn default() -> Self {
-        Self::Vacant
-    }
-}
-
 impl RuntimePlaceStorage<RuntimeValue> {
     #[cfg(test)]
     pub(crate) fn snapshot_for_owner(
@@ -326,8 +319,7 @@ impl RuntimePlaceStorage<RuntimeValue> {
         RuntimePlaceStorage<super::AwbcRuntimeValueSnapshot>,
         super::AwbcRuntimeValueSnapshotError,
     > {
-        self.validate_record_headers(owner)
-            .map_err(|message| super::AwbcRuntimeValueSnapshotError::Message { message })?;
+        self.validate_record_headers(owner)?;
         self.try_map_ref(&mut |value| match owner {
             Some(owner) => {
                 super::AwbcRuntimeValueSnapshot::from_runtime_value_for_program(value, owner)
@@ -661,8 +653,7 @@ impl RuntimePlaceStorage<super::AwbcRuntimeValueSnapshot> {
         self,
         owner: &crate::task::RuntimeProgramOwner,
     ) -> Result<RuntimePlaceStorage<RuntimeValue>, super::AwbcRuntimeValueSnapshotError> {
-        self.validate_record_headers(Some(owner))
-            .map_err(|message| super::AwbcRuntimeValueSnapshotError::Message { message })?;
+        self.validate_record_headers(Some(owner))?;
         self.try_map(&mut |value| value.into_runtime_value_for_program(owner))
     }
 
@@ -1219,7 +1210,9 @@ mod tests {
             else {
                 panic!("nominal partial record")
             };
-            *layout = TypeLayoutHash::from_bytes([255; 32]);
+            let original_layout = *layout;
+            let changed_layout = TypeLayoutHash::from_bytes([255; 32]);
+            *layout = changed_layout;
             fields.push(RuntimePlaceStorage::from(
                 AwbcRuntimeValueSnapshot::Callable(super::super::AwbcRuntimeCallableSnapshot {
                     state: crate::runtime_id::RuntimeCallableStateId::from_zero_based(999).unwrap(),
@@ -1228,12 +1221,16 @@ mod tests {
                 }),
             ));
             let before = live.clone();
-            let error = forged
-                .into_live_for_program(&owner)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("layout"), "{error}");
-            assert!(!error.contains("callable"), "{error}");
+            assert_eq!(
+                forged.into_live_for_program(&owner).unwrap_err(),
+                crate::value::AwbcRuntimeValueSnapshotError::ProgramType(Box::new(
+                    crate::program_types::RuntimeProgramTypeError::NominalLayout {
+                        semantic_type: Box::new(semantic),
+                        expected: changed_layout,
+                        actual: original_layout,
+                    }
+                ))
+            );
             assert_eq!(live, before);
             assert_eq!(serde_json::to_vec(&saved).unwrap(), bytes);
         }

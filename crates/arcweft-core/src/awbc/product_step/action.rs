@@ -3,7 +3,6 @@
 use super::{AwbcProductStepExecutor, ProductCheckpointTarget};
 use crate::executor::RuntimeActionEmissionError;
 use crate::pattern::RuntimeSemanticTypeId;
-use crate::step::RuntimeDiagnostic;
 use crate::value::{RuntimePayload, RuntimeValue};
 
 impl AwbcProductStepExecutor {
@@ -15,7 +14,7 @@ impl AwbcProductStepExecutor {
         let mut admission = self
             .retained_execution_admission(ProductCheckpointTarget::Main)
             .map_err(|error| RuntimeActionEmissionError::Execution {
-                diagnostic: RuntimeDiagnostic::categorized(error.category(), error.to_string()),
+                diagnostic: error.into_diagnostic(),
             })?;
         let prepared = self
             .actions

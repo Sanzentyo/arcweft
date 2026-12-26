@@ -463,6 +463,11 @@ impl StagedHirModuleTransaction<'_> {
                         let arm = self.lower_choice_compact_arm(arm, current.scope, state)?;
                         current.lowered_items.push(HirChoiceItem::CompactArm(arm));
                     }
+                    AttachedChoiceItem::Fallback { target, .. } => {
+                        current.lowered_items.push(HirChoiceItem::Fallback(
+                            project_choice_entity_reference(target)?,
+                        ));
+                    }
                     AttachedChoiceItem::Recovered(_) => {
                         state.mark_recovered();
                         current.lowered_items.push(HirChoiceItem::Error);

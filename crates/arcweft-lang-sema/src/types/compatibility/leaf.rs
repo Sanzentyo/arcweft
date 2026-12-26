@@ -71,8 +71,7 @@ impl<'a> TypeLeaf<'a> {
                 | Self::U64
                 | Self::U128
                 | Self::USize
-                | Self::F32
-                | Self::F64
+                | Self::Float(_)
                 | Self::String
                 | Self::Char
                 | Self::Bytes

@@ -784,11 +784,7 @@ impl CheckedImplicitCallable {
                     fact,
                     fields,
                     &local_type,
-                    |child| {
-                        expressions
-                            .get(&child)
-                            .and_then(CheckedExpression::local_place_source)
-                    },
+                    |child| expressions.get(&child),
                     access,
                 )
             },
@@ -1121,7 +1117,7 @@ mod tests {
             CheckedClosure::seal(Arc::clone(&foreign), owner, Box::new([]), |_| None)
                 .expect("foreign sealed closure");
 
-        assert_eq!(checked, checked.clone());
+        checked.validate_authority(&topology, owner).unwrap();
         assert_ne!(checked, foreign_checked);
         assert_eq!(
             checked.validate_authority(&foreign, owner),

@@ -163,7 +163,7 @@ fn nested_type() -> TypeKind {
             TypeKind::Ref(EntityType::new(EntityKind::Input, Some(TypeKind::String))),
             TypeKind::FixedVector(FixedVectorType::new(
                 crate::callable::VectorDimensions::Two,
-                TypeKind::F32,
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
             )),
         ],
         TypeKind::VariantPayload(Box::new(payload)),

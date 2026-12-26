@@ -6,16 +6,15 @@ use super::compile::{
     call_vm_flat_batch_sum, call_vm_flat_batch_sum_with_policy, compile_helper, compile_native_jit,
     compile_request, exact_i64_result, helper_cache_slots, helper_work_unit_slots,
     record_aot_object_artifact_bundle, resolve_worker_count, runtime_function_work_units,
-    validate_exact_int_slice_shape, validate_flat_batch_shape,
 };
 use super::{
     AUTO_JIT_SCALAR_WORK_UNITS, CompiledPureI64Inputs, FlatBatchSumPolicy, FlatBatchSumShape,
     RuntimeBatchBackendKind, RuntimeEvalError, RuntimeI64Args, RuntimeMathPrepareCache,
     RuntimePlan, RuntimePureAccelerator, RuntimePureAcceleratorConfig, RuntimePureBackendMode,
     RuntimePureCacheEntry, RuntimePureCallStats, RuntimePureCompileStats, RuntimePureFunctionId,
-    RuntimePureFunctionRef, RuntimePureNativeKind, RuntimePureRepeatedI64Batch,
-    VmPureFunctionScratch, helper_native_kind, helper_summary_from_helpers, math, native_jit,
-    native_jit_enabled,
+    RuntimePureFunctionRef, RuntimePureNativeKind, RuntimePureOutputType,
+    RuntimePureRepeatedI64Batch, VmPureFunctionScratch, helper_native_kind,
+    helper_summary_from_helpers, math, native_jit, native_jit_enabled,
 };
 
 impl RuntimePureAccelerator {
@@ -184,16 +183,7 @@ impl RuntimePureAccelerator {
         rows: &[RuntimeI64Args],
         out: &mut [i64],
     ) -> Result<(), RuntimeEvalError> {
-        if rows.len() != out.len() {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: format!(
-                    "pure batch expected {} output slot(s), got {}",
-                    rows.len(),
-                    out.len()
-                ),
-            });
-        }
+        helper.validate_i64_rows(rows, out.len())?;
         self.stats.batch_calls += 1;
         self.stats.batch_items += rows.len();
         self.stats.pure_calls += rows.len();
@@ -313,25 +303,22 @@ impl RuntimePureAccelerator {
         budget: arcweft_core::step::RuntimeStepBudget,
     ) -> Result<(), RuntimeEvalError> {
         if !self.cache.owns_function(helper) {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: "standalone batch belongs to another admitted plan".to_owned(),
+            return Err(RuntimeEvalError::ForeignBatchPlan {
+                helper: helper.name.to_owned(),
             });
         }
-        if arity != helper.inputs.len()
-            || helper.output_type != arcweft_core::plan::RuntimePureOutputType::I64
-            || !helper.supports_scalar_frame()
-            || !helper
-                .inputs
-                .iter()
-                .all(|input| input.abi() == arcweft_core::plan::RuntimePureInputType::I64)
-        {
-            return Err(RuntimeEvalError::UnsupportedPure {
-                name: helper.name.to_owned(),
-                reason: "standalone batch requires the complete direct i64 function ABI".to_owned(),
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I64,
+            flat_inputs.len(),
+            arity,
+            out.len(),
+        )?;
+        if !helper.supports_scalar_frame() {
+            return Err(RuntimeEvalError::NumericSignatureMismatch {
+                helper: helper.name.to_owned(),
+                element: RuntimePureOutputType::I64,
             });
         }
-        validate_flat_batch_shape(helper, flat_inputs.len(), arity, out.len())?;
         let vm = matches!(
             cache_entry(&self.cache, helper),
             Some(RuntimePureCacheEntry::Vm) | None
@@ -394,7 +381,12 @@ impl RuntimePureAccelerator {
         arity: usize,
         out: &mut [i64],
     ) -> Result<(), RuntimeEvalError> {
-        validate_flat_batch_shape(helper, flat_inputs.len(), arity, out.len())?;
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I64,
+            flat_inputs.len(),
+            arity,
+            out.len(),
+        )?;
         self.record_flat_batch_stats(flat_inputs, out.len(), true);
         if out.is_empty() {
             return Ok(());
@@ -494,7 +486,12 @@ impl RuntimePureAccelerator {
         arity: usize,
         rows: usize,
     ) -> Result<i64, RuntimeEvalError> {
-        validate_flat_batch_shape(helper, flat_inputs.len(), arity, rows)?;
+        helper.validate_numeric_batch(
+            RuntimePureOutputType::I64,
+            flat_inputs.len(),
+            arity,
+            rows,
+        )?;
         self.record_flat_batch_stats(flat_inputs, rows, false);
         if rows == 0 {
             return Ok(0);
@@ -902,7 +899,7 @@ impl RuntimePureAccelerator {
         args: &[i32],
         count_borrowed_args: bool,
     ) -> Result<Option<i32>, RuntimeEvalError> {
-        validate_exact_int_slice_shape::<i32>(helper, args.len())?;
+        helper.validate_numeric_call(RuntimePureOutputType::I32, args.len())?;
         self.stats.pure_calls += 1;
         if count_borrowed_args {
             self.stats.arg_bytes_borrowed += std::mem::size_of_val(args);

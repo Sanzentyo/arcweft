@@ -166,9 +166,9 @@ fn inert_handle_identity_rejects_before_request_callable_construction() {
     ));
     assert_eq!(
         image.into_live(&owner).unwrap_err(),
-        crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: RuntimeNeedHandleError::CorrelationMismatch.to_string(),
-        }
+        crate::value::AwbcRuntimeValueSnapshotError::NeedHandle(
+            RuntimeNeedHandleError::CorrelationMismatch
+        )
     );
 }
 

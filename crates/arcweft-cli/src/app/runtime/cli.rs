@@ -5,11 +5,8 @@ use super::steps::{NativeRunHost, NativeRunSource, RuntimeStepRunConfig, run_run
 use crate::app::project::{
     require_profile_kind, resolve_source_selection, runtime_pure_config_for_selection,
 };
-use crate::app::shared::print_json;
-use crate::output::{RuntimeExecutorTier, RuntimeRunReport};
-use arcweft_core::engine::FlowStatusLabelStyle;
 use arcweft_launch::LaunchKind;
-use arcweft_runtime_host::{NativeAdapterRegistrar, host_system_info};
+use arcweft_runtime_host::NativeAdapterRegistrar;
 use std::process::ExitCode;
 
 pub(in crate::app) fn runtime_cli_command(
@@ -57,24 +54,14 @@ pub(in crate::app) fn runtime_cli_command(
         },
         &runtime.execution_diagnostics,
     )?;
-    let report = RuntimeRunReport {
-        host_system: host_system_info(),
-        executor: RuntimeExecutorTier::from(options.executor),
-        executor_stats: trace.executor_stats,
-        native_io: trace.native_io,
-        steps: trace.steps,
-        final_status: trace.final_status.status_label(FlowStatusLabelStyle::Debug),
-    };
-    if options.json {
-        print_json(&report)
-    } else {
+    let report = trace.into_report(options.executor);
+    super::publish_run(&report, report.outcome, options.json, |label| {
         println!(
-            "ok: {} ({} cli arg(s), {} step(s), final_status={})",
+            "{label}: {} ({} cli arg(s), {} step(s), final_status={})",
             selection.path().display(),
             options.args.len(),
             report.steps.len(),
             report.final_status
         );
-        Ok(())
-    }
+    })
 }

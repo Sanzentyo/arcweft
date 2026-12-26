@@ -1,41 +1,13 @@
 //! Counted Host source emission delegates values and bindings to their owners.
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeHostCallSourceLimits, charge, limit};
+use super::{Counts, DOMAIN, Error, RuntimeHostCallSourceLimits, limit};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{FlowOp, RuntimePlan};
 use crate::step::RuntimeHostCallMode;
 use crate::task::RuntimeHostArgumentTemplate;
 use crate::task::semantic::TaskSemanticMeter;
 
-pub(in crate::plan) struct EncodedRuntimeHostCallSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeHostCallSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if self.bytes.len() > remaining {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl FlowOp {
     pub(in crate::plan) fn encode_host_call_source(
         &self,
@@ -43,7 +15,7 @@ impl FlowOp {
         limits: RuntimeHostCallSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeHostCallSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             if limits.task_count != plan.task_plans().len()
@@ -60,7 +32,7 @@ impl FlowOp {
             };
             emit(self, plan, &mut writer, &mut counts, resources, meter)?;
             let length = writer.length;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits)?;
             let mut writer = Writer {
@@ -71,10 +43,7 @@ impl FlowOp {
             emit(self, plan, &mut writer, &mut emitted, resources, meter)?;
             debug_assert_eq!(writer.length, length);
             debug_assert_eq!(counts.footprint, emitted.footprint);
-            Ok(EncodedRuntimeHostCallSource {
-                bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

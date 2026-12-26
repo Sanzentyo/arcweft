@@ -5,6 +5,7 @@ mod ordinary_defer;
 #[path = "support/slot_declarations.rs"]
 mod slot_declarations;
 
+use arcweft_compiler::project::ProjectCompileDiagnostic;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use arcweft_character::catalog::{CharacterCatalog, CharacterVisualManifestEvidence};
@@ -19,13 +20,14 @@ use arcweft_compiler::{
 };
 use arcweft_core::{
     effect::{LineEffectRequest, RuntimeDropPolicyExpr, RuntimeDropPolicyKind, RuntimeEffectExpr},
-    line_task::{LineTaskGroup, LineTaskNode, LineTaskTrigger},
+    line_task::{LineRuntimeError, LineTaskGroup, LineTaskNode, LineTaskTrigger},
     plan::{
         FlowOp, RuntimeDialogueContentEffectTrigger, RuntimeDialogueContentPlan,
         RuntimeDialogueValueBinding, RuntimeDialogueValueRole, RuntimeFunctionSiteBody,
         RuntimePlan,
     },
     runtime_id::{RuntimeDialogueMarkId, RuntimeLineTaskNodeId},
+    step::RuntimeTrapCode,
     time::LogicalDuration,
     value::{RuntimeDialogueContentValue, RuntimeExprKind, RuntimeValue},
 };
@@ -541,40 +543,68 @@ fn candidate_generated_content_types_follow_their_selected_producer() {
     }
 }
 
+fn dialogue_with_index_annotation(annotation: &str) -> String {
+    format!(
+        "pub character alice {{ display = \"Alice\" }}\nflow main() -> Unit {{ alice()[|value: {annotation}| value] }}\nentry cli @entry.main {{ goto @flow.main }}\n"
+    )
+}
+
 #[test]
 fn candidate_local_type_failure_does_not_publish_an_unselected_type() {
-    let compiled = compile_attached_dialogue_project(
-        "pub character alice { display = \"Alice\" }\nflow main() -> Unit { alice()[|value: MissingType| value] }\nentry cli @entry.main { goto @flow.main }\n",
-    ).expect("the valid Dialogue interpretation rejects the Index annotation in its probe");
-    let mut retained_types = 0;
-    for (_, module) in compiled.analysis_lease().hir_project().view().modules() {
-        for (owner, _) in module.types() {
-            if module
-                .candidate_provenance()
-                .contains(arcweft_lang_hir::identity::SyntheticOwner::Type(owner))
-            {
-                retained_types += 1;
-                assert!(
-                    compiled
-                        .analysis_lease()
-                        .final_analysis()
-                        .ty(owner)
-                        .is_none()
-                );
-                assert!(
-                    compiled
-                        .analysis_lease()
-                        .final_analysis()
-                        .type_resolution(owner)
-                        .is_none()
-                );
+    for annotation in ["MissingType", "Vec<MissingType>", "Vec<i64, i64>"] {
+        let compiled =
+            compile_attached_dialogue_project(&dialogue_with_index_annotation(annotation))
+                .expect("a rejected index annotation cannot invalidate the dialogue");
+        let lease = compiled.analysis_lease();
+        let mut retained = 0;
+        for (_, module) in lease.hir_project().view().modules() {
+            for (owner, _) in module.types() {
+                if module
+                    .candidate_provenance()
+                    .contains(arcweft_lang_hir::identity::SyntheticOwner::Type(owner))
+                {
+                    retained += 1;
+                    assert!(lease.final_analysis().ty(owner).is_none());
+                    assert!(lease.final_analysis().type_resolution(owner).is_none());
+                }
             }
         }
+        assert!(
+            retained > 0,
+            "tooling retains the rejected annotation {annotation}"
+        );
+        assert_candidate_program_executes_in_native_and_awbc(&compiled);
     }
-    assert_eq!(
-        retained_types, 1,
-        "source tooling retains the rejected annotation"
-    );
+}
+
+#[test]
+fn candidate_type_resolution_limits_cannot_select_the_other_interpretation() {
+    use arcweft_lang_sema::{
+        final_analysis::FinalSemanticAnalysisError,
+        nominal::{NominalResolutionLimitKind, NominalResolutionLimits, NominalTypeDiagnosticKind},
+    };
+    let limits = NominalResolutionLimits::PRODUCTION;
+    let depth = usize::from(limits.recursive_type_depth());
+    let cap = usize::from(limits.diagnostics_per_type_reference());
+    let nested = format!("{}i64{}", "Vec<".repeat(depth), ">".repeat(depth));
+    let crowded = format!("({}{nested})", "MissingType, ".repeat(cap));
+    for (annotation, expected_count, omitted) in [(nested, 1, 0), (crowded, cap, 1)] {
+        let source = dialogue_with_index_annotation(&annotation);
+        let error = compile_attached_dialogue_project(&source)
+            .expect_err("an interrupted probe cannot establish a unique interpretation");
+        let Some(FinalSemanticAnalysisError::NominalType { report, .. }) = error.semantic_error()
+        else {
+            panic!("expected a nominal resolution limit: {error:?}");
+        };
+        assert_eq!(report.diagnostics().len(), expected_count);
+        assert_eq!(report.omitted_diagnostics(), omitted);
+        assert!(report.diagnostics().iter().any(|diagnostic| matches!(
+            diagnostic.kind(),
+            NominalTypeDiagnosticKind::Limit {
+                kind: NominalResolutionLimitKind::RecursiveTypeDepth, observed, maximum,
+            } if *maximum == u64::from(limits.recursive_type_depth()) && *observed == *maximum + 1
+        )));
+    }
 }
 
 #[test]
@@ -1234,7 +1264,7 @@ entry cli @entry.main { goto @flow.main }
     )
     .unwrap();
     let mut plan = runtime.plan.clone();
-    plan.bind_artifact(artifact.clone()).unwrap();
+    plan.bind_artifact(artifact).unwrap();
 
     let mut native = arcweft_core::engine::Engine::for_flow(plan, &flow.id).unwrap();
     let native_schema = bind_test_character_dialogue_schema(
@@ -1265,11 +1295,8 @@ entry cli @entry.main { goto @flow.main }
         template,
     );
 
-    let native_rendered = rendered_content_slot_texts(
-        &runtime.dialogue_content_catalog,
-        artifact.clone(),
-        &native_values,
-    );
+    let native_rendered =
+        rendered_content_slot_texts(&runtime.dialogue_content_catalog, artifact, &native_values);
     let awbc_rendered =
         rendered_content_slot_texts(&runtime.dialogue_content_catalog, artifact, &awbc_values);
     assert_eq!(native_rendered, ["default", "provided", "second"]);
@@ -1950,8 +1977,7 @@ entry cli @entry.main { goto @flow.main }
 fn line_root_deferred_children_execute_in_native_and_awbc_lifo() {
     use arcweft_core::{
         awbc::product_step::{AwbcProductChildFiberOwnerSnapshot, AwbcProductExecutorSaveSnapshot},
-        executor::ArcweftRuntimeExecutorSnapshot,
-        value::{AwbcRuntimeValueSnapshot, RuntimeInt},
+        value::{AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeInt},
     };
 
     for terminal_separator in [";", ""] {
@@ -2054,100 +2080,91 @@ entry cli @entry.main {{ goto @flow.main }}
         let initial = serde_json::to_value(AwbcRuntimeValueSnapshot::Bool(true)).unwrap();
         let replacement =
             serde_json::to_value(AwbcRuntimeValueSnapshot::Int(RuntimeInt::I64(1))).unwrap();
-        let (_, _, awbc_effects) = execute_single_dialogue_with_content(
-            |input, options| {
-                let mut executor = awbc.take().unwrap();
-                let result = executor.step_with_pure_backend(input, options, &mut awbc_backend);
-                let (restored, _) = roundtrip_nested_awbc_checking(executor, |executor, saved| {
-                    let entries = saved["dialogues"]["entries"].as_array().unwrap();
-                    for rows in entries
-                        .iter()
-                        .filter_map(|entry| entry.pointer("/Active/line/line_registry"))
-                        .filter_map(serde_json::Value::as_array)
-                    {
-                        for entry in rows {
-                            let row = &entry["row"];
-                            if row["key"]["segments"][0] == "init_flag" {
-                                observed_initial |= row["value"] == initial;
-                                observed_replacement |= row["value"] == replacement;
+        let (_, _, awbc_effects) =
+            execute_single_dialogue_with_content(
+                |input, options| {
+                    let mut executor = awbc.take().unwrap();
+                    let result = executor.step_with_pure_backend(input, options, &mut awbc_backend);
+                    let (restored, _) =
+                        roundtrip_nested_awbc_checking(executor, |executor, saved| {
+                            let entries = saved["dialogues"]["entries"].as_array().unwrap();
+                            for rows in entries
+                                .iter()
+                                .filter_map(|entry| entry.pointer("/Active/line/line_registry"))
+                                .filter_map(serde_json::Value::as_array)
+                            {
+                                for entry in rows {
+                                    let row = &entry["row"];
+                                    if row["key"]["segments"][0] == "init_flag" {
+                                        observed_initial |= row["value"] == initial;
+                                        observed_replacement |= row["value"] == replacement;
+                                    }
+                                }
                             }
-                        }
-                    }
-                    let active_line = entries
-                        .iter()
-                        .find_map(|entry| entry.pointer("/Active/line"));
-                    let has_inflight_cleanup = saved["child_fibers"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|child| child["owner"].get("ScopedDeferred").is_some());
-                    let phase = usize::from(has_inflight_cleanup);
-                    if rejected_regressions[phase]
-                        || !active_line
-                            .and_then(|line| line["next_defer_registration"].as_u64())
-                            .is_some_and(|next| next > 1)
-                    {
-                        return executor;
-                    }
-                    let mut tampered = saved.clone();
-                    let line = tampered["dialogues"]["entries"]
-                        .as_array_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .find_map(|entry| entry.pointer_mut("/Active/line"))
-                        .unwrap();
-                    line["next_defer_registration"] = serde_json::json!(1);
-                    let tampered: AwbcProductExecutorSaveSnapshot =
-                        serde_json::from_value(tampered).unwrap();
-                    let tampered = executor.bind_product_save_snapshot(tampered).unwrap();
-                    let rejection = executor
-                        .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(tampered))
-                        .err()
-                        .expect("a lexical defer cannot use an unallocated registration ID");
-                    let (mut executor, reason) = rejection.into_parts();
-                    assert!(
-                        reason.to_string().contains("restored scoped defer registration is outside its activation's allocation"),
-                        "{reason}"
-                    );
-                    if has_inflight_cleanup {
-                        let mut tampered: AwbcProductExecutorSaveSnapshot =
-                            serde_json::from_value(saved.clone()).unwrap();
-                        let foreign_fiber = tampered.fiber.instance;
-                        let owner = tampered
-                            .child_fibers
-                            .iter_mut()
-                            .find_map(|child| match &mut child.owner {
+                            let active_line = entries
+                                .iter()
+                                .find_map(|entry| entry.pointer("/Active/line"));
+                            let has_inflight_cleanup = saved["child_fibers"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|child| child["owner"].get("ScopedDeferred").is_some());
+                            let phase = usize::from(has_inflight_cleanup);
+                            if rejected_regressions[phase]
+                                || active_line
+                                    .and_then(|line| line["next_defer_registration"].as_u64())
+                                    .is_none_or(|next| next <= 1)
+                            {
+                                return executor;
+                            }
+                            let mut tampered = saved.clone();
+                            let line = tampered["dialogues"]["entries"]
+                                .as_array_mut()
+                                .unwrap()
+                                .iter_mut()
+                                .find_map(|entry| entry.pointer_mut("/Active/line"))
+                                .unwrap();
+                            line["next_defer_registration"] = serde_json::json!(1);
+                            let mut executor = reject_line_snapshot(
+                                executor,
+                                tampered,
+                                LineRuntimeError::InvalidRestoredScopedDeferIdentity,
+                            );
+                            if has_inflight_cleanup {
+                                let mut tampered: AwbcProductExecutorSaveSnapshot =
+                                    serde_json::from_value(saved.clone()).unwrap();
+                                let foreign_fiber = tampered.fiber.instance;
+                                let (owner, inflight) =
+                                    tampered
+                                        .child_fibers
+                                        .iter_mut()
+                                        .find_map(|child| {
+                                            match &mut child.owner {
                                 AwbcProductChildFiberOwnerSnapshot::ScopedDeferred {
-                                    owner,
-                                    ..
-                                } => Some(owner),
+                                    owner,registration,site,..
+                                } => Some((owner, arcweft_core::awbc::fiber::FiberDeferredInFlight {
+                                    registration:*registration, site:*site,
+                                })),
                                 _ => None,
-                            })
-                            .expect("saved scoped cleanup");
-                        assert_ne!(owner.fiber, foreign_fiber);
-                        owner.fiber = foreign_fiber;
-                        let tampered = executor.bind_product_save_snapshot(tampered).unwrap();
-                        let rejection = executor
-                            .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(tampered))
-                            .err()
-                            .expect("a different fiber cannot own the retained lexical scope");
-                        let (recovered, reason) = rejection.into_parts();
-                        assert!(
-                            reason.to_string().contains(
-                                "scoped defer child does not match its active lexical scope"
-                            ),
-                            "{reason}"
-                        );
-                        executor = recovered;
-                    }
-                    rejected_regressions[phase] = true;
-                    executor
-                });
-                awbc = Some(restored);
-                result
-            },
-            template.id(),
-        );
+                            }
+                                        })
+                                        .expect("saved scoped cleanup");
+                                assert_ne!(owner.fiber, foreign_fiber);
+                                owner.fiber = foreign_fiber;
+                                let expected = AwbcRuntimeValueSnapshotError::UnpairedScopedDefer {
+                                    owner: *owner,
+                                    inflight,
+                                };
+                                executor = reject_retained_snapshot(executor, tampered, expected);
+                            }
+                            rejected_regressions[phase] = true;
+                            executor
+                        });
+                    awbc = Some(restored);
+                    result
+                },
+                template.id(),
+            );
         assert!(
             observed_initial,
             "the live init value crossed the save boundary"
@@ -2198,8 +2215,7 @@ entry cli @entry.main { goto @flow.main }
 "#,
     ] {
         let error = compile_attached_dialogue_project(source)
-            .err()
-            .expect("the reached cleanup may have replaced the item with a different type");
+            .expect_err("the reached cleanup may have replaced the item with a different type");
         assert!(
             matches!(
                 error.semantic_error(),
@@ -2300,7 +2316,7 @@ entry cli @entry.main { goto @flow.main }
         for event in result.output.flow_events {
             if let FlowEvent::DialogueLine { activation, .. } = event {
                 parents.insert(activation.owner_fiber());
-                assert!(activations.insert(activation.clone()));
+                assert!(activations.insert(activation));
                 let content = runtime
                     .plan
                     .dialogue_content()
@@ -2310,7 +2326,7 @@ entry cli @entry.main { goto @flow.main }
                     panic!("each source line reveals one callback");
                 };
                 content_events.push(RuntimeDialogueContentEvent::new(
-                    activation.clone(),
+                    activation,
                     RuntimeDialogueContentEventKind::Effect(site.site()),
                 ));
                 advances.push(activation);
@@ -3310,8 +3326,9 @@ entry cli @entry.main { goto @flow.main }
                 let tampered = executor.bind_product_save_snapshot(tampered).unwrap();
                 let rejection = executor
                     .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(tampered))
-                    .err()
-                    .expect("restore rejects a defer stack whose registration order was changed");
+                    .expect_err(
+                        "restore rejects a defer stack whose registration order was changed",
+                    );
                 let (executor, _) = rejection.into_parts();
                 rejected_reordered_cleanup = true;
                 executor
@@ -3438,9 +3455,13 @@ fn assert_failed_mark_defer<S>(
                     ));
             }
         }
-        if let FlowFiberStatus::Failed(message) = result.fiber_status {
-            assert!(message.contains("division by zero"), "{message}");
-            assert!(!diagnostics.is_empty());
+        if let FlowFiberStatus::Failed(failure) = result.fiber_status {
+            assert_eq!(failure.trap_code(), Some(RuntimeTrapCode::DivisionByZero));
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.trap_code() == failure.trap_code())
+            );
             assert_eq!(
                 log_messages(&effects),
                 [
@@ -3843,7 +3864,7 @@ fn execute_dialogue_result_with_marks(
                     .dialogue_content_events
                     .extend(marks.iter().map(|mark| {
                         RuntimeDialogueContentEvent::new(
-                            current.clone(),
+                            *current,
                             RuntimeDialogueContentEventKind::Mark(*mark),
                         )
                     }));
@@ -3851,7 +3872,7 @@ fn execute_dialogue_result_with_marks(
             } else if deliver_mark && !mark_handler_completed {
                 // Wait until the selected handler child finishes before advancing.
             } else {
-                input.dialogue_advances.push(current.clone());
+                input.dialogue_advances.push(*current);
                 activation = None;
             }
         }
@@ -4557,6 +4578,45 @@ fn roundtrip_nested_awbc(
     roundtrip_nested_awbc_checking(executor, |executor, _| executor)
 }
 
+/// The wire and the program binding are valid. Only restoring them together
+/// can reject a mismatch between a dialogue and the rest of the executor.
+#[track_caller]
+fn reject_line_snapshot(
+    executor: arcweft_core::executor::ArcweftRuntimeExecutor,
+    forged: serde_json::Value,
+    expected: LineRuntimeError,
+) -> arcweft_core::executor::ArcweftRuntimeExecutor {
+    let expected = arcweft_core::line_task::RuntimeDialogueRegistrySnapshotError::Line(expected);
+    reject_retained_snapshot(
+        executor,
+        serde_json::from_value(forged).unwrap(),
+        expected.into(),
+    )
+}
+
+#[track_caller]
+fn reject_retained_snapshot(
+    executor: arcweft_core::executor::ArcweftRuntimeExecutor,
+    saved: arcweft_core::awbc::product_step::AwbcProductExecutorSaveSnapshot,
+    expected: arcweft_core::value::AwbcRuntimeValueSnapshotError,
+) -> arcweft_core::executor::ArcweftRuntimeExecutor {
+    use arcweft_core::executor::{
+        ArcweftRuntimeExecutorSnapshot, ArcweftRuntimeExecutorSnapshotError,
+    };
+    let before = executor.snapshot().unwrap();
+    let bound = executor.bind_product_save_snapshot(saved).unwrap();
+    let rejected = executor
+        .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+        .expect_err("a forged dialogue must not be published");
+    let (executor, error) = rejected.into_parts();
+    assert_eq!(
+        error,
+        ArcweftRuntimeExecutorSnapshotError::RetainedValue(Box::new(expected))
+    );
+    assert_eq!(executor.snapshot().unwrap(), before);
+    executor
+}
+
 fn roundtrip_nested_awbc_checking(
     executor: arcweft_core::executor::ArcweftRuntimeExecutor,
     check: impl FnOnce(
@@ -4864,10 +4924,7 @@ fn native_nested_line_handle_reexports_from_receiving_activation() {
 
 #[test]
 fn owned_line_registry_releases_issued_handles_in_native_and_decoded_awbc() {
-    use arcweft_core::{
-        awbc::product_step::AwbcProductExecutorSaveSnapshot,
-        executor::ArcweftRuntimeExecutorSnapshot, pure::VmRuntimePureCallBackend,
-    };
+    use arcweft_core::pure::VmRuntimePureCallBackend;
 
     let nested = r#"alice()[Inner[p]] with {
         let lease = alice.stage.acquire(scope=line)
@@ -4949,21 +5006,10 @@ entry cli @entry.main {{ goto @flow.main }}
                                 return executor;
                             };
                             rows.clear();
-                            let bad =
-                                serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged)
-                                    .unwrap();
-                            let bad = executor.bind_product_save_snapshot(bad).unwrap();
-                            let Err(rejected) = executor
-                                .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bad))
-                            else {
-                                panic!("a live registry lease requires the exact saved row");
-                            };
-                            let (unchanged, error) = rejected.into_parts();
-                            assert!(
-                                error
-                                    .to_string()
-                                    .contains("restored dialogue handle ledger"),
-                                "{error}"
+                            let unchanged = reject_line_snapshot(
+                                executor,
+                                forged,
+                                LineRuntimeError::InvalidRestoredLedgerState,
                             );
                             checked_registered_value = true;
                             unchanged
@@ -5685,10 +5731,7 @@ fn native_unvoiced_line_can_discard_its_voice_lease_after_out() {
 
 #[test]
 fn decoded_awbc_unvoiced_line_restores_its_voice_lease_without_playback() {
-    use arcweft_core::{
-        awbc::product_step::AwbcProductExecutorSaveSnapshot,
-        executor::ArcweftRuntimeExecutorSnapshot, pure::VmRuntimePureCallBackend,
-    };
+    use arcweft_core::pure::VmRuntimePureCallBackend;
 
     let (compiled, executor) = nested_awbc_from_compiled(
         with_attached_dialogue_project_and_visual(
@@ -5732,17 +5775,10 @@ fn decoded_awbc_unvoiced_line_restores_its_voice_lease_without_playback() {
             *lease = serde_json::json!({"Playback": {
                 "session": "forged-playback", "lease_ordinal": 0, "stop_on_last_release": true
             }});
-            let forged = serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged).unwrap();
-            let forged = executor.bind_product_save_snapshot(forged).unwrap();
-            let Err(rejected) =
-                executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(forged))
-            else {
-                panic!("an unvoiced line must reject a playback lease");
-            };
-            let (executor, error) = rejected.into_parts();
-            assert!(
-                error.to_string().contains("restored voice lease differs"),
-                "{error}"
+            let executor = reject_line_snapshot(
+                executor,
+                forged,
+                LineRuntimeError::InvalidRestoredVoiceLease,
             );
             checked_unvoiced = true;
             executor
@@ -5763,8 +5799,7 @@ fn decoded_awbc_nested_line_handle_reexports_through_save() {
 
 fn decoded_awbc_nested_line_handle_transfer(source: &str, expected_lines: usize) {
     use arcweft_core::{
-        awbc::product_step::AwbcProductExecutorSaveSnapshot,
-        executor::ArcweftRuntimeExecutorSnapshot, pure::VmRuntimePureCallBackend,
+        awbc::product_step::AwbcProductExecutorSaveSnapshot, pure::VmRuntimePureCallBackend,
     };
 
     let (compiled, awbc) = nested_awbc_from_compiled(
@@ -5805,20 +5840,11 @@ fn decoded_awbc_nested_line_handle_transfer(source: &str, expected_lines: usize)
                 if let Some(look) = look {
                     let issuance = &mut look["actor"]["issuance"];
                     *issuance = (issuance.as_u64().unwrap() + 1).into();
-                    let bad = serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged)
-                        .expect("the foreign actor still has a well-formed token");
-                    let bad = executor.bind_product_save_snapshot(bad).unwrap();
-                    let Err(rejected) =
-                        executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bad))
-                    else {
-                        panic!("the pending look must refer to the exact borrowed actor");
-                    };
-                    let (unchanged, error) = rejected.into_parts();
-                    assert!(
-                        error.to_string().contains("dialogue command journal"),
-                        "{error}"
+                    executor = reject_line_snapshot(
+                        executor,
+                        forged,
+                        LineRuntimeError::InvalidRestoredCommandJournal,
                     );
-                    executor = unchanged;
                     checked_pending_look = true;
                 }
             }
@@ -5838,20 +5864,11 @@ fn decoded_awbc_nested_line_handle_transfer(source: &str, expected_lines: usize)
                 if let Some(path) = result_slot {
                     assert_eq!(*path, serde_json::json!([]));
                     *path = serde_json::json!([{"kind":"tuple_element","index":0}]);
-                    let bad = serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged)
-                        .expect("the replacement path is well-formed");
-                    let bad = executor.bind_product_save_snapshot(bad).unwrap();
-                    let Err(rejected) =
-                        executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bad))
-                    else {
-                        panic!("the issuer's result slot must match the receiver's value path");
-                    };
-                    let (unchanged, error) = rejected.into_parts();
-                    assert!(
-                        error.to_string().contains("restored dialogue result"),
-                        "{error}"
+                    executor = reject_line_snapshot(
+                        executor,
+                        forged,
+                        LineRuntimeError::InvalidRestoredResultState,
                     );
-                    executor = unchanged;
                     checked_reexported_lease = true;
                 }
             }
@@ -5874,26 +5891,15 @@ fn decoded_awbc_nested_line_handle_transfer(source: &str, expected_lines: usize)
             leases.insert("other".to_owned(), lease.clone());
             let error = serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged.clone())
                 .expect_err("the lease key must agree with the typed token");
-            assert!(error.to_string().contains("identity differs"), "{error}");
+            assert!(error.is_data());
             let mut wrong_receiver = save.clone();
             let root = &mut wrong_receiver["dialogues"]["entries"][index]["PublishedHandles"]["handles"]
                 ["ledger"]["leases"][&key]["owner"]["ParentFiber"]["receiver_execution"];
             *root = (root.as_str().unwrap().parse::<u64>().unwrap() + 1)
                 .to_string()
                 .into();
-            let bad: AwbcProductExecutorSaveSnapshot =
-                serde_json::from_value(wrong_receiver).unwrap();
-            let bad = executor.bind_product_save_snapshot(bad).unwrap();
-            let Err(rejected) =
-                executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bad))
-            else {
-                panic!("a published handle cannot name a different receiving execution");
-            };
-            let (executor, error) = rejected.into_parts();
-            assert!(
-                error.to_string().contains("owned by another runtime slot"),
-                "{error}"
-            );
+            let executor =
+                reject_line_snapshot(executor, wrong_receiver, LineRuntimeError::WrongOwner);
             let leases = forged["dialogues"]["entries"][index]["PublishedHandles"]["handles"]
                 ["ledger"]["leases"].as_object_mut().unwrap();
             leases.remove("other");
@@ -5901,18 +5907,7 @@ fn decoded_awbc_nested_line_handle_transfer(source: &str, expected_lines: usize)
             assert_eq!(slot["kind"], "awbc_register");
             slot["register"] = (slot["register"].as_u64().unwrap() + 1).into();
             leases.insert(key, lease);
-            let bad: AwbcProductExecutorSaveSnapshot = serde_json::from_value(forged).unwrap();
-            let bad = executor.bind_product_save_snapshot(bad).unwrap();
-            let Err(rejected) =
-                executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bad))
-            else {
-                panic!("a published handle cannot name a different receiver slot");
-            };
-            let (executor, error) = rejected.into_parts();
-            assert!(
-                error.to_string().contains("owned by another runtime slot"),
-                "{error}"
-            );
+            let executor = reject_line_snapshot(executor, forged, LineRuntimeError::WrongOwner);
             checked_published_lease = true;
             executor
         });
@@ -5983,9 +5978,7 @@ entry cli @entry.main { goto @flow.main }
 
 fn assert_decoded_awbc_dialogue_result_wildcard(source: &str) {
     use arcweft_core::{
-        awbc::product_step::AwbcProductExecutorSaveSnapshot,
         engine::{FlowExit, FlowFiberStatus},
-        executor::ArcweftRuntimeExecutorSnapshot,
         plan::FlowEvent,
         presentation::{
             RuntimeLineHostCommand, RuntimeLineHostOutcome, RuntimeStageCommand,
@@ -6123,17 +6116,10 @@ fn assert_decoded_awbc_dialogue_result_wildcard(source: &str) {
                 .expect("the original release command is outstanding");
             assert_eq!(issued["actor"], discarded);
             issued["actor"] = kept;
-            let forged = serde_json::from_value::<AwbcProductExecutorSaveSnapshot>(forged).unwrap();
-            let forged = executor.bind_product_save_snapshot(forged).unwrap();
-            let Err(rejected) =
-                executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(forged))
-            else {
-                panic!("a release cannot retire a handle bound by the original pattern");
-            };
-            let (executor, error) = rejected.into_parts();
-            assert!(
-                error.to_string().contains("restored dialogue result"),
-                "{error}"
+            let executor = reject_line_snapshot(
+                executor,
+                forged,
+                LineRuntimeError::InvalidRestoredResultState,
             );
             tampered = true;
             executor
@@ -6164,6 +6150,7 @@ fn assert_decoded_awbc_dialogue_result_wildcard(source: &str) {
 fn decoded_awbc_nested_dialogue_failure_closes_both_activations_through_save() {
     use arcweft_core::{
         engine::FlowFiberStatus,
+        executor::RuntimeExecutor as _,
         pure::VmRuntimePureCallBackend,
         step::{RuntimeStepInput, RuntimeStepOptions},
         time::TickId,
@@ -6209,15 +6196,17 @@ entry cli @entry.main { goto @flow.main }
         let (restored, active) = roundtrip_nested_awbc(awbc);
         awbc = restored;
         saved_nested_session |= active == 2;
-        last_status = Some((format!("{:?}", result.fiber_status), active));
         match result.fiber_status {
-            FlowFiberStatus::Failed(message) => {
-                assert!(message.to_lowercase().contains("zero"), "{message}");
+            FlowFiberStatus::Failed(failure) => {
+                assert_eq!(failure.trap_code(), Some(RuntimeTrapCode::DivisionByZero));
+                assert_eq!(awbc.fiber().frame.status, FlowFiberStatus::Failed(failure));
                 assert!(saved_nested_session);
                 assert_eq!(active, 0);
                 return;
             }
-            FlowFiberStatus::Dialogue(_) | FlowFiberStatus::Running => {}
+            status @ (FlowFiberStatus::Dialogue(_) | FlowFiberStatus::Running) => {
+                last_status = Some((status, active));
+            }
             status => panic!("nested failure stopped in {status:?}"),
         }
     }
@@ -6244,8 +6233,7 @@ entry cli @entry.main { goto @flow.main }
 "#,
         analyze_project,
     )
-    .err()
-    .expect("the parent Line has no registration");
+    .expect_err("the parent Line has no registration");
     assert!(
         matches!(
             error.semantic_error(),
@@ -6280,8 +6268,7 @@ flow main() -> Unit effects {{ state.write('line), log.write }} {{
 entry cli @entry.main {{ goto @flow.main }}
 "#,
         ))
-        .err()
-        .expect("the sibling may replace the item with a different type or never register it");
+        .expect_err("the sibling may replace the item with a different type or never register it");
         assert!(
             matches!(
                 error.semantic_error(),
@@ -7177,6 +7164,90 @@ fn frames_for_authored_dialogue_spacing(source: &str) -> arcweft_text_model::Lin
     );
     assert_eq!(native_frame, awbc_frame);
     native_frame
+}
+
+#[test]
+fn japanese_dialogue_interpolation_and_explicit_character_name_reach_both_engines() {
+    for (body, expected) in [
+        ("#名前。[p]", "光。"),
+        ("#名前 [p]", "光 "),
+        ("#名前　[p]", "光　"),
+        ("#名前[p]", "光"),
+        ("#名前 #名前。", "光 光。"),
+        ("#[名前]さん。", "光さん。"),
+        ("#強さ!", "42!"),
+        ("#名前.", "光."),
+        ("#strong()[#名前 、｜空《そら》][p]", "光 、空"),
+    ] {
+        let source = format!(
+            r#"
+pub character @character.alice アリス {{ display = "アリス" }}
+flow main() -> Unit {{
+    let 名前 = "光"
+    let 強さ = 42i32
+    アリス: {body}
+}}
+entry cli @entry.main {{ goto @flow.main }}
+"#
+        );
+        let frame = frames_for_authored_dialogue_spacing(&source);
+        assert_eq!(frame.text, expected, "{body}");
+    }
+}
+
+#[test]
+fn correcting_the_marked_dialogue_range_restores_native_and_awbc_output() {
+    for (declaration, speaker, body, offending, code, replacement, expected) in [
+        (
+            "アリス",
+            "アリス",
+            "#名前。[p]",
+            "アリス",
+            "sema.character.invalid_id",
+            "@character.alice アリス",
+            "光。",
+        ),
+        (
+            "@character.アリス seller",
+            "seller",
+            "#名前。[p]",
+            "@character.アリス",
+            "sema.character.invalid_id",
+            "@character.alice",
+            "光。",
+        ),
+        (
+            "alice",
+            "alice",
+            "🌅 #名前さん。[p]",
+            "名前さん",
+            "sema.value.unknown_symbol",
+            "[名前]さん",
+            "🌅 光さん。",
+        ),
+    ] {
+        let mut source = format!(
+            r#"pub character {declaration} {{ display = "Alice" }}
+flow main() -> Unit {{
+    let 名前 = "光"
+    {speaker}: {body}
+}}
+entry cli @entry.main {{ goto @flow.main }}
+"#
+        );
+        let error = compile_attached_dialogue_project(&source)
+            .expect_err("invalid identity or interpolation");
+        let issue = error
+            .diagnostics()
+            .iter()
+            .map(ProjectCompileDiagnostic::diagnostic)
+            .find(|issue| issue.code().is_some_and(|value| value.as_str() == code))
+            .unwrap_or_else(|| panic!("{source}: {error:?}"));
+        let range = issue.span().unwrap().range().as_range();
+        assert_eq!(&source[range.clone()], offending);
+        source.replace_range(range, replacement);
+        assert_eq!(frames_for_authored_dialogue_spacing(&source).text, expected);
+    }
 }
 
 #[test]

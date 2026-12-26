@@ -59,10 +59,9 @@ pub(in crate::plan) enum RuntimeFunctionSourceError {
     },
     #[error("function source arithmetic overflow")]
     Arithmetic,
-    #[error("function source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("function source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("function source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("unknown function source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("function source {kind} coordinate {actual} is outside 1..={maximum}")]
@@ -253,7 +252,7 @@ impl PreparedRuntimeFunctionSources<'_> {
     ) -> Result<Box<[RuntimeFunctionSiteSeedId]>, Error> {
         source.meter.status()?;
         let result = (|| {
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             for (kind, expected, actual) in [
                 ("type", self.limits.type_count, source.builder.types.len()),
                 ("local", self.limits.local_count, source.locals.len()),
@@ -267,13 +266,13 @@ impl PreparedRuntimeFunctionSources<'_> {
                     });
                 }
             }
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let rows = cursor.header()?;
             let mut handles = Vec::with_capacity(rows);
             for index in 0..rows {
                 let row = cursor.row(index)?;
-                let effects = Cursor::new(row.effects, self.limits).effect_set()?;
-                let mut input_cursor = Cursor::new(row.inputs, self.limits);
+                let effects = Cursor::with_limits(row.effects, self.limits).effect_set()?;
+                let mut input_cursor = Cursor::with_limits(row.inputs, self.limits);
                 let mut inputs = Vec::with_capacity(row.input_count);
                 for _ in 0..row.input_count {
                     let input = input_cursor.input()?;
@@ -288,17 +287,17 @@ impl PreparedRuntimeFunctionSources<'_> {
                     let work = pattern
                         .node_count()
                         .checked_mul(2)
-                        .and_then(|n| n.checked_mul(input.unrestricted.len() / 4))
+                        .and_then(|n| n.checked_mul(input.unrestricted.len()))
                         .and_then(|n| u64::try_from(n).ok())
                         .ok_or(Error::Arithmetic)?;
                     source.meter.charge_work(work)?;
                     let pattern = pattern.materialize(source, resources)?;
                     let unrestricted_bindings = input
                         .unrestricted
-                        .chunks_exact(4)
-                        .map(|bytes| {
-                            let id =
-                                u32::from_le_bytes(bytes.try_into().expect("source local width"));
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes)
+                        .map(|id| {
                             source
                                 .local(local_id(id))
                                 .expect("preflighted actual local handle")
@@ -357,17 +356,17 @@ impl RuntimeFunctionSiteTable {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(bytes, limits);
             let rows = cursor.header()?;
             let mut counts = Counts::new(limits, rows)?;
             for index in 0..rows {
                 let row = cursor.row(index)?;
                 counts.row(row.input_count, row.effect_count, row.label_bytes)?;
-                let mut input_cursor = Cursor::new(row.inputs, limits);
+                let mut input_cursor = Cursor::with_limits(row.inputs, limits);
                 for _ in 0..row.input_count {
                     let input = input_cursor.input()?;
-                    counts.unrestricted(input.unrestricted.len() / 4)?;
+                    counts.unrestricted(input.unrestricted.len())?;
                     let pattern = RuntimePattern::preflight_sources(
                         input.pattern,
                         counts.pattern_limits(input.pattern.len()),
@@ -422,12 +421,4 @@ fn type_id(id: u32) -> RuntimePlanTypeId {
     RuntimePlanTypeId::from_accepted_ordinal(
         std::num::NonZeroU32::new(id).expect("source type is checked"),
     )
-}
-fn charge(meter: &mut TaskSemanticMeter, length: usize) -> Result<(), Error> {
-    let work = u64::try_from(length)
-        .ok()
-        .and_then(|n| n.checked_mul(3))
-        .ok_or(Error::Arithmetic)?;
-    meter.charge_work(work)?;
-    Ok(())
 }

@@ -1,0 +1,7 @@
+fn map(project: i32 -> i32)(self: i32) -> i32 { project(self) }
+fn project(x: i32) -> i32 { x + 1 }
+
+flow example() {
+    let values = 41i32
+    // @example
+}

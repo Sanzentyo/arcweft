@@ -528,17 +528,20 @@ fn static_control_copy_rejects_affine_pattern_audio_and_deep_child_literals() {
 #[test]
 fn choice_audio_values_keep_option_and_effect_positions() {
     let op = FlowOp::Choice {
+        selection: None,
         id: None,
         options: vec![
             crate::plan::ChoiceRuntimeOption {
-                id: None,
+                conditions: crate::plan::ChoiceConditions::unrestricted(),
+                id: arcweft_id::PublicId::try_new("choice.empty").unwrap(),
                 label: "empty".to_owned(),
                 target: None,
                 out: None,
                 effects: vec![],
             },
             crate::plan::ChoiceRuntimeOption {
-                id: None,
+                conditions: crate::plan::ChoiceConditions::unrestricted(),
+                id: arcweft_id::PublicId::try_new("choice.audio").unwrap(),
                 label: "audio".to_owned(),
                 target: None,
                 out: None,

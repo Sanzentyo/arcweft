@@ -406,15 +406,15 @@ fn validate_entity(
     {
         return Err(ProjectEntityPublicationError::EntityOwner { identity });
     }
-    if let ProjectEntityId::StructuralFlow(flow) = entity.identity() {
-        if flow.package() != generation.package() || generation.module(flow.module()).is_none() {
-            return Err(ProjectEntityPublicationError::EntityOwner { identity });
-        }
+    if let ProjectEntityId::StructuralFlow(flow) = entity.identity()
+        && (flow.package() != generation.package() || generation.module(flow.module()).is_none())
+    {
+        return Err(ProjectEntityPublicationError::EntityOwner { identity });
     }
     let span = entity.source().span();
-    if !documents
+    if documents
         .get(span.source().id())
-        .is_some_and(|document| span.validate_for(document).is_ok())
+        .is_none_or(|document| span.validate_for(document).is_err())
     {
         return Err(ProjectEntityPublicationError::Source { identity });
     }

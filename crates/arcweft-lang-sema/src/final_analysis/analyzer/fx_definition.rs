@@ -36,7 +36,7 @@ use crate::{
         BuiltinCallableId, CallableCandidateId, CallableParameterPassing,
         CallableParameterPresence, VectorDimensions,
     },
-    types::{CompileTimeFxType, CompileTimeScalarKind, TypeKind},
+    types::{CompileTimeFxType, TypeKind},
 };
 
 use super::Analyzer;
@@ -487,90 +487,56 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
         owner: ExprId,
         call: &HirCallInvocation,
     ) -> Result<FxGraphCallIdentity, CheckedFxDefinitionSealError> {
-        if let Some(facts) = self.analyzer.facts.calls().get(&owner) {
-            let mut identities = facts
-                .outcome()
-                .candidate_ids()
-                .filter_map(|candidate| match candidate {
-                    CallableCandidateId::FxConstructor(constructor) => {
-                        Some(FxGraphCallIdentity::Constructor(*constructor))
-                    }
-                    CallableCandidateId::Project(declaration) => {
-                        self.prepared.get(declaration).map(|definition| {
-                            FxGraphCallIdentity::Project(definition.definition.clone())
-                        })
-                    }
-                    candidate => self
-                        .analyzer
-                        .staged_callables
-                        .as_ref()
-                        .and_then(|staged| staged.accepted.record(candidate))
-                        .and_then(|record| match record.schema().validator() {
-                            crate::callable::CallableValidator::BuiltinFx(row) => {
-                                Some(FxGraphCallIdentity::Builtin(*row))
-                            }
-                            _ => None,
-                        }),
-                })
-                .collect::<Vec<_>>();
-            identities.sort_by_key(|identity| match identity {
-                FxGraphCallIdentity::Constructor(value) => (0, value.semantic_tag(), 0),
-                FxGraphCallIdentity::Builtin(value) => (1, value.semantic_tag(), 0),
-                FxGraphCallIdentity::Project(value) => {
-                    let digest = blake3::hash(value.function().as_bytes());
-                    (2, digest.as_bytes()[0], digest.as_bytes()[1])
-                }
-            });
-            identities.dedup_by(|left, right| match (&*left, &*right) {
-                (
-                    FxGraphCallIdentity::Constructor(left),
-                    FxGraphCallIdentity::Constructor(right),
-                ) => left == right,
-                (FxGraphCallIdentity::Builtin(left), FxGraphCallIdentity::Builtin(right)) => {
-                    left == right
-                }
-                (FxGraphCallIdentity::Project(left), FxGraphCallIdentity::Project(right)) => {
-                    left == right
-                }
-                _ => false,
-            });
-            if let [identity] = identities.as_slice() {
-                return Ok(match identity {
-                    FxGraphCallIdentity::Constructor(value) => {
-                        FxGraphCallIdentity::Constructor(*value)
-                    }
-                    FxGraphCallIdentity::Builtin(value) => FxGraphCallIdentity::Builtin(*value),
-                    FxGraphCallIdentity::Project(value) => {
-                        FxGraphCallIdentity::Project(value.clone())
-                    }
-                });
-            }
-            let builtin_rows = identities
-                .iter()
-                .filter_map(|identity| match identity {
-                    FxGraphCallIdentity::Builtin(row) => Some(*row),
-                    FxGraphCallIdentity::Constructor(_) | FxGraphCallIdentity::Project(_) => None,
-                })
-                .collect::<Vec<_>>();
-            if !builtin_rows.is_empty() {
-                return self
-                    .select_builtin_row(module_id, owner, call, &builtin_rows)
-                    .map(FxGraphCallIdentity::Builtin);
-            }
-        }
+        // Fx bodies are sealed before ordinary call facts exist. Resolve the
+        // lexical target once, with the same shadowing rules as ordinary values.
         if let Some(constructor) = self.constructor_from_callee(module_id, owner, call)? {
             return Ok(FxGraphCallIdentity::Constructor(constructor));
         }
-        if let Some(callable) = self.builtin_callable_from_callee(module_id, call)? {
-            let rows = BUILTIN_FX_CALLABLE_CATALOG
-                .rows_for(callable)
-                .map(|row| row.id())
-                .collect::<Vec<_>>();
-            return self
-                .select_builtin_row(module_id, owner, call, &rows)
-                .map(FxGraphCallIdentity::Builtin);
+        let rejected = || CheckedFxDefinitionSealError::UnsupportedExpression { owner };
+        let callee = call.callee().value_expression().ok_or_else(rejected)?;
+        let module = self
+            .analyzer
+            .module(module_id)
+            .map_err(|_| CheckedFxDefinitionSealError::OwnerInvariant)?;
+        let expression = module
+            .resolve_expr(callee)
+            .map_err(|_| CheckedFxDefinitionSealError::OwnerInvariant)?;
+        let HirExprKind::Path(arcweft_lang_hir::leaf::HirPathValue::Resolved(path)) =
+            expression.kind()
+        else {
+            return Err(rejected());
+        };
+        let resolved = self
+            .analyzer
+            .resolve_path_value(module, callee, expression.scope(), path)
+            .map_err(|_| rejected())?;
+        match resolved {
+            Some(super::CheckedValueResolution::ProjectCallable(target)) => {
+                return self
+                    .prepared
+                    .get(target.declaration())
+                    .map(|definition| FxGraphCallIdentity::Project(definition.definition.clone()))
+                    .ok_or_else(rejected);
+            }
+            Some(_) => return Err(rejected()),
+            None => {}
         }
-        Err(CheckedFxDefinitionSealError::UnsupportedExpression { owner })
+        let [segment] = path.segments() else {
+            return Err(rejected());
+        };
+        let name = match segment {
+            arcweft_lang_hir::leaf::HirPathSegment::Identifier(name) => name.as_str(),
+            arcweft_lang_hir::leaf::HirPathSegment::ProjectSymbol(name) => name.as_str(),
+        };
+        let callable = BUILTIN_FX_CALLABLE_CATALOG
+            .resolve(name)
+            .ok_or_else(rejected)?;
+        let rows = BUILTIN_FX_CALLABLE_CATALOG
+            .rows_for(callable)
+            .map(BuiltinFxCallableRow::id)
+            .collect::<Vec<_>>();
+        self.select_builtin_row(module_id, owner, call, &rows)
+            .map(FxGraphCallIdentity::Builtin)
     }
 
     fn constructor_from_callee(
@@ -613,38 +579,6 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
         }
     }
 
-    fn builtin_callable_from_callee(
-        &self,
-        module_id: HirModuleId,
-        call: &HirCallInvocation,
-    ) -> Result<Option<arcweft_presentation::fx::BuiltinFxCallableId>, CheckedFxDefinitionSealError>
-    {
-        let Some(value) = call.callee().value_expression() else {
-            return Ok(None);
-        };
-        let module = self
-            .analyzer
-            .module(module_id)
-            .map_err(|_| CheckedFxDefinitionSealError::OwnerInvariant)?;
-        let expression = module
-            .resolve_expr(value)
-            .map_err(|_| CheckedFxDefinitionSealError::OwnerInvariant)?;
-        let HirExprKind::Path(path) = expression.kind() else {
-            return Ok(None);
-        };
-        let Some(path) = path.as_resolved() else {
-            return Ok(None);
-        };
-        let [segment] = path.segments() else {
-            return Ok(None);
-        };
-        let name = match segment {
-            arcweft_lang_hir::leaf::HirPathSegment::Identifier(name) => name.as_str(),
-            arcweft_lang_hir::leaf::HirPathSegment::ProjectSymbol(name) => name.as_str(),
-        };
-        Ok(BUILTIN_FX_CALLABLE_CATALOG.resolve(name))
-    }
-
     fn select_builtin_row(
         &mut self,
         module_id: HirModuleId,
@@ -656,22 +590,16 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
             (argument.resolved_name().map(|name| name.as_str()) == Some("phase"))
                 .then_some(argument.value())
         });
-        let selected = if let Some(source) = phase_source {
-            let phase = self.seal_phase(module_id, source)?;
-            rows.iter()
-                .copied()
-                .filter(|row| row.phase() == phase)
-                .collect::<Vec<_>>()
-        } else {
-            rows.iter()
-                .copied()
-                .filter(|row| row.is_default_phase())
-                .collect::<Vec<_>>()
-        };
-        let [selected] = selected.as_slice() else {
-            return Err(CheckedFxDefinitionSealError::InvalidCallShape { owner });
-        };
-        Ok(*selected)
+        let phase = phase_source
+            .map(|source| self.seal_phase(module_id, source))
+            .transpose()?;
+        let mut selected = rows.iter().copied().filter(|row| {
+            phase.map_or_else(|| row.is_default_phase(), |phase| row.phase() == phase)
+        });
+        match (selected.next(), selected.next()) {
+            (Some(row), None) => Ok(row),
+            _ => Err(CheckedFxDefinitionSealError::InvalidCallShape { owner }),
+        }
     }
 
     fn seal_phase(
@@ -1295,12 +1223,10 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
         }
         if expected == FxStaticType::Runtime(FxRuntimeType::Vec2)
             && matches!(expression.kind(), HirExprKind::Call(_))
-        {
-            if let Some(value) =
+            && let Some(value) =
                 self.seal_vec2_call(module_id, owner, parameters, runtime_parameter_types)?
-            {
-                return Ok(value);
-            }
+        {
+            return Ok(value);
         }
         let expected_type = self
             .type_for_static(expected)
@@ -1472,7 +1398,7 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
                 }
                 FxRuntimeType::I32 => scalar(crate::registration::CompileTimeScalarTypeRoleId::Int),
                 FxRuntimeType::U32 => TypeKind::U32,
-                FxRuntimeType::F32 => TypeKind::F32,
+                FxRuntimeType::F32 => TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
                 FxRuntimeType::Length => {
                     scalar(crate::registration::CompileTimeScalarTypeRoleId::Length)
                 }
@@ -1487,7 +1413,7 @@ impl FxDefinitionSealer<'_, '_, '_, '_> {
                 }
                 FxRuntimeType::Vec2 => TypeKind::FixedVector(crate::types::FixedVectorType::new(
                     VectorDimensions::Two,
-                    TypeKind::F32,
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
                 )),
                 FxRuntimeType::Transform2D => TypeKind::Named("Transform2D".to_owned()),
             },
@@ -1851,7 +1777,7 @@ impl super::checked_value_program::CheckedValueProgramSealContext
     fn inferred_type(&mut self, owner: ExprId) -> Result<FxRuntimeType, Self::Error> {
         use arcweft_lang_hir::expr::{HirExprKind, HirUnaryOp};
         use arcweft_lang_hir::leaf::{
-            HirFloatLiteral, HirFloatWidth, HirIntegerLiteral, HirIntegerSuffix, HirLiteral,
+            FloatFormat, HirFloatLiteral, HirIntegerLiteral, HirIntegerSuffix, HirLiteral,
             HirUnitNumberLiteral, HirUnitNumberUnit,
         };
 
@@ -1860,7 +1786,7 @@ impl super::checked_value_program::CheckedValueProgramSealContext
             HirExprKind::Literal(literal) => match literal {
                 HirLiteral::Boolean(_) => Ok(FxRuntimeType::Bool),
                 HirLiteral::Float(HirFloatLiteral::Value {
-                    explicit_width: None | Some(HirFloatWidth::F32),
+                    explicit_format: None | Some(FloatFormat::F32),
                     ..
                 }) => Ok(FxRuntimeType::F32),
                 HirLiteral::Integer(HirIntegerLiteral::Value {
@@ -1907,6 +1833,7 @@ impl super::checked_value_program::CheckedValueProgramSealContext
                 let instruction = match unary.operator() {
                     HirUnaryOp::Negate => ValueInstruction::Neg,
                     HirUnaryOp::Not => ValueInstruction::Not,
+                    HirUnaryOp::Old => return Err(CheckedFxDefinitionSealError::InvalidBody),
                 };
                 instruction
                     .unary_result_type(operand)
@@ -2520,29 +2447,4 @@ fn runtime_f32(
         Some(_) => Err(CheckedFxDefinitionSealError::InvalidBody),
         None => Ok(None),
     }
-}
-
-fn fx_runtime_type(ty: &TypeKind) -> Option<FxRuntimeType> {
-    Some(match ty {
-        TypeKind::Bool => FxRuntimeType::Bool,
-        TypeKind::I32 => FxRuntimeType::I32,
-        TypeKind::U32 => FxRuntimeType::U32,
-        TypeKind::F32 => FxRuntimeType::F32,
-        TypeKind::Duration => FxRuntimeType::Seconds,
-        TypeKind::CompileTimeScalar(value) => match value.kind() {
-            CompileTimeScalarKind::Milli | CompileTimeScalarKind::Ratio => FxRuntimeType::F32,
-            CompileTimeScalarKind::Length => FxRuntimeType::Length,
-            CompileTimeScalarKind::Angle => FxRuntimeType::Angle,
-            CompileTimeScalarKind::Color => FxRuntimeType::Color,
-            CompileTimeScalarKind::PublicId | CompileTimeScalarKind::FontFamily => return None,
-        },
-        TypeKind::FixedVector(vector)
-            if vector.dimensions() == VectorDimensions::Two
-                && matches!(vector.component(), TypeKind::F32) =>
-        {
-            FxRuntimeType::Vec2
-        }
-        TypeKind::Named(name) if name == "Transform2D" => FxRuntimeType::Transform2D,
-        _ => return None,
-    })
 }

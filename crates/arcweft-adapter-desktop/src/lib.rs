@@ -1,8 +1,5 @@
 //! Arcweft host-adapter bindings for the portable desktop contract.
-//!
-//! Apply `patches/0001-host-adapter-pending-completions.patch` first. The
-//! patch adds pending completion and cancellation without moving OS I/O into
-//! `arcweft-core`.
+//! Pending operations and cancellation are coordinated by the shared host.
 
 mod adapter;
 mod codec;

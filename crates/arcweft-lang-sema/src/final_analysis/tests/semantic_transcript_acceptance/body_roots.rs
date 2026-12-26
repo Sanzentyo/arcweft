@@ -100,11 +100,21 @@ fn assert_compact_choice_plan_body_roots(source: &str) -> CompactChoicePlanFact 
     };
     let fact = CompactChoicePlanFact {
         public_id: checked_choice.public_id().cloned(),
-        option_ids: checked_choice.option_ids().to_vec(),
-        goto_targets: checked_choice
-            .gotos()
+        option_ids: checked_choice
+            .routes()
+            .options()
             .iter()
-            .map(|goto| (goto.arm(), *goto.target().semantic_id().as_bytes()))
+            .map(|row| row.id().clone())
+            .collect(),
+        goto_targets: checked_choice
+            .routes()
+            .options()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                row.target()
+                    .map(|target| (u32::try_from(i).unwrap(), *target.semantic_id().as_bytes()))
+            })
             .collect(),
         plan_items: checked_choice
             .plan()
@@ -660,8 +670,7 @@ fn bad(outer: bool, inner: bool) -> i64 {
 }
 "#;
     let world = super::fixture(source, None);
-    let report =
-        super::analyze(&world).expect("checked Match facts precede exhaustive publication");
+    let report = super::rejected_match_inputs(&world);
     let project = world.project.analysis_view().unwrap();
     let module = project.module(&CanonicalModulePath::crate_root()).unwrap();
     let mut good = None;

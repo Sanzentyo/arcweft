@@ -121,6 +121,8 @@ pub struct DialogueViewPrimaryAction {
 /// Complete typed non-text state supplied to one authored dialogue View mount.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DialogueViewState {
+    /// True after an earlier accepted advance of this stable line.
+    pub read: bool,
     pub occurrence: DialogueViewOccurrence,
     pub stage: DialogueViewStage,
     pub reveal: DialogueViewReveal,

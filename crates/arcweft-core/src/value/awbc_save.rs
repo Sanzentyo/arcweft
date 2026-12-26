@@ -30,10 +30,67 @@ pub(super) mod tests;
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum AwbcRuntimeValueSnapshotError {
+    #[error("the active dialogue transition cannot cross a snapshot boundary")]
+    DialogueTransition,
+    #[error("choice has no selectable option")]
+    NoSelectableOption,
+    #[error("program retirement for {task:?} belongs to the original journal and cannot be queued")]
+    QueuedProgramRetirement {
+        task: Box<crate::task::TaskCorrelation>,
+    },
+    #[error("queued Ready has no admitted host receipt for {task:?}")]
+    QueuedHostReceipt {
+        task: Box<crate::task::TaskCorrelation>,
+    },
+    #[error(transparent)]
+    Native(Box<crate::engine::NativeSnapshotError>),
+    #[error(transparent)]
+    Dialogue(Box<crate::line_task::RuntimeDialogueRegistrySnapshotError>),
+    #[error("dialogue activation expected function {expected:?}, found root {actual:?}")]
+    ActivationRoot {
+        expected: crate::awbc::schema::AwbcFunctionId,
+        actual: crate::awbc::fiber::AwbcFiberRoot,
+    },
+    #[error(transparent)]
+    Registry(#[from] crate::effect::RuntimeRegistryError),
+    #[error(transparent)]
+    InputOrder(#[from] super::RuntimeInputOrderError),
+    #[error(transparent)]
+    Callable(Box<super::RuntimeCallableValueError>),
+    #[error(transparent)]
+    NeedHandle(#[from] crate::task::RuntimeNeedHandleError),
+    #[error(transparent)]
+    NeedProducer(Box<crate::task::NeedProducerAdmissionError>),
+    #[error(transparent)]
+    TaskValue(Box<crate::task::TaskOutcomeValueError>),
+    #[error(transparent)]
+    Fiber(Box<crate::awbc::fiber::FiberStateError>),
+    #[error("task root {task:?} requires a Program owner for child {child:?}")]
+    MissingProgramOwner {
+        task: crate::awbc::schema::AwbcTaskPlanId,
+        child: crate::runtime_id::RuntimeFiberInstanceId,
+    },
+    #[error("scoped defer {inflight:?} is not paired with its active lexical scope {owner:?}")]
+    UnpairedScopedDefer {
+        owner: crate::awbc::fiber::AwbcFiberLexicalScopeId,
+        inflight: crate::awbc::fiber::FiberDeferredInFlight,
+    },
+    #[error("an AWBC fiber requires its original executable")]
+    MissingFiberOwner,
+    #[error("observation '{name}' was rejected: {source}")]
+    Observation {
+        name: String,
+        #[source]
+        source: Box<Self>,
+    },
     #[error(transparent)]
     Opaque(#[from] crate::value::RuntimeOpaqueValueError),
     #[error(transparent)]
     Presentation(#[from] crate::presentation::RuntimePresentationError),
+    #[error(transparent)]
+    PresentationLayout(#[from] crate::presentation::RuntimePresentationResourceLayoutError),
+    #[error(transparent)]
+    OriginalType(#[from] crate::plan::RuntimeAwbcSourceTypeError),
     #[error("original AWBC resume ownership verification failed: {0}")]
     ResumeOwnership(Box<crate::awbc::verify::AwbcVerifyError>),
     #[error("{message}")]
@@ -44,6 +101,14 @@ pub enum AwbcRuntimeValueSnapshotError {
     AffineValue,
     #[error("registry input custody was refused: {0}")]
     RegistrySourceCustody(Box<crate::line_task::LineRuntimeError>),
+    #[error(transparent)]
+    LocalType(#[from] crate::plan::RuntimeLocalTypeContextError),
+    #[error("rollback local {local} has invalid typed place storage: {source}")]
+    LocalStorage {
+        local: crate::runtime_id::RuntimeLocalDeclarationId,
+        #[source]
+        source: Box<crate::program_types::RuntimeProgramTypeError>,
+    },
     #[error("retained type {expected:?} requires its original program owner")]
     ProgramOwnerRequired { expected: RuntimeSemanticTypeId },
     #[error("retained type {expected:?} belongs to another original program owner")]
@@ -83,6 +148,23 @@ impl From<super::ownership::RuntimeValueOwnershipAdmissionError> for AwbcRuntime
     }
 }
 
+impl From<crate::engine::NativeSnapshotError> for AwbcRuntimeValueSnapshotError {
+    fn from(source: crate::engine::NativeSnapshotError) -> Self {
+        Self::Native(Box::new(source))
+    }
+}
+
+impl From<crate::line_task::RuntimeDialogueRegistrySnapshotError>
+    for AwbcRuntimeValueSnapshotError
+{
+    fn from(source: crate::line_task::RuntimeDialogueRegistrySnapshotError) -> Self {
+        match source {
+            crate::line_task::RuntimeDialogueRegistrySnapshotError::Value(error) => error,
+            error => Self::Dialogue(Box::new(error)),
+        }
+    }
+}
+
 impl From<crate::entry::RuntimeSchemaError> for AwbcRuntimeValueSnapshotError {
     fn from(error: crate::entry::RuntimeSchemaError) -> Self {
         match error {
@@ -98,14 +180,22 @@ impl From<crate::program_types::RuntimeProgramTypeError> for AwbcRuntimeValueSna
     }
 }
 
+impl From<crate::task::NeedProducerAdmissionError> for AwbcRuntimeValueSnapshotError {
+    fn from(error: crate::task::NeedProducerAdmissionError) -> Self {
+        match error {
+            crate::task::NeedProducerAdmissionError::Admission(source) => source,
+            error => Self::NeedProducer(Box::new(error)),
+        }
+    }
+}
+
 impl From<crate::task::TaskOutcomeValueError> for AwbcRuntimeValueSnapshotError {
     fn from(error: crate::task::TaskOutcomeValueError) -> Self {
         match error {
+            crate::task::TaskOutcomeValueError::Binding(error) => error.into(),
             crate::task::TaskOutcomeValueError::Resource(error) => (*error).into(),
             crate::task::TaskOutcomeValueError::Program(error) => error.into(),
-            error => Self::Message {
-                message: error.to_string(),
-            },
+            error => Self::TaskValue(Box::new(error)),
         }
     }
 }
@@ -128,15 +218,32 @@ impl From<super::RuntimeCallableValueError> for AwbcRuntimeValueSnapshotError {
             } => Self::ProgramType(Box::new(
                 error.within_value_path(&format!("callable[{state}].arguments[{position}]")),
             )),
-            error => Self::Message {
-                message: error.to_string(),
-            },
+            super::RuntimeCallableValueError::InputOrder(error) => Self::InputOrder(error),
+            error => Self::Callable(Box::new(error)),
         }
     }
 }
 
 impl AwbcRuntimeValueSnapshotError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Underlying structural, custody or budget rejection, with its original value path.
+    #[must_use]
+    pub fn schema_error(&self) -> Option<&crate::entry::RuntimeSchemaError> {
+        match self {
+            Self::Resource(error) => Some(error),
+            Self::ProgramType(source) | Self::LocalStorage { source, .. } => source.schema_error(),
+            Self::Observation { source, .. } => source.schema_error(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn in_observation(self, name: &str) -> Self {
+        Self::Observation {
+            name: name.to_owned(),
+            source: Box::new(self),
+        }
+    }
+
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self::Message {
             message: message.into(),
         }
@@ -154,6 +261,9 @@ pub enum AwbcRuntimeValueSnapshot {
     Bool(bool),
     Int(super::RuntimeInt),
     UInt(super::RuntimeUInt),
+    F16(u16),
+    BF16(u16),
+    F128(#[serde(with = "super::float_storage_serde::quad_bits")] u128),
     F32(u32),
     F64(u64),
     DenseNumeric(crate::math::RuntimeDenseNumericPayload),
@@ -215,20 +325,32 @@ pub enum AwbcRuntimeSeqSnapshot {
     },
 }
 
+fn equal_float_bits<T: Copy, B: Eq>(left: &[T], right: &[T], bits: fn(T) -> B) -> bool {
+    left.iter()
+        .copied()
+        .map(bits)
+        .eq(right.iter().copied().map(bits))
+}
+
 impl PartialEq for AwbcRuntimeSeqSnapshot {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Values(left), Self::Values(right)) => left == right,
-            (Self::Dense(DenseSeq::F32(left)), Self::Dense(DenseSeq::F32(right))) => left
-                .as_slice()
-                .iter()
-                .map(|value| value.to_bits())
-                .eq(right.as_slice().iter().map(|value| value.to_bits())),
-            (Self::Dense(DenseSeq::F64(left)), Self::Dense(DenseSeq::F64(right))) => left
-                .as_slice()
-                .iter()
-                .map(|value| value.to_bits())
-                .eq(right.as_slice().iter().map(|value| value.to_bits())),
+            (Self::Dense(DenseSeq::F16(a)), Self::Dense(DenseSeq::F16(b))) => {
+                equal_float_bits(a.as_slice(), b.as_slice(), crate::value::F16::to_bits)
+            }
+            (Self::Dense(DenseSeq::BF16(a)), Self::Dense(DenseSeq::BF16(b))) => {
+                equal_float_bits(a.as_slice(), b.as_slice(), crate::value::BF16::to_bits)
+            }
+            (Self::Dense(DenseSeq::F32(a)), Self::Dense(DenseSeq::F32(b))) => {
+                equal_float_bits(a.as_slice(), b.as_slice(), f32::to_bits)
+            }
+            (Self::Dense(DenseSeq::F64(a)), Self::Dense(DenseSeq::F64(b))) => {
+                equal_float_bits(a.as_slice(), b.as_slice(), f64::to_bits)
+            }
+            (Self::Dense(DenseSeq::F128(a)), Self::Dense(DenseSeq::F128(b))) => {
+                equal_float_bits(a.as_slice(), b.as_slice(), crate::value::F128::to_bits)
+            }
             (Self::Dense(left), Self::Dense(right)) => left == right,
             (
                 Self::TupleColumns {
@@ -375,6 +497,7 @@ mod admission;
 mod projection;
 mod retained_admission;
 pub use retained_admission::RuntimeRetainedValueAdmission;
+#[cfg(test)]
 pub(crate) use retained_admission::RuntimeRetainedValueAdmissionState;
 
 impl RuntimeValue {
@@ -608,6 +731,7 @@ impl AwbcRuntimeValueSnapshot {
         Self::opaque_from_live(value, Some(owner)).map(Self::Opaque)
     }
 
+    #[cfg(test)]
     /// Internal standalone task/data capture. Program-owned descendants are
     /// rejected; executable snapshots use the selected program entry point.
     pub(crate) fn from_standalone_value(
@@ -787,6 +911,13 @@ impl AwbcRuntimeValueSnapshot {
             Self::Bool(value) => RuntimeValue::Bool(value),
             Self::Int(value) => RuntimeValue::Int(value),
             Self::UInt(value) => RuntimeValue::UInt(value),
+            Self::F16(value) => RuntimeValue::F16(arcweft_primitives::float::F16::from_bits(value)),
+            Self::BF16(value) => {
+                RuntimeValue::BF16(arcweft_primitives::float::BF16::from_bits(value))
+            }
+            Self::F128(value) => {
+                RuntimeValue::F128(arcweft_primitives::float::F128::from_bits(value))
+            }
             Self::F32(value) => RuntimeValue::F32(f32::from_bits(value)),
             Self::F64(value) => RuntimeValue::F64(f64::from_bits(value)),
             Self::DenseNumeric(value) => RuntimeValue::try_from(&value)
@@ -828,15 +959,11 @@ impl AwbcRuntimeValueSnapshot {
                 if let Some(admission) = admission {
                     let limits = crate::plan::RuntimeTaskPlanSealLimits::default();
                     let mut meter = admission.task_source_meter(limits)?;
-                    source
-                        .admit_original_value_types(
-                            [value.layout.resource_type(), value.layout.body_type()],
-                            limits,
-                            &mut meter,
-                        )
-                        .map_err(|error| AwbcRuntimeValueSnapshotError::Message {
-                            message: error.to_string(),
-                        })?;
+                    source.admit_original_value_types(
+                        [value.layout.resource_type(), value.layout.body_type()],
+                        limits,
+                        &mut meter,
+                    )?;
                 }
                 RuntimeValue::PresentationResource(Box::new(
                     crate::presentation::RuntimePresentationResourceValue {
@@ -1498,9 +1625,7 @@ impl AwbcRuntimeValueSnapshot {
                 ));
             }
             Some(owner) if !value.owner().same_program(owner) => {
-                return Err(AwbcRuntimeValueSnapshotError::new(
-                    "callable rollback image belongs to another program",
-                ));
+                return Err(super::RuntimeCallableValueError::ForeignProgram.into());
             }
             Some(_) => {}
         }
@@ -1537,7 +1662,7 @@ impl AwbcRuntimeValueSnapshot {
             retained,
             value.retained_order,
         )
-        .map_err(|error| AwbcRuntimeValueSnapshotError::new(error.to_string()))
+        .map_err(Into::into)
     }
 }
 

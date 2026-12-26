@@ -108,8 +108,10 @@ pub(super) fn schema<S: CanonicalSink + ?Sized>(
                 RuntimeTypeSchema::U64 => writer.u8(12)?,
                 RuntimeTypeSchema::U128 => writer.u8(13)?,
                 RuntimeTypeSchema::USize => writer.u8(14)?,
-                RuntimeTypeSchema::F32 => writer.u8(15)?,
-                RuntimeTypeSchema::F64 => writer.u8(16)?,
+                RuntimeTypeSchema::Float(format) => {
+                    writer.u8(15)?;
+                    writer.u8(format.semantic_tag())?;
+                }
                 RuntimeTypeSchema::String => writer.u8(17)?,
                 RuntimeTypeSchema::Char => writer.u8(18)?,
                 RuntimeTypeSchema::Never => writer.u8(31)?,

@@ -95,7 +95,7 @@ pub(crate) enum ParsedSourceAdoptionError {
 
 impl DocumentSnapshot {
     fn new(uri: Uri, version: i32, parsed: ParsedSource, encoding: PositionEncoding) -> Self {
-        let line_index = LineIndex::new(Arc::<str>::from(parsed.source()), encoding);
+        let line_index = LineIndex::new(Arc::clone(parsed.document().text_lease()), encoding);
         Self {
             uri,
             version,

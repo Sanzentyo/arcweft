@@ -197,9 +197,7 @@ impl ViewModifierId {
         self,
         ty: &TypeKind,
     ) -> Option<arcweft_view::ViewHandlerTransitionValueRole> {
-        if self.event().is_none() {
-            return None;
-        }
+        self.event()?;
         if *ty == TypeKind::Unit {
             return Some(arcweft_view::ViewHandlerTransitionValueRole::Unit);
         }
@@ -231,9 +229,7 @@ impl ViewModifierId {
         application: &CheckedCallApplication,
         program: &crate::final_analysis::CheckedDeterministicProgram,
     ) -> Option<arcweft_view::ViewHandlerProgramId> {
-        if self.event().is_none() {
-            return None;
-        }
+        self.event()?;
         if !matches!(
             application
                 .core()

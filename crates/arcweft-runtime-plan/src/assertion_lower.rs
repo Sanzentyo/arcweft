@@ -54,10 +54,7 @@ impl<'a> RuntimeAssertionGuardSeed<'a> {
         hash_callable(&mut hasher, self.callable);
         hasher.update(&self.assertion_ordinal.to_le_bytes());
         hasher.update(&[self.condition.get()]);
-        hasher.update(&[match self.profile {
-            RuntimeAssertionProfile::Always => 0,
-            RuntimeAssertionProfile::DebugOnly => 1,
-        }]);
+        hasher.update(&[self.profile.tag()]);
 
         finish_guard(hasher)
     }
@@ -103,10 +100,7 @@ pub(crate) fn derive_runtime_flow_assertion_guard(
     }
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
 
     finish_guard(hasher)
 }
@@ -127,10 +121,7 @@ pub(crate) fn derive_runtime_method_assertion_guard(
     hash_text(&mut hasher, method.as_str());
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
     finish_guard(hasher)
 }
 
@@ -155,10 +146,7 @@ pub(crate) fn derive_runtime_line_assertion_guard(
     }
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
 
     finish_guard(hasher)
 }
@@ -183,10 +171,7 @@ pub(crate) fn derive_runtime_dialogue_effect_assertion_guard(
     hasher.update(&program.site().get().get().to_le_bytes());
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
     finish_guard(hasher)
 }
 
@@ -208,10 +193,7 @@ pub(crate) fn derive_runtime_closure_assertion_guard(
     hasher.update(closure.semantic_digest().as_bytes());
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
     finish_guard(hasher)
 }
 
@@ -231,10 +213,7 @@ pub(crate) fn derive_runtime_implicit_assertion_guard(
     hasher.update(callable.as_bytes());
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
     finish_guard(hasher)
 }
 
@@ -265,10 +244,7 @@ pub(crate) fn derive_runtime_program_assertion_guard(
     hasher.update(&program.as_bytes());
     hasher.update(&assertion_ordinal.to_le_bytes());
     hasher.update(&[condition.get()]);
-    hasher.update(&[match profile {
-        RuntimeAssertionProfile::Always => 0,
-        RuntimeAssertionProfile::DebugOnly => 1,
-    }]);
+    hasher.update(&[profile.tag()]);
     finish_guard(hasher)
 }
 fn hash_callable(hasher: &mut blake3::Hasher, callable: &CallableDeclarationId) {
@@ -339,4 +315,24 @@ mod tests {
         assert_ne!(derive(first), derive(other_template));
         assert_ne!(derive(first), derive(other_site));
     }
+}
+
+pub(crate) fn derive_runtime_const_assertion_guard(
+    package: &CallablePackageId,
+    module: &CanonicalModulePath,
+    owner: arcweft_core::plan::RuntimeFunctionDefinitionIdentity,
+    assertion_ordinal: u32,
+    condition: AssertionConditionIndex,
+    profile: RuntimeAssertionProfile,
+) -> RuntimeAssertionGuardId {
+    let mut hasher = blake3::Hasher::new_derive_key(RUNTIME_ASSERTION_GUARD_CONTEXT);
+    hasher.update(&RUNTIME_ASSERTION_GUARD_SCHEMA.to_le_bytes());
+    hash_text(&mut hasher, package.as_str());
+    hash_module(&mut hasher, module);
+    hash_text(&mut hasher, "const");
+    hasher.update(owner.as_bytes());
+    hasher.update(&assertion_ordinal.to_le_bytes());
+    hasher.update(&[condition.get()]);
+    hasher.update(&[profile.tag()]);
+    finish_guard(hasher)
 }

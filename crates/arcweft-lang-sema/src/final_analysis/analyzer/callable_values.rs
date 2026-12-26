@@ -33,7 +33,7 @@ impl TypeCompatibilityControl for ReferenceTypeControl<'_> {
 }
 
 impl Analyzer<'_, '_, '_> {
-    pub(super) fn prepare_declared_callable_value(
+    pub(super) fn prepare_qualified_value(
         &mut self,
         context: &super::expression_error::AnalyzerExpressionContext<'_>,
         module: &HirModule,
@@ -107,31 +107,46 @@ impl Analyzer<'_, '_, '_> {
                 .into(),
             ));
         }
-        if self
-            .catalogs
-            .world
-            .environment()
-            .callable_catalog()
-            .free(reference.callable_path())
-            .is_none()
+        let standard = crate::callable::StdFloatMember::resolve(reference.callable_path());
+        if !matches!(standard, Some(crate::callable::StdFloatMember::Constant(_)))
+            && self
+                .catalogs
+                .world
+                .environment()
+                .callable_catalog()
+                .free(reference.callable_path())
+                .is_none()
         {
             return Ok(None);
         }
         // Real lexical/project/environment values retain precedence over a
         // free declaration at every prefix. No receiver is evaluated here.
         let mut prefix = reference.path().clone();
-        loop {
+        while let Some((shorter, _)) = prefix.split_terminal_segment() {
             if self
-                .resolve_path_value(module, owner, expression.scope(), &prefix)
+                .resolve_path_value(module, owner, expression.scope(), &shorter)
                 .map_err(AnalyzerExpressionError::fatal)?
                 .is_some()
             {
                 return Ok(None);
             }
-            let Some((shorter, _)) = prefix.split_terminal_segment() else {
-                break;
-            };
             prefix = shorter;
+        }
+        if let Some(crate::callable::StdFloatMember::Constant(constant)) = standard {
+            let ty = self
+                .retain_source_value_type(context, owner, &TypeKind::Float(constant.format()))
+                .map_err(AnalyzerExpressionError::fatal)?;
+            return Ok(Some(
+                crate::final_analysis::prepared::PreparedResolvedExpression::value(
+                    ty,
+                    CheckedTypeSelection::Inferred,
+                    EffectSet::new(),
+                    CheckedExpressionResolution::Value(CheckedValueResolution::StandardFloat(
+                        constant,
+                    )),
+                )
+                .into(),
+            ));
         }
         let staged = self.staged_callables.as_ref().ok_or_else(|| {
             AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::CheckedCallableCatalog)
@@ -158,7 +173,6 @@ impl Analyzer<'_, '_, '_> {
                     .prepared_calls()
                     .map_err(AnalyzerExpressionError::fact)?,
                 limits: &self.catalogs.callable_limits,
-                implicit_extension_receiver: None,
             },
             &mut work,
         )

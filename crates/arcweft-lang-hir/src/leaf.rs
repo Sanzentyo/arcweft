@@ -924,6 +924,16 @@ impl HirBigUint {
         &self.limbs_le
     }
 
+    /// Converts a canonical magnitude without truncating any high limbs.
+    pub fn to_u128(&self) -> Option<u128> {
+        (self.limbs_le.len() <= 4).then(|| {
+            self.limbs_le
+                .iter()
+                .rev()
+                .fold(0_u128, |value, &limb| (value << 32) | u128::from(limb))
+        })
+    }
+
     /// Returns whether this magnitude is canonical zero.
     pub fn is_zero(&self) -> bool {
         self.limbs_le.is_empty()
@@ -1016,6 +1026,39 @@ pub struct HirDecimal {
 }
 
 impl HirDecimal {
+    /// Round the original decimal directly to binary16, with ties to even.
+    pub fn to_finite_f16(&self) -> Option<arcweft_primitives::float::F16> {
+        let (digits, point) = self.decimal_digits()?;
+        arcweft_primitives::float::decimal_f16(digits, point)
+    }
+
+    fn decimal_digits(&self) -> Option<(impl Iterator<Item = u8> + '_, i64)> {
+        let digits = self.coefficient.digits();
+        let point =
+            i64::try_from(digits.len()).ok()? + i64::from(self.exponent10) - i64::from(self.scale);
+        Some((digits.iter().copied(), point))
+    }
+
+    pub fn float_bits(&self, width: FloatFormat) -> Option<HirFloatBits> {
+        Some(match width {
+            FloatFormat::F16 => HirFloatBits::F16(self.to_finite_f16()?.to_bits()),
+            FloatFormat::BF16 => {
+                let (digits, point) = self.decimal_digits()?;
+                HirFloatBits::BF16(
+                    arcweft_primitives::float::decimal_bf16(digits, point)?.to_bits(),
+                )
+            }
+            FloatFormat::F128 => {
+                let (digits, point) = self.decimal_digits()?;
+                HirFloatBits::F128(
+                    arcweft_primitives::float::decimal_f128(digits, point)?.to_bits(),
+                )
+            }
+            FloatFormat::F32 => HirFloatBits::F32(self.to_finite_f32()?.to_bits()),
+            FloatFormat::F64 => HirFloatBits::F64(self.to_finite_f64()?.to_bits()),
+        })
+    }
+
     /// Converts the normalized decimal value to a finite IEEE binary32 value.
     /// The exponent stays compact even at the HIR resource limit.
     pub fn to_finite_f32(&self) -> Option<f32> {
@@ -1231,24 +1274,12 @@ impl HirDecimalDigits {
 pub enum HirFloatLiteral {
     Value {
         decimal: HirDecimal,
-        explicit_width: Option<HirFloatWidth>,
+        explicit_format: Option<FloatFormat>,
     },
     Invalid(HirFloatIssue),
 }
 
-/// Explicit IEEE-754 width requested by an authored float suffix.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum HirFloatWidth {
-    F32,
-    F64,
-}
-
-/// Exact checked IEEE-754 bits.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum HirFloatBits {
-    F32(u32),
-    F64(u64),
-}
+pub use arcweft_primitives::float::{FloatBits as HirFloatBits, FloatFormat};
 
 /// Checker-admitted float value.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

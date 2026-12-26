@@ -193,12 +193,15 @@ impl DisplayConformanceCatalog {
                 if analyzer.types.get(&return_type) != Some(&expected) {
                     return Err(invalid(owner, DisplayConformanceRejection::Result));
                 }
-                let mut declarations = analyzer.symbols.callable_symbols().filter_map(|symbol| {
-                    (symbol.source_item() == owner
-                        && symbol.source_owner()
-                            == HirCallableSourceOwner::ImplFunction { member: ordinal })
-                    .then(|| symbol.declaration())
-                });
+                let mut declarations = analyzer
+                    .symbols
+                    .callable_symbols()
+                    .filter(|&symbol| {
+                        symbol.source_item() == owner
+                            && symbol.source_owner()
+                                == HirCallableSourceOwner::ImplFunction { member: ordinal }
+                    })
+                    .map(arcweft_lang_hir::symbol::CallableSymbol::declaration);
                 let Some(CallableDeclarationKey::ImplMethod(declaration)) = declarations.next()
                 else {
                     return Err(invalid(owner, DisplayConformanceRejection::MethodIdentity));

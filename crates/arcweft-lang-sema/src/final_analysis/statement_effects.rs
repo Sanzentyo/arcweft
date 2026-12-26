@@ -899,7 +899,11 @@ impl<'a> PreparedExecutionEffectSealer<'a> {
                         .selected
                         .contains_body_owner(HirBodyChild::Expression(owner))
                     {
-                        self.seal_expression(owner)?;
+                        let clause = self.seal_expression(owner)?;
+                        if root.runtime_condition().is_some() {
+                            row.union_with(&clause, self.control)?;
+                            row.requires_flow = true;
+                        }
                     }
                 }
                 HirDeclarationEvaluationPhase::Body(root) => {
@@ -1070,14 +1074,11 @@ impl<'a> PreparedExecutionEffectSealer<'a> {
         let direct_field_place = fact
             .field_root(|child| {
                 self.expression_fact(child)
-                    .and_then(|fact| fact.local_place_source())
+                    .and_then(PreparedExpressionFact::local_place_source)
             })
             .is_some()
             || fact
-                .inspection_root(|child| {
-                    self.expression_fact(child)
-                        .and_then(|fact| fact.local_place_source())
-                })
+                .inspection_root(|child| self.expression_fact(child))
                 .is_some();
         let accepted_closure = matches!(fact, PreparedExpressionFact::Resolved(expression)
             if matches!(expression.resolution(), super::CheckedExpressionResolution::Closure(_)));
@@ -1117,7 +1118,7 @@ impl<'a> PreparedExecutionEffectSealer<'a> {
                 PreparedCallReceiverEvaluation::Place(receiver)
                     if self
                         .expression_fact(receiver)
-                        .is_some_and(|fact| fact.supports_place_access()) =>
+                        .is_some_and(PreparedExpressionFact::supports_place_access) =>
                 {
                     PreparedExecutionEffectRow::place(receiver)
                 }
@@ -1159,7 +1160,7 @@ impl<'a> PreparedExecutionEffectSealer<'a> {
             let child_row = if matches!(self.call_effects.get(&owner).and_then(|row| row.receiver), Some(PreparedCallReceiverEvaluation::Place(receiver)) if receiver == child)
                 && self
                     .expression_fact(child)
-                    .is_some_and(|fact| fact.supports_place_access())
+                    .is_some_and(PreparedExpressionFact::supports_place_access)
             {
                 PreparedExecutionEffectRow::place(child)
             } else {
@@ -1257,7 +1258,6 @@ impl<'a> PreparedExecutionEffectSealer<'a> {
         &mut self,
         fold: &mut PreparedExpressionEffectFold<'a>,
     ) -> Result<(), FinalSemanticAnalysisError> {
-        let owner = fold.owner;
         let kind = fold.kind;
         let row = &mut fold.row;
         let implicit_body = &mut fold.implicit_body;
@@ -1822,7 +1822,6 @@ impl<'a, P: CheckedStatementPayloadSealer> StatementEffectSealer<'a, P> {
                     self.expressions
                         .get(&child)
                         .or_else(|| self.pending_expressions.get(&child))
-                        .and_then(CheckedExpression::local_place_source)
                 })
                 .is_some();
         let independent_computation = matches!(

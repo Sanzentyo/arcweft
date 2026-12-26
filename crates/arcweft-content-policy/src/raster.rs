@@ -132,7 +132,9 @@ impl RgbaImage {
         };
         let pixels = self
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(mask.values.iter())
             .flat_map(|(pixel, masked)| {
                 if *masked == 0 {

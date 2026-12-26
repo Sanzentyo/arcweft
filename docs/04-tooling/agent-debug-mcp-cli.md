@@ -13,14 +13,14 @@ Command syntax and current CLI behavior are documented in [CLI](cli.md).
 JSON-RPC requests for `initialize`, `tools/list`, `tools/call`, `resources/list`,
 `resources/templates/list`, and `resources/read`. `resources/templates/list`
 advertises the stable `arcweft://` URI families for presentation-tree filters,
-viewport, layer, object, and rich-text child captures before a source has been
+viewport, view, layer, object, and rich-text child captures before a source has been
 observed. `tools/call`
 supports `arcweft.observe`, `arcweft.capture`, `arcweft.resource.read`,
 `arcweft.session.info`, `arcweft.action`, `arcweft.hit_test`, and
 `arcweft.debug.search`; the server keeps the latest
 one-shot observation in memory so clients can observe once, inspect the current
 session/frame/resource state, list resources, then either call
-`arcweft.capture` for a viewport/layer/object PNG or raw RGBA image content,
+`arcweft.capture` for a viewport/view/layer/object PNG or raw RGBA image content,
 dispatch one enabled semantic `arcweft.action`,
 call `arcweft.hit_test` for a depth-sorted object hit list at a viewport
 coordinate, or read a specific object/layer/rich-text child image URI.
@@ -28,7 +28,7 @@ Hit-test hits include each selected object's `capture_refs`, so clients can
 follow a hit directly to color, object-id, or mask captures without separately
 walking the full observation object list.
 `arcweft.capture` can also take a listed image `uri` directly,
-using that URI to infer format, capture kind, and viewport/layer/object scope.
+using that URI to infer format, capture kind, and viewport/view/layer/object scope.
 Passing `source`, or passing `manifest` plus `profile`, to `arcweft.capture` or
 `arcweft.hit_test` runs a bounded observation first and then returns the
 requested result, which gives LLM debuggers a single-call path for "show me this
@@ -68,14 +68,18 @@ in the current MCP session, and serves it through `resources/list`,
 `resources/read`, and `arcweft.resource.read` without requiring a prior native
 observation. Capture trace records carry `blob_refs` copied from the capture
 content hash, and `.arcwx` validation rejects capture records whose blob refs do
-not include that captured content hash.
+not include that captured content hash. A complete saved trace starts at
+`run_started`, ends at `run_finished` and uses one run ID. Sequence numbers
+increase strictly and can have gaps. The reader checks each payload digest
+and all capture references before host adapters inspect any blob bytes.
 
 `arcweft.debug.search` is the MCP surface for the rebuildable Agent debug
-SQLite store. It accepts exactly one selector: `query` for literal FTS5 chunk
+SQLite store. Use one selector per request. Choose `query` for FTS5 chunk
 search, `query_vector` plus `model_id` and `model_revision` for stored-vector
 search, `graph_query` with optional `graph_depth` for symbol/edge graph search,
-or `history_query` for indexed history search. Optional `path`, `limit`, and
-`max_privacy` apply to every channel; `path` defaults to
+`history_query` for history, `diagnostic_query` for diagnostics, or `test_query`
+for test results. Each channel accepts `path`, `limit`, and `max_privacy`.
+The default path is
 `.arcweft/cache/agent-debug.sqlite3`. Privacy filtering happens before limiting
 and ranking for the relevant channel. The tool returns chunk ids, title/body
 text, source kind/key, privacy, search channel, rank, and score. It does not
@@ -89,6 +93,15 @@ local embedding adapter, matching rows are fused into the returned
 lexical/graph/history/diagnostic/test-result channels. That local fallback is
 recorded as an `AGENT_RAG_EMBEDDING_FALLBACK` warning diagnostic in the same
 debug store for later `arcweft.debug.search` or `debug db search` readback.
+
+`arcweft.rag.explain` and `arcweft.rag.context.read` apply `max_privacy` on
+every call, including reads of cached results. The default is `project`.
+Omitting `query_id` selects the last cached query. An explicit ID can also
+load its SQLite audit from `path`. Explanations count only visible items and
+omit their bodies. Reading a `chunk_id` outside that set returns the same result
+as an absent chunk. The optional `max_bytes` limits the selected UTF-8 prefix
+to at most that many bytes. See [RAG selection](graph-rag-git.md#rag).
+
 `arcweft.debug.script.runs` reads persisted Agent Script lifecycle rows from
 the same SQLite store. It accepts optional `path`, `session_id`, and `limit`,
 orders recent runs by their session-local start sequence, and returns run id,
@@ -100,6 +113,23 @@ for a required `session_id`, returning cell source, stable source hash, status,
 display JSON, diagnostics, and effectfulness. It mirrors
 `arcw debug db repl-cells`.
 
+
+## Agent Script arguments
+
+`arcweft.script.run` requires a controller `path`. A direct native session
+uses `native_source` and `entry`. A profile session selects its entry through
+`profile` and an optional `manifest`. Without either selector the script
+runs in the deterministic CLI session. Controller and native step counts,
+operation budgets and viewport dimensions are positive integers.
+`capture_time` takes finite, nonnegative seconds.
+
+`signals` and `state` accept maps of booleans, signed 64-bit integers and
+strings. JSON strings preserve their contents, including quotes and newlines.
+Strings under `view_values` follow the CLI runtime value syntax, including
+floating-point widths. Unknown keys, conflicting launch selectors and invalid
+values fail before execution. Omitted fields take the defaults in `tools/list`.
+A compiler rejection carries the same `failure` report as
+[Agent Script on the CLI](cli.md#agent-script).
 
 ## Tool catalog
 
@@ -131,15 +161,37 @@ arcweft.trace.read
 
 `arcweft.act` is the typed action alias for clients that use the shorter Agent
 verb. It shares the same input schema, capability checks, and result contract as
-`arcweft.action`. `arcweft.session.step_frames` advances the persistent native
-runtime by an explicit frame count and returns the resulting frame summary;
-clients should use it instead of emulating deterministic stepping through wait
-or observe polling.
+`arcweft.action`. Use `arcweft.session.step_frames` to advance the persistent
+native runtime by an explicit frame count and receive the resulting frame
+summary. The optional `count` defaults to one.
 
-Observation-derived state, signal, and log readback accepts `max_privacy`
-(`public`, `project`, `sensitive`, or `secret`). The default is `project`;
-`max_privacy=public` blocks cached observation debug data rather than returning
-project-private payloads.
+The direct `resources/read` request and the `arcweft.resource.read` tool share
+the same URI resolution and privacy checks. Both accept `max_privacy` as
+`public`, `project`, `sensitive` or `secret`, with `project` as the default.
+A policy-issued resource URI retains the original clearance requirement.
+A blocked read reports `status`, `resource`, `privacy` and `max_privacy` in the
+direct request's JSON-RPC `error.data` or the tool's JSON error result.
+Observe-derived state, signals and logs also require at least `project`.
+
+### Bounded waits
+
+`arcweft.wait` and Agent Script share a logical clock for waiting. Each frame
+consumes one millisecond of the wait budget. Provide a typed `predicate` and
+a positive `timeout_millis` that fits in `u64`. The optional `poll_frames`
+and `stable_frames` default to one. Both fields and the step tool's `count`
+must be positive `u32` values. The server rejects invalid counts with
+JSON-RPC error `-32602` before observing or advancing the session.
+
+The runner evaluates the predicate once after each interval of `poll_frames`
+frames. The last interval ends at the deadline, even if it is shorter.
+With a budget of five and a polling interval of two, observations can occur
+after frames 2, 4 and 5. A match at frame 5 can complete the wait.
+
+`stable_frames` counts consecutive matching observations. A miss resets the
+count. The result includes `polls`, `stable_seen`, `stable_required`, and the
+final observation. A timeout sets `isError` to true and retains that observation.
+`matched` describes the last sample, which can match even if the streak is too
+short to succeed.
 
 ## Product security
 

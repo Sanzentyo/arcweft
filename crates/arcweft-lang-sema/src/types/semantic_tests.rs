@@ -6,7 +6,7 @@ use super::{
     LanguageIntrinsicGenericOwner, ProgressField, StyleCallableId, TypeKind, ViewCallableId,
 };
 use crate::env::nominal::{AcceptedNominalId, AcceptedNominalOwnerId};
-use arcweft_core::pattern::RuntimeSemanticTypeIdentityEncoder;
+use arcweft_core::pattern::{RuntimeSemanticTypeIdentityEncoder, RuntimeSemanticTypeTag};
 use arcweft_core::{
     pattern::RuntimeCheckedType,
     value::{RuntimeSignedIntWidth, RuntimeUnsignedIntWidth},
@@ -153,8 +153,14 @@ fn runtime_primitive_digests_use_the_core_checked_type_authority() {
             TypeKind::USize,
             RuntimeCheckedType::Unsigned(RuntimeUnsignedIntWidth::USize),
         ),
-        (TypeKind::F32, RuntimeCheckedType::F32),
-        (TypeKind::F64, RuntimeCheckedType::F64),
+        (
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+            RuntimeCheckedType::Float(arcweft_primitives::float::FloatFormat::F32),
+        ),
+        (
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F64),
+            RuntimeCheckedType::Float(arcweft_primitives::float::FloatFormat::F64),
+        ),
         (TypeKind::String, RuntimeCheckedType::String),
         (TypeKind::Char, RuntimeCheckedType::Char),
         (TypeKind::Bytes, RuntimeCheckedType::Bytes),
@@ -162,34 +168,34 @@ fn runtime_primitive_digests_use_the_core_checked_type_authority() {
         (TypeKind::Progress, RuntimeCheckedType::Progress),
         (
             TypeKind::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Matrix(
-                arcweft_core::math::RuntimeFloatWidth::F32,
+                arcweft_core::math::FloatFormat::F32,
             )),
             RuntimeCheckedType::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Matrix(
-                arcweft_core::math::RuntimeFloatWidth::F32,
+                arcweft_core::math::FloatFormat::F32,
             )),
         ),
         (
             TypeKind::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Matrix(
-                arcweft_core::math::RuntimeFloatWidth::F64,
+                arcweft_core::math::FloatFormat::F64,
             )),
             RuntimeCheckedType::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Matrix(
-                arcweft_core::math::RuntimeFloatWidth::F64,
+                arcweft_core::math::FloatFormat::F64,
             )),
         ),
         (
             TypeKind::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Tensor(
-                arcweft_core::math::RuntimeFloatWidth::F32,
+                arcweft_core::math::FloatFormat::F32,
             )),
             RuntimeCheckedType::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Tensor(
-                arcweft_core::math::RuntimeFloatWidth::F32,
+                arcweft_core::math::FloatFormat::F32,
             )),
         ),
         (
             TypeKind::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Tensor(
-                arcweft_core::math::RuntimeFloatWidth::F64,
+                arcweft_core::math::FloatFormat::F64,
             )),
             RuntimeCheckedType::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::Tensor(
-                arcweft_core::math::RuntimeFloatWidth::F64,
+                arcweft_core::math::FloatFormat::F64,
             )),
         ),
     ];
@@ -317,7 +323,7 @@ fn specified_style_values_and_operands_keep_exact_semantic_types() {
         ordinary.semantic_identity_digest().unwrap()
     );
     let mut encoder = RuntimeSemanticTypeIdentityEncoder::new();
-    encoder.write_tag(104);
+    encoder.write_tag(RuntimeSemanticTypeTag::CompileTimeStyle);
     encoder.write_u8(CompileTimeStyleType::Value(ViewStyleValueKind::Length).semantic_tag());
     encoder.write_u8(ViewStyleValueKind::Length.semantic_tag());
     assert_eq!(
@@ -330,7 +336,7 @@ fn specified_style_values_and_operands_keep_exact_semantic_types() {
 fn compile_time_scalar_digest_uses_tag_91_and_exact_declaration_kind() {
     let scalar = accepted_scalar("Milli", CompileTimeScalarKind::Milli);
     let mut expected = RuntimeSemanticTypeIdentityEncoder::new();
-    expected.write_tag(91);
+    expected.write_tag(RuntimeSemanticTypeTag::CompileTimeScalar);
     expected.write_u8(0); // standard accepted owner
     expected.write_u8(0); // implicit-crate type path root
     expected.write_len(1);

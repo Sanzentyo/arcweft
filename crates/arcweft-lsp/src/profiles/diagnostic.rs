@@ -96,7 +96,7 @@ impl LspProfileDiagnostic {
         self
     }
 
-    /// Attaches the exact launch-manifest token that selected this resource.
+    /// Attaches the exact launch token or module span that caused this diagnostic.
     #[must_use]
     pub fn with_source(mut self, source: SourceSpan) -> Self {
         self.source = Some(source);
@@ -134,7 +134,7 @@ impl LspProfileDiagnostic {
         self.resource.as_deref()
     }
 
-    /// Exact revision-bound launch token associated with this diagnostic.
+    /// Exact revision-bound launch token or module span associated with this diagnostic.
     pub const fn source(&self) -> Option<&SourceSpan> {
         self.source.as_ref()
     }
@@ -296,7 +296,21 @@ fn topology_diagnostic(
         Error::Manifest { .. } => {
             LspProfileDiagnostic::new(LspProfileDiagnosticKind::ManifestParse, error.to_string())
         }
-        Error::ModuleSyntax { id, .. } | Error::ModuleDeclaration { id, .. } => {
+        Error::ModuleSyntax {
+            id, diagnostics, ..
+        } => {
+            let resource = id.path().as_str();
+            let mut diagnostic = LspProfileDiagnostic::new(
+                LspProfileDiagnosticKind::ProjectSourceParse,
+                format!("module `{resource}` has syntax errors: {diagnostics}"),
+            )
+            .with_resource(resource);
+            if let Some(error) = diagnostics.entries().first() {
+                diagnostic = diagnostic.with_source(error.primary().clone());
+            }
+            diagnostic
+        }
+        Error::ModuleDeclaration { id, .. } => {
             let resource = id.path().as_str();
             LspProfileDiagnostic::new(
                 LspProfileDiagnosticKind::ProjectSourceParse,

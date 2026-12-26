@@ -126,13 +126,11 @@ impl NativeHostCallContinuation {
     pub(super) fn into_admitted_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<HostCallState, String> {
+    ) -> Result<HostCallState, AwbcRuntimeValueSnapshotError> {
         let RuntimeProgramOwner::Plan(plan) = owner else {
-            return Err(invalid_host_call().to_string());
+            return Err(invalid_host_call());
         };
-        let (_, target) = self
-            .declaration(plan)
-            .ok_or_else(|| invalid_host_call().to_string())?;
+        let (_, target) = self.declaration(plan).ok_or_else(invalid_host_call)?;
         Ok(HostCallState::native(
             RuntimeHostCallId::for_issued_call(&target.public_id, self.sequence),
             self,

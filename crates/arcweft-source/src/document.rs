@@ -238,6 +238,22 @@ impl SourceDocument {
         })
     }
 
+    /// Projects these same immutable bytes into a different document namespace.
+    /// Spans on the input still belong to the old document and must be issued
+    /// by the new document before they can be used with it.
+    #[must_use]
+    pub fn with_id(&self, id: SourceDocumentId) -> Self {
+        Self {
+            identity: Arc::new(SourceDocumentIdentity {
+                id,
+                revision: self.identity.revision,
+                source_len: self.identity.source_len,
+            }),
+            display_name: self.display_name.clone(),
+            text: Arc::clone(&self.text),
+        }
+    }
+
     pub fn identity(&self) -> &SourceDocumentIdentity {
         &self.identity
     }
@@ -247,6 +263,11 @@ impl SourceDocument {
     }
 
     pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Retain the exact bytes of this revision when building a source index.
+    pub const fn text_lease(&self) -> &Arc<str> {
         &self.text
     }
 
@@ -408,6 +429,48 @@ fn validate_coordinate_range(
     Ok(())
 }
 
+/// The wire shape carries bounded offsets. Only the exact document can
+/// resolve them to a span with validated UTF-8 boundaries.
+impl Serialize for SourceCoordinate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_source_range(self.source(), self.range(), serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceCoordinate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WireCoordinate {
+            source: SourceDocumentIdentity,
+            start: usize,
+            end: usize,
+        }
+
+        let wire = WireCoordinate::deserialize(deserializer)?;
+        Self::try_new(wire.source, SourceRange::new(wire.start, wire.end))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for SourceSpan {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_source_range(self.source(), self.range(), serializer)
+    }
+}
+
+fn serialize_source_range<S: Serializer>(
+    source: &SourceDocumentIdentity,
+    range: SourceRange,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut span = serializer.serialize_struct("SourceSpan", 3)?;
+    span.serialize_field("source", source)?;
+    span.serialize_field("start", &range.start())?;
+    span.serialize_field("end", &range.end())?;
+    span.end()
+}
+
 impl SourceSpan {
     pub fn source(&self) -> &SourceDocumentIdentity {
         &self.source
@@ -555,7 +618,7 @@ fn decode_revision(encoded: &str) -> Result<[u8; 32], SourceRevisionParseError> 
     }
 
     let mut bytes = [0; 32];
-    for (index, pair) in encoded.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in encoded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (hex_value(pair[0]) << 4) | hex_value(pair[1]);
     }
     Ok(bytes)
@@ -808,17 +871,27 @@ mod tests {
     #[test]
     fn source_coordinate_round_trips_without_claiming_utf8_proof() {
         let source = document("manifest", "aéz");
-        let coordinate = SourceCoordinate::from_span(
-            &source
-                .span(SourceRange::new(1, 3))
-                .expect("UTF-8 source span"),
-        );
+        let span = source.span(SourceRange::new(1, 3)).unwrap();
+        let encoded = serde_json::to_value(&span).unwrap();
+        let coordinate: SourceCoordinate = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(coordinate, SourceCoordinate::from_span(&span));
+        assert_eq!(serde_json::to_value(&coordinate).unwrap(), encoded);
+        assert_eq!(coordinate.resolve(&source).unwrap(), span);
 
-        assert_eq!(coordinate.source(), source.identity());
-        assert_eq!(coordinate.range(), SourceRange::new(1, 3));
+        for (start, end) in [(3, 2), (0, 5)] {
+            let mut invalid = encoded.clone();
+            invalid["start"] = start.into();
+            invalid["end"] = end.into();
+            assert!(serde_json::from_value::<SourceCoordinate>(invalid).is_err());
+        }
+        let mut split = encoded;
+        split["start"] = 2.into();
+        let bounded: SourceCoordinate = serde_json::from_value(split).unwrap();
         assert_eq!(
-            coordinate.resolve(&source).expect("resolve coordinate"),
-            source.span(SourceRange::new(1, 3)).expect("same span")
+            bounded.resolve(&source),
+            Err(SourceCoordinateResolveError::InvalidUtf8Range(
+                SourceSpanError::NotUtf8Boundary
+            ))
         );
     }
 

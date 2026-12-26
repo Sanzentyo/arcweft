@@ -2,13 +2,13 @@
 
 use super::{
     Analyzer, ArrayLength, BTreeMap, BTreeSet, BuiltinTypeConstructor, CheckedPatternResolution,
-    EnumVariantPayload, EnvironmentEnumSchema, ExprId, FinalSemanticAnalysisError,
-    FinalSemanticAnalysisInput, HirItem, HirItemKind, HirModule, HirPathRoot, HirPathSegment,
-    HirPatternBinding, HirPatternField, HirPatternKind, HirPatternRecordPath,
-    HirPatternSequenceRest, HirVariantPattern, HirVariantPatternHead, HirVariantPatternHeadValue,
-    HirVariantPatternName, HirVariantPatternPayload, LocalId, PatternId, ProjectNominalBody,
-    ProjectNominalType, ProjectSymbolTable, ProjectTypeTarget, TypeCheckEnv, TypeId, TypeKind,
-    expression_types::literal_type, statements::pattern_span,
+    EnumVariantPayload, ExprId, FinalSemanticAnalysisError, FinalSemanticAnalysisInput, HirItem,
+    HirItemKind, HirModule, HirPathRoot, HirPathSegment, HirPatternBinding, HirPatternField,
+    HirPatternKind, HirPatternRecordPath, HirPatternSequenceRest, HirVariantPattern,
+    HirVariantPatternHead, HirVariantPatternHeadValue, HirVariantPatternName,
+    HirVariantPatternPayload, LocalId, PatternId, ProjectNominalBody, ProjectNominalType,
+    ProjectSymbolTable, ProjectTypeTarget, RegisteredEnumSchema, RegisteredTypeCheckEnv, TypeId,
+    TypeKind, expression_types::literal_type, statements::pattern_span,
 };
 use crate::final_analysis::{
     PreparedRecordPattern, PreparedRecordPatternField, PreparedRecordPatternFieldCoordinate,
@@ -39,7 +39,7 @@ impl Analyzer<'_, '_, '_> {
         let context = PatternSeedContext {
             module,
             symbols: self.symbols,
-            environment: self.catalogs.world.environment().typecheck_env(),
+            environment: self.catalogs.world.environment(),
             source: super::expression_types::SourceTypePreparation::new(
                 &self.types,
                 &self
@@ -393,6 +393,7 @@ pub(super) fn seed_item_parameter_types(
         };
         let content = context
             .environment
+            .typecheck_env()
             .standard_dialogue_content_type()
             .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)?;
         let ty = match parameter.presence() {
@@ -443,6 +444,7 @@ pub(super) fn seed_item_parameter_types(
                 let declared = context.source.declared_type(parameter.ty())?;
                 let declared = context
                     .environment
+                    .typecheck_env()
                     .canonical_accepted_type(declared.clone());
                 seed_parameter(
                     parameter,
@@ -503,19 +505,6 @@ pub(super) fn seed_item_parameter_types(
                     locals,
                     patterns,
                 )?;
-            }
-            if let Some(local) = context
-                .module
-                .postcondition_result_local(proof.ensures_scope())
-                .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
-            {
-                let ty = schema_at_source(HirCallableSourceOwner::Item)?
-                    .value_type()
-                    .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)?;
-                let ty = context.source.retain(local, ty)?;
-                if locals.insert(local, ty).is_some() {
-                    return Err(FinalSemanticAnalysisError::CheckedCallableCatalog);
-                }
             }
         }
         HirItemKind::View(view) => {
@@ -623,6 +612,26 @@ pub(super) fn seed_item_parameter_types(
         }
         _ => {}
     }
+    // The accepted result type also covers an omitted Unit return annotation.
+    let ensures = match item.kind() {
+        HirItemKind::Function(function) => function.ensures_scope(),
+        HirItemKind::Flow(flow) => flow.ensures_scope(),
+        HirItemKind::Proof(proof) => proof.ensures_scope(),
+        _ => return Ok(()),
+    };
+    if let Some(local) = context
+        .module
+        .postcondition_result_local(ensures)
+        .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
+    {
+        let ty = schema_at_source(HirCallableSourceOwner::Item)?
+            .value_type()
+            .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)?;
+        let ty = context.source.retain(local, ty)?;
+        if locals.insert(local, ty).is_some() {
+            return Err(FinalSemanticAnalysisError::CheckedCallableCatalog);
+        }
+    }
     Ok(())
 }
 
@@ -630,7 +639,7 @@ pub(super) fn seed_item_parameter_types(
 pub(super) struct PatternSeedContext<'a> {
     pub(super) module: &'a HirModule,
     pub(super) symbols: &'a ProjectSymbolTable,
-    pub(super) environment: &'a TypeCheckEnv,
+    pub(super) environment: &'a RegisteredTypeCheckEnv,
     pub(super) source: super::expression_types::SourceTypePreparation<'a>,
 }
 
@@ -1206,7 +1215,7 @@ fn resolve_record_pattern_schema<'a>(
 
 pub(super) fn resolve_closed_variant_path(
     source: &super::expression_types::SourceTypePreparation<'_>,
-    environment: &TypeCheckEnv,
+    environment: &RegisteredTypeCheckEnv,
     path: &arcweft_lang_hir::leaf::HirPath,
     owner: ExprId,
 ) -> Result<
@@ -1230,20 +1239,15 @@ pub(super) fn resolve_closed_variant_path(
     let Some((ty, schema)) = environment.closed_enum_by_owner(nominal.as_str()) else {
         return Ok(None);
     };
-    let Some((ordinal, selected)) = schema
-        .variants()
-        .iter()
-        .enumerate()
-        .find(|(_, variant)| variant.name() == name.as_str())
-    else {
+    let Some((ordinal, selected)) = schema.case(name.as_str()) else {
         return Ok(None);
     };
-    if !matches!(selected.payload(), EnumVariantPayload::Unit) {
+    if !matches!(selected, EnumVariantPayload::Unit) {
         return Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner });
     }
     let ordinal =
         u32::try_from(ordinal).map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
-    let (ty, seed) = source.environment_variant(owner, schema, ty)?;
+    let (ty, seed) = source.environment_variant(owner, &schema, &ty)?;
     Ok(Some((ty, seed, ordinal)))
 }
 
@@ -1391,17 +1395,14 @@ fn resolve_closed_variant_pattern(
         .environment
         .closed_enum(&observed)
         .ok_or(FinalSemanticAnalysisError::PatternTypeUnavailable { owner })?;
-    validate_closed_variant_head(pattern.head(), schema, owner)?;
-    let (ordinal, _selected) = schema
-        .variants()
-        .iter()
-        .enumerate()
-        .find(|(_, variant)| variant.name() == name.as_str())
+    validate_closed_variant_head(pattern.head(), &schema, owner)?;
+    let (ordinal, _) = schema
+        .case(name.as_str())
         .ok_or(FinalSemanticAnalysisError::PatternTypeUnavailable { owner })?;
     let original = context.source.retain_prepared(owner, ty, graph)?;
     let checked_owner = context
         .source
-        .environment_variant_owner(owner, schema, original)?;
+        .environment_variant_owner(owner, &schema, original)?;
     let ordinal =
         u32::try_from(ordinal).map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
     let payload = checked_owner
@@ -1416,7 +1417,7 @@ fn resolve_closed_variant_pattern(
 
 fn validate_closed_variant_head(
     head: &HirVariantPatternHeadValue,
-    schema: &EnvironmentEnumSchema,
+    schema: &RegisteredEnumSchema<'_>,
     owner: PatternId,
 ) -> Result<(), FinalSemanticAnalysisError> {
     match head {

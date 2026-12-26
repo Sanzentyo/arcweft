@@ -122,6 +122,19 @@ pub enum ProjectInstantiationLimitKind {
     Work,
 }
 
+impl ProjectInstantiationLimitKind {
+    /// Stable identity of the exhausted counter, independent of its rendered name.
+    pub const fn diagnostic_code(self) -> &'static str {
+        match self {
+            Self::Instances => "compiler.project_instantiation.limit.instances",
+            Self::Edges => "compiler.project_instantiation.limit.edges",
+            Self::StructuralNodes => "compiler.project_instantiation.limit.structural_nodes",
+            Self::TypeDepth => "compiler.project_instantiation.limit.type_depth",
+            Self::Work => "compiler.project_instantiation.limit.work",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Error)]
 pub enum ProjectInstantiationError {
     #[error("program environment was admitted more than once at {origin:?}")]

@@ -1,52 +1,4 @@
-// Inline-shape test adapter. Production Codec callers supply ShapeRef and ShapeAccess directly.
-use self::InlineCodecTestExt as Codec;
-
-trait InlineCodecTestExt {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>>;
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value>;
-}
-
-impl<C: arcweft_data::Codec + ?Sized> InlineCodecTestExt for C {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>> {
-        options.encode_value(
-            self,
-            value,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-        )
-    }
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value> {
-        <C as arcweft_data::Codec>::decode_value(
-            self,
-            input,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-            options,
-        )
-    }
-}
+use arcweft_data::Codec;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
@@ -87,7 +39,7 @@ fn msgpack_codec_preserves_native_binary_bytes() {
     ]));
 
     let encoded = MessagePackCodec
-        .encode_value(&value, &asset_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &asset_shape(), &EncodeOptions::default())
         .expect("encode");
     let native = rmpv::decode::read_value(&mut Cursor::new(&encoded)).expect("native decode");
     let MessagePackValue::Map(entries) = native else {
@@ -99,7 +51,7 @@ fn msgpack_codec_preserves_native_binary_bytes() {
     }));
 
     let decoded = MessagePackCodec
-        .decode_value(&encoded, &asset_shape(), &DecodeOptions::default())
+        .decode_inline(&encoded, &asset_shape(), &DecodeOptions::default())
         .expect("decode");
     assert_eq!(decoded, value);
 }
@@ -112,11 +64,11 @@ fn msgpack_codec_roundtrips_typed_options_tuples_and_ordered_nonstring_maps() {
         Value::Option(Some(Box::new(Value::Unit))),
     ] {
         let encoded = MessagePackCodec
-            .encode_value(&value, &option_shape, &EncodeOptions::default())
+            .encode_inline(&value, &option_shape, &EncodeOptions::default())
             .expect("encode option");
         assert_eq!(
             MessagePackCodec
-                .decode_value(&encoded, &option_shape, &DecodeOptions::default())
+                .decode_inline(&encoded, &option_shape, &DecodeOptions::default())
                 .expect("decode option"),
             value
         );
@@ -130,11 +82,11 @@ fn msgpack_codec_roundtrips_typed_options_tuples_and_ordered_nonstring_maps() {
         ),
     ] {
         let encoded = MessagePackCodec
-            .encode_value(&value, &shape, &EncodeOptions::default())
+            .encode_inline(&value, &shape, &EncodeOptions::default())
             .expect("encode tuple");
         assert_eq!(
             MessagePackCodec
-                .decode_value(&encoded, &shape, &DecodeOptions::default())
+                .decode_inline(&encoded, &shape, &DecodeOptions::default())
                 .expect("decode tuple"),
             value
         );
@@ -149,7 +101,7 @@ fn msgpack_codec_roundtrips_typed_options_tuples_and_ordered_nonstring_maps() {
         ],
     );
     let encoded = MessagePackCodec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect("encode map");
     let MessagePackValue::Map(entries) =
         rmpv::decode::read_value(&mut Cursor::new(&encoded)).expect("native")
@@ -160,7 +112,7 @@ fn msgpack_codec_roundtrips_typed_options_tuples_and_ordered_nonstring_maps() {
     assert_eq!(entries[1].0.as_u64(), Some(1));
     assert_eq!(
         MessagePackCodec
-            .decode_value(&encoded, &shape, &DecodeOptions::default())
+            .decode_inline(&encoded, &shape, &DecodeOptions::default())
             .expect("decode map"),
         value
     );
@@ -169,7 +121,7 @@ fn msgpack_codec_roundtrips_typed_options_tuples_and_ordered_nonstring_maps() {
 #[test]
 fn msgpack_codec_rejects_trailing_bytes() {
     let mut encoded = MessagePackCodec
-        .encode_value(
+        .encode_inline(
             &Value::Bool(true),
             &TypeShape::Bool,
             &EncodeOptions::default(),
@@ -178,7 +130,7 @@ fn msgpack_codec_rejects_trailing_bytes() {
     encoded.push(0xc0);
 
     let error = MessagePackCodec
-        .decode_value(&encoded, &TypeShape::Bool, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::Bool, &DecodeOptions::default())
         .expect_err("trailing bytes");
     assert_eq!(error.kind(), &DataErrorKind::TrailingData);
 }
@@ -186,9 +138,9 @@ fn msgpack_codec_rejects_trailing_bytes() {
 #[test]
 fn msgpack_codec_enforces_numeric_edge_policy() {
     let error = MessagePackCodec
-        .encode_value(
+        .encode_inline(
             &Value::Number(Number::F64(f64::INFINITY)),
-            &TypeShape::F64,
+            &TypeShape::Float(arcweft_data::FloatFormat::F64),
             &EncodeOptions::default(),
         )
         .expect_err("infinity rejected");
@@ -197,14 +149,14 @@ fn msgpack_codec_enforces_numeric_edge_policy() {
     let mut encoded = Vec::new();
     rmpv::encode::write_value(&mut encoded, &MessagePackValue::F64(1.5)).expect("encode float");
     let error = MessagePackCodec
-        .decode_value(&encoded, &TypeShape::U8, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::U8, &DecodeOptions::default())
         .expect_err("float to integer rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidType);
 
     let mut encoded = Vec::new();
     rmpv::encode::write_value(&mut encoded, &MessagePackValue::from(-1)).expect("encode signed");
     let error = MessagePackCodec
-        .decode_value(&encoded, &TypeShape::U8, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::U8, &DecodeOptions::default())
         .expect_err("negative unsigned rejected");
     assert_eq!(error.kind(), &DataErrorKind::NumberOutOfRange);
 }
@@ -220,7 +172,7 @@ fn msgpack_decode_checks_declared_string_len_before_reading_payload() {
     let input = [0xdb, 0x00, 0x00, 0x00, 0x05];
 
     let error = MessagePackCodec
-        .decode_value(&input, &TypeShape::String, &options)
+        .decode_inline(&input, &TypeShape::String, &options)
         .expect_err("string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -236,7 +188,7 @@ fn msgpack_decode_checks_declared_array_len_before_allocating_items() {
     let input = [0xdd, 0x00, 0x00, 0x00, 0x03];
 
     let error = MessagePackCodec
-        .decode_value(&input, &TypeShape::Seq(Box::new(TypeShape::Unit)), &options)
+        .decode_inline(&input, &TypeShape::Seq(Box::new(TypeShape::Unit)), &options)
         .expect_err("array budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -252,10 +204,62 @@ fn msgpack_decode_consumes_node_budget_during_parse() {
     let input = [0x92, 0xc0, 0xc0];
 
     let error = MessagePackCodec
-        .decode_value(&input, &TypeShape::Seq(Box::new(TypeShape::Unit)), &options)
+        .decode_inline(&input, &TypeShape::Seq(Box::new(TypeShape::Unit)), &options)
         .expect_err("node budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
 
-#[path = "native_mapping/encoding_limits.rs"]
+#[path = "../../../tests/support/encoding_limits.rs"]
 mod encoding_limits;
+
+#[test]
+fn encoded_output_limits_reject_truncation_and_accept_the_exact_boundary() {
+    encoding_limits::assert_bounded(&MessagePackCodec, &encoding_limits::record());
+}
+
+#[test]
+fn binary128_requires_a_known_tag_exact_size_finite_bits_and_a_byte_budget() {
+    let shape = TypeShape::Float(arcweft_data::FloatFormat::F128);
+    let bytes = arcweft_data::F128::MAX.to_le_bytes();
+    let header = &[0xd8, 1];
+    let input = [header.as_slice(), &bytes].concat();
+    let options = DecodeOptions::default();
+    let codec = MessagePackCodec;
+    let value = Value::Number(Number::F128(arcweft_data::F128::MAX));
+    assert_eq!(
+        codec
+            .encode_inline(&value, &shape, &EncodeOptions::default())
+            .unwrap(),
+        input
+    );
+    assert_eq!(
+        codec.decode_inline(&input, &shape, &options).unwrap(),
+        value
+    );
+    for invalid in [
+        [&[0xc4, 16][..], &bytes].concat(),
+        [&[0xd8, 2][..], &bytes].concat(),
+        [&[0xd7, 1][..], &bytes[..15]].concat(),
+        input[..input.len() - 1].to_vec(),
+        [
+            header.as_slice(),
+            &arcweft_data::F128::INFINITY.to_le_bytes(),
+        ]
+        .concat(),
+    ] {
+        assert!(
+            codec.decode_inline(&invalid, &shape, &options).is_err(),
+            "{invalid:?}"
+        );
+    }
+    let limit = DecodeOptions {
+        limits: DecodeLimits {
+            max_bytes_len: 15,
+            ..DecodeLimits::default()
+        },
+    };
+    let err = codec
+        .decode_inline(header, &shape, &limit)
+        .expect_err("budget checked before reading the payload");
+    assert_eq!(err.kind(), &DataErrorKind::LimitExceeded);
+}

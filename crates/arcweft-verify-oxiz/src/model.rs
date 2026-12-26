@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use arcweft_verify::smt::{ProofExpr, SMT_PROOF_WORK_LIMIT, SmtSort, SmtSymbol};
 use num_bigint::BigInt;
 
-use super::theory_cases::Predicate;
+use arcweft_verify::smt::Predicate;
 
 #[derive(PartialEq)]
 enum Value {

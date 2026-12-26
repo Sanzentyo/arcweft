@@ -715,14 +715,14 @@ fn clean_nominal_attribute_retains_typed_path_arguments_and_source_owned_childre
             value: HirCallValue::Present { .. },
             ..
         },
-    ] = attribute.arguments()
+    ] = attribute.value_arguments()
     else {
         panic!("typed positional, named, and spread arguments")
     };
     assert_eq!(name.as_str(), "level");
 
     let argument_owners = attribute
-        .arguments()
+        .value_arguments()
         .iter()
         .map(HirCallArgument::value)
         .collect::<Vec<ExprId>>();
@@ -745,6 +745,53 @@ fn clean_nominal_attribute_retains_typed_path_arguments_and_source_owned_childre
         assert_source_backed_child(&module, argument);
     }
     assert_item_slot_whole(&module, &parsed, owner);
+}
+
+#[test]
+fn directive_arguments_preserve_ordinals_without_owning_expressions() {
+    use crate::item::HirAttributeArguments;
+    use arcweft_lang_syntax::lint::{SyntaxLintCode, SyntaxLintDirective};
+
+    let parsed = parse(
+        "arcweft-test://proof/final-hir-directive-arguments",
+        concat!(
+            "#[allow(id::flow_module_mismatch, AWF0101)]\n",
+            "#[generated(tool)]\n",
+            "#[custom(value)]\n",
+            "struct Record {}\n",
+        ),
+    );
+    let key = module_key(&parsed);
+    let mut database = HirDatabase::try_new().unwrap();
+    let module = lower(&mut database, &parsed, &key);
+    let item = resolve_item(&module, 0);
+    assert_eq!(item.state(), &HirItemPoisonState::Clean);
+    let [allow, generated, custom] = item.prefix().attributes() else {
+        panic!("three source attributes")
+    };
+    assert!(matches!(
+        allow.arguments(),
+        HirAttributeArguments::Lint(SyntaxLintDirective::Allow(codes))
+            if **codes == [SyntaxLintCode::FlowIdModuleMismatch, SyntaxLintCode::RedundantDeclIdentity]
+    ));
+    assert!(matches!(
+        generated.arguments(),
+        HirAttributeArguments::Lint(SyntaxLintDirective::Generated { argument_count: 1 })
+    ));
+    assert_eq!(allow.argument_count(), 2);
+    assert_eq!(path_spellings(custom.path()), ["custom"]);
+    let [value] = custom.value_arguments() else {
+        panic!("one expression-valued attribute argument")
+    };
+    let owners = module
+        .arenas()
+        .expressions()
+        .try_iter(module.slots())
+        .unwrap()
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    assert_eq!(owners, [value.value()]);
+    assert_source_backed_child(&module, value.value());
 }
 
 #[test]
@@ -860,13 +907,13 @@ fn nominal_attribute_spread_order_preserves_original_values_for_semantic_admissi
         panic!("source-owned attribute")
     };
     assert!(matches!(
-        attribute.arguments(),
+        attribute.value_arguments(),
         [
             HirCallArgument::Spread { .. },
             HirCallArgument::Positional { .. }
         ]
     ));
-    for argument in attribute.arguments() {
+    for argument in attribute.value_arguments() {
         assert_source_backed_child(&module, argument.value());
     }
 }
@@ -1900,7 +1947,7 @@ fn character_prefix_uses_the_common_typed_owner_and_survives_source_freeze() {
         panic!("one typed Character attribute")
     };
     assert_eq!(path_spellings(attribute.path()), ["tool", "fixture"]);
-    assert!(attribute.arguments().is_empty());
+    assert!(attribute.value_arguments().is_empty());
     assert_item_slot_whole(&module, &parsed, owner);
 }
 
@@ -2604,4 +2651,42 @@ fn foreign_and_stale_attached_roots_poison_the_transaction_without_publication()
     ));
     assert!(foreign_transaction.finish(&mut database).is_err());
     assert!(database.current(&key).is_none());
+}
+
+#[test]
+fn conditional_choice_fallback_and_bound_values_are_normal_flow_operands() {
+    for (index, statement) in [
+        r#"choice @.menu { @.one "A" -> @flow.main }"#,
+        r#"choice @.menu { if flag { @.one "A" -> @flow.main } }"#,
+        r#"choice @.menu { @.one "A" -> @flow.main
+            else -> @flow.main }"#,
+        r#"choice @.menu { if flag { @.one "A" -> @flow.main }
+            else -> @flow.main }"#,
+        r#"let result = choice @.menu { @.one "A" => 0i32 }"#,
+        r#"choice @.menu { option @.one { label = "A"
+            visible = flag
+            select { goto @flow.main }
+        } }"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("flow main {{\n    let flag = true\n    {statement}\n}}\n");
+        let parsed = parse(&format!("arcweft-test://choice/full-body-{index}"), &source);
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{statement}: {:?}",
+            parsed.diagnostics()
+        );
+        let mut database = HirDatabase::try_new().unwrap();
+        let mut transaction = stage(&database, &parsed, &module_key(&parsed));
+        transaction
+            .lower_parsed_source_items(&parsed)
+            .unwrap_or_else(|e| panic!("{statement}: {e:?}"));
+        let module = transaction
+            .finish(&mut database)
+            .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
+            .into_module();
+        assert!(module.is_analysis_ready(), "{statement}");
+    }
 }

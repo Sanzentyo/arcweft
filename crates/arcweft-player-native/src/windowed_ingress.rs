@@ -82,7 +82,12 @@ pub enum WindowedPatchIngressError {
     #[error("failed to read local patch sidecar {path}: {message}")]
     ReadSidecar { path: PathBuf, message: String },
     #[error("failed to read local restart bundle {path}: {message}")]
-    ReadRestartBundle { path: PathBuf, message: String },
+    ReadRestartBundle {
+        event_source: PatchEventSource,
+        path: PathBuf,
+        kind: std::io::ErrorKind,
+        message: String,
+    },
     #[error("malformed windowed patch ingress message from {event_source:?}: {message}")]
     MalformedIngressMessage {
         event_source: PatchEventSource,
@@ -114,10 +119,7 @@ pub struct WindowedPatchIngress {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum WindowedPatchIngressMessage {
     Enqueue(WindowedPatchIngressEnvelope),
-    RetainRejected {
-        source: PatchEventSource,
-        message: String,
-    },
+    RetainRejected(WindowedPatchIngressError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -226,6 +228,24 @@ impl WindowedPatchIngressErrorKind {
 }
 
 impl WindowedPatchIngressError {
+    pub(crate) fn rejection(&self) -> (PatchEventSource, String) {
+        match self {
+            Self::MalformedIngressMessage {
+                event_source,
+                message,
+            } => (event_source.clone(), message.clone()),
+            Self::ReadRestartBundle { event_source, .. }
+            | Self::WrongBaseRoot { event_source, .. }
+            | Self::UnsupportedTransportAction { event_source, .. } => {
+                (event_source.clone(), self.to_string())
+            }
+            Self::QueueFull { .. }
+            | Self::EventLoopClosed
+            | Self::PlayerClosed
+            | Self::ReadSidecar { .. } => (PatchEventSource::EmbeddingApi, self.to_string()),
+        }
+    }
+
     /// Returns the stable error kind.
     pub const fn kind(&self) -> WindowedPatchIngressErrorKind {
         match self {
@@ -447,7 +467,9 @@ impl WindowedPatchIngress {
                 let path = envelope.resolved_target_bundle_path(&sidecar.base_dir);
                 let bytes = std::fs::read(&path).map_err(|error| {
                     WindowedPatchIngressError::ReadRestartBundle {
+                        event_source: sidecar.source.clone(),
                         path,
+                        kind: error.kind(),
                         message: error.to_string(),
                     }
                 })?;
@@ -461,28 +483,10 @@ impl WindowedPatchIngress {
     }
 
     fn retain_rejection(&self, error: &WindowedPatchIngressError) {
-        let (source, message) = match error {
-            WindowedPatchIngressError::MalformedIngressMessage {
-                event_source,
-                message,
-            } => (event_source.clone(), message.clone()),
-            WindowedPatchIngressError::WrongBaseRoot { event_source, .. }
-            | WindowedPatchIngressError::UnsupportedTransportAction { event_source, .. } => {
-                (event_source.clone(), error.to_string())
-            }
-            WindowedPatchIngressError::QueueFull { .. }
-            | WindowedPatchIngressError::EventLoopClosed
-            | WindowedPatchIngressError::PlayerClosed
-            | WindowedPatchIngressError::ReadSidecar { .. }
-            | WindowedPatchIngressError::ReadRestartBundle { .. } => {
-                (PatchEventSource::EmbeddingApi, error.to_string())
-            }
-        };
-        self.shared
-            .rejected(Some(source.clone()), message.clone(), Some(error.kind()));
+        self.shared.rejected(error);
         if self
             .sender
-            .send(WindowedPatchIngressMessage::RetainRejected { source, message })
+            .send(WindowedPatchIngressMessage::RetainRejected(error.clone()))
             .is_ok()
         {
             let _ = self.wake.wake_up();
@@ -635,21 +639,17 @@ impl WindowedPatchIngressShared {
         };
     }
 
-    fn rejected(
-        &self,
-        source: Option<PatchEventSource>,
-        message: String,
-        error: Option<WindowedPatchIngressErrorKind>,
-    ) {
+    fn rejected(&self, error: &WindowedPatchIngressError) {
+        let (source, message) = error.rejection();
         let mut state = self.lock();
         state.report = WindowedPatchIngressReport {
             state: WindowedPatchIngressReportState::Rejected,
             sequence: None,
-            source,
+            source: Some(source),
             queued: state.queued,
             capacity: state.capacity,
             message,
-            error,
+            error: Some(error.kind()),
         };
     }
 
@@ -948,89 +948,65 @@ mod tests {
     }
 
     #[test]
-    fn malformed_sidecar_retains_rejected_report() {
-        let (ingress, receiver, wake_count) =
-            ingress_for_test(WindowedPatchIngressConfig::default(), false);
-
-        let error = ingress
-            .enqueue_local_sidecar(WindowedLocalSidecar::new(b"not json".to_vec(), "."))
-            .expect_err("malformed sidecar rejects");
-
-        assert!(matches!(
-            error,
-            WindowedPatchIngressError::MalformedIngressMessage { .. }
-        ));
-        let report = ingress.last_report();
-        assert_eq!(report.state, WindowedPatchIngressReportState::Rejected);
-        assert_eq!(
-            report.error,
-            Some(WindowedPatchIngressErrorKind::MalformedIngressMessage)
-        );
-        assert_eq!(wake_count.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            receiver.drain().as_slice(),
-            [WindowedPatchIngressMessage::RetainRejected { source, message }]
-                if *source == PatchEventSource::OneShotSidecar
-                    && message.contains("failed to decode patch transport JSON")
-        ));
-    }
-
-    #[test]
-    fn wrong_base_sidecar_reports_typed_error_before_enqueue() {
-        let (ingress, receiver, _wake_count) =
-            ingress_for_test(WindowedPatchIngressConfig::default(), false);
+    fn rejected_sidecars_preserve_the_typed_cause_and_source_without_enqueuing_a_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = |action| WindowedLocalSidecar::new(sidecar_json(action), dir.path());
         let expected = BundleDigest::of(b"expected");
-        let sidecar = WindowedLocalSidecar::new(sidecar_json("apply_patch"), ".")
-            .with_expected_base_content_root(expected);
-
-        let error = ingress
-            .enqueue_local_sidecar(sidecar)
-            .expect_err("wrong base rejects");
-
-        assert!(matches!(
-            error,
-            WindowedPatchIngressError::WrongBaseRoot {
-                expected: error_expected,
-                actual,
-                ..
-            } if error_expected == expected && actual == BundleDigest::ZERO
-        ));
-        assert_eq!(
-            ingress.last_report().error,
-            Some(WindowedPatchIngressErrorKind::WrongBaseRoot)
-        );
-        assert!(matches!(
-            receiver.drain().as_slice(),
-            [WindowedPatchIngressMessage::RetainRejected { .. }]
-        ));
-    }
-
-    #[test]
-    fn unsupported_transport_action_reports_typed_error() {
-        let (ingress, receiver, _wake_count) =
-            ingress_for_test(WindowedPatchIngressConfig::default(), false);
-        let sidecar = WindowedLocalSidecar::new(sidecar_json("restart_player"), ".")
-            .with_supported_actions(WindowedPatchTransportActionSet::apply_patch_only());
-
-        let error = ingress
-            .enqueue_local_sidecar(sidecar)
-            .expect_err("unsupported action rejects");
-
-        assert!(matches!(
-            error,
-            WindowedPatchIngressError::UnsupportedTransportAction {
-                action: NativePatchTransportAction::RestartPlayer,
-                ..
+        for (input, kind, source) in [
+            (
+                WindowedLocalSidecar::new(b"not json".to_vec(), dir.path()),
+                WindowedPatchIngressErrorKind::MalformedIngressMessage,
+                PatchEventSource::OneShotSidecar,
+            ),
+            (
+                sidecar("apply_patch").with_expected_base_content_root(expected),
+                WindowedPatchIngressErrorKind::WrongBaseRoot,
+                PatchEventSource::OneShotSidecar,
+            ),
+            (
+                sidecar("restart_player")
+                    .with_supported_actions(WindowedPatchTransportActionSet::apply_patch_only()),
+                WindowedPatchIngressErrorKind::UnsupportedTransportAction,
+                PatchEventSource::OneShotSidecar,
+            ),
+            (
+                sidecar("restart_player").with_source(PatchEventSource::FileWatch),
+                WindowedPatchIngressErrorKind::ReadRestartBundle,
+                PatchEventSource::FileWatch,
+            ),
+        ] {
+            let (ingress, receiver, wake_count) =
+                ingress_for_test(WindowedPatchIngressConfig::default(), false);
+            let error = ingress.enqueue_local_sidecar(input).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            match &error {
+                WindowedPatchIngressError::MalformedIngressMessage { .. } => {}
+                WindowedPatchIngressError::WrongBaseRoot {
+                    expected: wanted,
+                    actual,
+                    ..
+                } => assert_eq!((*wanted, *actual), (expected, BundleDigest::ZERO)),
+                WindowedPatchIngressError::UnsupportedTransportAction { action, .. } => {
+                    assert_eq!(*action, NativePatchTransportAction::RestartPlayer);
+                }
+                WindowedPatchIngressError::ReadRestartBundle { path, kind, .. } => {
+                    assert_eq!(*path, dir.path().join("target.awfb"));
+                    assert_eq!(*kind, std::io::ErrorKind::NotFound);
+                }
+                other => panic!("unexpected sidecar rejection: {other:?}"),
             }
-        ));
-        assert_eq!(
-            ingress.last_report().error,
-            Some(WindowedPatchIngressErrorKind::UnsupportedTransportAction)
-        );
-        assert!(matches!(
-            receiver.drain().as_slice(),
-            [WindowedPatchIngressMessage::RetainRejected { .. }]
-        ));
+            let report = ingress.last_report();
+            assert_eq!(report.state, WindowedPatchIngressReportState::Rejected);
+            assert_eq!(report.error, Some(kind));
+            assert_eq!(report.source, Some(source));
+            assert_eq!(report.queued, 0);
+            assert_eq!(report.sequence, None);
+            assert_eq!(wake_count.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                receiver.drain().as_slice(),
+                [WindowedPatchIngressMessage::RetainRejected(error)]
+            );
+        }
     }
 
     fn ingress_for_test(

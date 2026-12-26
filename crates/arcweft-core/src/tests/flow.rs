@@ -28,7 +28,7 @@ use crate::{
         RuntimeProjectCallRestMaterializationSeed, RuntimeRecordFieldSeedId,
     },
     step::{RuntimeStepInput, RuntimeStepOptions},
-    task::{LogicalEpoch, NeedId, RuntimeNeedState, TaskSequence},
+    task::{LogicalEpoch, TaskSequence},
     value::{
         RuntimeBinaryOp, RuntimeLocalReadMode, RuntimeSignedIntWidth, RuntimeUnsignedIntWidth,
         RuntimeValue,
@@ -1608,15 +1608,14 @@ fn native_project_call_executable_target_fallthrough_fails_closed() {
 
     let output = drain(&mut engine);
 
-    assert!(matches!(
-        engine.fiber().frame.status,
-        FlowFiberStatus::Failed(_)
-    ));
-    assert!(output.diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .message
-            .contains("exhausted without a typed return")
-    }));
+    let FlowFiberStatus::Failed(diagnostic) = &engine.fiber().frame.status else {
+        panic!("the call cannot return without a value");
+    };
+    assert_eq!(
+        diagnostic.trap_code(),
+        Some(crate::step::RuntimeTrapCode::FunctionFallthrough)
+    );
+    assert!(output.diagnostics.contains(diagnostic));
 }
 
 #[test]

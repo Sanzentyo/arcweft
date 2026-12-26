@@ -1,9 +1,14 @@
+#[path = "support/diagnostics.rs"]
+mod project_diagnostics;
+
+#[path = "support/source.rs"]
+mod fixture_source;
+
+use fixture_source::{temp_arcw, temp_file};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcweft_agent_protocol::ids::{PublicId, SessionId, StableHash};
@@ -20,61 +25,10 @@ use arcweft_debug_model::sink::DebugEventSink;
 use arcweft_debug_model::test_result::DebugTestResult;
 use arcweft_debug_sqlite::store::DebugStore;
 
-static AGENT_MCP_STDIO_LOCK: Mutex<()> = Mutex::new(());
-
-fn agent_mcp_stdio_guard() -> MutexGuard<'static, ()> {
-    // A failed subprocess assertion does not corrupt shared state: the mutex
-    // only serializes independent native processes. Recovering the guard lets
-    // the remaining Tier 2 cases report their own evidence instead of
-    // cascading through `PoisonError`.
-    AGENT_MCP_STDIO_LOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
 fn workspace_path(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(path)
-}
-
-fn run_agent_mcp_stdio(requests: &[serde_json::Value]) -> std::process::Output {
-    run_agent_mcp_stdio_with_options(requests, &[])
-}
-
-fn run_agent_mcp_stdio_with_options(
-    requests: &[serde_json::Value],
-    options: &[&str],
-) -> std::process::Output {
-    let _guard = agent_mcp_stdio_guard();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("mcp")
-        .args(options)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn arcw agent mcp");
-    {
-        let stdin = child.stdin.as_mut().expect("MCP stdin is piped");
-        for request in requests {
-            writeln!(
-                stdin,
-                "{}",
-                serde_json::to_string(&request).expect("request serializes")
-            )
-            .expect("write MCP request");
-        }
-    }
-    child.wait_with_output().expect("wait for MCP server")
-}
-
-fn agent_mcp_responses(stdout: &[u8]) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("MCP line is JSON"))
-        .collect()
 }
 
 include!("check/agent_script_debug.rs");
@@ -127,56 +81,12 @@ fn agent_script_cli_read_resource_value_smoke_path() -> PathBuf {
     workspace_path("samples/agent-script/cli-read-resource-value-smoke.awfagent")
 }
 
-fn agent_script_native_advance_text_game_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-advance-text-game.awfagent")
-}
-
-fn agent_script_native_flow_wait_smoke_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-flow-wait-smoke.awfagent")
-}
-
-fn agent_script_native_choice_dispatch_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-choice-dispatch.awfagent")
-}
-
-fn agent_script_native_choice_dispatch_source_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-choice-dispatch.arcw")
-}
-
-fn agent_script_native_invoke_action_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-invoke-action.awfagent")
-}
-
-fn agent_repl_smoke_path() -> PathBuf {
-    workspace_path("samples/agent-script/repl-smoke.txt")
-}
-
-fn agent_repl_live_binding_smoke_path() -> PathBuf {
-    workspace_path("samples/agent-script/repl-live-binding-smoke.txt")
-}
-
-fn agent_repl_inspection_smoke_path() -> PathBuf {
-    workspace_path("samples/agent-script/repl-inspection-smoke.txt")
-}
-
-fn agent_repl_trace_readonly_smoke_path() -> PathBuf {
-    workspace_path("samples/agent-script/repl-trace-readonly-smoke.txt")
-}
-
-fn agent_script_native_project_index_path() -> PathBuf {
-    workspace_path("samples/agent-script/native-project-index.arcw")
-}
-
-fn rich_text_showcase_path() -> PathBuf {
-    workspace_path("samples/rich-text-showcase/src/main.arcw")
-}
-
-fn image_animation_sample_path() -> PathBuf {
-    workspace_path("samples/image-animation.arcw")
-}
-
 include!("check/toolchain_jit.rs");
 
+#[cfg(feature = "native-capture")]
+include!("check/agent_script_native.rs");
+
+#[cfg(feature = "native-capture")]
 #[path = "check/agent_observe_native.rs"]
 mod agent_observe_native;
 
@@ -192,38 +102,17 @@ include!("check/bench_completion.rs");
 include!("check/control_local_admission.rs");
 include!("check/profile_entry_selection.rs");
 
-fn temp_arcw(name: &str, source: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    path.push(format!("arcweft-cli-{name}-{}.arcw", std::process::id()));
-    fs::write(&path, source).expect("write temp arcw fixture");
-    path
+fn temp_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(name)
+        .tempdir()
+        .expect("create fixture directory")
 }
 
-fn temp_file(name: &str, extension: &str, source: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    let suffix = if extension.is_empty() {
-        String::new()
-    } else {
-        format!(".{extension}")
-    };
-    path.push(format!(
-        "arcweft-cli-{name}-{}{}",
-        std::process::id(),
-        suffix
-    ));
-    fs::write(&path, source).expect("write temp fixture");
-    path
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    path.push(format!("arcweft-cli-{name}-{}", std::process::id()));
-    if path.exists() {
-        fs::remove_dir_all(&path).expect("remove stale temp fixture dir");
-    }
-    fs::create_dir_all(&path).expect("create temp fixture dir");
-    fs::create_dir(path.join("src")).expect("create temp project source dir");
-    path
+fn temp_project(name: &str) -> tempfile::TempDir {
+    let dir = temp_dir(name);
+    fs::create_dir(dir.path().join("src")).expect("create project source directory");
+    dir
 }
 
 fn assert_sample_summary_is_ordered(samples: &serde_json::Value) {
@@ -238,9 +127,57 @@ fn assert_sample_summary_is_ordered(samples: &serde_json::Value) {
     );
 }
 
-fn assert_check_json_pipeline_summary(stdout: &str) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("check output is structured JSON");
+fn cli_report(output: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|err| panic!("invalid CLI report ({err}): {output:?}"))
+}
+
+// JSON escaping can hide a Windows path in raw output. Check decoded strings
+// and object keys, including paths embedded in diagnostics and nested arrays.
+fn assert_path_absent(report: &serde_json::Value, private: &Path) {
+    fn visit(value: &serde_json::Value, check: &impl Fn(&str)) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (key, child) in fields {
+                    check(key);
+                    visit(child, check);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    visit(item, check);
+                }
+            }
+            serde_json::Value::String(text) => check(text),
+            _ => {}
+        }
+    }
+
+    fn normalized(path: &str) -> std::borrow::Cow<'_, str> {
+        if cfg!(windows) {
+            std::borrow::Cow::Owned(path.replace('\\', "/").to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(path)
+        }
+    }
+
+    let private = private.to_string_lossy();
+    let root = normalized(&private);
+    visit(report, &|text| {
+        assert!(
+            !normalized(text).contains(root.as_ref()),
+            "exposed path {private} in {text}"
+        );
+    });
+}
+
+fn portable_report(output: &std::process::Output, private: &Path) -> serde_json::Value {
+    let report = cli_report(output);
+    assert_path_absent(&report, private);
+    report
+}
+
+fn assert_check_json_pipeline_summary(json: &serde_json::Value) {
     assert_eq!(json["status"], "ok");
     assert_eq!(json["flows"], 1);
     assert!(
@@ -283,15 +220,14 @@ fn assert_check_json_pipeline_summary(stdout: &str) {
     }
 }
 
+#[track_caller]
 fn assert_jit_check_json(
-    stdout: &str,
+    json: &serde_json::Value,
     expected_helper: &str,
     expected_helper_source: &str,
     expected_input_bindings: &[&str],
     expected_seed: u64,
 ) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("jit check output is structured JSON");
     assert_eq!(json["status"], "ok");
     assert_eq!(json["helper"], expected_helper);
     assert_eq!(json["helper_source"], expected_helper_source);
@@ -327,20 +263,21 @@ fn assert_jit_check_json(
             .collect::<Vec<_>>(),
         expected_input_bindings
     );
-    assert_eq!(json["vm_value"], json["aot_value"]);
-    assert_eq!(json["vm_value"], json["jit_value"]);
-    assert_eq!(
-        json["deterministic"]["vm_accumulator"],
-        json["deterministic"]["aot_accumulator"]
-    );
-    assert_eq!(
-        json["deterministic"]["vm_accumulator"],
-        json["deterministic"]["jit_accumulator"]
-    );
-    assert_eq!(
-        json["deterministic"]["vm_accumulator"],
-        json["deterministic"]["jit_batch_accumulator"]
-    );
+    let value = json["vm_value"].as_str().expect("VM result");
+    for key in ["aot_value", "jit_value"] {
+        assert_eq!(json[key], value, "{key}: {json}");
+    }
+    let totals = &json["deterministic"];
+    let sum = totals["vm_accumulator"]
+        .as_i64()
+        .expect("VM accumulated work");
+    for key in [
+        "aot_accumulator",
+        "jit_accumulator",
+        "jit_batch_accumulator",
+    ] {
+        assert_eq!(totals[key], sum, "{key}: {json}");
+    }
     assert_jit_timing_summary(&json["timings"]);
     assert_jit_batch_json(&json["jit_batch"]);
     assert_eq!(
@@ -437,9 +374,7 @@ fn assert_jit_batch_json(batch: &serde_json::Value) {
     );
 }
 
-fn assert_julia_baseline_json(stdout: &str) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("jit check output is structured JSON");
+fn assert_julia_baseline_json(json: &serde_json::Value) {
     let julia = &json["julia"];
     assert_eq!(julia["backend"], "julia");
     assert_eq!(julia["matches_vm"], true);
@@ -474,16 +409,19 @@ fn assert_julia_baseline_json(stdout: &str) {
     assert_sample_summary_is_ordered(&julia["samples"]);
 }
 
-fn assert_verify_types_json_summary(stdout: &str) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("verify-types output is structured JSON");
-    assert_eq!(json["status"], "ok");
-    assert!(
-        json["source"]
-            .as_str()
-            .is_some_and(|source| source.starts_with("arcweft-cli-verify-types-")),
-        "verify-types should report only a source label, not an absolute path: {json}"
+#[track_caller]
+fn source_report(output: &std::process::Output, path: &Path) -> serde_json::Value {
+    let json = portable_report(output, path.parent().unwrap());
+    assert_eq!(
+        json["source"].as_str(),
+        path.file_name().unwrap().to_str(),
+        "{json}"
     );
+    json
+}
+
+fn assert_verify_types_json_summary(json: &serde_json::Value) {
+    assert_eq!(json["status"], "ok");
     assert!(
         json["line_task_groups"].as_u64().is_some(),
         "line task group count should be numeric: {json}"
@@ -524,15 +462,7 @@ fn assert_verify_types_json_summary(stdout: &str) {
     );
 }
 
-fn assert_profile_json_summary(stdout: &str) {
-    let json: serde_json::Value =
-        serde_json::from_str(stdout).expect("profile output is structured JSON");
-    assert!(
-        json["source"]
-            .as_str()
-            .is_some_and(|source| source.starts_with("arcweft-cli-profile-json-")),
-        "profile should report only a source label, not an absolute path: {json}"
-    );
+fn assert_profile_json_summary(json: &serde_json::Value) {
     assert_phase_timings_include(
         &json["phases"],
         &[
@@ -571,10 +501,7 @@ fn assert_profile_json_summary(stdout: &str) {
 
     let runtime = &json["runtime"];
     assert_eq!(runtime["executor"], "bytecode_vm");
-    assert_eq!(
-        runtime["final_status"], "done Return(\"done\")",
-        "{runtime}"
-    );
+    assert_eq!(runtime["return_value"], "done", "{runtime}");
     assert!(
         runtime["steps"]
             .as_array()
@@ -595,7 +522,10 @@ fn assert_profile_json_summary(stdout: &str) {
     let step = &runtime["steps"][0];
     assert_eq!(step["stop_reason"], "Done", "{runtime}");
     assert_eq!(step["line_effects"], serde_json::json!(["log.info"]));
-    assert_eq!(step["flow_events"], serde_json::json!(["return done"]));
+    assert_eq!(
+        step["flow_events"],
+        serde_json::json!([{"kind":"return", "value":"done"}])
+    );
     assert_eq!(
         step["observations"]["logs"],
         serde_json::json!([{ "level": "info", "message": "profile" }])
@@ -687,5 +617,9 @@ fn julia_is_available() -> bool {
 }
 
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the CLI crate is under crates/")
+        .to_owned()
 }

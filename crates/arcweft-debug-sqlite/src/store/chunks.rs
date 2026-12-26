@@ -87,14 +87,24 @@ impl DebugStore {
         Ok(())
     }
 
-    pub fn chunk_content_hash_exists(
+    /// A matching body in a different file or program cannot satisfy an incremental index request.
+    pub fn chunk_is_indexed(
         &self,
-        content_hash: &StableHash,
+        program: &StableHash,
+        chunk: &DebugChunk,
     ) -> Result<bool, DebugStoreError> {
         self.connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM chunks WHERE content_hash = ?1)",
-                [content_hash.as_str()],
+                "SELECT EXISTS(SELECT 1 FROM chunks AS c
+                JOIN programs AS p ON p.program_id = c.program_id
+                WHERE p.program_hash = ?1 AND c.chunk_id = ?2 AND c.content_hash = ?3
+                  AND c.privacy_class = ?4)",
+                params![
+                    program.as_str(),
+                    chunk.id.as_str(),
+                    chunk.content_hash.as_str(),
+                    chunk.privacy.as_str()
+                ],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(DebugStoreError::from)
@@ -115,19 +125,51 @@ impl DebugStore {
         max_privacy: PrivacyClass,
     ) -> Result<Vec<ChunkSearchResult>, DebugStoreError> {
         self.lexical_chunk_search_with_max_privacy(query, limit, max_privacy)
-            .map(|results| {
-                results
-                    .into_iter()
-                    .map(|result| ChunkSearchResult {
-                        hit: result.hit,
-                        title: result.chunk.title,
-                        body: result.chunk.body,
-                        source_kind: result.chunk.source_kind.as_str().to_owned(),
-                        source_key: result.chunk.source_key,
-                        privacy: result.chunk.privacy,
-                    })
-                    .collect()
-            })
+            .map(|results| results.into_iter().map(ChunkSearchResult::from).collect())
+    }
+
+    /// Retrieve declared identifiers even when neither title nor body spells them.
+    pub fn entity_chunk_search(
+        &self,
+        query: &str,
+        roots: &[PublicId],
+        limit: usize,
+        max_privacy: PrivacyClass,
+    ) -> Result<Vec<DebugChunk>, DebugStoreError> {
+        let ids = std::iter::once(query.trim())
+            .chain(roots.iter().map(PublicId::as_str))
+            .filter(|id| !id.is_empty())
+            .collect::<Vec<_>>();
+        if ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "WITH requested(id) AS (SELECT value FROM json_each(?1))
+             SELECT c.chunk_id, p.program_hash, c.source_kind, c.source_key,
+                    c.title, c.body, c.content_hash, c.semantic_hash,
+                    c.source_path, c.entity_ids_json, c.start_byte, c.end_byte,
+                    c.privacy_class, c.metadata_json, c.created_unix_ms
+             FROM chunks AS c
+             LEFT JOIN programs AS p ON p.program_id = c.program_id
+             WHERE (
+                 c.privacy_class = 'public'
+                 OR (?3 IN ('project', 'sensitive', 'secret') AND c.privacy_class = 'project')
+                 OR (?3 IN ('sensitive', 'secret') AND c.privacy_class = 'sensitive')
+                 OR (?3 = 'secret' AND c.privacy_class = 'secret')
+             ) AND (
+                 c.source_key IN (SELECT id FROM requested)
+                 OR EXISTS(SELECT 1 FROM json_each(c.entity_ids_json) AS entity
+                           JOIN requested ON requested.id = entity.value)
+             )
+             ORDER BY c.chunk_id LIMIT ?2",
+        )?;
+        let limit =
+            i64::try_from(limit).map_err(|_| DebugStoreError::IntegerOverflow("chunks.limit"))?;
+        let rows = statement.query_map(
+            params![serde_json::to_string(&ids)?, limit, max_privacy.as_str()],
+            raw_debug_chunk_from_row,
+        )?;
+        rows.map(|row| debug_chunk_from_raw(row?)).collect()
     }
 
     pub fn lexical_chunk_search_with_max_privacy(
@@ -189,9 +231,23 @@ impl DebugStore {
         limit: usize,
         max_privacy: PrivacyClass,
     ) -> Result<Vec<ChunkSearchResult>, DebugStoreError> {
+        self.vector_chunk_search_with_max_privacy(model, query, limit, max_privacy)
+            .map(|results| results.into_iter().map(ChunkSearchResult::from).collect())
+    }
+
+    /// Preserve source anchors, entity IDs and semantic hashes for ranked vector hits.
+    pub fn vector_chunk_search_with_max_privacy(
+        &self,
+        model: &EmbeddingModelDescriptor,
+        query: &[f32],
+        limit: usize,
+        max_privacy: PrivacyClass,
+    ) -> Result<Vec<DebugChunkSearchResult>, DebugStoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        // Ranking and materialization must see one revision of the chunk and its labels.
+        let transaction = self.connection.unchecked_transaction()?;
         let candidates = self
             .load_embeddings_with_max_privacy(model, max_privacy)?
             .into_iter()
@@ -201,9 +257,25 @@ impl DebugStore {
             })
             .collect::<Vec<_>>();
         let hits = rank_vectors(query, &candidates, limit)?;
-        hits.into_iter()
-            .map(|hit| self.chunk_search_result_for_hit(hit))
-            .collect()
+        let mut statement = transaction.prepare(
+            "SELECT c.chunk_id, p.program_hash, c.source_kind, c.source_key,
+                    c.title, c.body, c.content_hash, c.semantic_hash,
+                    c.source_path, c.entity_ids_json, c.start_byte, c.end_byte,
+                    c.privacy_class, c.metadata_json, c.created_unix_ms
+             FROM chunks AS c LEFT JOIN programs AS p ON p.program_id = c.program_id
+             WHERE c.chunk_id = ?1",
+        )?;
+        let mut results = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let row = statement.query_row([hit.chunk_id.as_str()], raw_debug_chunk_from_row)?;
+            results.push(DebugChunkSearchResult {
+                hit,
+                chunk: debug_chunk_from_raw(row)?,
+            });
+        }
+        drop(statement);
+        transaction.commit()?;
+        Ok(results)
     }
 
     pub fn embedding_inputs_with_policy(

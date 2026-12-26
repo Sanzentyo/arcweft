@@ -3,17 +3,20 @@
 use super::*;
 use crate::presentation::RuntimePresentationError;
 use crate::presentation::resources::{
-    PresentationBanks, PresentationBody, PresentationLedgerLimits, PresentationRegistrationSite,
+    PresentationBanks, PresentationBody, PresentationLedgerLimits,
 };
 use crate::runtime_id::{DialogueActivationId, ExecutionInstanceId, RuntimePersistentFiberId};
 use crate::value::RuntimeStoredValue;
 use crate::value::ownership::RuntimeValueOwnershipRequirement;
 
-impl<N, P: RuntimeStoredValue, R, F, D> Engine<N, P, R, F, D> {
+impl<N, P, R, F, D> Engine<N, P, R, F, D> {
     pub(super) fn admit_presentation_state(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
+    where
+        P: RuntimeStoredValue,
+    {
         self.admit_presentation_state_for_slot_removal(admission, None)
     }
 
@@ -21,7 +24,10 @@ impl<N, P: RuntimeStoredValue, R, F, D> Engine<N, P, R, F, D> {
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         removal: Option<crate::presentation::resources::PresentationSlotRemovalAdmission<'_>>,
-    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
+    where
+        P: RuntimeStoredValue,
+    {
         let owner = crate::task::RuntimeProgramOwner::Plan(Arc::clone(&self.plan));
         if let Some(banks) = &self.presentation {
             let artifact = self
@@ -273,9 +279,10 @@ impl Engine {
         }))
     }
 
+    #[cfg(test)]
     pub(crate) fn register_presentation_body(
         &mut self,
-        site: PresentationRegistrationSite,
+        site: crate::presentation::resources::PresentationRegistrationSite,
         expected: crate::pattern::RuntimeSemanticTypeId,
         value: RuntimePayload,
     ) -> Result<
@@ -435,12 +442,11 @@ impl Engine {
         values: Vec<RuntimeValue>,
         result: crate::runtime_id::RuntimePlanTypeId,
     ) -> Result<RuntimeValue, RuntimeEvalError> {
-        let error = |cause: String| RuntimeEvalError::UnsupportedPure {
-            name: "core.presentation.factory".into(),
-            reason: cause,
+        let error = |source| RuntimeEvalError::NativeWorkAdmission {
+            source: Box::new(source),
         };
         call.validate_argument_count(values.len())
-            .map_err(|cause| error(cause.to_string()))?;
+            .map_err(crate::presentation::RuntimePresentationResourceLayoutError::from)?;
         let row = self
             .plan
             .type_table()
@@ -451,13 +457,13 @@ impl Engine {
                 crate::program_types::RuntimeProgramTypes::Plan(&self.plan),
                 row.semantic_identity(),
             )
-            .map_err(|cause| error(cause.to_string()))?;
+            .map_err(crate::presentation::RuntimePresentationResourceLayoutError::from)?;
         let mut admission = crate::value::RuntimeRetainedValueAdmission::for_program(
             self.fiber.frame.program.clone(),
             crate::entry::RuntimeSchemaLimits::engine_default(),
         );
         self.admit_live_retained_values(&mut admission)
-            .map_err(|cause| error(cause.to_string()))?;
+            .map_err(error)?;
         let binding = self.fiber.frame.env.function_instantiation_lease().cloned();
         let (site, resource) = admission
             .construct_native_presentation_resource_with_metadata(
@@ -467,10 +473,8 @@ impl Engine {
                 RuntimePayload::new(RuntimeValue::Tuple(values)),
                 |admission, call, body| call.registration_site(admission, body),
             )
-            .map_err(|cause| error(cause.to_string()))?;
-        admission
-            .finish_presentation_custody()
-            .map_err(|cause| error(cause.to_string()))?;
+            .map_err(error)?;
+        admission.finish_presentation_custody().map_err(error)?;
         let value = RuntimePayload::new(resource);
         if let Some(banks) = &self.presentation {
             banks.preflight_registration_site(
@@ -481,7 +485,7 @@ impl Engine {
         }
         let (program, scope) = self
             .prepare_presentation_registration(call.resource_type(), &value)
-            .map_err(|cause| error(cause.to_string()))?;
+            .map_err(error)?;
         let token = self
             .presentation
             .as_mut()
@@ -499,7 +503,7 @@ impl Engine {
             .map_err(|cause| RuntimeEvalError::from(cause.cause))?;
         handle_owner
             .try_wrap(token.encode_payload())
-            .map_err(|cause| error(cause.to_string()))
+            .map_err(RuntimeEvalError::from)
     }
 
     /// Reconciles resources before removing the physical lexical frame. Bodies
@@ -864,6 +868,7 @@ impl Engine {
         self.commit_presentation_return(1, false, &escaping)
     }
 
+    #[cfg(test)]
     pub(super) fn discard_pending_return_presentation(
         &mut self,
         value: &RuntimeValue,

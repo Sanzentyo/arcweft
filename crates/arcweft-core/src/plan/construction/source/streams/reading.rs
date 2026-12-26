@@ -25,54 +25,28 @@ pub(super) struct Scope {
     remaining: usize,
     depth: usize,
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
-    pub fn invalid(&self, kind: &'static str) -> Error {
+    pub(super) fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
     }
-    pub fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    pub fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    pub fn count(&mut self) -> Result<usize, Error> {
+    pub(super) fn count(&mut self) -> Result<usize, Error> {
         Ok(self.u32()? as usize)
     }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.count()?;
-        self.raw(n)
-    }
-    pub fn text(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
     }
-    pub fn flag(&mut self) -> Result<bool, Error> {
+    pub(super) fn flag(&mut self) -> Result<bool, Error> {
         match self.byte()? {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(self.invalid("flag")),
         }
     }
-    pub fn header(&mut self, counts: &mut Counts) -> Result<usize, Error> {
+    pub(super) fn header(&mut self, counts: &mut Counts) -> Result<usize, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -83,7 +57,7 @@ impl<'a> Cursor<'a> {
         counts.rows(n)?;
         Ok(n)
     }
-    pub fn root(&mut self, counts: &mut Counts) -> Result<Root<'a>, Error> {
+    pub(super) fn root(&mut self, counts: &mut Counts) -> Result<Root<'a>, Error> {
         let segment_count = self.count()?;
         if segment_count == 0 {
             return Err(self.invalid("empty Stream path"));
@@ -121,7 +95,7 @@ impl<'a> Cursor<'a> {
             nodes,
         })
     }
-    pub fn body(
+    pub(super) fn body(
         &mut self,
         root: &Root<'_>,
         counts: &mut Counts,
@@ -274,13 +248,5 @@ impl<'a> Cursor<'a> {
             6 => 0,
             _ => return Err(self.invalid("operation tag")),
         })
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

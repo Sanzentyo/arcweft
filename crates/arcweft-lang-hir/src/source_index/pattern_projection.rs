@@ -240,20 +240,10 @@ impl HirSourceIndex {
                         && pattern_children_match(payload.kind(), &attached, slots)
                         && pattern_manifest_matches(self, parsed, owner, payload.kind(), &attached)
                 }
-                HirOrigin::Synthetic(_) => !source_index_has_pattern_owner(self, owner),
+                HirOrigin::Synthetic(_) => !self.has_typed_owner(SyntheticOwner::Pattern(owner)),
             }
         })
     }
-}
-
-fn source_index_has_pattern_owner(index: &HirSourceIndex, owner: PatternId) -> bool {
-    let owner = SyntheticOwner::Pattern(owner);
-    index.syntax_owners.contains_key(&owner)
-        || index
-            .requirements
-            .keys()
-            .any(|query| query.owner() == owner)
-        || index.components.keys().any(|query| query.owner() == owner)
 }
 
 /// Validates the complete Local payload selected by one parser-owned binding
@@ -405,21 +395,6 @@ fn pattern_manifest_matches(
     attached: &AttachedPatternNode,
 ) -> bool {
     let expected_requirements = pattern_requirements(payload);
-    let actual_requirements = index
-        .requirements
-        .iter()
-        .filter_map(|(query, requirement)| match *query {
-            HirSourceQuery::Pattern {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, *requirement)),
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    if actual_requirements != expected_requirements {
-        return false;
-    }
-
     let mut expected_components = BTreeMap::new();
     for component in attached.components() {
         let role = HirPatternSourceRole::from(component.role());
@@ -428,9 +403,6 @@ fn pattern_manifest_matches(
                 return false;
             }
             continue;
-        }
-        if !expected_requirements.contains_key(&role) {
-            return false;
         }
         let Ok(site) =
             HirSourceSite::from_attached_span(parsed.document(), component.source_span())
@@ -441,21 +413,15 @@ fn pattern_manifest_matches(
             return false;
         }
     }
-    let actual_components = index
-        .components
-        .iter()
-        .filter_map(|(query, site)| match *query {
-            HirSourceQuery::Pattern {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, site.clone())),
+    index.matches_manifest(
+        SyntheticOwner::Pattern(owner),
+        |query| match query {
+            HirSourceQuery::Pattern { role, .. } => Some(role),
             _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    actual_components == expected_components
-        && expected_requirements.iter().all(|(role, requirement)| {
-            *requirement != HirSourceRequirement::Required || expected_components.contains_key(role)
-        })
+        },
+        &expected_requirements,
+        &expected_components,
+    )
 }
 
 fn pattern_children_match(
@@ -463,58 +429,40 @@ fn pattern_children_match(
     attached: &AttachedPatternNode,
     slots: &SlotSnapshot,
 ) -> bool {
-    let Ok(mut attached_children) = attached.children() else {
+    let Ok(children) = attached.children() else {
         return false;
     };
-    let semantic_children = pattern_children(payload);
-    for child in &semantic_children {
-        let Some(index) = attached_children
-            .iter()
-            .position(|attached| match (child, attached) {
-                (
-                    SemanticPatternChild::Pattern { step, pattern },
-                    AttachedPatternChild::Pattern {
-                        step: attached_step,
-                        node,
-                    },
-                ) if *step == *attached_step => prepared_source_syntax(slots, *pattern)
-                    .is_some_and(|syntax| syntax == node.id()),
-                (
-                    SemanticPatternChild::Type { relation, ty },
-                    AttachedPatternChild::Type {
-                        relation: attached_relation,
-                        node,
-                    },
-                ) if *relation == *attached_relation => {
-                    prepared_source_syntax(slots, *ty).is_some_and(|syntax| syntax == node.id())
-                }
-                _ => false,
-            })
-        else {
-            return false;
-        };
-        attached_children.remove(index);
-    }
+    // Both lists use structural order. A sibling conflict (such as a duplicate
+    // field) invalidates that field before its child enters the semantic arena.
+    let mut attached = children.into_iter().filter(|child| {
+        !matches!((payload, child),
+            (
+                HirPatternKind::Record { fields, .. },
+                AttachedPatternChild::Pattern { step: PatternNodeStep::RecordField(field), .. }
+            ) if matches!(
+                fields.get(usize::try_from(*field).expect("u32 field ordinal fits usize")),
+                Some(HirPatternField::Invalid { .. })
+            )
+        )
+    });
 
-    // HIR cross-field validation can invalidate an explicit record field
-    // (duplicate name or other sibling-dependent conflict) before lowering
-    // its attached Pattern child. Such a child is intentionally absent from
-    // the semantic arena; every other unmatched attached child is invalid.
-    attached_children
+    pattern_children(payload)
         .into_iter()
-        .all(|attached| match attached {
-            AttachedPatternChild::Pattern {
-                step: PatternNodeStep::RecordField(field),
-                ..
-            } => matches!(
-                payload,
-                HirPatternKind::Record { fields, .. }
-                    if fields
-                        .get(usize::try_from(field).expect("u32 field ordinal fits usize"))
-                        .is_some_and(|field| matches!(field, HirPatternField::Invalid { .. }))
-            ),
-            AttachedPatternChild::Pattern { .. } | AttachedPatternChild::Type { .. } => false,
+        .all(|child| match (child, attached.next()) {
+            (
+                SemanticPatternChild::Pattern { step, pattern },
+                Some(AttachedPatternChild::Pattern { step: actual, node }),
+            ) => step == actual && prepared_source_syntax(slots, pattern) == Some(node.id()),
+            (
+                SemanticPatternChild::Type { relation, ty },
+                Some(AttachedPatternChild::Type {
+                    relation: actual,
+                    node,
+                }),
+            ) => relation == actual && prepared_source_syntax(slots, ty) == Some(node.id()),
+            _ => false,
         })
+        && attached.next().is_none()
 }
 
 #[derive(Clone, Copy)]

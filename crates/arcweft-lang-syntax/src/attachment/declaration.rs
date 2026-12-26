@@ -39,6 +39,18 @@ pub enum AttachedDeclarationPublicId {
     },
 }
 
+impl AttachedDeclarationPublicId {
+    /// The exact authored ID when present, including a recovered ID token.
+    pub fn source_span(&self) -> Option<SourceSpan> {
+        match self {
+            Self::Derived => None,
+            Self::Explicit { syntax, .. } | Self::Recovered { syntax, .. } => {
+                Some(syntax.source_span())
+            }
+        }
+    }
+}
+
 /// Typed declaration-public-ID recovery selected by the parser.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttachedDeclarationPublicIdIssue {
@@ -81,6 +93,18 @@ pub enum AttachedRetainedName {
     Invalid {
         syntax: NameNode,
     },
+}
+
+impl AttachedRetainedName {
+    /// A derived name points to the ID that supplied it.
+    pub fn source_span(&self) -> SourceSpan {
+        match self {
+            Self::Resolved { syntax, .. } | Self::Missing { syntax } | Self::Invalid { syntax } => {
+                syntax.source_span()
+            }
+            Self::Derived { public_id, .. } => public_id.source_span(),
+        }
+    }
 }
 
 /// Header semantics shared by retained declaration producers.
@@ -721,6 +745,23 @@ mod tests {
             AttachedCharacterInitializer::Authored(_)
         ));
         assert!(!declaration.body().is_missing_or_unclosed());
+    }
+
+    #[test]
+    fn character_identity_and_binding_are_separate_authored_components() {
+        let source = "pub character @character.alice アリス {}\n";
+        let snapshot = attach(source);
+        let declaration = characters(&snapshot)[0].semantics().unwrap();
+        let header = declaration.header();
+        assert_eq!(
+            &source[header.public_id().source_span().unwrap().range().as_range()],
+            "@character.alice"
+        );
+        assert_eq!(
+            &source[header.name().source_span().range().as_range()],
+            "アリス"
+        );
+        assert!(!declaration.has_unexpected_header());
     }
 
     #[test]

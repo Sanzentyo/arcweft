@@ -190,7 +190,7 @@ impl RuntimeTaskSourceProgram {
         ] {
             let actual = executable.strings[actual.index()].as_str();
             let bytes = meter.checked_count_sum(actual.len(), expected.len())?;
-            meter.charge_work((bytes as u64).div_ceil(32))?;
+            meter.charge_source_passes(bytes, 1)?;
             check(field, actual == expected, meter)?;
         }
         check(
@@ -239,7 +239,7 @@ impl RuntimeTaskSourceProgram {
             let expected_name = expected.name();
             if let (Some(actual), Some(expected)) = (actual_name, expected_name) {
                 let bytes = meter.checked_count_sum(actual.len(), expected.len())?;
-                meter.charge_work((bytes as u64).div_ceil(32))?;
+                meter.charge_source_passes(bytes, 1)?;
             }
             check(
                 Field::ArgumentName { index },

@@ -10,37 +10,16 @@ use crate::line_task::LineOutRequest;
 use crate::task::semantic::TaskSemanticMeter;
 use crate::time::LogicalDuration;
 
-pub(super) struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Reader<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Reader<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
     fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
     }
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
     fn count(&mut self) -> Result<usize, Error> {
-        Ok(u32::from_le_bytes(self.raw(4)?.try_into().expect("source count width")) as usize)
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.count()?;
-        self.raw(n)
+        Ok(self.u32()? as usize)
     }
     fn text(&mut self, counts: &mut Counts) -> Result<&'a str, Error> {
         let text = std::str::from_utf8(self.frame()?)?;
@@ -86,7 +65,7 @@ impl<'a> Reader<'a> {
         }
         Ok(strings)
     }
-    pub fn request(
+    pub(super) fn request(
         &mut self,
         counts: &mut Counts,
         context: &mut Context<'_, '_>,
@@ -102,8 +81,7 @@ impl<'a> Reader<'a> {
         let tag = self.byte()?;
         let result = match tag {
             0 => {
-                let nanos =
-                    u64::from_le_bytes(self.raw(8)?.try_into().expect("source duration width"));
+                let nanos = u64::from_le_bytes(self.fixed::<8>()?);
                 retain.then(|| {
                     Effect::Wait(RuntimeWaitTarget::Duration(LogicalDuration::from_nanos(
                         nanos,
@@ -188,14 +166,9 @@ impl<'a> Reader<'a> {
                 })
             }
             14 => {
-                let guard = RuntimeAssertionGuardId::try_from_bytes(
-                    self.raw(16)?.try_into().expect("source guard width"),
-                )?;
-                let profile = match self.byte()? {
-                    0 => RuntimeAssertionProfile::Always,
-                    1 => RuntimeAssertionProfile::DebugOnly,
-                    _ => return Err(self.invalid("assertion profile")),
-                };
+                let guard = RuntimeAssertionGuardId::try_from_bytes(self.fixed::<16>()?)?;
+                let profile = RuntimeAssertionProfile::from_tag(self.byte()?)
+                    .ok_or_else(|| self.invalid("assertion profile"))?;
                 let condition = self.text(counts)?;
                 let message = self.text(counts)?;
                 retain.then(|| {
@@ -224,13 +197,5 @@ impl<'a> Reader<'a> {
             _ => return Err(self.invalid("effect tag")),
         };
         Ok(result)
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

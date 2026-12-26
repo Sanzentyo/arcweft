@@ -16,7 +16,7 @@ pub(super) enum Ordinary<'a> {
         parameter: u32,
         abi: u32,
         binding: u32,
-        sources: &'a [u8],
+        sources: &'a [[u8; 4]],
     },
 }
 pub(super) struct Attached {
@@ -37,44 +37,13 @@ pub(super) struct Row<'a> {
     pub attached: Option<Attached>,
     pub result: &'a [u8],
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimeProjectCallSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimeProjectCallSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8], limits: RuntimeProjectCallSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    pub fn invalid(&self, kind: &'static str) -> Error {
+    pub(super) fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
-    }
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let result = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(result)
-    }
-    pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    pub fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.u32()? as usize;
-        self.raw(n)
     }
     fn flag(&mut self) -> Result<bool, Error> {
         match self.byte()? {
@@ -88,8 +57,7 @@ impl<'a> Cursor<'a> {
         reference("type", id, self.limits.expression.type_count)?;
         Ok(id)
     }
-    fn source(&mut self, n: usize) -> Result<u32, Error> {
-        let index = self.u32()?;
+    fn checked_source(index: u32, n: usize) -> Result<u32, Error> {
         if index as usize >= n {
             return Err(Error::Reference {
                 kind: "physical operand",
@@ -99,7 +67,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(index)
     }
-    pub fn operand(&mut self) -> Result<(RuntimeCallArgumentMode, &'a [u8]), Error> {
+    pub(super) fn operand(&mut self) -> Result<(RuntimeCallArgumentMode, &'a [u8]), Error> {
         let mode = match self.byte()? {
             0 => RuntimeCallArgumentMode::Value,
             1 => RuntimeCallArgumentMode::Spread,
@@ -107,7 +75,7 @@ impl<'a> Cursor<'a> {
         };
         Ok((mode, self.frame()?))
     }
-    pub fn ordinary(
+    pub(super) fn ordinary(
         &mut self,
         index: usize,
         n: usize,
@@ -125,14 +93,14 @@ impl<'a> Cursor<'a> {
                 parameter,
                 abi,
                 binding,
-                source: self.source(n)?,
+                source: Self::checked_source(self.u32()?, n)?,
             }),
             1 => {
                 let count = self.u32()? as usize;
-                let start = self.offset;
+                let sources = self.words(count)?;
                 let mut previous = None;
-                for _ in 0..count {
-                    let source = self.source(n)?;
+                for &word in sources {
+                    let source = Self::checked_source(u32::from_le_bytes(word), n)?;
                     if previous.is_some_and(|p| p >= source) {
                         return Err(self.invalid("rest source order"));
                     }
@@ -142,7 +110,7 @@ impl<'a> Cursor<'a> {
                     parameter,
                     abi,
                     binding,
-                    sources: &self.bytes[start..self.offset],
+                    sources,
                 })
             }
             _ => Err(self.invalid("logical materialization")),
@@ -163,7 +131,7 @@ impl<'a> Cursor<'a> {
             _ => return Err(self.invalid("attached presence")),
         };
         let source = if self.flag()? {
-            Some(self.source(n)?)
+            Some(Self::checked_source(self.u32()?, n)?)
         } else {
             None
         };
@@ -181,7 +149,7 @@ impl<'a> Cursor<'a> {
             source,
         }))
     }
-    pub fn row(&mut self) -> Result<Row<'a>, Error> {
+    pub(super) fn row(&mut self) -> Result<Row<'a>, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -225,13 +193,5 @@ impl<'a> Cursor<'a> {
             attached,
             result,
         })
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

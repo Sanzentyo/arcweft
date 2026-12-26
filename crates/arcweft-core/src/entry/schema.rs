@@ -4,8 +4,7 @@ use super::identity::{RuntimeNominalTypeId, RuntimeValueDigest, TypeLayoutHash};
 use crate::canonical_varint::encode_u32;
 use crate::pattern::{RuntimeOpaqueTypeOwner, RuntimeVariantIdentity};
 use crate::value::{
-    RuntimeEntityIdentityVisitor, RuntimeEntityReference, RuntimeInt, RuntimePayload, RuntimeUInt,
-    RuntimeValue,
+    RuntimeEntityIdentityVisitor, RuntimeEntityReference, RuntimePayload, RuntimeValue,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,8 +52,7 @@ pub enum RuntimeTypeSchema {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     String,
     Color,
     Char,
@@ -326,7 +324,7 @@ pub enum RuntimeSchemaError {
     )]
     PresentationHandleCustody {
         path: String,
-        token: crate::runtime_id::RuntimePresentationHandleToken,
+        token: Box<crate::runtime_id::RuntimePresentationHandleToken>,
         duplicate: bool,
     },
     #[error(transparent)]
@@ -335,7 +333,7 @@ pub enum RuntimeSchemaError {
     BuiltinVariantOwner {
         path: String,
         expected: crate::pattern::RuntimeBuiltinVariantIdentity,
-        actual: RuntimeVariantIdentity,
+        actual: Box<RuntimeVariantIdentity>,
     },
     #[error("runtime schema validation at `{path}` exceeds {limit} work units")]
     ValidationWork {
@@ -398,6 +396,8 @@ pub enum RuntimeSchemaError {
     UnresolvedNamed { path: String, name: String },
     #[error("runtime value exceeds `{budget}` budget")]
     BudgetExceeded { budget: &'static str },
+    #[error("external validation rejected a retained value: {message}")]
+    RetainedValueValidation { message: String },
     #[error("runtime value canonical encoding failed: {message}")]
     Encoding { message: String },
     #[error("original Task Source admission failed: {cause:?}")]
@@ -633,12 +633,16 @@ pub(crate) fn canonical_runtime_value_digest(
 
 /// Ordered argument values use the same tuple transcript as an owned value.
 /// Borrowing the fields preserves affine ownership and shares one byte budget.
-pub(crate) fn canonical_runtime_tuple_digest(
-    values: &[&RuntimeValue],
+pub(crate) fn canonical_runtime_tuple_digest<
+    'value,
+    V: crate::value::RuntimeStoredValue + 'value,
+>(
+    arguments: impl Iterator<Item = &'value V>,
     max_encoded_bytes: usize,
 ) -> Result<RuntimeValueDigest, RuntimeSchemaError> {
+    let values: Vec<_> = arguments.map(V::borrowed_view).collect();
     canonical_runtime_value_view_digest(
-        crate::value::RuntimeValueView::Tuple(crate::value::RuntimeTupleView::Borrowed(values)),
+        crate::value::RuntimeValueView::Tuple(crate::value::RuntimeTupleView::Views(&values)),
         max_encoded_bytes,
     )
 }
@@ -920,94 +924,6 @@ impl<S: CanonicalSink + ?Sized> CanonicalWriter<'_, S> {
         }
     }
 
-    fn scalar(
-        &mut self,
-        value: crate::value::RuntimeScalarView<'_>,
-    ) -> Result<(), RuntimeSchemaError> {
-        use crate::value::RuntimeScalarView as Scalar;
-        match value {
-            Scalar::Unit => self.u8(1),
-            Scalar::Bool(value) => {
-                self.u8(2)?;
-                self.u8(u8::from(value))
-            }
-            Scalar::Int(value) => {
-                self.u8(3)?;
-                let (width, value) = match value {
-                    RuntimeInt::I8(value) => (1, i128::from(value)),
-                    RuntimeInt::I16(value) => (2, i128::from(value)),
-                    RuntimeInt::I32(value) => (3, i128::from(value)),
-                    RuntimeInt::I64(value) => (4, i128::from(value)),
-                    RuntimeInt::I128(value) => (5, value),
-                    RuntimeInt::ISize(value) => (6, i128::from(value)),
-                };
-                self.u8(width)?;
-                self.i128(value)
-            }
-            Scalar::UInt(value) => {
-                self.u8(4)?;
-                let (width, value) = match value {
-                    RuntimeUInt::U8(value) => (1, u128::from(value)),
-                    RuntimeUInt::U16(value) => (2, u128::from(value)),
-                    RuntimeUInt::U32(value) => (3, u128::from(value)),
-                    RuntimeUInt::U64(value) => (4, u128::from(value)),
-                    RuntimeUInt::U128(value) => (5, value),
-                    RuntimeUInt::USize(value) => (6, u128::from(value)),
-                };
-                self.u8(width)?;
-                self.u128(value)
-            }
-            Scalar::F32(value) => {
-                if !value.is_finite() {
-                    return Err(RuntimeSchemaError::NonFinite {
-                        path: "$".to_owned(),
-                        kind: "f32",
-                    });
-                }
-                self.u8(5)?;
-                self.fixed_u32(if value == 0.0 { 0 } else { value.to_bits() })
-            }
-            Scalar::F64(value) => {
-                if !value.is_finite() {
-                    return Err(RuntimeSchemaError::NonFinite {
-                        path: "$".to_owned(),
-                        kind: "f64",
-                    });
-                }
-                self.u8(6)?;
-                self.u64(if value == 0.0 { 0 } else { value.to_bits() })
-            }
-            Scalar::String(value) => {
-                self.u8(7)?;
-                self.string(value)
-            }
-            Scalar::Color(value) => {
-                self.u8(20)?;
-                for channel in value.rgba8() {
-                    self.u8(channel)?;
-                }
-                Ok(())
-            }
-            Scalar::Char(value) => {
-                self.u8(8)?;
-                self.fixed_u32(u32::from(value))
-            }
-            Scalar::Duration(value) => {
-                self.u8(9)?;
-                self.u64(value.as_nanos())
-            }
-            Scalar::Progress { ratio, label } => {
-                self.u8(19)?;
-                self.fixed_u32(if ratio == 0.0 { 0 } else { ratio.to_bits() })?;
-                self.option(label, Self::string)
-            }
-            Scalar::EntityRef(value) => {
-                self.u8(10)?;
-                self.entity_reference(value)
-            }
-        }
-    }
-
     fn agent_probe(
         &mut self,
         probe: &crate::value::RuntimeAgentProbe,
@@ -1131,8 +1047,7 @@ impl RuntimeTypeSchema {
             Self::U64 => "u64",
             Self::U128 => "u128",
             Self::USize => "usize",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
+            Self::Float(format) => format.as_str(),
             Self::String => "string",
             Self::Color => "color",
             Self::Char => "char",
@@ -1285,6 +1200,11 @@ mod visitor_tests {
     #[test]
     fn canonical_numeric_payloads_retain_their_exact_fixed_bits() {
         for (value, expected) in [
+            (RuntimeValue::F16(crate::value::F16::ONE), vec![28, 0, 0x3c]),
+            (
+                RuntimeValue::F16(crate::value::F16::NEG_ZERO),
+                vec![28, 0, 0],
+            ),
             (RuntimeValue::F32(1.0), vec![5, 0, 0, 0x80, 0x3f]),
             (RuntimeValue::F32(-0.0), vec![5, 0, 0, 0, 0]),
             (RuntimeValue::Char('\u{100}'), vec![8, 0, 1, 0, 0]),

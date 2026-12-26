@@ -39,36 +39,18 @@ fn choice_seal_binds_header_options_and_complete_gotos_to_the_authored_owner() {
     )
     .unwrap();
     let unrelated = arcweft_id::PublicId::try_new("choice.unrelated").unwrap();
-    let header = CheckedChoice::new(
-        Some(unrelated.clone()),
-        choice.option_ids(),
-        choice.gotos(),
-        choice.plan().cloned(),
-    );
-    let mut options = choice.option_ids().to_vec();
-    options.swap(0, 1);
-    let swapped_options = CheckedChoice::new(
-        choice.public_id().cloned(),
-        options,
-        choice.gotos(),
-        choice.plan().cloned(),
-    );
-    let omitted_goto = CheckedChoice::new(
-        choice.public_id().cloned(),
-        choice.option_ids(),
-        &choice.gotos()[..1],
-        choice.plan().cloned(),
-    );
-    let changed_target = CheckedChoice::new(
-        choice.public_id().cloned(),
-        choice.option_ids(),
-        vec![
-            super::super::CheckedChoiceGoto::new(0, choice.gotos()[1].target().clone()),
-            choice.gotos()[1].clone(),
-        ],
-        choice.plan().cloned(),
-    );
-    for invalid in [header, swapped_options, omitted_goto, changed_target] {
+    let mut header = choice.routes().clone();
+    header.public_id = Some(unrelated);
+    let mut swapped = choice.routes().clone();
+    swapped.options.swap(0, 1);
+    let mut omitted = choice.routes().clone();
+    omitted.options[0].action = crate::final_analysis::ChoiceAction::Out(owner);
+    let mut changed = choice.routes().clone();
+    changed.options[0].action = changed.options[1].action.clone();
+    let mut extra = choice.routes().clone();
+    extra.fallback = extra.options[0].target().cloned();
+    for routes in [header, swapped, omitted, changed, extra] {
+        let invalid = CheckedChoice::new(routes, choice.plan().cloned());
         assert_eq!(
             validate_choice(
                 &world.symbols,
@@ -116,16 +98,11 @@ fn choice_seal_rejects_foreign_same_source_flow_target_generation() {
     )
     .unwrap();
     assert_ne!(
-        choice.gotos(),
-        foreign_choice.gotos(),
+        choice.routes(),
+        foreign_choice.routes(),
         "equal readable ids do not substitute the item generation"
     );
-    let forged = CheckedChoice::new(
-        choice.public_id().cloned(),
-        choice.option_ids(),
-        foreign_choice.gotos(),
-        choice.plan().cloned(),
-    );
+    let forged = CheckedChoice::new(foreign_choice.routes().clone(), choice.plan().cloned());
     assert_eq!(
         validate_choice(
             &world.symbols,
@@ -140,14 +117,18 @@ fn choice_seal_rejects_foreign_same_source_flow_target_generation() {
 
 #[test]
 fn choice_admission_refuses_duplicate_options_and_wrong_target_family() {
-    for source in [
-        "flow main { choice @choice.menu {\n @choice.same \"A\" -> @flow.done\n @choice.same \"B\" -> @flow.done\n } }\nflow done() -> String { return \"done\" }\n",
-        "signal ready: Watch<bool>\nflow main { choice @choice.menu {\n @choice.first \"A\" -> @signal.ready\n } }\n",
+    for (source, expected) in [
+        (
+            "flow main { choice @choice.menu {\n @choice.same \"A\" -> @flow.done\n @choice.same \"B\" -> @flow.done\n } }\nflow done() -> String { return \"done\" }\n",
+            "sema.choice.duplicate_id",
+        ),
+        (
+            "signal ready: Watch<bool>\nflow main { choice @choice.menu {\n @choice.first \"A\" -> @signal.ready\n } }\n",
+            "sema.final_analysis",
+        ),
     ] {
         let world = fixture(source, None);
-        assert!(matches!(
-            analyze(&world),
-            Err(FinalSemanticAnalysisError::WrongPayloadFamily)
-        ));
+        let error = analyze(&world).expect_err("invalid option");
+        assert_eq!(error.diagnostic_code(), expected);
     }
 }

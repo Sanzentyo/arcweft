@@ -176,10 +176,7 @@ fn fixture_with_registry_effects(
             policy,
         });
     }
-    for profile in [
-        RuntimeAssertionProfile::Always,
-        RuntimeAssertionProfile::DebugOnly,
-    ] {
+    for profile in RuntimeAssertionProfile::ALL {
         effects.push(Effect::Assert {
             guard: RuntimeAssertionGuardId::try_from_bytes([237; 16]).unwrap(),
             condition: boolean(),
@@ -324,7 +321,11 @@ fn finish(
 fn evaluated_effect_sources_restore_all_kinds_six_drop_policies_assertion_profiles_fields_and_semantics()
  {
     let plan = fixture();
-    assert_eq!(effects(&plan).count(), 20);
+    let profiles = effects(&plan).filter_map(|effect| match effect {
+        RuntimeEffectExpr::Assert { profile, .. } => Some(*profile),
+        _ => None,
+    });
+    assert!(profiles.eq(RuntimeAssertionProfile::ALL));
     let (mut source, functions) = source(&plan, meter());
     replay(&plan, &mut source, &functions, false).unwrap();
     let restored = finish(source).unwrap();
@@ -651,16 +652,22 @@ fn evaluated_effect_sources_reject_every_truncation_bad_tags_utf8_policy_guard_p
                     Err(Error::Identity(_))
                 ));
                 let mut bad = bytes.clone();
-                bad[at + 16] = 2;
-                assert!(
-                    PreparedRuntimeEvaluatedEffectSource::preflight(
-                        &bad,
-                        limits(&plan),
-                        &resources(),
-                        &mut meter()
-                    )
-                    .is_err()
-                );
+                for tag in u8::MIN..=u8::MAX {
+                    if RuntimeAssertionProfile::ALL.iter().any(|p| p.tag() == tag) {
+                        continue;
+                    }
+                    bad[at + 16] = tag;
+                    assert!(
+                        PreparedRuntimeEvaluatedEffectSource::preflight(
+                            &bad,
+                            limits(&plan),
+                            &resources(),
+                            &mut meter()
+                        )
+                        .is_err(),
+                        "undeclared assertion profile {tag}"
+                    );
+                }
                 let mut bad = bytes.clone();
                 bad[message.as_ptr() as usize - bytes.as_ptr() as usize] = 255;
                 assert!(matches!(
@@ -684,7 +691,9 @@ fn evaluated_effect_sources_reject_every_truncation_bad_tags_utf8_policy_guard_p
                 &resources(),
                 &mut meter()
             ),
-            Err(Error::Trailing { .. })
+            Err(Error::Framing(
+                crate::plan::construction::source::SourceFramingError::Trailing { .. }
+            ))
         ));
     }
 }
@@ -755,7 +764,9 @@ fn evaluated_effect_sources_preserve_the_original_work_bank_and_pre_reserved_out
     output.push(89);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [89]);
     let encoded = effect

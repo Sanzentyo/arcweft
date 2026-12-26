@@ -18,14 +18,14 @@ fn host_row_rejects_thread_handle_even_with_the_same_ready_payload() {
         ..AwbcVerifyContext::default()
     };
     code.verify(AwbcVerifyBudget::default(), context).unwrap();
-    code.task_plans[0].handle_type = TaskHandleType::ThreadHandle {
-        payload: code.task_plans[0].payload_type(),
-    };
+    let payload = code.task_plans[0].payload_type();
+    code.task_plans[0].handle_type = TaskHandleType::ThreadHandle { payload };
     assert!(matches!(
         code.verify(AwbcVerifyBudget::default(), context),
-        Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "Host task must issue Need<T>"
+        Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { .. })
     ));
+    code.task_plans[0].handle_type = TaskHandleType::Need { payload };
+    code.verify(AwbcVerifyBudget::default(), context).unwrap();
 }
 
 pub(in crate::plan::task_source) fn executable(request: u8) -> AwbcProgram {

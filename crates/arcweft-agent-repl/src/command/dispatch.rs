@@ -55,7 +55,7 @@ impl<'a> ReplCommandContext<'a> {
             loader: None,
             background: None,
             trace_policy: ReplTracePolicy::ReadWrite,
-            next_command_id: ReplCommandId::new(1),
+            next_command_id: ReplCommandId::default(),
         }
     }
 
@@ -109,6 +109,24 @@ impl<'a> ReplCommandContext<'a> {
         id
     }
 
+    pub(crate) fn reject_command_if_read_only(
+        &mut self,
+        command: &ReplCommand,
+    ) -> Option<ReplCommandResult> {
+        let source = self
+            .host
+            .as_deref()
+            .map_or_else(Default::default, ReplCommandHost::observation_source);
+        let diagnostic = self
+            .trace_policy
+            .command_rejection(command.name(), command.effect(source))?;
+        Some(ReplCommandResult::rejected(
+            self.allocate_command_id(),
+            ReplCommandEvidence::Empty,
+            diagnostic,
+        ))
+    }
+
     pub fn reject_cell_submission_if_read_only(
         &mut self,
         input: &ReplCellInput,
@@ -137,21 +155,10 @@ impl ReplCommandHandler for BuiltinReplCommandHandler {
         context: &mut ReplCommandContext<'_>,
         command: ReplCommand,
     ) -> ReplCommandResult {
-        let command_id = context.allocate_command_id();
-        if !context.trace_policy.permits_command(command.effect()) {
-            return ReplCommandResult::rejected(
-                command_id,
-                ReplCommandEvidence::Empty,
-                ReplCommandDiagnostic::error(
-                    ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
-                    format!(
-                        "read-only trace mode rejects mutating command `{}`",
-                        command.name()
-                    ),
-                ),
-            );
+        if let Some(rejected) = context.reject_command_if_read_only(&command) {
+            return rejected;
         }
-
+        let command_id = context.allocate_command_id();
         match command {
             ReplCommand::Observe(command) => handle_observe(context, command_id, command),
             ReplCommand::Step(command) => handle_step(context, command_id, command),

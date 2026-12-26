@@ -41,8 +41,7 @@ pub enum BuiltinTypeConstructor {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     DenseNumeric(arcweft_core::math::RuntimeDenseNumericType),
     String,
     Char,
@@ -400,12 +399,6 @@ impl BuiltinTypeConstructor {
         Self::U64,
         Self::U128,
         Self::USize,
-        Self::F32,
-        Self::F64,
-        Self::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::ALL[0]),
-        Self::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::ALL[1]),
-        Self::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::ALL[2]),
-        Self::DenseNumeric(arcweft_core::math::RuntimeDenseNumericType::ALL[3]),
         Self::String,
         Self::Char,
         Self::Bytes,
@@ -439,11 +432,24 @@ impl BuiltinTypeConstructor {
 
     /// Complete deterministic inventory, including the shared resource domain.
     pub fn all() -> impl Iterator<Item = Self> + Clone {
-        Self::BASE.iter().copied().chain(
-            arcweft_interaction_model::presentation::PresentationResourceKind::ALL
-                .into_iter()
-                .map(Self::PresentationResource),
-        )
+        Self::BASE
+            .iter()
+            .copied()
+            .chain(
+                arcweft_primitives::float::FloatFormat::ALL
+                    .into_iter()
+                    .map(Self::Float),
+            )
+            .chain(
+                arcweft_core::math::RuntimeDenseNumericType::ALL
+                    .into_iter()
+                    .map(Self::DenseNumeric),
+            )
+            .chain(
+                arcweft_interaction_model::presentation::PresentationResourceKind::ALL
+                    .into_iter()
+                    .map(Self::PresentationResource),
+            )
     }
 
     /// Constructors whose sole argument is a contextual entity-family atom.
@@ -465,8 +471,7 @@ impl BuiltinTypeConstructor {
             Self::U64 => "u64",
             Self::U128 => "u128",
             Self::USize => "usize",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
+            Self::Float(format) => format.as_str(),
             Self::DenseNumeric(dense) => dense.source_label(),
             Self::String => "String",
             Self::Char => "char",
@@ -517,8 +522,7 @@ impl BuiltinTypeConstructor {
             | Self::U64
             | Self::U128
             | Self::USize
-            | Self::F32
-            | Self::F64
+            | Self::Float(_)
             | Self::DenseNumeric(_)
             | Self::String
             | Self::Char
@@ -999,7 +1003,7 @@ impl TypeResolutionReport {
         };
         // A call's explicit type argument owns the full authored subtree.
         // Alias expansion nodes belong to a separate declaration.
-        for node in product.nodes.iter_mut() {
+        for node in &mut product.nodes {
             if !node.is_contextual_alias_target() {
                 node.mark_type_argument();
             }
@@ -1008,11 +1012,23 @@ impl TypeResolutionReport {
 
     pub(crate) fn new(
         outcome: ResolvedTypeRefOutcome,
-        diagnostics: impl Into<Box<[NominalTypeDiagnostic]>>,
+        mut diagnostics: Vec<NominalTypeDiagnostic>,
         poisons: impl Into<Box<[TypePoisonRecord]>>,
-        omitted_diagnostics: u64,
+        limits: super::NominalResolutionLimits,
         work_charged: u64,
     ) -> Self {
+        let maximum = usize::from(limits.diagnostics_per_type_reference());
+        let omitted_diagnostics = diagnostics.len().saturating_sub(maximum) as u64;
+        // The validated quota always has at least one slot. Keep the first
+        // interruption even if earlier source errors would fill every slot.
+        // Replacing the last retained diagnostic preserves source order.
+        if omitted_diagnostics > 0
+            && let Some(index) = diagnostics.iter().position(Self::is_interruption)
+            && index >= maximum
+        {
+            diagnostics.swap(maximum - 1, index);
+        }
+        diagnostics.truncate(maximum);
         Self {
             outcome,
             diagnostics: diagnostics.into(),
@@ -1022,11 +1038,25 @@ impl TypeResolutionReport {
         }
     }
 
+    fn is_interruption(diagnostic: &NominalTypeDiagnostic) -> bool {
+        matches!(
+            diagnostic.kind(),
+            super::NominalTypeDiagnosticKind::Limit { .. }
+                | super::NominalTypeDiagnosticKind::WorkOverflow { .. }
+        )
+    }
+
+    /// Only a completed resolution with source errors can rule out a candidate.
+    pub(crate) fn is_source_rejection(&self) -> bool {
+        matches!(self.outcome, ResolvedTypeRefOutcome::Poisoned(_))
+            && !self.diagnostics.iter().any(Self::is_interruption)
+    }
+
     pub const fn outcome(&self) -> &ResolvedTypeRefOutcome {
         &self.outcome
     }
 
-    pub fn diagnostics(&self) -> &[NominalTypeDiagnostic] {
+    pub const fn diagnostics(&self) -> &[NominalTypeDiagnostic] {
         &self.diagnostics
     }
 

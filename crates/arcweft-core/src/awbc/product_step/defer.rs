@@ -274,14 +274,7 @@ impl AwbcProductStepExecutor {
                                     | crate::entry::RuntimeSchemaError::ValidationWork { .. },
                                 ),
                             ),
-                        ) => (
-                            None,
-                            Some(error.retained_limit_trap().unwrap_or_else(|| FiberTrap {
-                                code: AwbcTrapCode::InternalInvariant,
-                                message: Some(error.to_string()),
-                                source_map: None,
-                            })),
-                        ),
+                        ) => (None, Some(error.trap())),
                         Err(error) => return Err(error),
                     }
                 } else {

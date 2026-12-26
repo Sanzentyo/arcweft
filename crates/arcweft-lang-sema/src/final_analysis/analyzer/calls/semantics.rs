@@ -1,7 +1,7 @@
 //! Candidate selection and final callable semantic projections.
 
 use super::super::{
-    AcceptedCandidateRank, Analyzer, CallableAuthorityRank, CallableGroupIndex, CandidateSelection,
+    AcceptedCandidateRank, Analyzer, CallableAuthorityRank, CallableGroupIndex,
     CheckedCallArgumentSlotSource, CheckedCallableCatalog, EffectRow, EffectSet,
     FinalSemanticAnalysisError, HirCallArgument, HirCallValue, MappedCallArgumentSlot, Ordering,
     PhysicalArgumentEvaluationKind, PreparedResolvedCallable, SpreadArgumentPolicy,
@@ -106,9 +106,9 @@ impl Analyzer<'_, '_, '_> {
             if matches!(
                 source,
                 HirExprKind::Placeholder(HirPlaceholderKind::PipeLeft)
-            ) && let Some(pipe) = self.pipe_stack.last().filter(|pipe| pipe.right == owner)
+            ) && let Some((_, input)) = self.pipe_input(argument)?
             {
-                source = resolve(pipe.left)?;
+                source = resolve(input)?;
             }
             if let HirExprKind::LifetimePath(path) = source
                 && let Some(path) = path.as_resolved()
@@ -256,45 +256,47 @@ pub(in super::super) fn final_callable_effect_row<'a>(
         .ok_or(FinalSemanticAnalysisError::CheckedCallableCatalog)
 }
 
+pub(super) enum CandidateSelection {
+    Selected(usize),
+    Recover(CandidateRecovery),
+}
+
+pub(super) enum CandidateRecovery {
+    Rejected,
+    Ambiguous {
+        primary: usize,
+        tied: Box<[crate::callable::CallableCandidateId]>,
+    },
+}
+
 pub(super) fn select_prepared_candidates(
     probes: &[PreparedCandidateOutcome],
 ) -> CandidateSelection {
-    let mut best = None::<usize>;
+    let mut best = None;
     let mut tied = Vec::new();
     for (index, probe) in probes.iter().enumerate() {
-        let PreparedCandidateOutcome::Accepted { rank, .. } = probe else {
+        let PreparedCandidateOutcome::Accepted { transaction, rank } = probe else {
             continue;
         };
-        match best {
-            None => {
-                best = Some(index);
+        match best.map_or(Ordering::Greater, |current| {
+            compare_accepted_candidate_rank(rank, current)
+        }) {
+            Ordering::Less => continue,
+            Ordering::Greater => {
+                best = Some(rank);
                 tied.clear();
-                tied.push(index);
             }
-            Some(current) => {
-                let PreparedCandidateOutcome::Accepted {
-                    rank: current_rank, ..
-                } = &probes[current]
-                else {
-                    continue;
-                };
-                match compare_accepted_candidate_rank(rank, current_rank) {
-                    Ordering::Greater => {
-                        best = Some(index);
-                        tied.clear();
-                        tied.push(index);
-                    }
-                    Ordering::Equal => tied.push(index),
-                    Ordering::Less => {}
-                }
-            }
+            Ordering::Equal => {}
         }
+        tied.push((index, transaction.candidate_id()));
     }
-    match (best, tied.as_slice()) {
-        (Some(selected), [_]) => CandidateSelection::Selected(selected),
-        (Some(primary), [_, _, ..]) => CandidateSelection::Ambiguous { primary, tied },
-        (None, _) => CandidateSelection::Rejected { primary: 0 },
-        (Some(selected), []) => CandidateSelection::Selected(selected),
+    match tied.as_slice() {
+        [] => CandidateSelection::Recover(CandidateRecovery::Rejected),
+        [(selected, _)] => CandidateSelection::Selected(*selected),
+        [(primary, _), ..] => CandidateSelection::Recover(CandidateRecovery::Ambiguous {
+            primary: *primary,
+            tied: tied.iter().map(|(_, id)| (*id).clone()).collect(),
+        }),
     }
 }
 

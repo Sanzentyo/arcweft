@@ -3,11 +3,11 @@
 use arcweft_source::SourceRange;
 
 use super::cursor::DocumentParser;
-use super::declaration::emit_character_declaration_header;
+use super::declaration::emit_retained_declaration_header;
 use super::expression::emit_expression;
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_open_delimiter, expected, find_matching_close,
+    bump_until, emit_close_delimiter, emit_open_delimiter, find_matching_close,
     find_statement_terminator, token_count, trimmed_end,
 };
 use crate::grammar::budget::GrammarBudget;
@@ -17,7 +17,8 @@ use crate::grammar::declaration_projection::{
     PendingCharacterMemberProjection,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
+use arcweft_id::DeclarationIdentityFamily;
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -28,7 +29,7 @@ pub(super) fn emit_declaration(
 ) {
     let mut parser = DocumentParser::new(source, tokens, events, budget);
     let owner = parser.start_projected_owner(SyntaxKind::CharacterDeclarationItem, role);
-    emit_character_declaration_header(&mut parser, |_parser| ());
+    emit_retained_declaration_header(&mut parser, DeclarationIdentityFamily::Character, |_| ());
     parser.bump_trivia();
     let unexpected_header = recover_unexpected_header(&mut parser);
     parser.bump_trivia();
@@ -74,7 +75,7 @@ fn recover_unexpected_header(parser: &mut DocumentParser<'_, '_>) -> bool {
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
         "syntax.declaration.unexpected_header",
         SourceRange::new(start, parser.current_offset()),
-        "Character declaration accepts only an identity and braced body",
+        "expected a braced body after the Character identity and optional local name",
     )));
     true
 }
@@ -84,7 +85,7 @@ fn emit_character_body(parser: &mut DocumentParser<'_, '_>) -> PendingCharacterB
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -97,15 +98,14 @@ fn emit_character_body(parser: &mut DocumentParser<'_, '_>) -> PendingCharacterB
     }
 
     parser.start(SyntaxKind::CharacterBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{");
     let body_end = close.unwrap_or_else(|| token_count(parser));
     let members = emit_character_members(parser, body_end);
     bump_until(parser, body_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.declaration.missing_close",
     );
     parser.finish();
@@ -186,7 +186,7 @@ fn emit_display_member(
     } else {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::EQUALS.expected(),
             at,
         });
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(

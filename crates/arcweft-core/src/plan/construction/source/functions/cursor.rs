@@ -29,49 +29,15 @@ pub(super) struct Input<'a> {
     pub(super) source: Source,
     pub(super) local: RuntimeLocalDeclarationId,
     pub(super) ownership: RuntimeValueOwnershipRequirement,
-    pub(super) unrestricted: &'a [u8],
+    pub(super) unrestricted: &'a [[u8; 4]],
     pub(super) pattern: &'a [u8],
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimeFunctionSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimeFunctionSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub(super) fn new(bytes: &'a [u8], limits: RuntimeFunctionSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    fn slice(&mut self, length: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(length).ok_or(Error::Arithmetic)?;
-        let slice = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(slice)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("source u32 width"),
-        ))
-    }
     fn count(&mut self) -> Result<usize, Error> {
         let count = self.u32()? as usize;
         limit("source elements", count, self.limits.elements as usize)?;
         Ok(count)
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let len = self.u32()? as usize;
-        self.slice(len)
-    }
-    fn identity(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.slice(32)?.try_into().expect("source identity width"))
     }
     fn local(&mut self) -> Result<RuntimeLocalDeclarationId, Error> {
         let id = self.u32()?;
@@ -91,7 +57,7 @@ impl<'a> Cursor<'a> {
         })
     }
     pub(super) fn header(&mut self) -> Result<usize, Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -109,7 +75,7 @@ impl<'a> Cursor<'a> {
             return Err(Error::Ordinal { expected, actual });
         }
         let definition =
-            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.identity()?);
+            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.fixed::<32>()?);
         let tag = self.byte()?;
         let role = RuntimeFunctionSemanticRole::from_semantic_tag(tag).ok_or(Error::Tag {
             kind: "semantic role",
@@ -213,12 +179,12 @@ impl<'a> Cursor<'a> {
             }
         };
         let origin = match self.byte()? {
-            0 => Origin::Binding(self.identity()?),
+            0 => Origin::Binding(self.fixed::<32>()?),
             1 => Origin::Parameter(RuntimeFunctionParameterIdentity::from_accepted_identity(
-                self.identity()?,
+                self.fixed::<32>()?,
             )),
             2 => Origin::EvaluatedResult(
-                RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.identity()?),
+                RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.fixed::<32>()?),
             ),
             tag => {
                 return Err(Error::Tag {
@@ -258,10 +224,10 @@ impl<'a> Cursor<'a> {
             }
         };
         let count = self.count()?;
-        let unrestricted = self.slice(count.checked_mul(4).ok_or(Error::Arithmetic)?)?;
+        let unrestricted = self.words(count)?;
         let mut previous = 0;
-        for field in unrestricted.chunks_exact(4) {
-            let actual = u32::from_le_bytes(field.try_into().expect("source local width"));
+        for &field in unrestricted {
+            let actual = u32::from_le_bytes(field);
             reference("unrestricted binding", actual, self.limits.local_count)?;
             if actual <= previous {
                 return Err(Error::Order {
@@ -280,13 +246,5 @@ impl<'a> Cursor<'a> {
             unrestricted,
             pattern,
         })
-    }
-    pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

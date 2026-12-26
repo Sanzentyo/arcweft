@@ -8,7 +8,7 @@ use arcweft_bundle::container::{BundleView, ReadBudget};
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterManifest, BundleArtifact, BundleArtifactIdentity,
     BundleImageAnimation, BundleImageAsset, BundleImageDimensions, BundleImageFormat, BundleKind,
-    BundleVirtualFile, BundleVirtualFileSpace,
+    BundleVirtualFile,
 };
 use arcweft_core::awbc::{
     product_step::{AwbcProductProgram, AwbcProductStepBuildError},
@@ -28,11 +28,12 @@ use arcweft_core::value::{
 };
 use arcweft_host_adapter::HostCallPolicy;
 use arcweft_id::LocaleTag;
+use arcweft_id::VirtualPathSpace;
 use arcweft_interaction_model::audio::AudioCommandEnvelope;
 use arcweft_resource_model::registry::ResourceTypeRegistry;
 use arcweft_runtime_accelerator::{RuntimePureAccelerator, RuntimePureAcceleratorConfig};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -127,6 +128,9 @@ pub struct BundleRunnerReport {
     pub executor_stats: RuntimeExecutorStats,
     pub native_io: NativeTaskStats,
     pub steps: Vec<BundleRunnerStepSummary>,
+    /// Machine-readable outcome, even when no step was requested.
+    pub outcome: arcweft_core::engine::FlowRunOutcome,
+    pub return_value: Option<String>,
     pub final_status: String,
 }
 
@@ -141,12 +145,15 @@ pub struct BundleRunnerPhase {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct BundleRunnerStepSummary {
     pub index: usize,
-    pub stop_reason: String,
-    pub fiber_status: String,
+    pub stop_reason: arcweft_core::step::RuntimeStepStopReason,
+    pub fiber_status: arcweft_core::engine::FlowStepState,
     pub executed_ops: usize,
     pub task_requests: usize,
     pub audio_commands: usize,
-    pub diagnostics: Vec<String>,
+    /// Accepted task deliveries in the order received by Core.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task_deliveries: Vec<arcweft_core::task::TaskDelivery>,
+    pub diagnostics: Vec<arcweft_core::step::RuntimeDiagnostic>,
     /// Typed failures produced from emitted assertion requests. The host does
     /// not parse materialized condition or message strings to create these.
     pub assertion_failures: Vec<RuntimeAssertionFailure>,
@@ -270,12 +277,14 @@ fn execute_bundle_with_native_adapters(
     })?;
     Ok(BundleRunnerReport {
         source: bundle.source_display_name().to_owned(),
-        bytecode_instructions: bundle.manifest.runtime.bytecode_instructions,
+        bytecode_instructions: bundle.runtime_summary().bytecode_instructions,
         adapter_manifests: bundle.adapter_manifests.len(),
         phases: std::mem::take(phases),
         executor_stats: trace.executor_stats,
         native_io: trace.native_io,
         steps: trace.steps,
+        outcome: trace.outcome,
+        return_value: trace.return_value,
         final_status: trace.final_status,
     })
 }
@@ -578,13 +587,12 @@ fn run_runtime_steps_with_executor(
             break;
         }
     }
+    let status = &executor.fiber().frame.status;
     Ok(RuntimeRunTrace {
         steps: summaries,
-        final_status: executor
-            .fiber()
-            .frame
-            .status
-            .status_label(FlowStatusLabelStyle::Runtime),
+        outcome: status.outcome(),
+        return_value: status.returned().map(str::to_owned),
+        final_status: status.status_label(FlowStatusLabelStyle::Runtime),
         executor_stats: executor.executor_stats(),
         native_io: host
             .as_ref()
@@ -601,6 +609,8 @@ struct RuntimeStepRunConfig {
 
 struct RuntimeRunTrace {
     steps: Vec<BundleRunnerStepSummary>,
+    outcome: arcweft_core::engine::FlowRunOutcome,
+    return_value: Option<String>,
     final_status: String,
     executor_stats: RuntimeExecutorStats,
     native_io: NativeTaskStats,
@@ -699,28 +709,25 @@ impl BundleRunnerStepSummary {
             .effects
             .line
             .iter()
-            .filter_map(|effect| match effect {
-                LineEffectRequest::Assert(assertion) => {
-                    Some(RuntimeAssertionFailure::new(assertion.clone()))
-                }
-                _ => None,
-            })
+            .filter_map(LineEffectRequest::assertion_failure)
             .collect();
         (
             Self {
                 index,
-                stop_reason: format!("{stop_reason:?}"),
-                fiber_status: fiber_status.status_label(FlowStatusLabelStyle::Runtime),
+                stop_reason,
+                fiber_status: (&fiber_status).into(),
                 executed_ops: stats.executed_ops,
+                task_deliveries: output.task_deliveries,
                 task_requests: task_requests.len(),
                 audio_commands: audio_commands.len(),
-                diagnostics: output
-                    .diagnostics
-                    .into_iter()
-                    .map(|diagnostic| diagnostic.message)
-                    .collect(),
+                diagnostics: output.diagnostics,
                 assertion_failures,
-                line_effects: output.effects.line.iter().map(effect_label).collect(),
+                line_effects: output
+                    .effects
+                    .line
+                    .iter()
+                    .map(LineEffectRequest::summary_label)
+                    .collect(),
                 flow_events,
             },
             task_requests,
@@ -811,9 +818,10 @@ fn materialize_bundle_virtual_files(
     files: &[BundleVirtualFile],
 ) -> Result<(), BundleRunnerError> {
     for file in files {
+        arcweft_id::RelativeVirtualPath::validate(&file.path)
+            .map_err(|_| BundleRunnerError::InvalidVirtualFilePath)?;
         let relative = Path::new(&file.path);
-        validate_relative_virtual_path(relative)?;
-        if file.space == BundleVirtualFileSpace::Asset {
+        if file.space == VirtualPathSpace::Asset {
             continue;
         }
         let path = root
@@ -828,39 +836,6 @@ fn materialize_bundle_virtual_files(
     Ok(())
 }
 
-fn validate_relative_virtual_path(path: &Path) -> Result<(), BundleRunnerError> {
-    path.components()
-        .all(|component| matches!(component, Component::Normal(_)))
-        .then_some(())
-        .ok_or(BundleRunnerError::InvalidVirtualFilePath)
-}
-
-fn effect_label(effect: &LineEffectRequest) -> String {
-    match effect {
-        LineEffectRequest::Wait(target) => format!("wait {target:?}"),
-        LineEffectRequest::Call(call) => format!("call {}", call.callee),
-        LineEffectRequest::Audio(command) => format!("audio.{}", command.operation_name()),
-        LineEffectRequest::Log(log) => format!("log.{}", log.level),
-        LineEffectRequest::SignalWrite(write) => format!("signal.set {}", write.target),
-        LineEffectRequest::MetricWrite(write) => format!("metric.set {}", write.target),
-        LineEffectRequest::EmitEvent(event) => format!("event.emit {}", event.event),
-        LineEffectRequest::Out(_) => "out".to_owned(),
-        LineEffectRequest::Return(value) => format!("return {value}"),
-        LineEffectRequest::Panic(_) => "panic".to_owned(),
-        LineEffectRequest::Fail(_) => "fail".to_owned(),
-        LineEffectRequest::Bail(_) => "bail".to_owned(),
-        LineEffectRequest::Ensure { .. } => "ensure".to_owned(),
-        LineEffectRequest::Assert(assertion) => match assertion.profile() {
-            arcweft_core::effect::RuntimeAssertionProfile::Always => "assert".to_owned(),
-            arcweft_core::effect::RuntimeAssertionProfile::DebugOnly => "debug_assert".to_owned(),
-        },
-        LineEffectRequest::Close(_) => "close".to_owned(),
-        LineEffectRequest::Select(_) => "select".to_owned(),
-        LineEffectRequest::Break { .. } => "break".to_owned(),
-        LineEffectRequest::Continue { .. } => "continue".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,8 +845,8 @@ mod tests {
     use arcweft_bundle::resource_codec::SourceMapSection;
     use arcweft_bundle::{
         ArcweftBundle, BundleImageAnimation, BundleImageAsset, BundleImageDimensions,
-        BundleImageFormat, BundleManifest, BundleRuntimeSummary, BundleVirtualFile,
-        BundleVirtualFileRef, BundleVirtualFileSpace,
+        BundleImageFormat, BundleManifest, BundleRuntimeBinding, BundleVirtualFile,
+        BundleVirtualFileRef,
     };
     use arcweft_bundle_assets::BundleAssetValidationError;
     use arcweft_core::effect::{
@@ -1203,12 +1178,12 @@ mod tests {
     fn asset_test_bundle(audio_bytes: Vec<u8>) -> (ArcweftBundle, Vec<u8>) {
         let image_bytes = sample_image_asset_bytes("bg/room.png");
         let image_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "bg/room.png".to_owned(),
             bytes: image_bytes.clone(),
         };
         let audio_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "audio/opening.wav".to_owned(),
             bytes: audio_bytes,
         };
@@ -1222,13 +1197,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: None,
-                    flows: 0,
-                    bytecode_instructions: 0,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("bundle-assets-test.arcw", ""),
@@ -1340,7 +1311,11 @@ mod tests {
         assert_eq!(trace.steps.len(), 1);
         assert_eq!(trace.steps[0].task_requests, 1);
         assert!(trace.steps[0].executed_ops <= 64);
-        assert_eq!(trace.final_status, "done return done");
+        assert_eq!(
+            trace.outcome,
+            arcweft_core::engine::FlowRunOutcome::Completed
+        );
+        assert_eq!(trace.return_value.as_deref(), Some("done"));
         assert_eq!(trace.native_io.scheduler.submitted, 1);
         assert_eq!(trace.native_io.completed_tasks, 1);
         assert_eq!(trace.native_io.program_task_terminals, 1);
@@ -1416,7 +1391,7 @@ mod tests {
         let bundle = dialogue_bundle().with_image_assets([BundleImageAsset {
             id: "asset.bg.room".to_owned(),
             file: BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "bg/room.png".to_owned(),
             },
             format: BundleImageFormat::Png,
@@ -1439,7 +1414,7 @@ mod tests {
             BundleRunnerError::InvalidImageAsset(
                 arcweft_bundle::BundleCodecError::MissingImageFile {
                     asset_id,
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path,
                 }
             ) if asset_id == "asset.bg.room" && path == "bg/room.png"
@@ -1507,7 +1482,7 @@ mod tests {
     #[test]
     fn bundle_runner_rejects_corrupt_image_asset_bytes_before_execution() {
         let image_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "bg/room.png".to_owned(),
             bytes: b"not a png".to_vec(),
         };
@@ -1541,7 +1516,7 @@ mod tests {
     #[test]
     fn bundle_runner_rejects_image_asset_metadata_mismatch_before_execution() {
         let image_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "bg/poster.webp".to_owned(),
             bytes: sample_image_asset_bytes("bg/poster.webp"),
         };
@@ -1656,13 +1631,9 @@ entry cli @entry.main { goto @flow.main }
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: awbc.stats.flow_bindings,
-                    bytecode_instructions: awbc.stats.instructions,
-                    line_task_groups: awbc.stats.line_task_groups,
-                    stream_plans: awbc.stats.stream_plans,
                 },
             },
             source_map,

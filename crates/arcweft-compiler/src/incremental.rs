@@ -18,10 +18,13 @@ pub struct BuildSnapshotRequest {
     pub target_triple: String,
     pub target_features: Vec<String>,
     pub profile: String,
-    pub selected_entries: Vec<String>,
 }
 
 /// Builds a conservative snapshot for the accepted module-preserving project.
+///
+/// The lowered entry inventory is the authority for the selected entry IDs.
+/// A caller selects a profile before compiling. Its host path and profile name
+/// cannot stand in for entries in the artifact key.
 pub fn snapshot_compiled_project(
     sources: &ProjectSources,
     compiled: &CompiledProject,
@@ -54,7 +57,7 @@ pub fn snapshot_compiled_project(
             )
         })
         .collect::<Vec<_>>();
-    let queries = compiled
+    let mut queries = compiled
         .analysis_lease()
         .compile_units()
         .iter()
@@ -90,10 +93,57 @@ pub fn snapshot_compiled_project(
             )
         })
         .collect::<Vec<_>>();
+    queries.extend(compiled.const_queries().map(|constant| {
+        let query = QueryKind::ConstEval;
+        let key = ArtifactKey::derive(&ArtifactKeyInput {
+            compiler_build_id: request.compiler_build_id.clone(),
+            query,
+            artifact_kind: query.artifact_kind(),
+            target_triple: request.target_triple.clone(),
+            target_features: request.target_features.clone(),
+            profile: request.profile.clone(),
+            package: sources.package().id.as_str().to_owned(),
+            logical_item: format!(
+                "const/{}",
+                BuildDigest::from_bytes(*constant.definition.as_bytes())
+            ),
+            source_digest: BuildDigest::from_bytes(constant.input),
+            dependency_interface_digests: modules
+                .iter()
+                .map(|module| NamedDigest::new(module.module(), module.interface_digest()))
+                .collect(),
+            dependency_body_digests: modules
+                .iter()
+                .map(|module| NamedDigest::new(module.module(), module.body_digest()))
+                .collect(),
+            adapter_environment_digest: environment_digest,
+            launch_profile_digest: project_fingerprint.launch_profile_digest(),
+            declared_environment_digest: project_fingerprint.declared_environment_digest(),
+            format_options_digest: BuildDigest::from_bytes(
+                arcweft_core::awbc::const_eval::limits_digest(),
+            ),
+        });
+        let status = if constant.reused {
+            ProjectCompileCacheStatus::Hit
+        } else {
+            ProjectCompileCacheStatus::Miss
+        };
+        QuerySnapshot::new(
+            query,
+            key,
+            BuildDigest::from_bytes(*constant.output.as_bytes()),
+            cache_status(status),
+        )
+    }));
     BuildSnapshot::new(
         request.build_id,
         project_fingerprint,
-        request.selected_entries,
+        compiled
+            .runtime_plan()
+            .plan
+            .entries()
+            .iter()
+            .map(|entry| entry.id.public_label().into_string()),
         modules,
         queries,
     )

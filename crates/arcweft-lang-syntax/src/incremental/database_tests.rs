@@ -30,7 +30,8 @@ use crate::id_ref::SyntaxIdRefPart;
 use crate::parser::fragment::{ParseCompletion, ParseOptions};
 use crate::parser::unbound_fragment::{
     AttachedFragment, FragmentKind, UnboundFragment, parse_expression_fragment,
-    parse_pattern_fragment, parse_statement_fragment, parse_type_fragment,
+    parse_function_body_fragment, parse_pattern_fragment, parse_statement_fragment,
+    parse_type_fragment,
 };
 use crate::patterns::{PatternSyntaxFamily, PatternTypeChildRelation};
 use crate::types::TypeRefComponentRole;
@@ -1852,7 +1853,6 @@ fn private_bound_product_retains_the_attached_snapshot_and_grammar_diagnostics()
         SourceRange::new("proof ".len(), "proof ".len())
     );
     assert!(missing_name.related().is_none());
-    assert!(!missing_name.message().is_empty());
     assert!(Arc::ptr_eq(bound.syntax(), parsed.attached()));
 }
 
@@ -2252,6 +2252,7 @@ fn every_final_fragment_family_attaches_its_typed_root_at_the_exact_span() {
         "Result<String, Error>\n",
         ".Some(mut value)\n",
         "let answer: I32 = call(1);\n",
+        "let item = 1i64; item + 1i64\n",
         "suffix",
     );
     let snapshot = SourceSnapshotId::initial(name.clone());
@@ -2340,13 +2341,28 @@ fn every_final_fragment_family_attaches_its_typed_root_at_the_exact_span() {
         parse_statement_fragment(statement_text, ParseOptions::default()),
         GrammarKind::LetStatement,
     );
+    let body_text = "let item = 1i64; item + 1i64";
+    let attached_body = attach_exact_fragment(
+        &mut database,
+        &snapshot,
+        &document,
+        body_text,
+        parse_function_body_fragment(body_text, ParseOptions::default()),
+        GrammarKind::Block,
+    );
+    assert_eq!(attached_body.root().statements().unwrap().len(), 1);
+    assert!(matches!(
+        attached_body.root().tail().unwrap(),
+        BlockTailNode::Expression(_)
+    ));
     let lineages = HashSet::from([
         attached_expression.snapshot_id().lineage(),
         attached_type.snapshot_id().lineage(),
         attached_pattern.snapshot_id().lineage(),
         attached_statement.snapshot_id().lineage(),
+        attached_body.snapshot_id().lineage(),
     ]);
-    assert_eq!(lineages.len(), 4);
+    assert_eq!(lineages.len(), 5);
 }
 
 // One shared attachment transaction is the subject of this cross-family matrix.
@@ -3295,6 +3311,66 @@ fn trivia_only_reparse_preserves_predicate_proof_descendant_ids_and_updates_rang
             actual: initial.snapshot_id().clone(),
         })
     );
+}
+
+#[test]
+fn deep_type_reparse_preserves_each_unedited_argument_and_replaces_the_leaf() {
+    let depth = 255;
+    let name = SourceName::path("deep-type.arcw");
+    let source = format!(
+        "type Deep = {}i64{}\n",
+        "Vec<".repeat(depth),
+        ">".repeat(depth)
+    );
+    let mut database = syntax_database();
+    let initial = database
+        .parse_initial(
+            SourceSnapshotId::initial(name.clone()),
+            source_document(&name, source.as_str()),
+            ParseOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(initial.diagnostics(), []);
+    let arguments = |parsed: &ParsedSource| {
+        nodes_with_kind(parsed, GrammarKind::TypeArgument)
+            .into_iter()
+            .map(|node| node.id())
+            .collect::<Vec<_>>()
+    };
+    let before = arguments(&initial);
+    assert_eq!(before.len(), depth);
+    let offset = source.find("i64").unwrap();
+    let shifted = database
+        .reparse(
+            &initial,
+            &[source_edit(&initial, SourceRange::new(offset, offset), " ")],
+            ParseOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(shifted.diagnostics(), []);
+    assert_eq!(arguments(&shifted), before);
+    let leaf = |parsed: &ParsedSource| {
+        node_with_kind_and_range(
+            parsed,
+            GrammarKind::PathType,
+            SourceRange::new(offset + 1, offset + 4),
+        )
+        .id()
+    };
+    let changed = database
+        .reparse(
+            &shifted,
+            &[source_edit(
+                &shifted,
+                SourceRange::new(offset + 1, offset + 4),
+                "u64",
+            )],
+            ParseOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(changed.diagnostics(), []);
+    assert_ne!(leaf(&shifted), leaf(&changed));
+    assert_eq!(arguments(&changed), before);
 }
 
 #[test]

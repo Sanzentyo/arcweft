@@ -25,10 +25,13 @@ arcweft-text-model = { workspace = true }
 arcweft-render-wgpu = { workspace = true }
 arcweft-runtime-driver = { workspace = true }
 arcweft-text-layout = { workspace = true }
+futures-channel.workspace = true
 num-traits.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+wgpu.workspace = true
+wgpu-types = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 blake3.workspace = true
@@ -44,7 +47,6 @@ arcweft-view = { workspace = true }
 arcweft-audio-codec = { workspace = true }
 arcweft-render-web = { workspace = true }
 arcweft-view = { workspace = true }
-futures-channel.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

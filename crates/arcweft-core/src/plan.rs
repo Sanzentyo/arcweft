@@ -12,6 +12,7 @@ pub use body_semantic::{
 };
 pub use construction::task_coordinates::RuntimeTaskPlanBuildCoordinate;
 pub(crate) use construction::task_coordinates::RuntimeTaskPlanCoordinateOwner;
+mod choice;
 mod control_effect;
 mod declaration_sources;
 mod dialogue_content;
@@ -29,16 +30,16 @@ mod function_inputs;
 pub(crate) use function_inputs::RuntimeFunctionInputAdmission;
 mod function_sites;
 mod inventory;
-pub use inventory::RuntimePlanInventory;
+pub use inventory::{RuntimeLocalTypeContextError, RuntimePlanInventory};
 pub mod generation_contract;
 mod local_declarations;
 #[cfg(test)]
 pub(crate) use local_declarations::RuntimeLocalDeclarationTableBuilder;
 mod nominal_record_domains;
 mod project_call;
-mod standard_map;
-pub use standard_map::{
-    RuntimeStandardMapCompletion, RuntimeStandardMapControl, RuntimeStandardMapControlSeed,
+mod standard_transform;
+pub use standard_transform::{
+    RuntimeTransformCompletion, RuntimeTransformControl, RuntimeTransformControlSeed,
 };
 mod pure_programs;
 pub(crate) mod sequence_sum;
@@ -48,6 +49,7 @@ pub(crate) mod task_source;
 pub use body_semantic::task_image::codec::RuntimeTaskSourceCodecLimits;
 pub use construction::source::program::RuntimeProgramSourceLimits;
 pub use task_source::{
+    RuntimeAwbcSourceTypeError, RuntimeAwbcSourceTypeField, RuntimeAwbcTimeoutSourceError,
     RuntimeProgramTaskBodyRef, RuntimeTaskSource, RuntimeTaskSourceAssertion,
     RuntimeTaskSourceError, RuntimeTaskSourceReadContext,
 };
@@ -76,6 +78,7 @@ pub use callable_states::{
     RuntimeCallableStateDefinition, RuntimeCallableStateError, RuntimeCallableStateTable,
     RuntimeCallableTransition,
 };
+pub use choice::{ChoiceActivation, ChoiceAvailability, ChoiceConditions};
 pub use construction::RuntimeProjectCallSiteSeedId;
 pub use construction::{
     RuntimeAgentExprSeed, RuntimeAssignmentSeed, RuntimeAudioCommandSeed,
@@ -668,14 +671,12 @@ impl FlowRuntimeId {
         Self::from_checked_declaration_digest(*digest.finalize().as_bytes(), public_id)
     }
 
-    pub(crate) fn from_runtime_contract(
+    #[cfg(test)]
+    pub(crate) fn fixture_with_label(
         identity: &str,
         public_id: &str,
     ) -> Result<Self, RuntimeIdError> {
-        let path = RuntimeIdPath::from_runtime_contract_str(RuntimeIdFamily::Flow, identity)?;
-        // The contract stores its public target selector separately from identity.
-        // Generated controller labels are valid runtime labels even though
-        // their reserved segments cannot be authored as source Flow names.
+        let path = RuntimeIdPath::from_canonical_str(RuntimeIdFamily::Flow, identity)?;
         Ok(Self::from_source_path(path, public_id.to_owned()))
     }
 
@@ -941,8 +942,7 @@ pub enum RuntimePureInputType {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     Value,
 }
 
@@ -962,9 +962,30 @@ pub enum RuntimePureOutputType {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     Value,
+}
+
+impl RuntimePureOutputType {
+    /// The matching homogeneous numeric input. Value and Bool use the general ABI.
+    pub const fn numeric_input(self) -> Option<RuntimePureInputType> {
+        match self {
+            Self::I8 => Some(RuntimePureInputType::I8),
+            Self::I16 => Some(RuntimePureInputType::I16),
+            Self::I32 => Some(RuntimePureInputType::I32),
+            Self::I64 => Some(RuntimePureInputType::I64),
+            Self::I128 => Some(RuntimePureInputType::I128),
+            Self::ISize => Some(RuntimePureInputType::ISize),
+            Self::U8 => Some(RuntimePureInputType::U8),
+            Self::U16 => Some(RuntimePureInputType::U16),
+            Self::U32 => Some(RuntimePureInputType::U32),
+            Self::U64 => Some(RuntimePureInputType::U64),
+            Self::U128 => Some(RuntimePureInputType::U128),
+            Self::USize => Some(RuntimePureInputType::USize),
+            Self::Float(format) => Some(RuntimePureInputType::Float(format)),
+            Self::Bool | Self::Value => None,
+        }
+    }
 }
 
 /// Source of a runtime pure helper candidate.
@@ -1054,7 +1075,7 @@ pub enum FlowOp {
         pattern: RuntimePattern,
         expr: RuntimeExpr,
     },
-    StandardMap(RuntimeStandardMapControl),
+    StandardTransform(RuntimeTransformControl),
     /// Runs one checked source-ordered formatter operand body inside the
     /// owning attempt's recoverable failure boundary.
     FormatOperandAttempt {
@@ -1091,6 +1112,8 @@ pub enum FlowOp {
     Choice {
         id: Option<String>,
         options: Vec<ChoiceRuntimeOption>,
+        /// Destination for the selected public ID on a non-transferring path.
+        selection: Option<RuntimeLocalDeclarationId>,
     },
     Await {
         binding: Option<RuntimePattern>,
@@ -1721,10 +1744,11 @@ pub struct RuntimeAwaitPendingObserver {
     pub ops: Vec<FlowOp>,
 }
 
-/// Runtime choice option visible to adapters and selectable from `RuntimeStepInput`.
+/// Original choice option. Executable operands never come from input events.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChoiceRuntimeOption {
-    pub id: Option<String>,
+    pub conditions: ChoiceConditions<RuntimeLocalDeclarationId>,
+    pub id: arcweft_id::PublicId,
     pub label: String,
     pub target: Option<FlowRuntimeId>,
     pub out: Option<LineOutRequest>,
@@ -1749,10 +1773,11 @@ pub enum FlowEvent {
     },
     ChoicePresented {
         id: Option<String>,
-        options: Vec<ChoiceRuntimeOption>,
+        options: Vec<arcweft_interaction_model::choice::PresentedChoiceOption>,
     },
     ChoiceSelected {
         id: Option<String>,
+        instance: arcweft_interaction_model::choice::ChoiceInstanceId,
         option: String,
     },
     AwaitStarted {

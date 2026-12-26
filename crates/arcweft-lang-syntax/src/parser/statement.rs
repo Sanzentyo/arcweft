@@ -17,7 +17,7 @@ use super::expression::{
 };
 use super::pattern::emit_pattern;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     emit_required_keyword, emit_required_punctuation, find_matching_close_before,
     find_statement_terminator, find_top_level_boundary, first_significant, token_count, token_text,
     trimmed_end,
@@ -29,7 +29,7 @@ use crate::grammar::keyword_statement_projection::{
     PendingAwaitBranchProjection, PendingKeywordStatementProjection, PendingSelectBranchProjection,
     SyntaxAwaitBranchKind, SyntaxSelectStatementForm,
 };
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_block_body(
     parser: &mut DocumentParser<'_, '_>,
@@ -182,7 +182,7 @@ fn emit_braced_block_until_with_kind(
     sequence_kind: BlockSequenceKind,
 ) -> bool {
     parser.start(block_kind, role);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     emit_block_sequence(parser, close, item_kind, sequence_kind);
 
@@ -190,14 +190,13 @@ fn emit_braced_block_until_with_kind(
     if closed {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.block.missing_close",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -297,56 +296,46 @@ fn emit_block_sequence(
             .map(|interval| (interval.end(), false))
             .or_else(|| line_plan_defer_item_end(parser, start, close).map(|end| (end, false)))
             .or_else(|| line_plan_on_item_end(parser, start, close).map(|end| (end, false)))
-            .or_else(|| {
-                thread_flow
-                    .then(|| bare_scope_after_postfix_bracket(parser, start, close))
-                    .flatten()
-                    .map(|open| (open, false))
-            })
-            .or_else(|| thread_flow_await_terminator(parser, start, close, thread_flow))
+            .or_else(|| thread_flow_head_terminator(parser, start, close, thread_flow))
             .or_else(|| thread_flow_dialogue_terminator(parser, start, close, thread_flow))
-            .or_else(|| find_statement_terminator(parser, start, close));
+            .or_else(|| find_statement_terminator(parser, start, close))
+            .map(|(end, semicolon)| {
+                if semicolon {
+                    StatementEnd::Semicolon(end)
+                } else {
+                    StatementEnd::Boundary(end)
+                }
+            });
         let choice_expression_start = if (audit_flow
             || sequence_kind == BlockSequenceKind::ThreadFlow)
             && parser.current_text() == Some("choice")
         {
             Some(start)
         } else {
-            let_choice_initializer_start(parser, start, close)
+            let_choice_initializer_start(
+                parser,
+                start,
+                terminator.map_or(close, StatementEnd::content_end),
+            )
         };
         if let Some(choice_start) = choice_expression_start {
             let choice_end = choice::logical_choice_end(parser, choice_start, start, close);
-            let semicolon = first_significant(parser, choice_end, close)
-                .filter(|index| token_text(parser, *index) == Some(";"));
-            terminator = Some(semicolon.map_or((choice_end, false), |index| (index, true)));
+            terminator = Some(StatementEnd::after_item(parser, choice_end, close));
         }
-        let segment_end = terminator.map_or(close, |(index, _)| index);
+        let segment_end = terminator.map_or(close, StatementEnd::content_end);
         let significant_end = trimmed_end(parser, start, segment_end);
-        let first = first_significant(parser, start, significant_end)
-            .and_then(|index| token_text(parser, index));
-        let semicolon = terminator.is_some_and(|(_, semicolon)| semicolon);
-        let later = terminator
-            .is_some_and(|(index, _)| first_significant(parser, index + 1, close).is_some());
-        let unterminated_value_head = !semicolon
-            && !later
-            && first.is_some_and(|spelling| matches!(spelling, "if" | "loop" | "match" | "thread"));
-        let statement_shaped = (is_statement_start(parser, start, significant_end)
-            || matches!(
-                classify_statement(parser, significant_end, item_kind),
-                SyntaxKind::AssignmentStatement | SyntaxKind::LifetimeSetStatement
-            ))
-            && !unterminated_value_head;
-        if sequence_kind != BlockSequenceKind::Value || semicolon || later || statement_shaped {
-            let end = if choice_expression_start.is_some() {
+        let semicolon = matches!(terminator, Some(StatementEnd::Semicolon(_)));
+        let later =
+            terminator.is_some() && first_significant(parser, segment_end + 1, close).is_some();
+        if sequence_kind != BlockSequenceKind::Value
+            || semicolon
+            || later
+            || !admits_value_tail(parser, significant_end, item_kind)
+        {
+            let end = match terminator {
                 // Choice owns its indentation newline and comment geometry.
-                // Trimming here changes MissingIndentedItem into
-                // MissingNewline and can expose a dedented sibling to the
-                // Choice emitter.
-                segment_end
-            } else if semicolon {
-                terminator.map_or(segment_end, |(index, _)| index + 1)
-            } else {
-                significant_end
+                Some(end) if semicolon || choice_expression_start.is_some() => end,
+                _ => StatementEnd::Boundary(significant_end),
             };
             if sequence_kind == BlockSequenceKind::ThreadFlow {
                 emit_thread_flow_item(
@@ -389,7 +378,7 @@ fn emit_block_sequence(
 
 fn emit_thread_flow_item(
     parser: &mut DocumentParser<'_, '_>,
-    end: usize,
+    end: StatementEnd,
     ordinal: u32,
     dialogue_owner_end: Option<usize>,
 ) {
@@ -397,20 +386,20 @@ fn emit_thread_flow_item(
     // an enclosing function declaration cannot turn its waits into Agent calls.
     let item_kind = SyntaxKind::FlowItem;
     let role = SyntaxRole::ThreadFlowItem(ordinal);
-    let classification_end = dialogue_owner_end.unwrap_or(end);
+    let classification_end = dialogue_owner_end.unwrap_or_else(|| end.consumed_end());
     let kind = classify_thread_flow_item(parser, classification_end, item_kind);
     if kind != SyntaxKind::ExpressionStatement {
         emit_statement_kind(parser, end, item_kind, role, kind, true);
         return;
     }
 
-    let expression_end = statement_expression_end(parser, end);
+    let expression_end = end.content_end();
     let expression = emit_colon_dialogue_application(parser, expression_end, role)
         .unwrap_or_else(|| emit_expression_node(parser, expression_end, role));
     if parser.completed_kind(expression.start_event)
         == Some(SyntaxKind::AttachedContentApplicationExpression)
     {
-        bump_until(parser, end);
+        bump_until(parser, end.consumed_end());
         return;
     }
 
@@ -420,19 +409,45 @@ fn emit_thread_flow_item(
         role,
     );
     parser.set_start_role(expression.start_event + 1, SyntaxRole::Initializer);
-    bump_until(parser, end);
+    bump_until(parser, end.consumed_end());
     parser.finish();
 }
 
-fn statement_expression_end(parser: &DocumentParser<'_, '_>, end: usize) -> usize {
-    if end > parser.cursor() && token_text(parser, end - 1) == Some(";") {
-        end - 1
-    } else {
-        end
+/// Only the terminator selected at this statement's nesting level belongs
+/// to it. A semicolon at the end of an open child block belongs to that child.
+#[derive(Clone, Copy)]
+enum StatementEnd {
+    Boundary(usize),
+    Semicolon(usize),
+}
+
+impl StatementEnd {
+    /// The inner grammar has already determined the end of its own body.
+    /// Consume a separate terminator only when it is the next visible token.
+    fn after_item(parser: &DocumentParser<'_, '_>, end: usize, limit: usize) -> Self {
+        first_significant(parser, end, limit)
+            .filter(|&index| token_text(parser, index) == Some(";"))
+            .map_or(Self::Boundary(end), Self::Semicolon)
+    }
+
+    fn content_end(self) -> usize {
+        match self {
+            Self::Boundary(end) | Self::Semicolon(end) => end,
+        }
+    }
+
+    fn consumed_end(self) -> usize {
+        match self {
+            Self::Boundary(end) => end,
+            Self::Semicolon(index) => index + 1,
+        }
     }
 }
 
-fn thread_flow_await_terminator(
+/// Recognize the two special endings of one Flow expression head. A scope
+/// immediately after a postfix bracket is a sibling. A `with` on an await
+/// belongs to the same expression. Neither can claim a later statement.
+fn thread_flow_head_terminator(
     parser: &DocumentParser<'_, '_>,
     start: usize,
     close: usize,
@@ -441,6 +456,7 @@ fn thread_flow_await_terminator(
     if !thread_flow || super::expression::labelled_loop_start(parser, start, close) {
         return None;
     }
+    let allow_scope = !is_statement_start(parser, start, close);
     let mut delimiters = Vec::<&str>::new();
     let mut saw_await = false;
     let mut index = start;
@@ -448,6 +464,9 @@ fn thread_flow_await_terminator(
         let token = parser.token_at(index)?;
         let text = parser.text_of(token);
         if delimiters.is_empty() {
+            if text == ";" {
+                return None;
+            }
             if text == "await" {
                 saw_await = true;
             } else if saw_await && text == "with" {
@@ -471,9 +490,13 @@ fn thread_flow_await_terminator(
                 }
             } else if token.kind() == SyntaxKind::NewlineToken {
                 let continuation = first_significant(parser, index.saturating_add(1), close)?;
-                if !matches!(token_text(parser, continuation), Some("." | "with")) {
-                    return None;
+                match token_text(parser, continuation) {
+                    Some("." | "|>") => {}
+                    Some("with") if saw_await => {}
+                    _ => return None,
                 }
+                index = continuation;
+                continue;
             }
         }
         match text {
@@ -483,6 +506,14 @@ fn thread_flow_await_terminator(
             }
             "]" if delimiters.last() == Some(&"[") => {
                 delimiters.pop();
+                if allow_scope
+                    && delimiters.is_empty()
+                    && let Some(next) = first_significant(parser, index + 1, close)
+                    && token_text(parser, next) == Some("{")
+                    && !indentation::has_newline_between(parser, index + 1, next)
+                {
+                    return Some((next, false));
+                }
             }
             "}" if delimiters.last() == Some(&"{") => {
                 delimiters.pop();
@@ -504,46 +535,7 @@ fn trim_trailing_newline(parser: &DocumentParser<'_, '_>, end: usize) -> usize {
         .unwrap_or(end)
 }
 
-/// A brace immediately after a complete postfix bracket starts its own
-/// lexical Scope item. The bracket's expression owner cannot absorb a bare
-/// block as a line plan; only an explicit `with` can do that.
-fn bare_scope_after_postfix_bracket(
-    parser: &DocumentParser<'_, '_>,
-    start: usize,
-    end: usize,
-) -> Option<usize> {
-    let head = first_significant(parser, start, end)?;
-    if is_statement_start(parser, head, end) {
-        return None;
-    }
-    let mut delimiters = Vec::new();
-    for index in start..end {
-        let text = token_text(parser, index)?;
-        match text {
-            "(" | "[" | "{" => delimiters.push(text),
-            ")" if delimiters.last() == Some(&"(") => {
-                delimiters.pop();
-            }
-            "]" if delimiters.last() == Some(&"[") => {
-                delimiters.pop();
-                if delimiters.is_empty() {
-                    let next = first_significant(parser, index + 1, end)?;
-                    if token_text(parser, next) == Some("{")
-                        && !indentation::has_newline_between(parser, index + 1, next)
-                    {
-                        return Some(next);
-                    }
-                }
-            }
-            "}" if delimiters.last() == Some(&"{") => {
-                delimiters.pop();
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
+/// Colon dialogue extends only over the suite introduced by this head.
 fn thread_flow_dialogue_terminator(
     parser: &DocumentParser<'_, '_>,
     start: usize,
@@ -553,8 +545,7 @@ fn thread_flow_dialogue_terminator(
     if !thread_flow || super::expression::labelled_loop_start(parser, start, close) {
         return None;
     }
-    let head_end = indentation::physical_line_end(parser, start, close);
-    let colon = indentation::head_body_introducer(parser, start, head_end)
+    let colon = indentation::head_body_introducer(parser, start, close)
         .filter(|colon| token_text(parser, *colon) == Some(":"))?;
     let interval = indentation::indented_suite_interval(parser, start, colon, close);
     if interval.issue().is_some() {
@@ -599,7 +590,7 @@ fn is_safety_documentation(spelling: &str) -> bool {
 
 fn emit_statement(
     parser: &mut DocumentParser<'_, '_>,
-    end: usize,
+    end: StatementEnd,
     item_kind: SyntaxKind,
     ordinal: u32,
 ) {
@@ -619,7 +610,12 @@ pub(super) fn emit_statement_fragment(
     end: usize,
     role: SyntaxRole,
 ) {
-    let end = trimmed_end(parser, parser.cursor(), end);
+    let start = parser.cursor();
+    let end = trimmed_end(parser, start, end);
+    let end = match find_statement_terminator(parser, start, end) {
+        Some((index, true)) if index + 1 == end => StatementEnd::Semicolon(index),
+        _ => StatementEnd::Boundary(end),
+    };
     emit_statement_with_role(
         parser,
         end,
@@ -631,18 +627,18 @@ pub(super) fn emit_statement_fragment(
 
 fn emit_statement_with_role(
     parser: &mut DocumentParser<'_, '_>,
-    end: usize,
+    end: StatementEnd,
     item_kind: SyntaxKind,
     role: SyntaxRole,
     context: StatementBodyContext,
 ) {
-    if let Some(head) = defer_on_head(parser, parser.cursor(), end)
+    if let Some(head) = defer_on_head(parser, parser.cursor(), end.consumed_end())
         && !defer_on_head_is_well_formed(parser, head)
     {
-        emit_invalid_defer_on_statement(parser, end, role);
+        emit_invalid_defer_on_statement(parser, end.consumed_end(), role);
         return;
     }
-    let kind = classify_statement(parser, end, item_kind);
+    let kind = classify_statement(parser, end.consumed_end(), item_kind);
     emit_statement_kind(
         parser,
         end,
@@ -765,13 +761,13 @@ fn emit_invalid_defer_on_statement(
 
 fn emit_statement_kind(
     parser: &mut DocumentParser<'_, '_>,
-    end: usize,
+    end: StatementEnd,
     item_kind: SyntaxKind,
     role: SyntaxRole,
     kind: SyntaxKind,
     thread_flow_context: bool,
 ) {
-    let child_end = statement_expression_end(parser, end);
+    let child_end = end.content_end();
     let projection_owner = if kind == SyntaxKind::AssertionStatement
         || crate::grammar::keyword_statement_projection::PendingKeywordStatementProjection::kind_requires_projection(kind)
     {
@@ -781,10 +777,7 @@ fn emit_statement_kind(
         None
     };
     match kind {
-        SyntaxKind::LetStatement
-        | SyntaxKind::LetElseStatement
-        | SyntaxKind::LetChoiceStatement
-        | SyntaxKind::LetScopeStatement => {
+        SyntaxKind::LetStatement | SyntaxKind::LetElseStatement | SyntaxKind::LetScopeStatement => {
             emit_let_children(parser, child_end, kind, item_kind);
         }
         SyntaxKind::AssertionStatement => {
@@ -792,7 +785,7 @@ fn emit_statement_kind(
             parser.set_assertion_projection(projection_owner, projection);
         }
         SyntaxKind::AssignmentStatement | SyntaxKind::LifetimeSetStatement => {
-            emit_assignment_children(parser, child_end, item_kind);
+            emit_assignment_children(parser, child_end);
         }
         SyntaxKind::WaitStatement => emit_wait_children(parser, child_end),
         SyntaxKind::OnStatement => emit_on_children(parser, child_end, item_kind),
@@ -806,7 +799,7 @@ fn emit_statement_kind(
             emit_control_children(parser, child_end, item_kind, kind, thread_flow_context);
         }
         SyntaxKind::ReturnStatement | SyntaxKind::YieldStatement | SyntaxKind::CloseStatement => {
-            emit_required_keyword_operand(parser, child_end, item_kind);
+            emit_required_keyword_operand(parser, child_end);
         }
         SyntaxKind::SelectStatement => {
             let projection = emit_select_statement_children(parser, child_end, item_kind);
@@ -818,7 +811,7 @@ fn emit_statement_kind(
         | SyntaxKind::SignalStatement
         | SyntaxKind::BreakStatement
         | SyntaxKind::ContinueStatement => {
-            let projection = keyword::emit_keyword_statement(parser, child_end, item_kind, kind);
+            let projection = keyword::emit_keyword_statement(parser, child_end, kind);
             parser.set_keyword_statement_projection(projection_owner, projection);
         }
         SyntaxKind::ProofCallStatement => {
@@ -851,7 +844,7 @@ fn emit_statement_kind(
         }
         _ => bump_until(parser, child_end),
     }
-    bump_until(parser, end);
+    bump_until(parser, end.consumed_end());
     parser.finish();
 }
 
@@ -1025,7 +1018,7 @@ fn emit_select_statement_children(
 ) -> PendingKeywordStatementProjection {
     let open = find_statement_open_brace(parser, parser.cursor(), end);
     if open.is_none() {
-        emit_required_keyword_operand(parser, end, item_kind);
+        emit_required_keyword_operand(parser, end);
         return PendingKeywordStatementProjection::Select {
             form: SyntaxSelectStatementForm::Operand,
             branches: Box::new([]),
@@ -1047,7 +1040,7 @@ fn emit_select_branch_block(
     item_kind: SyntaxKind,
 ) -> Vec<PendingSelectBranchProjection> {
     parser.start(SyntaxKind::Block, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut projections = Vec::new();
 
@@ -1071,7 +1064,7 @@ fn emit_select_branch_block(
         };
 
         parser.start(SyntaxKind::SelectBranch, SyntaxRole::Branch(ordinal));
-        let projection = emit_select_branch_head(parser, arrow, item_kind);
+        let projection = emit_select_branch_head(parser, arrow);
         bump_until(parser, arrow);
         parser.bump();
         parser.bump_trivia();
@@ -1099,7 +1092,6 @@ fn emit_select_branch_block(
 fn emit_select_branch_head(
     parser: &mut DocumentParser<'_, '_>,
     arrow: usize,
-    item_kind: SyntaxKind,
 ) -> PendingSelectBranchProjection {
     match parser.current_text() {
         Some("frame") => {
@@ -1142,15 +1134,14 @@ fn emit_select_branch_head(
             bump_until(parser, equals);
             emit_required_punctuation(
                 parser,
-                SyntaxKind::EqualsNode,
+                FixedPunctuation::EQUALS,
                 SyntaxRole::Equals,
-                "=",
                 "syntax.select.missing_binding_equals",
                 "missing `=` in Select binding branch",
             );
             parser.bump_trivia();
             let source_end = trimmed_end(parser, parser.cursor(), arrow);
-            emit_item_expression(parser, source_end, SyntaxRole::Initializer, item_kind);
+            emit_expression(parser, source_end, SyntaxRole::Initializer);
             bump_until(parser, arrow);
             PendingSelectBranchProjection::Bind { name }
         }
@@ -1163,7 +1154,7 @@ pub(super) fn emit_await_with_branch_block(
     item_kind: SyntaxKind,
 ) -> Vec<PendingAwaitBranchProjection> {
     parser.start(SyntaxKind::Block, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut projections = Vec::new();
 
@@ -1248,7 +1239,7 @@ pub(super) fn emit_await_with_indented_branch_block(
                 break;
             }
             let start = parser.cursor();
-            let item_end = indentation::indented_item_end(
+            let boundary = indentation::indented_item_end(
                 parser,
                 start,
                 interval.end(),
@@ -1261,6 +1252,7 @@ pub(super) fn emit_await_with_indented_branch_block(
                 },
                 |_, _| false,
             );
+            let item_end = boundary.content_end();
             let ordinal = u32::try_from(projections.len()).unwrap_or(u32::MAX);
             if indent_cursor.observe(parser, start) == suite_indent {
                 projections.push(emit_indented_await_branch(
@@ -1276,7 +1268,7 @@ pub(super) fn emit_await_with_indented_branch_block(
                 );
                 projections.push(PendingAwaitBranchProjection::recovered());
             }
-            bump_until(parser, item_end);
+            bump_until(parser, boundary.consumed_end());
         }
         bump_until(parser, interval.end());
     } else {
@@ -1536,11 +1528,11 @@ fn finish_thread_branch_block(
     missing_close_message: &'static str,
 ) {
     if parser.cursor() == close && parser.at("}") {
-        emit_close_delimiter(parser, SyntaxKind::CloseBraceNode, "}", missing_close_code);
+        emit_close_delimiter(parser, FixedPunctuation::CLOSE_BRACE, missing_close_code);
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -1584,66 +1576,44 @@ fn classify_statement(
             _ => SyntaxKind::ErrorStatement,
         };
     }
-    match parser.current_text() {
-        Some("assert") => SyntaxKind::AssertionStatement,
-        Some("let") => classify_let_statement(parser, end),
-        Some("local") if is_local_state_start(parser, start, end) => SyntaxKind::LetStatement,
-        Some("return") => SyntaxKind::ReturnStatement,
-        Some("out") => SyntaxKind::OutStatement,
-        Some("goto") => SyntaxKind::GotoStatement,
-        // Thread is an ordinary expression in statement position. Keeping a
-        // dedicated statement production here would create a second source
-        // owner beside `ThreadExpression` and force final HIR to special-case
-        // an otherwise ordinary `HirStmtKind::Expression`.
-        Some("thread" | "loop") => SyntaxKind::ExpressionStatement,
-        Some("defer") if defer_on_head(parser, start, end).is_some() => {
-            SyntaxKind::DeferBlockStatement
-        }
-        Some("defer") if find_statement_open_brace(parser, start, end).is_some() => {
-            SyntaxKind::DeferBlockStatement
-        }
-        Some("defer") => SyntaxKind::DeferStatement,
-        Some("yield") => SyntaxKind::YieldStatement,
-        // A path or postfix continuation belongs to the Pratt expression
-        // owner. Other `signal` heads retain statement recovery, including a
-        // misspelled or omitted `<-` separator.
-        Some("signal")
-            if !matches!(
-                next_significant_text(parser, start + 1, end),
-                Some("(" | "[" | "." | "?" | "::")
-            ) =>
+    match statement_head(parser, start, end) {
+        Some(SyntaxKind::LetStatement) if parser.at("let") => classify_let_statement(parser, end),
+        Some(SyntaxKind::DeferStatement)
+            if defer_on_head(parser, start, end).is_some()
+                || find_statement_open_brace(parser, start, end).is_some() =>
         {
-            SyntaxKind::SignalStatement
+            SyntaxKind::DeferBlockStatement
         }
-        // Ordinary functions own direct suspension through the selected call
-        // expression. Flow and line-plan bodies retain the dedicated runtime
-        // Wait statement family.
-        Some("wait") if item_kind == SyntaxKind::FunctionItem => SyntaxKind::ExpressionStatement,
-        Some("wait") => SyntaxKind::WaitStatement,
-        Some("on") => SyntaxKind::OnStatement,
-        Some("unsafe") => SyntaxKind::UnsafeLifetimeStatement,
-        Some("if") => SyntaxKind::IfStatement,
-        Some("while") if next_significant_text(parser, start + 1, end) == Some("let") => {
-            SyntaxKind::WhileLetStatement
+        // Ordinary functions suspend via a selected call. Flow and line-plan
+        // bodies own the dedicated runtime Wait statement.
+        Some(SyntaxKind::WaitStatement) if item_kind == SyntaxKind::FunctionItem => {
+            SyntaxKind::ExpressionStatement
         }
-        Some("while") => SyntaxKind::WhileStatement,
-        Some("for") => SyntaxKind::ForStatement,
-        Some("match") => SyntaxKind::MatchStatement,
-        Some("close") => SyntaxKind::CloseStatement,
-        Some("select") => SyntaxKind::SelectStatement,
-        Some("break") => SyntaxKind::BreakStatement,
-        Some("continue") => SyntaxKind::ContinueStatement,
-        _ if top_level_operator(parser, start, end, "<-").is_some() => {
+        Some(kind) => kind,
+        None if top_level_operator(parser, start, end, "<-").is_some() => {
             SyntaxKind::LifetimeSetStatement
         }
-        _ if top_level_operator(parser, start, end, "=").is_some() => {
+        None if top_level_operator(parser, start, end, "=").is_some() => {
             SyntaxKind::AssignmentStatement
         }
-        _ if item_kind == SyntaxKind::ProofItem && expression_is_call(parser, start, end) => {
-            SyntaxKind::ProofCallStatement
-        }
-        _ if expression_statement_start(parser) => SyntaxKind::ExpressionStatement,
-        _ => SyntaxKind::ErrorStatement,
+        None if expression_statement_start(parser) => SyntaxKind::ExpressionStatement,
+        None => SyntaxKind::ErrorStatement,
+    }
+}
+
+/// A final unterminated segment may be a value even when the same head
+/// introduces a statement in an earlier position.
+fn admits_value_tail(parser: &DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) -> bool {
+    match statement_head(parser, parser.cursor(), end) {
+        Some(
+            SyntaxKind::IfStatement | SyntaxKind::MatchStatement | SyntaxKind::ExpressionStatement,
+        ) => true,
+        Some(SyntaxKind::WaitStatement) => item_kind == SyntaxKind::FunctionItem,
+        Some(_) => false,
+        None => !matches!(
+            classify_statement(parser, end, item_kind),
+            SyntaxKind::AssignmentStatement | SyntaxKind::LifetimeSetStatement
+        ),
     }
 }
 
@@ -1702,10 +1672,7 @@ fn classify_let_statement(parser: &DocumentParser<'_, '_>, end: usize) -> Syntax
     if initializer != Some("if") && top_level_operator(parser, equals + 1, end, "else").is_some() {
         return SyntaxKind::LetElseStatement;
     }
-    match initializer {
-        Some("choice") => SyntaxKind::LetChoiceStatement,
-        _ => SyntaxKind::LetStatement,
-    }
+    SyntaxKind::LetStatement
 }
 
 fn let_choice_initializer_start(
@@ -1748,7 +1715,7 @@ fn emit_let_children(
             end
         };
         indentation::bump_trivia_before(parser, initializer_end);
-        emit_item_expression(parser, initializer_end, SyntaxRole::Initializer, item_kind);
+        emit_expression(parser, initializer_end, SyntaxRole::Initializer);
         bump_until(parser, initializer_end);
         if parser.at("else") {
             parser.bump();
@@ -1761,6 +1728,15 @@ fn emit_let_children(
                     SyntaxRole::ElseBranch,
                     "syntax.statement.missing_let_else_close",
                 );
+                if let Some(token) = first_significant(parser, parser.cursor(), end)
+                    .and_then(|index| parser.token_at(index))
+                {
+                    parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
+                        "syntax.statement.missing_separator",
+                        token.range(),
+                        "insert a newline or `;` after the let-else block",
+                    )));
+                }
             }
         }
     }
@@ -1804,9 +1780,13 @@ fn emit_assertion_children(
 
     let has_open = parser.at("(");
     if has_open {
-        emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+        emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     } else {
-        emit_missing_delimiter(parser, SyntaxKind::OpenParenNode, SyntaxRole::OpenDelimiter);
+        emit_missing_punctuation_node(
+            parser,
+            FixedPunctuation::OPEN_PAREN,
+            SyntaxRole::OpenDelimiter,
+        );
     }
     let close = if has_open {
         find_matching_close_before(parser, parser.cursor(), end, "(").unwrap_or(end)
@@ -1819,7 +1799,12 @@ fn emit_assertion_children(
         if parser.cursor() >= close {
             break;
         }
-        let condition_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ")"]);
+        let condition_end = super::expression::find_expression_boundary(
+            parser,
+            parser.cursor(),
+            close,
+            &[",", ")"],
+        );
         parser.charge_assertion_condition();
         emit_expression(parser, condition_end, SyntaxRole::Condition);
         bump_until(parser, condition_end);
@@ -1833,14 +1818,13 @@ fn emit_assertion_children(
     if parser.cursor() == close && parser.at(")") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseParenNode,
-            ")",
+            FixedPunctuation::CLOSE_PAREN,
             "syntax.assert.unclosed_arguments",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseParenNode,
+            FixedPunctuation::CLOSE_PAREN,
             SyntaxRole::CloseDelimiter,
         );
     }
@@ -1876,11 +1860,7 @@ fn assertion_mode(
     )
 }
 
-fn emit_assignment_children(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    item_kind: SyntaxKind,
-) {
+fn emit_assignment_children(parser: &mut DocumentParser<'_, '_>, end: usize) {
     let operator = top_level_operator(parser, parser.cursor(), end, "<-")
         .or_else(|| top_level_operator(parser, parser.cursor(), end, "="))
         .unwrap_or(end);
@@ -1890,17 +1870,13 @@ fn emit_assignment_children(
         parser.bump();
         parser.bump_trivia();
     }
-    emit_item_expression(parser, end, SyntaxRole::Initializer, item_kind);
+    emit_expression(parser, end, SyntaxRole::Initializer);
 }
 
-fn emit_required_keyword_operand(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    item_kind: SyntaxKind,
-) {
+fn emit_required_keyword_operand(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.bump();
     parser.bump_trivia();
-    emit_item_expression(parser, end, SyntaxRole::Operand, item_kind);
+    emit_expression(parser, end, SyntaxRole::Operand);
 }
 
 fn emit_wait_children(parser: &mut DocumentParser<'_, '_>, end: usize) {
@@ -1908,9 +1884,8 @@ fn emit_wait_children(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.bump_trivia();
     emit_required_punctuation(
         parser,
-        SyntaxKind::OpenParenNode,
+        FixedPunctuation::OPEN_PAREN,
         SyntaxRole::OpenDelimiter,
-        "(",
         "syntax.statement.missing_wait_open",
         "wait requires an opening `(`",
     );
@@ -1920,8 +1895,7 @@ fn emit_wait_children(parser: &mut DocumentParser<'_, '_>, end: usize) {
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.statement.missing_wait_close",
     );
 }
@@ -1948,7 +1922,7 @@ fn emit_on_children(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: 
         if parser.cursor() < end {
             emit_statement_with_role(
                 parser,
-                end,
+                StatementEnd::Boundary(end),
                 item_kind,
                 SyntaxRole::Statement(0),
                 StatementBodyContext::ThreadFlow,
@@ -2213,7 +2187,7 @@ fn emit_unsafe_lifetime_children(
         if parser.at("=") {
             parser.bump();
             parser.bump_trivia();
-            emit_item_expression(parser, head_end, SyntaxRole::Initializer, item_kind);
+            emit_expression(parser, head_end, SyntaxRole::Initializer);
             bump_until(parser, head_end);
         } else {
             let at = parser.current_offset();
@@ -2251,7 +2225,7 @@ fn emit_braced_unsafe_audit_statement_block(
     thread_flow: bool,
 ) {
     parser.start(SyntaxKind::Block, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     emit_block_sequence(
         parser,
@@ -2262,14 +2236,13 @@ fn emit_braced_unsafe_audit_statement_block(
     if close < end {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.statement.missing_unsafe_audit_close",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -2422,7 +2395,7 @@ fn emit_match_block(
     thread_flow_context: bool,
 ) {
     parser.start(SyntaxKind::Block, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     parser.start(SyntaxKind::MatchArmList, SyntaxRole::Element(0));
     let mut ordinal = 0_u32;
@@ -2444,8 +2417,7 @@ fn emit_match_block(
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.statement.missing_match_close",
     );
     parser.finish();
@@ -2491,7 +2463,7 @@ fn emit_match_arm(
             } else {
                 emit_statement_kind(
                     parser,
-                    end,
+                    StatementEnd::Boundary(end),
                     item_kind,
                     SyntaxRole::Body,
                     statement_kind,
@@ -2500,7 +2472,7 @@ fn emit_match_arm(
             }
         }
     } else {
-        emit_item_expression(parser, end, SyntaxRole::Body, item_kind);
+        emit_expression(parser, end, SyntaxRole::Body);
     }
     parser.finish();
 }
@@ -2532,15 +2504,6 @@ fn emit_nested_control_block(
             missing_close_code,
         );
     }
-}
-
-fn emit_item_expression(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    role: SyntaxRole,
-    _item_kind: SyntaxKind,
-) {
-    emit_expression(parser, end, role);
 }
 
 fn find_match_arm_end(parser: &DocumentParser<'_, '_>, start: usize, end: usize) -> usize {
@@ -2629,38 +2592,47 @@ pub(super) fn is_statement_start(
     start: usize,
     end: usize,
 ) -> bool {
-    let Some(first) = first_significant(parser, start, end) else {
-        return false;
-    };
-    token_text(parser, first).is_some_and(is_statement_head)
-        || is_local_state_start(parser, first, end)
+    first_significant(parser, start, end)
+        .is_some_and(|first| statement_head(parser, first, end).is_some())
 }
 
-pub(super) fn is_statement_head(spelling: &str) -> bool {
-    matches!(
-        spelling,
-        "assert"
-            | "break"
-            | "close"
-            | "continue"
-            | "defer"
-            | "for"
-            | "goto"
-            | "if"
-            | "let"
-            | "loop"
-            | "match"
-            | "on"
-            | "out"
-            | "return"
-            | "select"
-            | "signal"
-            | "thread"
-            | "unsafe"
-            | "wait"
-            | "while"
-            | "yield"
-    )
+/// All statement lookahead, including block tails and View fragments, must
+/// make the same distinction between a contextual keyword and a postfix head.
+fn statement_head(parser: &DocumentParser<'_, '_>, start: usize, end: usize) -> Option<SyntaxKind> {
+    Some(match token_text(parser, start)? {
+        "assert" => SyntaxKind::AssertionStatement,
+        "let" => SyntaxKind::LetStatement,
+        "local" if is_local_state_start(parser, start, end) => SyntaxKind::LetStatement,
+        "return" => SyntaxKind::ReturnStatement,
+        "out" => SyntaxKind::OutStatement,
+        "goto" => SyntaxKind::GotoStatement,
+        "thread" | "loop" => SyntaxKind::ExpressionStatement,
+        "defer" => SyntaxKind::DeferStatement,
+        "yield" => SyntaxKind::YieldStatement,
+        "signal"
+            if !matches!(
+                next_significant_text(parser, start + 1, end),
+                Some("(" | "[" | "." | "?" | "::")
+            ) =>
+        {
+            SyntaxKind::SignalStatement
+        }
+        "wait" => SyntaxKind::WaitStatement,
+        "on" => SyntaxKind::OnStatement,
+        "unsafe" => SyntaxKind::UnsafeLifetimeStatement,
+        "if" => SyntaxKind::IfStatement,
+        "while" if next_significant_text(parser, start + 1, end) == Some("let") => {
+            SyntaxKind::WhileLetStatement
+        }
+        "while" => SyntaxKind::WhileStatement,
+        "for" => SyntaxKind::ForStatement,
+        "match" => SyntaxKind::MatchStatement,
+        "close" => SyntaxKind::CloseStatement,
+        "select" => SyntaxKind::SelectStatement,
+        "break" => SyntaxKind::BreakStatement,
+        "continue" => SyntaxKind::ContinueStatement,
+        _ => return None,
+    })
 }
 
 fn expression_statement_start(parser: &DocumentParser<'_, '_>) -> bool {

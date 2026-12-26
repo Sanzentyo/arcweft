@@ -521,8 +521,13 @@ fn push_linear_gradient(
 ) {
     let bounds = gradient.bounds;
     let corners = rect_corners(bounds);
+    let [dx, dy] = crate::view_scene::linear_gradient_slope(
+        gradient.angle_degrees,
+        [bounds.width, bounds.height],
+    );
+    let center = bounds.center();
     let colors = corners.map(|point| {
-        let t = gradient_t(bounds, gradient.angle_degrees, point);
+        let t = ((point.x - center.x) * dx + (point.y - center.y) * dy + 0.5).clamp(0.0, 1.0);
         gradient_color_at(gradient, t, context.opacity)
     });
     push_quad(scene, context, target, corners, colors, output);
@@ -823,21 +828,6 @@ fn inset_rect(bounds: HitRect, inset: f32) -> HitRect {
         (bounds.width - inset * 2.0).max(0.0),
         (bounds.height - inset * 2.0).max(0.0),
     )
-}
-
-fn gradient_t(bounds: HitRect, angle_degrees: f32, point: LogicalPoint) -> f32 {
-    let radians = angle_degrees.to_radians();
-    let direction = LogicalPoint {
-        x: radians.sin(),
-        y: -radians.cos(),
-    };
-    let center = bounds.center();
-    let half = bounds.width.abs().hypot(bounds.height.abs()) * 0.5;
-    if half <= EPSILON {
-        return 0.0;
-    }
-    let projection = (point.x - center.x) * direction.x + (point.y - center.y) * direction.y;
-    ((projection / (half * 2.0)) + 0.5).clamp(0.0, 1.0)
 }
 
 fn gradient_color_at(gradient: &ViewLinearGradient, t: f32, opacity: f32) -> [f32; 4] {

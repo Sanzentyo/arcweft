@@ -68,7 +68,6 @@ pub enum ProjectSymbolLinkError {
         source: SourceSpan,
     },
     InvalidNominalDeclaration {
-        source: SourceSpan,
         reason: Box<ProjectNominalDeclarationError>,
     },
     Limit {
@@ -260,7 +259,9 @@ impl ProjectSymbolLinkError {
         }
     }
 
-    pub(super) fn source(&self) -> Option<&SourceSpan> {
+    /// Primary location used by both deterministic ordering and diagnostic clients.
+    #[must_use]
+    pub fn primary_source(&self) -> Option<&SourceSpan> {
         match self {
             Self::DuplicateDeclaration { sites, .. } => sites.last(),
             Self::DuplicatePublicId { duplicate, .. } => Some(duplicate),
@@ -271,9 +272,28 @@ impl ProjectSymbolLinkError {
             | Self::InvalidDeclaration { source, .. }
             | Self::UnknownImport { source, .. }
             | Self::CyclicImport { source, .. }
-            | Self::ReservedTypeName { source, .. }
-            | Self::InvalidNominalDeclaration { source, .. } => Some(source),
+            | Self::ReservedTypeName { source, .. } => Some(source),
+            Self::InvalidNominalDeclaration { reason } => Some(reason.primary_source()),
             Self::Limit { source, .. } | Self::WorkOverflow { source, .. } => source.as_ref(),
+        }
+    }
+
+    /// Other source sites needed to explain a conflict or import cycle.
+    #[must_use]
+    pub fn related_sources(&self) -> &[SourceSpan] {
+        match self {
+            Self::DuplicateDeclaration { sites, .. } => {
+                sites.split_last().map_or(&[], |(_, preceding)| preceding)
+            }
+            Self::DuplicatePublicId { first, .. } => std::slice::from_ref(first),
+            Self::CyclicImport { related, .. } => related,
+            Self::InvalidNominalDeclaration { reason } => match reason.as_ref() {
+                ProjectNominalDeclarationError::DuplicateTypeParameter { first, .. } => {
+                    std::slice::from_ref(first)
+                }
+                _ => &[],
+            },
+            _ => &[],
         }
     }
 }
@@ -332,9 +352,26 @@ impl fmt::Display for ProjectSymbolLinkError {
                     "module `{module}` declares reserved type name `{name}`"
                 )
             }
-            Self::InvalidNominalDeclaration { .. } => {
-                formatter.write_str("nominal declaration is invalid")
-            }
+            Self::InvalidNominalDeclaration { reason } => match reason.as_ref() {
+                ProjectNominalDeclarationError::DuplicateTypeParameter { name, .. } => write!(
+                    formatter,
+                    "type parameter `{}` is declared more than once",
+                    name.as_str()
+                ),
+                ProjectNominalDeclarationError::UnsupportedLifetimeParameter { .. } => {
+                    formatter.write_str("nominal declarations do not support lifetime parameters")
+                }
+                ProjectNominalDeclarationError::InvalidActionParameter { parameter, .. } => {
+                    write!(formatter, "invalid Action parameter at index {parameter}")
+                }
+                ProjectNominalDeclarationError::InvalidName { .. }
+                | ProjectNominalDeclarationError::RecoveredName { .. } => {
+                    formatter.write_str("nominal declaration requires a valid name")
+                }
+                ProjectNominalDeclarationError::Limit { .. } => {
+                    formatter.write_str("nominal declaration limit exceeded")
+                }
+            },
             Self::Limit { .. } => formatter.write_str("project symbol limit exceeded"),
             Self::WorkOverflow { .. } => {
                 formatter.write_str("project symbol work counter overflowed")

@@ -868,6 +868,7 @@ fn ordinary_and_dialogue_restore_roots_cannot_share_a_handle_identity() {
         view: &dialogue_view,
         frame: &frame,
         state: crate::dialogue::DialogueViewState {
+            read: false,
             occurrence: crate::dialogue::DialogueViewOccurrence {
                 presentation: arcweft_view::DialoguePresentationId::new(1),
                 entry: arcweft_view::DialogueEntryId::new(1),

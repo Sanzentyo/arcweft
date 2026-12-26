@@ -205,19 +205,17 @@ impl AgentTextBodyCapture<'_> {
                             && glyph.source_range.end <= range.end
                     })
                 }),
-            BodyCaptureSelector::Ruby(_) => {
-                u32::try_from(cluster_index).ok().is_some_and(|cluster| {
-                    let first = self
-                        .layout
-                        .glyphs
-                        .partition_point(|glyph| glyph.cluster_index < cluster);
-                    self.layout
-                        .glyphs
-                        .get(first)
-                        .is_some_and(|glyph| glyph.cluster_index == cluster)
-                        && u32::try_from(first).is_ok_and(|index| self.contains_glyph(index))
-                })
-            }
+            BodyCaptureSelector::Ruby(_) => u32::try_from(cluster_index).is_ok_and(|cluster| {
+                let first = self
+                    .layout
+                    .glyphs
+                    .partition_point(|glyph| glyph.cluster_index < cluster);
+                self.layout
+                    .glyphs
+                    .get(first)
+                    .is_some_and(|glyph| glyph.cluster_index == cluster)
+                    && u32::try_from(first).is_ok_and(|index| self.contains_glyph(index))
+            }),
         }
     }
 }
@@ -805,8 +803,18 @@ pub enum AgentTextContextError {
     ObjectOwner { object_id: String },
     #[error("text object {object_id} has an invalid element range or text")]
     ObjectRange { object_id: String },
-    #[error("text context owner {owner} has an invalid prepared document: {reason}")]
-    PreparedDocument { owner: u32, reason: String },
+    #[error("text context owner {owner} has an invalid prepared document: {source}")]
+    PreparedDocument {
+        owner: u32,
+        #[source]
+        source: arcweft_text_model::PreparedTextContextError,
+    },
+    #[error("text context owner {owner} has an invalid text layout: {source}")]
+    Layout {
+        owner: u32,
+        #[source]
+        source: arcweft_text_layout::TextLayoutContextError,
+    },
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -1235,18 +1243,18 @@ fn validate_entry(entry: &AgentTextContextEntry) -> Result<(), AgentTextContextE
     if let AgentTextContextContent::PreparedDocument { context, text, .. } = &entry.content {
         context
             .validate_text(text)
-            .map_err(|error| AgentTextContextError::PreparedDocument {
+            .map_err(|source| AgentTextContextError::PreparedDocument {
                 owner: entry.owner_ordinal,
-                reason: error.to_string(),
+                source,
             })?;
     }
     entry
         .content
         .layout()
         .validate_text_context(entry.content.ranges(), entry.content.prepared_text())
-        .map_err(|error| AgentTextContextError::PreparedDocument {
+        .map_err(|source| AgentTextContextError::Layout {
             owner: entry.owner_ordinal,
-            reason: error.to_string(),
+            source,
         })?;
     Ok(())
 }

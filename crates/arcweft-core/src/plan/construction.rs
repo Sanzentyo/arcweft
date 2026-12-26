@@ -108,9 +108,9 @@ use super::variant_domains::{
 };
 use super::{
     FlowOp, FlowRuntimeId, RuntimeDialogueContentEffectSlot, RuntimeDialogueContentPlan,
-    RuntimeDialogueContentSlot, RuntimeDialogueContentTemplateManifest, RuntimeDialogueEffectSite,
-    RuntimeDialogueMark, RuntimeDialogueValueRole, RuntimeDialogueValueSite, RuntimeEntrySpec,
-    RuntimeFlow, RuntimeLineOperation, RuntimePlan, RuntimePlanTypeProjection, RuntimePureHelper,
+    RuntimeDialogueContentSlot, RuntimeDialogueContentTemplateManifest, RuntimeDialogueMark,
+    RuntimeDialogueValueRole, RuntimeDialogueValueSite, RuntimeEntrySpec, RuntimeFlow,
+    RuntimeLineOperation, RuntimePlan, RuntimePlanTypeProjection, RuntimePureHelper,
     RuntimePureProgramBinding, RuntimeTraitMethod,
 };
 
@@ -643,6 +643,10 @@ pub enum RuntimePlanBuildError {
     NonContiguousCallArgumentPosition { position: u32 },
     #[error("runtime range expression must retain at least one typed bound")]
     EmptyRangeExpression,
+    #[error("a runtime choice cannot wait without options")]
+    EmptyChoice,
+    #[error("a choice repeats option ID `{id}`")]
+    DuplicateChoiceOption { id: String },
     #[error("runtime sequence expected {expected} item(s), found {actual}")]
     SequenceLengthMismatch { expected: u64, actual: usize },
     #[error(
@@ -4370,7 +4374,6 @@ mod tests {
             .unwrap();
         let first = admitted.local_ids()[0].clone();
         let unused = admitted.local_ids()[1].clone();
-        assert_eq!(first, first.clone());
         assert_ne!(first, unused);
         assert_eq!(builder.locals.lock().unwrap().len(), 0);
         let pattern = |local| {

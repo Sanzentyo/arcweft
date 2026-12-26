@@ -1,0 +1,15 @@
+entry cli @entry.main { goto @flow.main }
+
+struct Row { enabled: bool, score: i64 }
+
+flow main() -> i64 {
+    let rows: Vec<Row> = [
+        Row { enabled = true, score = 40i64 },
+        Row { enabled = false, score = 100i64 },
+        Row { enabled = true, score = 2i64 }
+    ]
+    let scores = rows
+        |> filter(_.enabled)
+        |> map(_.score)
+    return scores.sum()
+}

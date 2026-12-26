@@ -104,6 +104,7 @@ impl<'a> DialogueFxEvaluator<'a> {
         self.application_error(
             application,
             FxDiagnosticCode::UnsupportedCapability,
+            None,
             message,
         );
     }
@@ -113,13 +114,19 @@ impl<'a> DialogueFxEvaluator<'a> {
         application: &FxApplication,
         error: &FxRenderResourceError,
     ) {
-        self.application_error(application, error.diagnostic_code(), error.to_string());
+        self.application_error(
+            application,
+            error.diagnostic_code(),
+            error.resource().cloned(),
+            error.to_string(),
+        );
     }
 
     fn application_error(
         &mut self,
         application: &FxApplication,
         code: FxDiagnosticCode,
+        resource: Option<arcweft_presentation::fx::FxResourceId>,
         message: impl Into<String>,
     ) {
         let instance = self
@@ -131,6 +138,7 @@ impl<'a> DialogueFxEvaluator<'a> {
             code,
             FxDiagnosticContext {
                 definition: Some(application.definition().clone()),
+                resource,
                 instance,
                 source_range: application.source_range(),
                 ..FxDiagnosticContext::default()

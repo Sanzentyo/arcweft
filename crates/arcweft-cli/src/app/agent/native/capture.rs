@@ -31,36 +31,10 @@ pub(super) struct AgentCaptureReadRequest {
     pub(super) uri: String,
     pub(super) image_kind: AgentObserveImageKind,
     pub(super) capture_kind: AgentObserveCaptureKind,
-    pub(super) scope: AgentCaptureScope,
+    pub(super) scope: AgentImageScope,
     pub(super) page: usize,
     pub(super) capture_step: usize,
     pub(super) capture_time_seconds: f32,
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum AgentCaptureScope {
-    Viewport,
-    View(String),
-    Layer(String),
-    Object(String),
-}
-
-impl AgentCaptureScope {
-    /// A scope query reports its missing target without selecting another crop.
-    pub(super) fn missing_observed_target<'a>(
-        &'a self,
-        layers: &[AgentObservedLayer],
-        views: &[AgentObservedView],
-        objects: &[AgentObservedObject],
-    ) -> Option<(&'static str, &'a str)> {
-        let (kind, id, present) = match self {
-            Self::Viewport => return None,
-            Self::View(id) => ("view", id, views.iter().any(|value| &value.id == id)),
-            Self::Layer(id) => ("layer", id, layers.iter().any(|value| &value.id == id)),
-            Self::Object(id) => ("object", id, objects.iter().any(|value| &value.id == id)),
-        };
-        (!present).then_some((kind, id.as_str()))
-    }
 }
 
 pub(super) fn agent_capture_request_from_uri(
@@ -79,27 +53,26 @@ pub(super) fn agent_capture_request_from_uri(
         "rgba" => AgentObserveImageKind::RawRgba,
         _ => return None,
     };
-    let (capture_stem, capture_kind) = if let Some(base) = stem.strip_suffix(".object-id") {
-        (base, AgentObserveCaptureKind::ObjectId)
-    } else if let Some(base) = stem.strip_suffix(".mask") {
-        (base, AgentObserveCaptureKind::Mask)
-    } else if stem == "object-id" {
-        ("", AgentObserveCaptureKind::ObjectId)
-    } else if stem == "mask" {
-        ("", AgentObserveCaptureKind::Mask)
-    } else {
-        (stem, AgentObserveCaptureKind::Color)
-    };
-    let scope = if capture_stem.is_empty() || capture_stem == "color" {
-        AgentCaptureScope::Viewport
-    } else if let Some(view) = capture_stem.strip_prefix("view.") {
-        AgentCaptureScope::View(view.to_owned())
-    } else if let Some(layer) = capture_stem.strip_prefix("layer.") {
-        AgentCaptureScope::Layer(layer.to_owned())
-    } else if let Some(object) = capture_stem.strip_prefix("object.") {
-        AgentCaptureScope::Object(object.to_owned())
-    } else {
-        return None;
+    let (scope, capture_kind) = match stem {
+        "color" => (AgentImageScope::Viewport, AgentObserveCaptureKind::Color),
+        "object-id" => (AgentImageScope::Viewport, AgentObserveCaptureKind::ObjectId),
+        "mask" => (AgentImageScope::Viewport, AgentObserveCaptureKind::Mask),
+        _ => {
+            let (target, component) = stem.split_once('.')?;
+            let (component, kind) = match component.rsplit_once('.') {
+                Some((id, "object-id")) => (id, AgentObserveCaptureKind::ObjectId),
+                Some((id, "mask")) => (id, AgentObserveCaptureKind::Mask),
+                _ => (component, AgentObserveCaptureKind::Color),
+            };
+            let id = super::image_mapping::decode_capture_component(component)?;
+            let scope = match target {
+                "view" => AgentImageScope::View { id },
+                "layer" => AgentImageScope::Layer { id },
+                "object" => AgentImageScope::Object { id },
+                _ => return None,
+            };
+            (scope, kind)
+        }
     };
     Some(AgentCaptureReadRequest {
         uri: uri.to_owned(),
@@ -116,14 +89,7 @@ pub(super) fn agent_capture_uri_query(uri: &str) -> Option<(&str, usize)> {
     let Some((base, query)) = uri.split_once('?') else {
         return Some((uri, 0));
     };
-    let mut page = 0;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=')?;
-        match key {
-            "page" => page = value.parse::<usize>().ok()?,
-            _ => return None,
-        }
-    }
+    let page = query.strip_prefix("page=")?.parse::<usize>().ok()?;
     Some((base, page))
 }
 
@@ -346,7 +312,7 @@ pub(super) fn agent_capture_image(
 
 fn agent_current_capture_page(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
     requested: usize,
 ) -> Result<usize, ExitCode> {
     let selection = agent_capture_object_selection(report, scope)?;
@@ -385,7 +351,7 @@ fn agent_raster_for_request(
     // Leaf text descriptors own their exact sampled geometry. Their backing
     // cluster attachment may be broader than one physical glyph or proxy;
     // aggregate object/view/layer scopes still union visible descendants.
-    let leaf_text_scope = matches!(request.scope, AgentCaptureScope::Object(_))
+    let leaf_text_scope = matches!(request.scope, AgentImageScope::Object { .. })
         && selection.roots.first().is_some_and(|object| {
             object.rich_text_ref.as_ref().is_some_and(|element| {
                 matches!(
@@ -406,15 +372,15 @@ fn agent_raster_for_request(
         .or_else(|| agent_capture_scope_bbox(report, &request.scope));
     let composition = match request.capture_kind {
         AgentObserveCaptureKind::Color => match request.scope {
-            AgentCaptureScope::Viewport => AgentImageComposition::Framebuffer,
-            AgentCaptureScope::Object(_)
-            | AgentCaptureScope::View(_)
-            | AgentCaptureScope::Layer(_) => AgentImageComposition::MaskedFramebufferCrop,
+            AgentImageScope::Viewport => AgentImageComposition::Framebuffer,
+            AgentImageScope::Object { .. }
+            | AgentImageScope::View { .. }
+            | AgentImageScope::Layer { .. } => AgentImageComposition::MaskedFramebufferCrop,
         },
         AgentObserveCaptureKind::ObjectId => AgentImageComposition::ObjectIdAttachment,
         AgentObserveCaptureKind::Mask => AgentImageComposition::MaskAttachment,
     };
-    if matches!(request.scope, AgentCaptureScope::Viewport) {
+    if matches!(request.scope, AgentImageScope::Viewport) {
         return Ok(agent_viewport_raster(
             request,
             frame,
@@ -437,7 +403,9 @@ fn agent_viewport_raster(
 ) -> AgentRasterCapture {
     let content_pixels = frame
         .mask_rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[3] != 0)
         .count()
         .try_into()
@@ -561,7 +529,7 @@ fn agent_scoped_raster(
 
 fn agent_capture_object_id_remap(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
     selection: &AgentCaptureObjectSelection<'_>,
 ) -> BTreeMap<[u8; 4], [u8; 4]> {
     let root_ids = selection
@@ -574,10 +542,10 @@ fn agent_capture_object_id_remap(
         .iter()
         .map(|object| {
             let selected_id = match scope {
-                AgentCaptureScope::Object(id) => id.as_str(),
-                AgentCaptureScope::Viewport
-                | AgentCaptureScope::View(_)
-                | AgentCaptureScope::Layer(_) => {
+                AgentImageScope::Object { id } => id.as_str(),
+                AgentImageScope::Viewport
+                | AgentImageScope::View { .. }
+                | AgentImageScope::Layer { .. } => {
                     agent_capture_root_id(report, &root_ids, object).unwrap_or(&object.id)
                 }
             };
@@ -610,20 +578,20 @@ fn agent_capture_root_id<'a>(
 
 fn agent_capture_object_selection<'a>(
     report: &'a AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
 ) -> Result<AgentCaptureObjectSelection<'a>, ExitCode> {
     let roots = match scope {
-        AgentCaptureScope::Viewport => report
+        AgentImageScope::Viewport => report
             .objects
             .iter()
             .filter(|object| object.visible)
             .collect::<Vec<_>>(),
-        AgentCaptureScope::Layer(layer) => report
+        AgentImageScope::Layer { id: layer } => report
             .objects
             .iter()
             .filter(|object| object.visible && agent_object_matches_layer(object, layer))
             .collect(),
-        AgentCaptureScope::View(view_id) => {
+        AgentImageScope::View { id: view_id } => {
             let Some(view) = agent_view_scope_for_id(report, view_id) else {
                 agent_report_missing_capture_scope(scope);
                 return Err(ExitCode::from(2));
@@ -638,19 +606,19 @@ fn agent_capture_object_selection<'a>(
                 })
                 .collect()
         }
-        AgentCaptureScope::Object(object_id) => report
+        AgentImageScope::Object { id: object_id } => report
             .objects
             .iter()
             .find(|object| object.visible && object.id == *object_id)
             .into_iter()
             .collect::<Vec<_>>(),
     };
-    if roots.is_empty() && !matches!(scope, AgentCaptureScope::Viewport) {
+    if roots.is_empty() && !matches!(scope, AgentImageScope::Viewport) {
         agent_report_missing_capture_scope(scope);
         return Err(ExitCode::from(2));
     }
     let mut coverage_roots = roots.clone();
-    if let AgentCaptureScope::Object(_) = scope
+    if let AgentImageScope::Object { .. } = scope
         && let Some(root) = roots.first().copied()
         && root.rich_text_ref.is_some()
     {
@@ -710,21 +678,8 @@ fn agent_expand_capture_descendants<'a>(
         .collect()
 }
 
-fn agent_report_missing_capture_scope(scope: &AgentCaptureScope) {
-    match scope {
-        AgentCaptureScope::Viewport => {
-            eprintln!("error: no observed viewport is available for capture");
-        }
-        AgentCaptureScope::Layer(layer) => {
-            eprintln!("error: no observed object matches resource layer {layer}");
-        }
-        AgentCaptureScope::View(view) => {
-            eprintln!("error: no observed view matches resource view {view}");
-        }
-        AgentCaptureScope::Object(object) => {
-            eprintln!("error: no observed object matches resource object {object}");
-        }
-    }
+fn agent_report_missing_capture_scope(scope: &AgentImageScope) {
+    eprintln!("error: no observed object matches capture scope {scope}");
 }
 
 fn agent_capture_objects_bbox(
@@ -781,7 +736,7 @@ pub(super) fn agent_capture_result_from_raster(
     let image = AgentImageResource {
         kind: agent_image_kind(request.capture_kind),
         renderer: AgentImageRenderer::Native,
-        scope: agent_image_scope_for_capture_scope(&request.scope),
+        scope: request.scope.clone(),
         composition: capture.composition,
         page: request.page,
         capture_step: request.capture_step,
@@ -807,9 +762,9 @@ pub(super) fn agent_capture_result_from_raster(
 
 pub(super) fn agent_image_object_for_capture_scope(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
 ) -> Option<AgentImageObjectRef> {
-    let AgentCaptureScope::Object(object_id) = scope else {
+    let AgentImageScope::Object { id: object_id } = scope else {
         return None;
     };
     report
@@ -821,9 +776,9 @@ pub(super) fn agent_image_object_for_capture_scope(
 
 pub(super) fn agent_image_view_for_capture_scope(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
 ) -> Option<AgentImageViewRef> {
-    let AgentCaptureScope::View(view_id) = scope else {
+    let AgentImageScope::View { id: view_id } = scope else {
         return None;
     };
     report
@@ -902,7 +857,7 @@ pub(super) fn agent_selected_capture_metadata_from_raster(
     capture: &AgentRasterCapture,
     content_bbox: Option<AgentImageContentBBox>,
 ) -> Option<AgentSelectedCaptureMetadata> {
-    if matches!(request.scope, AgentCaptureScope::Viewport) {
+    if matches!(request.scope, AgentImageScope::Viewport) {
         return None;
     }
     let unclipped = agent_capture_scope_bbox(report, &request.scope)
@@ -911,7 +866,6 @@ pub(super) fn agent_selected_capture_metadata_from_raster(
     let mask = agent_capture_mask_for_scope(report, request, capture, content_bbox, &clipped);
     Some(agent_selected_capture_metadata_for_ref(
         AgentSelectedCaptureMetadataSpec {
-            scope: &request.scope,
             kind: agent_image_kind(request.capture_kind),
             composition: capture.composition,
             unclipped: &unclipped,
@@ -949,27 +903,27 @@ pub(super) fn agent_capture_bbox_from_raster(
 
 pub(super) fn agent_capture_scope_bbox(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
 ) -> Option<AgentBBox> {
     match scope {
-        AgentCaptureScope::Viewport => Some(AgentBBox {
+        AgentImageScope::Viewport => Some(AgentBBox {
             space: AgentCoordinateSpace::Viewport,
             x: 0,
             y: 0,
             width: report.viewport.width.max(1),
             height: report.viewport.height.max(1),
         }),
-        AgentCaptureScope::Layer(layer_id) => report
+        AgentImageScope::Layer { id: layer_id } => report
             .layers
             .iter()
             .find(|layer| layer.id == *layer_id)
             .map(|layer| layer.bbox.clone()),
-        AgentCaptureScope::View(view_id) => report
+        AgentImageScope::View { id: view_id } => report
             .views
             .iter()
             .find(|view| view.id == *view_id)
             .map(|view| view.bbox.clone()),
-        AgentCaptureScope::Object(object_id) => report
+        AgentImageScope::Object { id: object_id } => report
             .objects
             .iter()
             .find(|object| object.id == *object_id)
@@ -979,13 +933,13 @@ pub(super) fn agent_capture_scope_bbox(
 
 pub(super) fn agent_capture_source_identity(
     report: &AgentObservationReport,
-    scope: &AgentCaptureScope,
+    scope: &AgentImageScope,
 ) -> AgentCaptureSourceIdentity {
     match scope {
-        AgentCaptureScope::Viewport => {
+        AgentImageScope::Viewport => {
             AgentCaptureSourceIdentity::viewport(report.viewport.width, report.viewport.height)
         }
-        AgentCaptureScope::Layer(layer_id) => report
+        AgentImageScope::Layer { id: layer_id } => report
             .layers
             .iter()
             .find(|layer| layer.id == *layer_id)
@@ -996,7 +950,7 @@ pub(super) fn agent_capture_source_identity(
                 },
                 AgentCaptureSourceIdentity::from_layer,
             ),
-        AgentCaptureScope::View(view_id) => report
+        AgentImageScope::View { id: view_id } => report
             .views
             .iter()
             .find(|view| view.id == *view_id)
@@ -1009,7 +963,7 @@ pub(super) fn agent_capture_source_identity(
                 },
                 AgentCaptureSourceIdentity::from_view,
             ),
-        AgentCaptureScope::Object(object_id) => report
+        AgentImageScope::Object { id: object_id } => report
             .objects
             .iter()
             .find(|object| object.id == *object_id)
@@ -1036,15 +990,15 @@ pub(super) fn agent_capture_mask_for_scope(
     content_bbox: Option<AgentImageContentBBox>,
     clipped: &AgentBBox,
 ) -> Option<AgentSelectedCaptureMask> {
-    if matches!(request.scope, AgentCaptureScope::Viewport) {
+    if matches!(request.scope, AgentImageScope::Viewport) {
         return None;
     }
     let bounds = agent_layout_rect_from_bbox(clipped);
     let object_ids = capture.selected_object_ids.clone();
     let layer_ids = match &request.scope {
-        AgentCaptureScope::Viewport => Vec::new(),
-        AgentCaptureScope::Layer(layer_id) => vec![layer_id.clone()],
-        AgentCaptureScope::View(_) | AgentCaptureScope::Object(_) => object_ids
+        AgentImageScope::Viewport => Vec::new(),
+        AgentImageScope::Layer { id: layer_id } => vec![layer_id.clone()],
+        AgentImageScope::View { .. } | AgentImageScope::Object { .. } => object_ids
             .iter()
             .filter_map(|id| report.objects.iter().find(|object| object.id == *id))
             .flat_map(agent_object_layers)

@@ -90,57 +90,105 @@ fn program() -> AwbcProgram {
 
 #[test]
 fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_captures() {
+    use crate::presentation::{
+        RuntimePresentationFactoryCallError as FactoryError,
+        RuntimePresentationResourceLayoutError as LayoutError,
+    };
+    #[derive(Debug)]
+    enum Fault {
+        Context,
+        Signature,
+        Result,
+        SignatureArity,
+        ArgumentArity,
+        InputIdentity,
+        RegisterIdentity,
+        Destination,
+        DestinationBounds,
+        DestinationType,
+        ResultOwner,
+        ExplicitScope,
+    }
+    use Fault::*;
     for rejection in [
-        "context",
-        "signature",
-        "count",
-        "input identity",
-        "register identity",
-        "destination",
-        "destination bounds",
-        "destination type",
-        "result owner",
-        "explicit scope",
+        Context,
+        Signature,
+        Result,
+        SignatureArity,
+        ArgumentArity,
+        InputIdentity,
+        RegisterIdentity,
+        Destination,
+        DestinationBounds,
+        DestinationType,
+        ResultOwner,
+        ExplicitScope,
     ] {
         let mut program = program();
         let mut args = vec![AwbcRegisterId(0)];
         let mut dst = Some(AwbcRegisterId(1));
+        let string = program.runtime_types[0].semantic_identity();
+        let alias = program.runtime_types[4].semantic_identity();
+        let handle = program.runtime_types[3].semantic_identity();
+        let input_error = FactoryError::InputType {
+            index: 0,
+            expected: string,
+            actual: Some(alias),
+        };
+        let arity = FactoryError::Arguments {
+            expected: 1,
+            actual: 0,
+        };
         let expected = match rejection {
-            "context" => "execution context",
-            "signature" => {
+            Context => VmError::MissingExecutionContext,
+            Signature => {
+                program.intrinsics[0].signature = AwbcSignatureId(99);
+                VmError::MissingSignature(AwbcSignatureId(99))
+            }
+            Result => {
                 program.signatures[1].result = None;
-                "no result type"
+                VmError::MissingPresentationResult(AwbcSignatureId(1))
             }
-            "count" => {
+            SignatureArity => {
+                program.signatures[1].params.clear();
+                LayoutError::Factory(arity).into()
+            }
+            ArgumentArity => {
                 args.clear();
-                "invalid call signature"
+                LayoutError::Factory(arity).into()
             }
-            "input identity" => {
+            InputIdentity => {
                 program.signatures[1].params[0] = AwbcTypeId(4);
-                "requires type"
+                LayoutError::Factory(input_error).into()
             }
-            "register identity" => {
+            RegisterIdentity => {
                 program.frame_layouts[0].slots[0].ty = AwbcTypeId(4);
-                "requires type"
+                LayoutError::Factory(input_error).into()
             }
-            "destination" => {
+            Destination => {
                 dst = None;
-                "invalid call signature"
+                VmError::MissingPresentationDestination(AwbcIntrinsicId(0))
             }
-            "destination bounds" => {
+            DestinationBounds => {
                 dst = Some(AwbcRegisterId(99));
-                "register 99"
+                VmError::Fiber(FiberStateError::RegisterOutOfBounds {
+                    register: 99,
+                    layout: 0,
+                })
             }
-            "destination type" => {
+            DestinationType => {
                 program.frame_layouts[0].slots[1].ty = AwbcTypeId(0);
-                "different type"
+                VmError::PresentationDestinationType {
+                    expected: handle,
+                    actual: Some(string),
+                }
             }
-            "result owner" => {
+            ResultOwner => {
                 program.signatures[1].result = Some(AwbcTypeId(0));
                 program.frame_layouts[0].slots[1].ty = AwbcTypeId(0);
-                "invalid Handle result"
+                LayoutError::Factory(FactoryError::ResultType { result: string }).into()
             }
-            "explicit scope" => {
+            ExplicitScope => {
                 let RuntimeCallTarget::PresentationFactory(call) = &program.intrinsics[0].identity
                 else {
                     unreachable!()
@@ -200,9 +248,8 @@ fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_cap
                 program.signatures[1].params.push(AwbcTypeId(0));
                 args.push(AwbcRegisterId(0));
                 program.canonicalize_string_table();
-                "actual lexical scope capability"
+                LayoutError::Factory(FactoryError::ExplicitScope).into()
             }
-            _ => unreachable!(),
         };
         let mut fiber = FiberState::for_entry(&program, AwbcEntryId(0), 1, 64).unwrap();
         let input = String::from("retained capture allocation");
@@ -215,14 +262,8 @@ fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_cap
         let before_cursor = fiber.cursor;
         let mut storage = None;
         let mut execution = VmExecutionResources {
-            context: None,
             presentation: Some(&mut storage),
-            actions: None,
-            registry: None,
-            reached_flow_presentation: None,
-            line_presentation: None,
-            presentation_custody: None,
-            instruction: None,
+            ..VmExecutionResources::default()
         };
         let mut observations = Vec::new();
         let error = execute_instruction(
@@ -239,27 +280,27 @@ fn factory_call_rejects_invalid_metadata_and_missing_authority_before_moving_cap
             &mut observations,
         )
         .unwrap_err();
-        assert!(error.to_string().contains(expected), "{rejection}: {error}");
+        assert_eq!(error, expected, "{rejection:?}");
         let RuntimeValue::String(input) = fiber
             .active_frame()
             .unwrap()
             .register(AwbcRegisterId(0))
             .unwrap()
         else {
-            panic!("{rejection}: original capture remains owned by its register");
+            panic!("{rejection:?}: original capture remains owned by its register");
         };
-        assert_eq!(input, "retained capture allocation", "{rejection}");
-        assert_eq!(input.as_ptr(), pointer, "{rejection}");
+        assert_eq!(input, "retained capture allocation", "{rejection:?}");
+        assert_eq!(input.as_ptr(), pointer, "{rejection:?}");
         assert!(
             fiber
                 .active_frame()
                 .unwrap()
                 .register(AwbcRegisterId(1))
                 .is_err(),
-            "{rejection}"
+            "{rejection:?}"
         );
-        assert_eq!(fiber.cursor, before_cursor, "{rejection}");
-        assert!(observations.is_empty(), "{rejection}");
-        assert!(storage.is_none(), "{rejection}");
+        assert_eq!(fiber.cursor, before_cursor, "{rejection:?}");
+        assert!(observations.is_empty(), "{rejection:?}");
+        assert!(storage.is_none(), "{rejection:?}");
     }
 }

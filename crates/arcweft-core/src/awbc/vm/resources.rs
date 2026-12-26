@@ -12,7 +12,6 @@ use crate::effect::{
 use crate::presentation::resources::{
     PresentationBanks, PresentationBody, PresentationScopeExit, PresentationScopeTarget,
 };
-use crate::value::ownership::RuntimeValueOwnershipRequirement;
 use crate::value::{RuntimePayload, RuntimeRetainedValueAdmission, RuntimeStoredValue};
 use arcweft_interaction_model::presentation::PresentationSlotAddress;
 
@@ -154,10 +153,10 @@ impl VmPresentationSlotRemoval {
                         .get(register.index())
                         .is_some_and(|slot| slot.ty == *ty)
             })
-            || !layout
+            || layout
                 .slots
                 .get(destination.index())
-                .is_some_and(|slot| slot.ty == result)
+                .is_none_or(|slot| slot.ty != result)
             || destination.index() >= frame.registers.len()
         {
             return Err(invalid().into());
@@ -183,7 +182,7 @@ impl VmPresentationSlotRemoval {
 impl<'execution> VmPresentationCustody<'execution> {
     pub(in crate::awbc) fn from_admitted_checkpoint(
         admission: &'execution RuntimeRetainedValueAdmission,
-        fiber: &crate::awbc::fiber::AwbcFiberStateSnapshot,
+        fiber: &crate::awbc::fiber::InstructionRollback,
         slot_removal: Option<&'execution Result<PresentationSlotAddress, VmError>>,
     ) -> Option<Self> {
         Some(Self {
@@ -489,8 +488,7 @@ impl VmExecutionResources<'_> {
         args: &[AwbcRegisterId],
     ) -> Result<(), VmError> {
         use crate::effect::{
-            RuntimeEffectMaterializeError, RuntimeRegistryOwner, RuntimeRegistryStateUpdate,
-            RuntimeRegistryWriteSource,
+            RuntimeEffectMaterializeError, RuntimeRegistryOwner, RuntimeRegistryWriteSource,
         };
 
         let missing = RuntimeEffectMaterializeError::RegistryContextRequired;
@@ -889,80 +887,41 @@ impl VmExecutionResources<'_> {
         Ok(())
     }
 
-    /// Check the original execution authority before any operand is moved or
-    /// copied out of its register. A context for equal bytes is not its lease.
-    pub(super) fn validate_presentation_factory(
-        &self,
-        program: &AwbcProgram,
-        call: &crate::presentation::RuntimePresentationFactoryCall,
-        count: usize,
-        result: crate::pattern::RuntimeSemanticTypeId,
-    ) -> Result<(), VmError> {
-        let error = |cause: &dyn std::fmt::Display| VmError::Runtime(cause.to_string());
-        call.validate_argument_count(count)
-            .map_err(|cause| error(&cause))?;
-        call.result_owner(
-            crate::program_types::RuntimeProgramTypes::Awbc(program),
-            result,
-        )
-        .map_err(|cause| error(&cause))?;
-        let context = self.context.ok_or(VmError::MissingExecutionContext)?;
-        let admitted = context.admitted_program(program)?;
-        if admitted.original_task_source().is_none() || self.presentation.is_none() {
-            return Err(VmError::MissingExecutionContext);
-        }
-        Ok(())
-    }
-
     pub(super) fn banks_mut(
         &mut self,
     ) -> Option<&mut PresentationBanks<PresentationBody<RuntimePayload>>> {
         self.presentation.as_deref_mut().and_then(Option::as_mut)
     }
 
-    pub(super) fn validate_presentation_view(
-        &self,
+    pub(super) fn construct_presentation_view(
+        &mut self,
         program: &AwbcProgram,
-        fiber: &FiberState,
-        call: &crate::presentation::RuntimePresentationViewCall,
-        count: usize,
+        fiber: &mut FiberState,
+        call: &std::sync::Arc<crate::presentation::RuntimePresentationViewCall>,
+        args: &[AwbcRegisterId],
         result: crate::pattern::RuntimeSemanticTypeId,
-    ) -> Result<(), VmError> {
-        call.validate_argument_count(count)
+    ) -> Result<crate::value::RuntimeValue, VmError> {
+        call.validate_argument_count(args.len())
             .and_then(|()| {
                 call.validate_result(
                     crate::program_types::RuntimeProgramTypes::Awbc(program),
                     result,
                 )
             })
-            .map_err(|cause| VmError::Runtime(cause.to_string()))?;
-        let admitted = self
-            .context
-            .ok_or(VmError::MissingExecutionContext)?
-            .admitted_program(program)?;
-        if admitted.original_task_source().is_none() || self.presentation.is_none() {
-            return Err(VmError::MissingExecutionContext);
-        }
-        self.require_presentation_custody(program, fiber)?;
-        Ok(())
-    }
-
-    pub(super) fn construct_presentation_view(
-        &mut self,
-        program: &AwbcProgram,
-        fiber: &FiberState,
-        call: &std::sync::Arc<crate::presentation::RuntimePresentationViewCall>,
-        values: Vec<crate::value::RuntimeValue>,
-        result: crate::pattern::RuntimeSemanticTypeId,
-    ) -> Result<crate::value::RuntimeValue, VmError> {
-        self.validate_presentation_view(program, fiber, call, values.len(), result)?;
-        self.presentation_custody = None;
+            .map_err(crate::presentation::RuntimePresentationResourceLayoutError::from)?;
         let context = self.context.ok_or(VmError::MissingExecutionContext)?;
         let admitted = context.admitted_program(program)?;
-        let owner = context.program_owner(program)?;
+        let owner = self.require_presentation_custody(program, fiber)?;
         let source = admitted
             .original_task_source()
             .ok_or(VmError::MissingExecutionContext)?;
+        if self.presentation.is_none() {
+            return Err(VmError::MissingExecutionContext);
+        }
+        let values = fiber
+            .active_frame_mut()?
+            .take_register_values(program, args)?;
+        self.presentation_custody = None;
         let mut admission =
             admitted.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
         let error = |cause| VmError::PresentationAdmission(Box::new(cause));
@@ -987,26 +946,35 @@ impl VmExecutionResources<'_> {
             .map_err(error)
     }
 
+    /// Check the original execution authority before any operand is moved or
+    /// copied out of its register. A context for equal bytes is not its lease.
     pub(super) fn construct_presentation_factory(
         &mut self,
         program: &AwbcProgram,
         fiber: &mut FiberState,
         call: &std::sync::Arc<crate::presentation::RuntimePresentationFactoryCall>,
-        values: Vec<crate::value::RuntimeValue>,
+        args: &[AwbcRegisterId],
         result: crate::pattern::RuntimeSemanticTypeId,
     ) -> Result<crate::value::RuntimeValue, VmError> {
         use crate::{
             entry::RuntimeSchemaLimits, presentation::resources::PresentationLedgerLimits,
             value::RuntimeValue,
         };
-        let error = |cause: &dyn std::fmt::Display| VmError::Runtime(cause.to_string());
-        self.validate_presentation_factory(program, call, values.len(), result)?;
+        fn construction(cause: impl Into<crate::value::AwbcRuntimeValueSnapshotError>) -> VmError {
+            VmError::PresentationConstruction(Box::new(cause.into()))
+        }
+        let handle_owner = call
+            .validate_argument_count(args.len())
+            .and_then(|()| {
+                call.result_owner(
+                    crate::program_types::RuntimeProgramTypes::Awbc(program),
+                    result,
+                )
+            })
+            .map_err(crate::presentation::RuntimePresentationResourceLayoutError::from)?;
         let context = self.context.ok_or(VmError::MissingExecutionContext)?;
         let admitted = context.admitted_program(program)?;
         let owner = context.program_owner(program)?;
-        let handle_owner = call
-            .result_owner(owner.types(), result)
-            .map_err(|cause| error(&cause))?;
         let source = admitted
             .original_task_source()
             .ok_or(VmError::MissingExecutionContext)?;
@@ -1015,20 +983,21 @@ impl VmExecutionResources<'_> {
             .presentation
             .as_deref_mut()
             .ok_or(VmError::MissingExecutionContext)?;
+        let values = fiber
+            .active_frame_mut()?
+            .take_register_values(program, args)?;
         let mut admission = admitted.retained_value_admission(limits);
         if let Some(banks) = storage.as_ref() {
             banks
                 .admit_retained(&owner, context.artifact(), &mut admission)
-                .map_err(|cause| error(&cause))?;
+                .map_err(construction)?;
         }
-        fiber
-            .admit_retained(&mut admission)
-            .map_err(|cause| error(&cause))?;
+        fiber.admit_retained(&mut admission).map_err(construction)?;
         let binding = fiber.active_frame()?.type_instantiation.clone();
         let body = RuntimeValue::Tuple(values);
         let site = call
             .registration_site(&mut admission, &body)
-            .map_err(|cause| error(&cause))?;
+            .map_err(construction)?;
         let resource = admission
             .construct_presentation_resource(
                 source.clone(),
@@ -1038,7 +1007,7 @@ impl VmExecutionResources<'_> {
                 binding.clone(),
                 RuntimePayload::new(body),
             )
-            .map_err(|cause| error(&cause))?;
+            .map_err(construction)?;
         let banks = storage.get_or_insert_with(|| {
             PresentationBanks::new(
                 owner.clone(),
@@ -1048,16 +1017,14 @@ impl VmExecutionResources<'_> {
         });
         banks
             .preflight_registration_site(&owner, fiber.presentation_bank(), &site)
-            .map_err(|cause| error(&cause))?;
+            .map_err(construction)?;
         let ledger = banks
             .ledger_mut(fiber.presentation_bank())
-            .map_err(|cause| error(&cause))?;
-        ledger
-            .preflight_register(&owner)
-            .map_err(|cause| error(&cause))?;
+            .map_err(construction)?;
+        ledger.preflight_register(&owner).map_err(construction)?;
         let scope = fiber
             .bind_presentation_scope(&owner, ledger)
-            .map_err(|cause| error(&cause))?;
+            .map_err(construction)?;
         let token = banks
             .register_and_retire(
                 &owner,
@@ -1069,10 +1036,10 @@ impl VmExecutionResources<'_> {
                     value: RuntimePayload::new(resource),
                 },
             )
-            .map_err(|cause| error(&cause.cause))?;
+            .map_err(|cause| construction(cause.cause))?;
         handle_owner
             .try_wrap(token.encode_payload())
-            .map_err(|cause| error(&cause))
+            .map_err(construction)
     }
 
     /// Admit every actual result resource while it still lives in its source

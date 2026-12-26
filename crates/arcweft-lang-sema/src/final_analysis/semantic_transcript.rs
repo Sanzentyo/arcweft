@@ -35,7 +35,7 @@ use arcweft_lang_hir::{
     body_edges::{HirBodyChild, HirBodyProjection},
     expr::{
         HirCallInvocation, HirCallTypeApplication, HirCallTypeApplicationTerminator,
-        HirCallTypeArgument, HirChoiceCompactAction, HirChoiceItem, HirExprKind,
+        HirCallTypeArgument, HirChoiceAction, HirChoiceStep, HirExprKind,
     },
     identity::{ExprId, PatternId},
     leaf::{HirLiteral, HirNumericSequenceRecovery},
@@ -767,6 +767,65 @@ impl FinalSemanticAnalysis {
         )
         .expression_digest(expression)
         .map_err(CheckedSemanticTranscriptError::from)
+    }
+
+    /// Validate each selected source Match before publishing this generation.
+    /// Reachability controls code emission only. Recovered alternatives such as
+    /// unselected postfix parses do not belong to the checked source graph.
+    pub(super) fn validate_source_matches(
+        &self,
+        project: HirAnalysisProjectView<'_>,
+        control: FinalSemanticAnalysisControl<'_>,
+    ) -> Result<(), super::FinalSemanticAnalysisError> {
+        use super::FinalSemanticAnalysisError as Failure;
+        use arcweft_lang_hir::project::HirMatchOwner;
+        use arcweft_lang_hir::source_index::{
+            HirExprSourceRole, HirSourceQuery, HirStmtSourceRole,
+        };
+        for (_, module) in project.modules() {
+            let expressions = module.expressions().filter_map(|(owner, expr)| {
+                (matches!(expr.kind(), HirExprKind::Match(_)) && self.expression(owner).is_some())
+                    .then_some(HirMatchOwner::Expression(owner))
+            });
+            let statements = module.statements().filter_map(|(owner, stmt)| {
+                (matches!(stmt.kind(), HirStmtKind::Match(_)) && self.statement(owner).is_some())
+                    .then_some(HirMatchOwner::Statement(owner))
+            });
+            for owner in expressions.chain(statements) {
+                control.check()?;
+                if let Err(failure) = build_checked_match_transaction(
+                    self,
+                    project,
+                    owner,
+                    CheckedMatchLimits::PRODUCTION,
+                    control,
+                ) {
+                    let error = CheckedSemanticTranscriptError::from(failure);
+                    if matches!(error, CheckedSemanticTranscriptError::Cancelled) {
+                        return Err(Failure::Cancelled);
+                    }
+                    let query = match owner {
+                        HirMatchOwner::Expression(owner) => HirSourceQuery::Expr {
+                            owner,
+                            role: HirExprSourceRole::Whole,
+                        },
+                        HirMatchOwner::Statement(owner) => HirSourceQuery::Stmt {
+                            owner,
+                            role: HirStmtSourceRole::Whole,
+                        },
+                    };
+                    let source_span = module
+                        .source_anchor(query)
+                        .map_err(|_| Failure::InvalidOwner)?
+                        .ok_or(Failure::RecoveredOwner)?;
+                    return Err(Failure::MatchCoverage {
+                        source_span,
+                        source: Box::new(error),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns one complete exhaustive Match product from this exact accepted
@@ -1535,7 +1594,7 @@ fn write_iteration(
     use super::CheckedIteration;
     match iteration {
         CheckedIteration::Builtin { family, item } => {
-            transcript_update!(hasher, &[0, iterator_family_tag(*family)]);
+            transcript_update!(hasher, &[0, family.semantic_tag()]);
             transcript_update!(hasher, item.semantic_identity_digest()?.as_bytes());
         }
         CheckedIteration::Witness {
@@ -1564,17 +1623,6 @@ fn write_iteration(
         }
     }
     Ok(())
-}
-
-const fn iterator_family_tag(family: super::CheckedIteratorFamily) -> u8 {
-    match family {
-        super::CheckedIteratorFamily::Range => 0,
-        super::CheckedIteratorFamily::Seq => 1,
-        super::CheckedIteratorFamily::Stream => 2,
-        super::CheckedIteratorFamily::Vec => 3,
-        super::CheckedIteratorFamily::Array => 4,
-        super::CheckedIteratorFamily::Slice => 5,
-    }
 }
 
 fn write_trait_conformance(
@@ -2366,6 +2414,7 @@ fn map_canonical_literal_error(
 /// callable, and body facts are written by their existing owners.
 fn write_expression_shape_atoms(
     hasher: &mut MatchTranscriptHasher<'_>,
+    module: &HirModule,
     owner: ExprId,
     kind: &HirExprKind,
     checked: &super::CheckedExpression,
@@ -2417,7 +2466,7 @@ fn write_expression_shape_atoms(
                 } if *length == sequence.elements().len() => item.as_ref(),
                 _ => return Err(SemanticTranscriptError::MissingIdentity),
             };
-            if !super::type_rules::is_integer(item) {
+            if !item.is_integer() {
                 return Err(SemanticTranscriptError::MissingIdentity);
             }
             write_len(hasher, sequence.elements().len())?;
@@ -2430,22 +2479,44 @@ fn write_expression_shape_atoms(
             }
         }
         HirExprKind::Choice(choice) => {
-            write_len(hasher, choice.body().items().len())?;
-            for item in choice.body().items() {
-                let HirChoiceItem::CompactArm(arm) = item else {
-                    return Err(SemanticTranscriptError::RecoveredOwner);
+            let menu = choice
+                .static_menu(module)
+                .map_err(|_| SemanticTranscriptError::RecoveredOwner)?;
+            write_len(hasher, menu.steps.len())?;
+            let mut tests = std::collections::BTreeMap::new();
+            for (index, step) in menu.steps.into_iter().enumerate() {
+                let parent = match step {
+                    HirChoiceStep::Test { condition, parent } => {
+                        tests.insert(condition, index);
+                        transcript_update!(hasher, &[0]);
+                        parent
+                    }
+                    HirChoiceStep::Offer(offer) => {
+                        transcript_update!(
+                            hasher,
+                            &[
+                                1,
+                                u8::from(offer.id_expression.is_some()),
+                                u8::from(offer.visible.is_some()),
+                                u8::from(offer.enabled.is_some()),
+                                u8::from(matches!(offer.action, HirChoiceAction::Out(_)))
+                            ]
+                        );
+                        offer.parent
+                    }
                 };
-                transcript_update!(hasher, &[0]);
-                transcript_update!(
-                    hasher,
-                    &[match arm.action() {
-                        HirChoiceCompactAction::Goto(_) => 0,
-                        HirChoiceCompactAction::Out(_) => 1,
-                        HirChoiceCompactAction::Missing => {
-                            return Err(SemanticTranscriptError::RecoveredOwner);
-                        }
-                    }],
-                );
+                match parent {
+                    None => transcript_update!(hasher, &[0]),
+                    Some(branch) => {
+                        transcript_update!(hasher, &[1, u8::from(branch.taken)]);
+                        write_len(
+                            hasher,
+                            *tests
+                                .get(&branch.condition)
+                                .ok_or(SemanticTranscriptError::MissingIdentity)?,
+                        )?;
+                    }
+                }
             }
         }
         HirExprKind::Call(call) => {
@@ -2812,15 +2883,15 @@ fn write_resolution_payload(
                 }
                 None => transcript_update!(hasher, &[0]),
             }
-            write_len(hasher, choice.option_ids().len())?;
-            for id in choice.option_ids() {
-                write_bytes(hasher, id.canonical_identity_bytes())?;
+            write_len(hasher, choice.routes().options().len())?;
+            for option in choice.routes().options() {
+                write_bytes(hasher, option.id().canonical_identity_bytes())?;
+                transcript_update!(hasher, &[u8::from(option.target().is_some())]);
             }
-            write_len(hasher, choice.gotos().len())?;
-            for goto in choice.gotos() {
-                transcript_update!(hasher, &goto.arm().to_le_bytes());
-                transcript_update!(hasher, goto.target().semantic_id().as_bytes());
-                transcript_update!(hasher, goto.target().value_type().as_bytes());
+            transcript_update!(hasher, &[u8::from(choice.routes().fallback().is_some())]);
+            for target in choice.routes().targets() {
+                transcript_update!(hasher, target.semantic_id().as_bytes());
+                transcript_update!(hasher, target.value_type().as_bytes());
             }
             match choice.plan() {
                 Some(plan) => {
@@ -3247,6 +3318,10 @@ fn write_value_resolution(
         }
         CheckedValueResolution::Registered(value) => {
             transcript_update!(hasher, value.as_bytes());
+        }
+        CheckedValueResolution::StandardFloat(value) => {
+            transcript_update!(hasher, &[value.format().semantic_tag()]);
+            value.with_le_bytes(|bytes| hasher.update(bytes))?;
         }
         CheckedValueResolution::Constant(literal) => {
             write_literal(
@@ -3953,7 +4028,12 @@ fn observe(need: Need<i64>) -> i64 {
             panic!("the Match body has exactly Ratio and Label selections");
         };
         assert_eq!(ratio.1, crate::types::ProgressField::Ratio);
-        assert_eq!(ratio.2.value_type(), Some(&TypeKind::F32));
+        assert_eq!(
+            ratio.2.value_type(),
+            Some(&TypeKind::Float(
+                arcweft_primitives::float::FloatFormat::F32
+            ))
+        );
         assert_eq!(label.1, crate::types::ProgressField::Label);
         assert_eq!(
             label.2.value_type(),
@@ -4363,7 +4443,7 @@ impl SemanticTranscriptGraph<'_, '_> {
                 })?,
             )?;
         }
-        write_expression_shape_atoms(&mut hasher, owner, hir.kind(), checked, analysis)?;
+        write_expression_shape_atoms(&mut hasher, module, owner, hir.kind(), checked, analysis)?;
         write_resolution_payload(
             &mut hasher,
             owner,

@@ -21,6 +21,30 @@ WebGPU, and browser permission flows. Browser-specific APIs stay behind typed
 adapter contracts. A Web host may advertise only capabilities provided by its
 registered adapter manifests.
 
+The `arcweft-runtime-observation` event carries the step report as JSON.
+Use the [task request and delivery records](../02-runtime/runtime-step-and-executors.md)
+to follow a task. Each `task_requests` entry gives the scheduling identity and,
+for a host task, its public operation. The matching `task_deliveries` entry
+carries the same `task_id` and the accepted publication cursor.
+`queued_task_events` counts events still waiting for admission.
+Direct requests appear in `host_calls` with the issuance ID and public operation.
+Empty lists for these three kinds of record are omitted. Request arguments and
+completion values stay inside the runtime. Failures expose a diagnostic code
+and, when applicable, a typed reason on the step that reports the failure.
+The status label and diagnostic message are for display.
+
+Player lifecycle events carry a plain object in `CustomEvent.detail`.
+`arcweft-player-ready` identifies the canvas by its DOM ID in `canvas`.
+The first terminal failure publishes `arcweft-player-fatal` with the same
+`canvas`, a machine-readable `code`, a display `message`, and a `kind` of
+`startup_fatal` before readiness or `runtime_fatal` afterwards. Synchronous
+Wasm creation errors expose `code` and `message` too. Environment errors
+may also identify a `field` and a `playerId`. The browser shell publishes
+the failure object as `window.__arcweftFatal` and clears the affected
+canvas's ready flag. Hosts should branch on the phase and code.
+For example, `web_player.webgpu_unavailable` identifies a missing WebGPU API,
+while `web_player.bundle_decode` identifies an unreadable bundle.
+
 Threaded Web builds require SharedArrayBuffer support and a cross-origin
 isolated context. The host must detect those requirements at runtime and retain
 a single-thread execution path when they are unavailable.

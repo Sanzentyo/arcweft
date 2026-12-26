@@ -12,7 +12,7 @@ lowering on the normal function path.
 
 Exact commands use an ordinary function and `match`:
 
-```arcw
+```arcw design
 pub enum PlayerCommand {
     Advance,
     OpenSettings,
@@ -34,7 +34,7 @@ function. Binary protocols use a `ByteCursor`. Cursor APIs own byte/character
 boundaries, end-of-input checks, resource limits, and error spans; branching
 still uses ordinary control flow.
 
-```arcw
+```arcw design
 pub fn decode_sensor_frame(bytes: &[u8])
     -> Result<SensorFrame, UsbParseError>
 {
@@ -53,7 +53,7 @@ pub fn decode_sensor_frame(bytes: &[u8])
 JSON, TOML, YAML, CSV, and other standard formats use typed codec APIs rather
 than author-defined parser syntax:
 
-```arcw
+```arcw design
 let config = try data.decode(bytes, .Json, data.shape<Config>())
 ```
 
@@ -65,7 +65,7 @@ those parsers in source.
 
 Parse errors are ordinary structured error values:
 
-```arcw
+```arcw design
 pub struct ParseError {
     pub span: TextRange,
     pub expected: Vec<ExpectedToken>,

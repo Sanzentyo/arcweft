@@ -17,6 +17,8 @@ pub mod repl_command;
 mod requests;
 pub mod server;
 pub mod session;
+#[cfg(test)]
+mod test_support;
 mod uri_key;
 
 pub use config::LspConfig;

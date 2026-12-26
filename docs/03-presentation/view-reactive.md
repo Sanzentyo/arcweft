@@ -572,6 +572,12 @@ ABI から parameter、state projection、local、repeat item を型付きで渡
 placeholder 値を実行値として使わない。context time は mount activation から
 の logical seconds、ordinal は対象内の logical instruction/item index である。
 
+`BundleViewDiagnostic` の `code` は失敗の分類を示す。詳細がある場合は
+`cause.kind` がその種類を示す。`expression` には最初に失敗した式の
+`program` が入り、実行中にトラップした場合は AWBC の `trap` 番号も入る。
+`input_budget` は入力が超えた上限を `budget` に、`style_scope` はスコープの
+拒否理由を `reason` に持つ。失敗したコントロールの mount は公開しない。
+
 Core program を必要とする retained resource は、構築・replacement の時点で
 同じ bundle の AWBC authority を必要とする。repeat の source が空でもこの条件は
 変わらない。Core program を持たない resource は AWBC なしで構築できるが、

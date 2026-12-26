@@ -2,9 +2,7 @@
 
 use super::{RuntimeScalarView as Scalar, RuntimeValueView as View};
 use crate::{
-    entry::RuntimeSchemaError,
-    math::{RuntimeDenseNumericType, RuntimeFloatWidth},
-    program_types::RuntimeProgramTypes,
+    entry::RuntimeSchemaError, math::RuntimeDenseNumericType, program_types::RuntimeProgramTypes,
 };
 use std::borrow::Cow;
 
@@ -20,6 +18,9 @@ impl<'a> View<'a> {
                 Scalar::Bool(value) => owned(value.to_string()),
                 Scalar::Int(value) => owned(value.label()),
                 Scalar::UInt(value) => owned(value.label()),
+                Scalar::F16(value) => owned(arcweft_primitives::float::format_f16(value)),
+                Scalar::BF16(value) => owned(arcweft_primitives::float::format_bf16(value)),
+                Scalar::F128(value) => owned(arcweft_primitives::float::format_f128(value)),
                 Scalar::F32(value) => owned(value.to_string()),
                 Scalar::F64(value) => owned(value.to_string()),
                 Scalar::String(value) => Cow::Borrowed(value),
@@ -36,10 +37,7 @@ impl<'a> View<'a> {
             },
             Self::DenseNumeric(value) => match value.ty() {
                 RuntimeDenseNumericType::Matrix(width) => {
-                    let name = match width {
-                        RuntimeFloatWidth::F32 => "f32",
-                        RuntimeFloatWidth::F64 => "f64",
-                    };
+                    let name = width.as_str();
                     owned(format!(
                         "matrix/{name}/{}x{}",
                         value.dimension(0)?,
@@ -47,10 +45,7 @@ impl<'a> View<'a> {
                     ))
                 }
                 RuntimeDenseNumericType::Tensor(width) => {
-                    let name = match width {
-                        RuntimeFloatWidth::F32 => "f32",
-                        RuntimeFloatWidth::F64 => "f64",
-                    };
+                    let name = width.as_str();
                     let dims = (0..value.rank())
                         .map(|index| value.dimension(index))
                         .collect::<Result<Vec<_>, _>>()?;
@@ -106,19 +101,19 @@ mod tests {
         ));
         let cases = [
             (
-                RuntimeValue::MatrixF32(DenseMatrixF32::new(2, 3, vec![0.0; 6]).unwrap()),
+                RuntimeValue::matrix_f32(DenseMatrixF32::new(2, 3, vec![0.0; 6]).unwrap()),
                 "matrix/f32/2x3",
             ),
             (
-                RuntimeValue::MatrixF64(DenseMatrixF64::new(1, 2, vec![0.0; 2]).unwrap()),
+                RuntimeValue::matrix_f64(DenseMatrixF64::new(1, 2, vec![0.0; 2]).unwrap()),
                 "matrix/f64/1x2",
             ),
             (
-                RuntimeValue::TensorF32(DenseTensorF32::new(vec![2, 1, 3], vec![0.0; 6]).unwrap()),
+                RuntimeValue::tensor_f32(DenseTensorF32::new(vec![2, 1, 3], vec![0.0; 6]).unwrap()),
                 "tensor/f32/[2, 1, 3]",
             ),
             (
-                RuntimeValue::TensorF64(DenseTensorF64::new(vec![2, 3], vec![0.0; 6]).unwrap()),
+                RuntimeValue::tensor_f64(DenseTensorF64::new(vec![2, 3], vec![0.0; 6]).unwrap()),
                 "tensor/f64/[2, 3]",
             ),
             (

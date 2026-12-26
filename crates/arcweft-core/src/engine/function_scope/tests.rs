@@ -265,8 +265,15 @@ fn failed_implicit_function_cleanup_does_not_resume_the_caller() {
         );
         engine =
             Engine::from_rollback_image(engine.inert_rollback_image().unwrap(), &owner).unwrap();
-        if let FlowFiberStatus::Failed(message) = result.fiber_status {
-            assert_eq!(message, "callee cleanup failed");
+        if let FlowFiberStatus::Failed(failure) = result.fiber_status {
+            assert_eq!(
+                failure.trap_code(),
+                Some(crate::step::RuntimeTrapCode::ExplicitPanic)
+            );
+            assert_eq!(
+                engine.effective_fiber_status(),
+                FlowFiberStatus::Failed(failure)
+            );
             assert_eq!(
                 logs,
                 [

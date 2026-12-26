@@ -4,7 +4,6 @@ use super::mcp_protocol::{
     agent_mcp_call_session_info, agent_mcp_call_signal_get, agent_mcp_resource_list,
     agent_mcp_resource_read, agent_mcp_script_run_options,
 };
-use super::mcp_rag::{AgentMcpRagCandidate, agent_mcp_rag_context_pack_from_candidates};
 use super::mcp_resources::agent_mcp_capture_time_seconds;
 use super::observe::{
     NativeAgentScriptSessionError, native_agent_invoke_input_events,
@@ -13,10 +12,10 @@ use super::observe::{
 };
 use super::repl::{
     AgentReplBinding, AgentReplConnection, AgentReplState, agent_repl_apply_connection,
-    agent_repl_parse_connection,
 };
 #[cfg(feature = "agent-repl")]
 use super::repl::{AgentReplReedlineCompleter, AgentReplReedlineValidator};
+use super::repl_cli_command::{CliConnectError, parse_connection};
 use super::repl_project_binding::agent_repl_reconcile_project_bound_bindings;
 use super::runtime_observation::agent_observe_layout_scene_graph;
 use super::*;
@@ -25,6 +24,8 @@ use arcweft_agent_protocol::{
     presentation::AgentPresentationTree, session::AgentAudioState, view::AgentViewTree,
 };
 use arcweft_agent_runner::error::AgentHostResponseKind;
+use arcweft_debug_model::chunk::{ChunkId, DebugChunk};
+use arcweft_debug_model::rag::RagQuery;
 use arcweft_debug_model::{
     diagnostic::DebugDiagnostic,
     graph::{DebugGraphEdge, DebugGraphSymbol},
@@ -32,6 +33,7 @@ use arcweft_debug_model::{
     script::DebugScriptRunOutcome,
     test_result::DebugTestResult,
 };
+use arcweft_interaction_model::input::{InputEpoch, InputSequence};
 use arcweft_text_model::LineDisplayFrame;
 use serde::Serialize;
 
@@ -45,13 +47,10 @@ fn agent_mcp_script_run_options_accept_native_runtime_arguments() {
         "path": "samples/agent-script/cli-run-smoke.awfagent",
         "native_source": "samples/rich-text-showcase/src/main.arcw",
         "entry": "entry.main",
-        "executor": "aot",
-        "pure_backend": "jit",
-        "pure_workers": 2,
-        "pure_batch_min_len": 4,
-        "pure_object_artifacts": true,
-        "math_backend": "ndarray",
-        "math_wgpu_min_elements": 16,
+        "native_steps": 3,
+        "native_max_ops": 32,
+        "signals": {"@signal.test": "true", "signal.label": "key=\"a\"\nβ"},
+        "state": {"score": 12},
         "native_mode": "game",
         "view_values": {
             "ready": true,
@@ -62,22 +61,16 @@ fn agent_mcp_script_run_options_accept_native_runtime_arguments() {
     .expect("script.run options parse native runtime arguments");
 
     assert_eq!(options.entry.as_deref(), Some("entry.main"));
-    assert_eq!(options.executor, CliRuntimeExecutorTier::Aot);
+    assert_eq!(options.native_steps, 3);
+    assert_eq!(options.native_max_ops, 32);
+    assert_eq!(options.signals[0].id, "signal.label");
     assert_eq!(
-        options.pure_backend,
-        Some(crate::app::runtime::options::CliRuntimePureBackend::Jit)
+        options.signals[0].value,
+        AgentValue::String("key=\"a\"\nβ".into())
     );
-    assert!(matches!(
-        options.pure_workers,
-        Some(CliRuntimePureWorkers::Fixed(2))
-    ));
-    assert_eq!(options.pure_batch_min_len, Some(4));
-    assert!(options.pure_object_artifacts);
-    assert_eq!(
-        options.math_backend,
-        Some(crate::app::runtime::options::CliRuntimeMathBackend::Ndarray)
-    );
-    assert_eq!(options.math_wgpu_min_elements, Some(16));
+    assert_eq!(options.signals[1].id, "signal.test");
+    assert_eq!(options.signals[1].value, AgentValue::String("true".into()));
+    assert_eq!(options.states[0].value, AgentValue::I64(12));
     assert!(matches!(options.native_mode, CliRuntimeStepMode::Game));
     assert_eq!(options.view_values.len(), 3);
     assert!(
@@ -110,23 +103,19 @@ fn agent_mcp_script_run_options_accept_native_runtime_arguments() {
 }
 
 #[test]
-fn agent_mcp_script_run_rejects_unknown_arguments() {
-    for key in ["values", "flow"] {
-        let mut arguments = serde_json::Map::new();
-        arguments.insert(
-            "path".to_owned(),
-            serde_json::json!("samples/agent-script/cli-run-smoke.awfagent"),
-        );
-        arguments.insert(key.to_owned(), serde_json::Value::Null);
-        let error = agent_mcp_script_run_options(&serde_json::Value::Object(arguments))
-            .expect_err("unknown script.run argument must be rejected");
-
-        assert!(
-            error.contains("unknown argument"),
-            "unexpected error: {error}"
-        );
-        assert!(error.contains(key), "unexpected error: {error}");
-    }
+fn agent_mcp_script_run_rejects_invalid_view_binding_without_starting_a_session() {
+    use arcweft_agent_mcp::tools::{AgentScriptRunArgument, ScriptRunArgumentError};
+    let arguments = serde_json::json!({
+        "path":"story.awfagent",
+        "view_values": {"position": "seq/f16:bad,2"}
+    });
+    assert_eq!(
+        agent_mcp_script_run_options(&arguments).unwrap_err(),
+        ScriptRunArgumentError::Binding {
+            field: AgentScriptRunArgument::ViewValues,
+            key: "position".into()
+        }
+    );
 }
 
 pub(super) fn test_agent_observation_report(
@@ -355,6 +344,39 @@ fn mcp_capture_time_prefers_explicit_time_then_capture_step_then_report_time() {
 }
 
 #[test]
+fn native_agent_choice_requires_the_exact_enabled_presentation() {
+    use super::observe::native_agent_select_choice_input_events as select;
+    use arcweft_interaction_model::choice::{ChoiceInstanceId, PresentedChoiceOption};
+    use std::num::NonZeroU64;
+    let id = PublicId::new("choice.listen").unwrap();
+    let mut report = test_agent_observation_report(None);
+    let mut snapshot = arcweft_runtime_driver::display::BundlePresentationSnapshot::default();
+    let mut row = PresentedChoiceOption {
+        id: arcweft_id::PublicId::try_new(id.as_str()).unwrap(),
+        instance: ChoiceInstanceId::new(NonZeroU64::MIN),
+        label: "Listen".into(),
+        enabled: false,
+    };
+    report.actions = vec![super::runtime_observation::choice_action(&row)];
+    snapshot.choices = vec![row.clone()];
+    assert!(!report.actions[0].enabled);
+    assert!(select(&report, &snapshot, &id).is_err());
+    row.enabled = true;
+    report.actions = vec![super::runtime_observation::choice_action(&row)];
+    snapshot.choices = vec![row.clone()];
+    assert_eq!(
+        select(&report, &snapshot, &id).unwrap(),
+        vec![
+            row.selection()
+                .unwrap()
+                .into_input(InputEpoch::default(), InputSequence::default())
+        ]
+    );
+    snapshot.choices[0].instance = ChoiceInstanceId::new(NonZeroU64::new(2).unwrap());
+    assert!(select(&report, &snapshot, &id).is_err());
+}
+
+#[test]
 fn native_agent_invoke_requires_enabled_semantic_action() {
     let mut report = test_agent_observation_report(None);
     let target = PublicId::new("target.sample.pulse").expect("valid target id");
@@ -570,11 +592,8 @@ fn agent_mcp_debug_read_tools_enforce_max_privacy() {
 
 #[test]
 fn agent_mcp_resource_read_enforces_capture_privacy() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-resource-read-audit-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let mut state = AgentMcpState {
         report: Some(test_agent_observation_report(None)),
         capture_resources: vec![AgentResource {
@@ -626,8 +645,23 @@ fn agent_mcp_resource_read_enforces_capture_privacy() {
         &mut state,
     )
     .expect_err("direct resources/read blocks sensitive resources by default");
-    assert!(direct_default.contains("resources/read resource"));
-    assert!(direct_default.contains("sensitive"));
+    assert!(matches!(
+        &direct_default,
+        ResourceReadError::Blocked { uri, privacy: PrivacyClass::Sensitive, max_privacy: PrivacyClass::Project }
+            if uri == &state.capture_resources[0].uri
+    ));
+    let request = serde_json::json!({
+        "jsonrpc": "2.0", "id": 9, "method": "resources/read",
+        "params": {"uri": state.capture_resources[0].uri},
+    });
+    let response =
+        super::mcp_protocol::agent_mcp_handle_message(&request.to_string(), &mut state, &[])
+            .unwrap();
+    assert_eq!(response["id"], 9);
+    assert!(response.get("result").is_none());
+    for key in ["status", "resource", "privacy", "max_privacy"] {
+        assert_eq!(response["error"]["data"][key], default_error[key]);
+    }
 
     let direct_allowed = agent_mcp_resource_read(
         &serde_json::json!({
@@ -640,8 +674,22 @@ fn agent_mcp_resource_read_enforces_capture_privacy() {
     let moderated_uri = direct_allowed["contents"][0]["uri"]
         .as_str()
         .expect("moderated resource uri");
-    assert!(moderated_uri.starts_with("arcweft://moderated/"));
+    let capture = &state.capture_resources[0];
+    let cached = state
+        .published_resources
+        .get_by_source_uri(&capture.uri)
+        .unwrap();
+    assert_eq!(moderated_uri, cached.resource().uri.as_str());
+    assert_ne!(moderated_uri, capture.uri.as_str());
     assert_missing_image_metadata_read(&direct_allowed);
+    assert!(matches!(
+        agent_mcp_resource_read(&serde_json::json!({"uri": moderated_uri}), &mut state),
+        Err(ResourceReadError::Blocked {
+            privacy: PrivacyClass::Sensitive,
+            max_privacy: PrivacyClass::Project,
+            ..
+        })
+    ));
     let moderated_read = agent_mcp_resource_read(
         &serde_json::json!({
             "uri": moderated_uri,
@@ -654,7 +702,6 @@ fn agent_mcp_resource_read_enforces_capture_privacy() {
         moderated_read["contents"][0]["uri"],
         serde_json::json!(moderated_uri)
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
@@ -960,12 +1007,20 @@ fn agent_mcp_session_context_resource_is_available_for_trace_only_session() {
     )
     .expect("trace-only context reads through resources/read");
     let contents = read["contents"].as_array().expect("contents array");
-    assert!(
-        contents[0]["text"]
-            .as_str()
-            .expect("text resource")
-            .contains("\"observed\":false")
+    let context: serde_json::Value =
+        serde_json::from_str(contents[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(context["kind"], "session_context");
+    assert_eq!(context["observed"], false);
+    assert_eq!(
+        context.get("latest_observation"),
+        Some(&serde_json::Value::Null)
     );
+    assert_eq!(context["resources"]["trace_resource_count"], 1);
+    assert_eq!(
+        context["resources"]["trace_resources"][0]["uri"],
+        "arcweft://run/run.trace/trace.arcwx"
+    );
+    assert_eq!(context["resources"]["capture_resource_count"], 0);
 }
 
 #[test]
@@ -1007,6 +1062,7 @@ fn agent_mcp_allowed_trace_keeps_canonical_uri_across_list_and_read() {
         .published_resources
         .get(canonical_uri)
         .expect("canonical trace publication is cached");
+    let published = &published.published;
     assert_eq!(
         published.policy().disposition,
         arcweft_content_policy::PolicyDisposition::Allow
@@ -1034,11 +1090,8 @@ fn agent_mcp_allowed_trace_keeps_canonical_uri_across_list_and_read() {
 
 #[test]
 fn agent_mcp_trace_resource_read_audits_allowed_and_sensitive_denied() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-trace-read-audit-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let allowed_uri = "arcweft://run/run.trace_audit/trace.arcwx";
     let sensitive_uri = "arcweft://run/run.trace_sensitive/trace.arcwx";
     let mut state = AgentMcpState {
@@ -1113,7 +1166,6 @@ fn agent_mcp_trace_resource_read_audits_allowed_and_sensitive_denied() {
     assert_eq!(events[1].payload["max_privacy"], "project");
     assert_eq!(events[1].payload["outcome"], "blocked");
     drop(store);
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
@@ -1136,6 +1188,7 @@ fn agent_mcp_rag_query_returns_explainable_context_pack() {
         severity: AgentDiagnosticSeverity::Warning,
         source: Some("flow.opening".to_owned()),
         code: Some("layout-warning".to_owned()),
+        capture_scope: None,
         effect_id: None,
         message: "route label needs layout review".to_owned(),
     });
@@ -1147,7 +1200,7 @@ fn agent_mcp_rag_query_returns_explainable_context_pack() {
     let rag_result = agent_mcp_call_rag_query(
         &serde_json::json!({
             "query": "current_flow route",
-            "roots": ["signal.current_flow"],
+            "roots": ["  signal.current_flow  "],
             "limit": 4,
             "max_context_bytes": 4096
         }),
@@ -1172,7 +1225,7 @@ fn agent_mcp_rag_query_returns_explainable_context_pack() {
             .is_some_and(|items| !items.is_empty())
     );
     assert!(pack["items"].as_array().unwrap().iter().any(|item| {
-        item["title"] == serde_json::json!("Signal signal.current_flow")
+        item["entity_ids"] == serde_json::json!(["signal.current_flow"])
             && item["channels"]
                 .as_array()
                 .is_some_and(|channels| channels.contains(&serde_json::json!("exact_entity")))
@@ -1237,11 +1290,8 @@ fn agent_mcp_rag_explain_and_context_read_use_cached_pack() {
 
 #[test]
 fn agent_mcp_rag_query_persists_observation_context_to_debug_store() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-query-persist-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let mut report = test_agent_observation_report(None);
     report.logs.push(arcweft_core::effect::RuntimeLog {
         level: "info".to_owned(),
@@ -1269,18 +1319,21 @@ fn agent_mcp_rag_query_persists_observation_context_to_debug_store() {
         .as_str()
         .expect("query id")
         .to_owned();
-    let chunk_id = pack["items"]
+    let expected = serde_json::to_value(&state.report.as_ref().unwrap().logs[0]).unwrap();
+    let selected = pack["items"]
         .as_array()
-        .expect("items")
+        .unwrap()
         .iter()
         .find(|item| {
-            item["body"]
-                .as_str()
-                .is_some_and(|body| body.contains("persisted observation route context body"))
+            item["kind"] == "agent_trace"
+                && item["body"]
+                    .as_str()
+                    .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+                    .as_ref()
+                    == Some(&expected)
         })
-        .and_then(|item| item["chunk_id"].as_str())
-        .expect("persisted observation chunk id")
-        .to_owned();
+        .expect("selected runtime log");
+    let chunk_id = selected["chunk_id"].as_str().unwrap();
     assert_eq!(state.rag_context_packs.len(), 1);
     let store = DebugStore::open(&db_path).expect("debug store opens");
     let db_counts = store.stats().expect("debug stats");
@@ -1317,22 +1370,15 @@ fn agent_mcp_rag_query_persists_observation_context_to_debug_store() {
     )
     .expect("persisted MCP RAG context read succeeds");
     let read = mcp_text_json(&read_result);
-    assert!(
-        read["body"]
-            .as_str()
-            .is_some_and(|body| body.contains("persisted observation route context body"))
-    );
+    assert_eq!(read["body"], selected["body"]);
+    assert_eq!(read["privacy"], selected["privacy"]);
     assert_eq!(read["truncated"], serde_json::json!(false));
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
 fn agent_mcp_rag_query_reads_preindexed_debug_store_chunks() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-preindexed-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let program_hash = StableHash::new("blake3:mcp-rag-preindexed-program").expect("hash");
     store
@@ -1387,7 +1433,6 @@ fn agent_mcp_rag_query_reads_preindexed_debug_store_chunks() {
     assert_eq!(state.rag_context_packs.len(), 1);
     let store = DebugStore::open(&db_path).expect("debug store reopens");
     assert_eq!(store.stats().expect("stats").rag_queries, 1);
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
@@ -1395,11 +1440,8 @@ fn agent_mcp_rag_query_uses_local_embedding_debug_store_channel() {
     use crate::app::local_embedding::LocalHashEmbeddingProvider;
     use arcweft_debug_model::embedding::{EmbeddingInput, EmbeddingProvider};
 
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-local-embedding-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let program_hash = StableHash::new("blake3:mcp-rag-local-embedding-program").expect("hash");
     store
@@ -1470,7 +1512,6 @@ fn agent_mcp_rag_query_uses_local_embedding_debug_store_channel() {
         .rag_query_audit_with_max_privacy(query_id, PrivacyClass::Project)
         .expect("RAG audit");
     let session_id = audit.session_id.expect("MCP RAG session id");
-    assert!(session_id.as_str().starts_with("session.rag.mcp.blake3."));
     assert_eq!(audit.run_id, None);
     let session = store
         .session(&session_id)
@@ -1480,16 +1521,12 @@ fn agent_mcp_rag_query_uses_local_embedding_debug_store_channel() {
     assert_eq!(session.transport, "mcp");
     assert_eq!(session.status, DebugSessionStatus::Finished);
     assert_eq!(session.metadata["query_id"], query_id);
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
 fn agent_mcp_rag_query_records_local_embedding_fallback_diagnostic() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-local-embedding-fallback-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let program_hash =
         StableHash::new("blake3:mcp-rag-local-embedding-fallback-program").expect("hash");
@@ -1551,24 +1588,24 @@ fn agent_mcp_rag_query_records_local_embedding_fallback_diagnostic() {
         )
         .expect("diagnostic search");
     assert_eq!(diagnostics.len(), 1);
-    assert!(
-        diagnostics[0]
-            .hit
-            .chunk_id
-            .as_str()
-            .starts_with("diagnostic:agent-mcp-rag-local-embedding-fallback:")
-    );
-    let _ = std::fs::remove_file(&db_path);
+    assert!(matches!(&diagnostics[0].source_kind,
+        arcweft_debug_sqlite::store::SearchSource::Diagnostic { code }
+            if code.as_deref() == Some("AGENT_RAG_EMBEDDING_FALLBACK")));
+    assert_eq!(diagnostics[0].hit.channel, SearchChannel::Diagnostics);
 }
 
 #[test]
 fn agent_mcp_rag_query_reads_debug_store_graph_and_history_channels() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-graph-history-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_mcp_rag_graph_history_debug_store(&db_path);
+    let hits = DebugStore::open(&db_path)
+        .unwrap()
+        .graph_search_with_max_privacy("offers_choice", 1, PrivacyClass::Project)
+        .unwrap();
+    let [edge] = hits.as_slice() else {
+        panic!("matching graph edge")
+    };
 
     let mut state = AgentMcpState::default();
     assert_mcp_rag_debug_store_item(
@@ -1576,7 +1613,7 @@ fn agent_mcp_rag_query_reads_debug_store_graph_and_history_channels() {
         &mut state,
         "offers_choice",
         "graph_summary",
-        "graph:1",
+        edge.hit.chunk_id.as_str(),
         "graph",
     );
     assert_mcp_rag_debug_store_item(
@@ -1603,7 +1640,6 @@ fn agent_mcp_rag_query_reads_debug_store_graph_and_history_channels() {
         "test_result:test:mcp-visual-regression",
         "diagnostics",
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 fn assert_mcp_rag_debug_store_item(
@@ -1748,11 +1784,8 @@ fn seed_mcp_rag_graph(store: &DebugStore, program_hash: &StableHash) {
 
 #[test]
 fn agent_mcp_rag_explain_and_context_read_use_persisted_audit() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-rag-audit-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let program_hash = StableHash::new("blake3:mcp-rag-audit-program").expect("hash");
     store
@@ -1788,6 +1821,7 @@ fn agent_mcp_rag_explain_and_context_read_use_persisted_audit() {
         items: vec![RagContextItem {
             chunk_id: chunk.id.clone(),
             kind: chunk.source_kind,
+            privacy: chunk.privacy,
             title: chunk.title.clone(),
             body: chunk.body.clone(),
             fused_score: 3.5,
@@ -1841,63 +1875,8 @@ fn agent_mcp_rag_explain_and_context_read_use_persisted_audit() {
     assert_eq!(read["body"], serde_json::json!("persisted"));
     assert_eq!(read["truncated"], serde_json::json!(true));
     assert_eq!(read["returned_bytes"], serde_json::json!(9));
-    let _ = std::fs::remove_file(&db_path);
 }
 
-#[test]
-fn agent_mcp_rag_context_pack_deduplicates_semantic_hashes() {
-    fn chunk(id: &str, semantic_hash: &str) -> DebugChunk {
-        DebugChunk {
-            id: ChunkId::new(id),
-            program_hash: None,
-            source_kind: ChunkSourceKind::Source,
-            source_key: id.to_owned(),
-            title: id.to_owned(),
-            body: format!("alpha context {id}"),
-            content_hash: StableHash::new(format!("blake3:{id}")).expect("hash"),
-            semantic_hash: Some(StableHash::new(semantic_hash).expect("semantic hash")),
-            source_anchor: None,
-            entity_ids: Vec::new(),
-            privacy: PrivacyClass::Project,
-            metadata: BTreeMap::new(),
-            created_unix_ms: 0,
-        }
-    }
-    let candidates = vec![
-        AgentMcpRagCandidate {
-            chunk: chunk("chunk:a", "blake3:same-semantic"),
-            preferred_channel: SearchChannel::Lexical,
-        },
-        AgentMcpRagCandidate {
-            chunk: chunk("chunk:b", "blake3:same-semantic"),
-            preferred_channel: SearchChannel::Lexical,
-        },
-        AgentMcpRagCandidate {
-            chunk: chunk("chunk:c", "blake3:unique-semantic"),
-            preferred_channel: SearchChannel::Lexical,
-        },
-    ];
-    let query = RagQuery {
-        query_id: "query.mcp.semantic.dedupe".to_owned(),
-        text: "alpha".to_owned(),
-        program_hash: StableHash::new("blake3:mcp-semantic-dedupe").expect("hash"),
-        roots: Vec::new(),
-        graph_depth: 1,
-        limit: 2,
-        max_context_bytes: 4096,
-    };
-
-    let pack = agent_mcp_rag_context_pack_from_candidates(query, &candidates, 2, 4096);
-
-    let ids = pack
-        .items
-        .iter()
-        .map(|item| item.chunk_id.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(ids, vec!["chunk:a", "chunk:c"]);
-}
-
-#[cfg(feature = "agent-repl")]
 #[cfg(feature = "agent-repl")]
 #[test]
 fn agent_repl_reedline_validator_uses_fragment_completion() {
@@ -1929,25 +1908,49 @@ fn agent_repl_reedline_completer_uses_tooling_candidates() {
 }
 
 #[test]
-fn agent_repl_parse_stdio_connection_preserves_program_and_args() {
+fn agent_repl_startup_and_command_accept_the_same_typed_endpoints() {
     let options = test_repl_options();
-    let connection =
-        agent_repl_parse_connection("stdio:arcw agent mcp", &options).expect("connection");
-
-    assert!(matches!(
-        connection,
-        Some(AgentReplConnection::StdioMcp { program, args })
-            if program == "arcw" && args == ["agent", "mcp"]
-    ));
-}
-
-#[test]
-fn agent_repl_parse_stdio_connection_rejects_shell_syntax() {
-    let options = test_repl_options();
-    let error = agent_repl_parse_connection("stdio:arcw agent mcp | tee out", &options)
-        .expect_err("shell metacharacters are rejected");
-
-    assert!(error.contains("shell metacharacter"));
+    for target in [
+        "stdio:arcw agent mcp",
+        "stdio arcw agent mcp",
+        "mcp:arcw agent mcp",
+    ] {
+        assert_eq!(
+            parse_connection(target, &options).unwrap(),
+            Some(AgentReplConnection::StdioMcp {
+                program: "arcw".into(),
+                args: vec!["agent".into(), "mcp".into()]
+            })
+        );
+    }
+    for source in ["story book.arcw", "source story book.arcw"] {
+        assert_eq!(
+            parse_connection(source, &options).unwrap(),
+            Some(AgentReplConnection::Source {
+                path: "story book.arcw".into()
+            })
+        );
+    }
+    assert_eq!(
+        parse_connection("current", &options),
+        Err(CliConnectError::NoCurrentSource)
+    );
+    assert_eq!(
+        parse_connection("stdio:arcw agent mcp | tee out", &options),
+        Err(CliConnectError::ShellMetacharacter {
+            segment: "|".into()
+        })
+    );
+    assert_eq!(
+        parse_connection("profile test --manifest story.toml", &options).unwrap(),
+        Some(AgentReplConnection::Profile {
+            id: "test".into(),
+            manifest: "story.toml".into()
+        })
+    );
+    let mut options = options;
+    options.path = Some("story.arcw".into());
+    assert_eq!(parse_connection("current", &options), Ok(None));
 }
 
 #[test]
@@ -1982,36 +1985,31 @@ fn agent_repl_project_hash_change_preserves_only_literal_bindings() {
         test_repl_binding("loaded", "loaded_agent", false, None),
     );
 
+    let mut before = state.bindings.clone();
     let decisions = agent_repl_reconcile_project_bound_bindings(
         &mut state,
         Some("program.old"),
         Some("program.new"),
     );
 
+    assert_eq!(state.bindings.len(), 1);
     assert!(state.bindings.contains_key("count"));
-    assert!(!state.bindings.contains_key("hero"));
-    assert!(!state.bindings.contains_key("screen"));
-    assert!(!state.bindings.contains_key("doc"));
-    assert!(!state.bindings.contains_key("ctx"));
-    assert!(!state.bindings.contains_key("tmp"));
-    assert!(!state.bindings.contains_key("loaded"));
-    assert_eq!(decisions.len(), 7);
-    assert!(decisions.iter().any(|decision| {
-        decision.name == "count"
-            && decision.decision == "preserved"
-            && decision.old_program_hash == "program.old"
-            && decision.new_program_hash == "program.new"
-    }));
-    assert!(decisions.iter().any(|decision| {
-        decision.name == "screen"
-            && decision.decision == "dropped"
-            && decision.reason == "local binding snapshot is project-bound or session-derived"
-    }));
-    assert!(decisions.iter().any(|decision| {
-        decision.name == "tmp"
-            && decision.decision == "dropped"
-            && decision.reason == "cell artifact belongs to the previous program hash"
-    }));
+    for decision in decisions {
+        let binding = before
+            .remove(&decision.name)
+            .expect("one decision per binding");
+        assert_eq!(decision.binding_kind, binding.binding_kind);
+        assert_eq!(decision.snapshot_kind, binding.snapshot_kind);
+        assert_eq!(decision.status, binding.status);
+        assert_eq!(decision.old_program_hash, "program.old");
+        assert_eq!(decision.new_program_hash, "program.new");
+        let kept = state.bindings.contains_key(&decision.name);
+        assert_eq!(
+            decision.decision,
+            if kept { "preserved" } else { "dropped" }
+        );
+    }
+    assert!(before.is_empty());
 }
 
 #[test]
@@ -2123,109 +2121,8 @@ fn fake_repl_mcp_connection(program_hash: &str) -> AgentReplConnection {
         profile: Some("fake".to_owned()),
         capabilities: Vec::new(),
     };
-    fake_repl_mcp_connection_with_responses(vec![
-        rpc_result(
-            1,
-            &serde_json::json!({
-                "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "fake-repl-child" }
-            }),
-        ),
-        rpc_result(2, &serde_json::json!({ "tools": required_mcp_tools() })),
-        rpc_result(3, &tool_result(&info)),
-    ])
-}
-
-fn required_mcp_tools() -> Vec<serde_json::Value> {
-    [
-        "arcweft.session.info",
-        "arcweft.observe",
-        "arcweft.action",
-        "arcweft.capture",
-        "arcweft.resource.read",
-        "arcweft.session.step_frames",
-    ]
-    .into_iter()
-    .map(|name| {
-        serde_json::json!({
-            "name": name,
-            "title": null,
-            "description": "",
-            "inputSchema": { "type": "object" }
-        })
-    })
-    .collect()
-}
-
-fn tool_result(value: &impl Serialize) -> serde_json::Value {
-    serde_json::json!({
-        "content": [{
-            "type": "text",
-            "text": serde_json::to_string(value).expect("serializes")
-        }],
-        "isError": false
-    })
-}
-
-fn rpc_result(id: u64, result: &serde_json::Value) -> String {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
-    })
-    .to_string()
-}
-
-#[cfg(windows)]
-fn fake_repl_mcp_connection_with_responses(responses: Vec<String>) -> AgentReplConnection {
-    let cases = responses
-        .into_iter()
-        .enumerate()
-        .map(|(index, response)| {
-            format!(
-                "{} {{ [Console]::Out.WriteLine('{}') }}",
-                index + 1,
-                response.replace('\'', "''")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    AgentReplConnection::StdioMcp {
-        program: "powershell".to_owned(),
-        args: vec![
-            "-NoProfile".to_owned(),
-            "-Command".to_owned(),
-            format!(
-                "$i=0; while (($line=[Console]::In.ReadLine()) -ne $null) {{ $i++; switch ($i) {{ {cases} default {{ exit 0 }} }} [Console]::Out.Flush() }}"
-            ),
-        ],
-    }
-}
-
-#[cfg(not(windows))]
-fn fake_repl_mcp_connection_with_responses(responses: Vec<String>) -> AgentReplConnection {
-    let cases = responses
-        .into_iter()
-        .enumerate()
-        .map(|(index, response)| {
-            format!("{}) printf '%s\\n' '{}' ;;", index + 1, sh_quote(&response))
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    AgentReplConnection::StdioMcp {
-        program: "/bin/sh".to_owned(),
-        args: vec![
-            "-c".to_owned(),
-            format!(
-                "i=0; while IFS= read -r line; do i=$((i+1)); case $i in {cases} *) exit 0 ;; esac; done"
-            ),
-        ],
-    }
-}
-
-#[cfg(not(windows))]
-fn sh_quote(value: &str) -> String {
-    value.replace('\'', "'\"'\"'")
+    let StdioMcpEndpoint { program, args } = StdioMcpEndpoint::session_fixture(&info, []);
+    AgentReplConnection::StdioMcp { program, args }
 }
 
 fn test_repl_options() -> AgentReplOptions {
@@ -2233,13 +2130,6 @@ fn test_repl_options() -> AgentReplOptions {
         path: None,
         profile: ProfileOptions::default(),
         entry: None,
-        executor: CliRuntimeExecutorTier::BytecodeVm,
-        pure_backend: None,
-        pure_workers: None,
-        pure_batch_min_len: None,
-        pure_object_artifacts: false,
-        math_backend: None,
-        math_wgpu_min_elements: None,
         steps: 1,
         capture_step: None,
         mode: CliRuntimeStepMode::Drain,
@@ -2259,11 +2149,8 @@ fn test_repl_options() -> AgentReplOptions {
 
 #[test]
 fn agent_mcp_debug_repl_cells_reads_persisted_cells() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-repl-cells-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let session_id = SessionId::new("session.mcp.repl").expect("session id");
     store
@@ -2320,16 +2207,12 @@ fn agent_mcp_debug_repl_cells_reads_persisted_cells() {
         value["cells"][0]["diagnostic_ids"][0],
         serde_json::json!("diag.1")
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
 fn agent_mcp_debug_source_files_reads_program_inventory() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-source-files-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let program_hash = StableHash::new("blake3:mcp-source-program").expect("program hash");
     let content_hash = StableHash::new("blake3:mcp-source-content").expect("content hash");
     let store = DebugStore::open(&db_path).expect("debug store");
@@ -2389,16 +2272,12 @@ fn agent_mcp_debug_source_files_reads_program_inventory() {
         Some(0),
         "project-private source inventory should be omitted at public ceiling"
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
 fn agent_mcp_debug_script_runs_enforces_max_privacy() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-script-runs-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let session_id = SessionId::new("session.mcp.script").expect("session id");
     store
@@ -2473,7 +2352,6 @@ fn agent_mcp_debug_script_runs_enforces_max_privacy() {
         Some(0),
         "project-private script run metadata should be omitted at public ceiling"
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 fn seed_mcp_debug_graph_inventory(db_path: &std::path::Path) -> (StableHash, StableHash) {
@@ -2543,11 +2421,8 @@ fn seed_mcp_debug_graph_inventory(db_path: &std::path::Path) -> (StableHash, Sta
 
 #[test]
 fn agent_mcp_debug_graph_inventory_reads_program_symbols_and_edges() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-graph-inventory-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let (program_hash, content_hash) = seed_mcp_debug_graph_inventory(&db_path);
 
     let result = agent_mcp_call_debug_graph_inventory(&serde_json::json!({
@@ -2603,16 +2478,12 @@ fn agent_mcp_debug_graph_inventory_reads_program_symbols_and_edges() {
         Some(0),
         "project-private graph edges should be omitted at public ceiling"
     );
-    let _ = std::fs::remove_file(&db_path);
 }
 
 #[test]
 fn agent_mcp_debug_close_stale_sessions_abandons_running_sessions() {
-    let db_path = std::env::temp_dir().join(format!(
-        "arcweft-agent-mcp-close-stale-sessions-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&db_path);
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("debug store");
     let stale = SessionId::new("session.mcp.stale").expect("stale session id");
     let fresh = SessionId::new("session.mcp.fresh").expect("fresh session id");
@@ -2678,59 +2549,106 @@ fn agent_mcp_debug_close_stale_sessions_abandons_running_sessions() {
             .status,
         DebugSessionStatus::Running
     );
-    let _ = std::fs::remove_file(&db_path);
+}
+
+fn trace_records(uri: &str, records: serde_json::Value) -> AgentResource {
+    AgentResource {
+        uri: test_agent_resource_uri(uri),
+        kind: AgentResourceKind::Trace,
+        mime_type: "application/vnd.arcweft.agent-trace+json".to_owned(),
+        hash: agent_content_hash(serde_json::to_vec(&records).unwrap()),
+        image: None,
+        body: AgentResourceBody::Json(records),
+    }
 }
 
 #[test]
-fn agent_mcp_rag_query_enforces_max_privacy() {
+fn agent_mcp_rag_rechecks_privacy_for_cached_and_persisted_selections() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("trace.sqlite3");
     let mut state = AgentMcpState {
-        trace_resources: vec![AgentResource {
-            uri: test_agent_resource_uri("arcweft://run/run.test/trace.arcwx"),
-            kind: AgentResourceKind::Trace,
-            mime_type: "application/vnd.arcweft.agent-trace+json".to_owned(),
-            hash: "trace:test".to_owned(),
-            image: None,
-            body: AgentResourceBody::Json(serde_json::json!([
-                {
-                    "kind": "diagnostic_emitted",
-                    "privacy_class": "public",
-                    "payload": { "message": "public route note" }
-                },
-                {
-                    "kind": "diagnostic_emitted",
-                    "privacy_class": "secret",
-                    "payload": { "message": "secret token should not appear" }
-                }
-            ])),
-        }],
+        trace_resources: vec![trace_records(
+            "arcweft://run/run.test/trace.arcwx",
+            serde_json::json!([
+                { "kind": "diagnostic_emitted", "payload": { "privacy": "public", "message": "visible" } },
+                { "kind": "diagnostic_emitted", "privacy_class": "public", "payload": {
+                    "payload": { "privacy": "secret", "message": "restricted" }
+                }}
+            ]),
+        )],
         ..AgentMcpState::default()
     };
+    let mut request = serde_json::json!({
+        "query": "diagnostic_emitted", "max_privacy": "public", "limit": 8
+    });
+    let public = agent_mcp_call_rag_query(&request, &mut state, &[]).unwrap();
+    let public_pack: RagContextPack = serde_json::from_value(mcp_text_json(&public)).unwrap();
+    let [visible] = public_pack.items.as_slice() else {
+        panic!("one public record expected")
+    };
+    assert_eq!(visible.privacy, PrivacyClass::Public);
+    assert!(visible.channels.contains(&SearchChannel::ExactEntity));
+    request["max_privacy"] = serde_json::json!("secret");
+    request["path"] = serde_json::json!(path);
+    let full = agent_mcp_call_rag_query(&request, &mut state, &[]).unwrap();
+    let full_pack: RagContextPack = serde_json::from_value(mcp_text_json(&full)).unwrap();
+    assert_ne!(full_pack.query.query_id, public_pack.query.query_id);
+    assert_eq!(full_pack.items.len(), 2);
+    let secret = full_pack
+        .items
+        .iter()
+        .find(|item| item.privacy == PrivacyClass::Secret)
+        .unwrap();
+    let empty = AgentMcpState::default();
+    for state in [&state, &empty] {
+        let mut read = serde_json::json!({
+            "path": path, "query_id": full_pack.query.query_id, "max_privacy": "public",
+        });
+        let explained = mcp_text_json(&agent_mcp_call_rag_explain(&read, state).unwrap());
+        assert_eq!(explained["item_count"], 1);
+        assert_eq!(explained["items"].as_array().unwrap().len(), 1);
+        assert_eq!(explained["items"][0]["chunk_id"], visible.chunk_id.as_str());
+        assert_eq!(explained["items"][0]["privacy"], "public");
+        assert!(explained["items"][0].get("body").is_none());
+        read["chunk_id"] = serde_json::json!(visible.chunk_id);
+        let item = mcp_text_json(&agent_mcp_call_rag_context_read(&read, state).unwrap());
+        assert_eq!(item["body"], visible.body);
+        read["chunk_id"] = serde_json::json!(secret.chunk_id);
+        assert!(agent_mcp_call_rag_context_read(&read, state).is_err());
+        read.as_object_mut().unwrap().remove("max_privacy");
+        assert!(agent_mcp_call_rag_context_read(&read, state).is_err());
+        read["max_privacy"] = serde_json::json!("unrecognized");
+        assert!(agent_mcp_call_rag_explain(&read, state).is_err());
+        assert!(agent_mcp_call_rag_context_read(&read, state).is_err());
+        read["max_privacy"] = serde_json::json!("secret");
+        let item = mcp_text_json(&agent_mcp_call_rag_context_read(&read, state).unwrap());
+        assert_eq!(item["body"], secret.body);
+    }
+}
 
-    let rag_result = agent_mcp_call_rag_query(
-        &serde_json::json!({
-            "query": "diagnostic_emitted",
-            "max_privacy": "public",
-            "limit": 8
-        }),
-        &mut state,
-        &[],
-    )
-    .expect("RAG query succeeds");
-    let pack = mcp_text_json(&rag_result);
-    let items = pack["items"].as_array().expect("items array");
-
-    assert_eq!(items.len(), 1);
-    assert!(
-        items[0]["body"]
-            .as_str()
-            .expect("body string")
-            .contains("public route note")
-    );
-    assert!(
-        !serde_json::to_string(&pack)
-            .expect("pack serializes")
-            .contains("secret token")
-    );
+#[test]
+fn equal_trace_bodies_keep_distinct_query_provenance() {
+    let mut state = AgentMcpState::default();
+    let records = serde_json::json!([{ "kind": "run_started", "payload": { "tick": 1 } }]);
+    let query = serde_json::json!({ "query": "run_started" });
+    let [first, second] = ["run.first", "run.second"].map(|run| {
+        state.trace_resources = vec![trace_records(
+            &format!("arcweft://run/{run}/trace.arcwx"),
+            records.clone(),
+        )];
+        let result = agent_mcp_call_rag_query(&query, &mut state, &[]).unwrap();
+        serde_json::from_value::<RagContextPack>(mcp_text_json(&result)).unwrap()
+    });
+    assert_eq!(first.items[0].body, second.items[0].body);
+    assert_ne!(first.items[0].chunk_id, second.items[0].chunk_id);
+    assert_ne!(first.query.query_id, second.query.query_id);
+    let read = serde_json::json!({
+        "query_id": first.query.query_id,
+        "chunk_id": first.items[0].chunk_id,
+    });
+    let item = mcp_text_json(&agent_mcp_call_rag_context_read(&read, &state).unwrap());
+    assert_eq!(item["chunk_id"], first.items[0].chunk_id.as_str());
+    assert_eq!(item["body"], first.items[0].body);
 }
 
 fn mcp_text_json(result: &McpCallToolResult) -> serde_json::Value {
@@ -2771,14 +2689,20 @@ fn mcp_read_text_json(read: &serde_json::Value) -> serde_json::Value {
 
 fn assert_listed_moderated_uri_reads(state: &mut AgentMcpState) {
     let listed = agent_mcp_resource_list(state).expect("resource list serializes");
+    let expected = state
+        .published_resources
+        .get_by_source_uri(&state.capture_resources[0].uri)
+        .expect("listed capture is cached")
+        .resource()
+        .uri
+        .as_str()
+        .to_owned();
     let listed_uri = listed["resources"]
         .as_array()
-        .expect("resources array")
+        .unwrap()
         .iter()
-        .filter_map(|resource| resource["uri"].as_str())
-        .find(|uri| uri.starts_with("arcweft://moderated/"))
-        .expect("resource list returns a moderated URI")
-        .to_owned();
+        .find_map(|resource| resource["uri"].as_str().filter(|uri| *uri == expected))
+        .expect("listed capture uses its published URI");
     let listed_read = agent_mcp_resource_read(
         &serde_json::json!({
             "uri": listed_uri,
@@ -2884,6 +2808,68 @@ fn test_agent_raw_rgba_capture_resource(kind: AgentImageKind) -> AgentResource {
 }
 
 #[test]
+fn issued_capture_uris_round_trip_scope_attachment_format_and_page() {
+    use super::image_mapping::{
+        agent_layer_capture_refs, agent_view_capture_refs, with_object_captures,
+    };
+    let report = test_agent_observation_report(Some(1250));
+    let mut issued = BTreeSet::new();
+    for id in [
+        "mask",
+        "object-id",
+        "view.mask",
+        "part.object-id",
+        "顔/歯%20? #",
+        "a%2Fb",
+        "a/b",
+    ] {
+        let object = with_object_captures(test_observed_object(id, 1, 2, 3, 4), report.tick, 2);
+        let layer = agent_layer_capture_refs(&report.session_id, report.tick, id, &object.bbox, 1);
+        let view = agent_view_capture_refs(
+            &report.session_id,
+            report.tick,
+            id,
+            &object.bbox,
+            vec![object.id.clone()],
+        );
+        for (captures, expected, page) in [
+            (&layer.captures, AgentImageScope::Layer { id: id.into() }, 0),
+            (&view.captures, AgentImageScope::View { id: id.into() }, 0),
+            (
+                &object.capture_refs.captures,
+                AgentImageScope::Object { id: id.into() },
+                2,
+            ),
+        ] {
+            assert_eq!(captures.len(), 6);
+            for capture in captures {
+                assert!(issued.insert(capture.uri.clone()), "duplicate capture URI");
+                let request =
+                    agent_capture_request_from_uri(&report, &capture.uri).expect("published URI");
+                assert_eq!(request.scope, expected);
+                assert_eq!(request.page, page);
+                assert_eq!(capture.page, page);
+                assert_eq!(agent_image_kind(request.capture_kind), capture.kind);
+                assert_eq!(request.image_kind.mime_type(), capture.mime_type);
+                assert_eq!(request.image_kind.pixel_format(), capture.pixel_format);
+                let selected = capture.selected_capture.as_ref().unwrap();
+                assert_eq!(selected.scope, expected);
+                assert_eq!(selected.source.scope(), expected);
+            }
+        }
+    }
+    for invalid in [
+        "object..png",
+        "object.%FF.rgba",
+        "layer.%.png",
+        "view.x.png?page=1&page=2",
+    ] {
+        let uri = format!("arcweft://session/cli/frame/3/{invalid}");
+        assert!(agent_capture_request_from_uri(&report, &uri).is_none());
+    }
+}
+
+#[test]
 fn uri_capture_request_preserves_report_capture_time() {
     let report = test_agent_observation_report(Some(2000));
     let request = agent_capture_request_from_uri(
@@ -2896,7 +2882,7 @@ fn uri_capture_request_preserves_report_capture_time() {
     assert_seconds_close(request.capture_time_seconds, 2.0);
     assert_eq!(request.image_kind, AgentObserveImageKind::RawRgba);
     assert_eq!(request.capture_kind, AgentObserveCaptureKind::Mask);
-    let AgentCaptureScope::Object(object_id) = request.scope else {
+    let AgentImageScope::Object { id: object_id } = request.scope else {
         panic!("request should target an object scope");
     };
     assert_eq!(object_id, "object.dialogue.0.0");
@@ -2914,7 +2900,7 @@ fn view_uri_capture_request_parses_scope_and_kind() {
     assert_seconds_close(request.capture_time_seconds, 1.25);
     assert_eq!(request.image_kind, AgentObserveImageKind::Png);
     assert_eq!(request.capture_kind, AgentObserveCaptureKind::ObjectId);
-    let AgentCaptureScope::View(view_id) = request.scope else {
+    let AgentImageScope::View { id: view_id } = request.scope else {
         panic!("request should target a view scope");
     };
     assert_eq!(view_id, "view.login_form");
@@ -3075,7 +3061,9 @@ fn shared_capture_mask_filters_a_view_to_its_member_objects() {
             uri: "arcweft://session/cli/frame/3/view.view.panel.mask.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::Mask,
-            scope: AgentCaptureScope::View("view.panel".to_owned()),
+            scope: AgentImageScope::View {
+                id: "view.panel".to_owned(),
+            },
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3122,7 +3110,7 @@ fn shared_capture_object_id_preserves_supplied_painter_order() {
             uri: "arcweft://session/cli/frame/3/object-id.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::ObjectId,
-            scope: AgentCaptureScope::Viewport,
+            scope: AgentImageScope::Viewport,
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3164,7 +3152,9 @@ fn shared_layer_object_id_uses_direct_object_identity_for_descendant_coverage() 
             uri: "arcweft://session/cli/frame/3/layer.dialogue.object-id.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::ObjectId,
-            scope: AgentCaptureScope::Layer("dialogue".to_owned()),
+            scope: AgentImageScope::Layer {
+                id: "dialogue".to_owned(),
+            },
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3216,7 +3206,7 @@ fn shared_capture_viewport_color_is_the_exact_retained_frame() {
             uri: "arcweft://session/cli/frame/3/color.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::Color,
-            scope: AgentCaptureScope::Viewport,
+            scope: AgentImageScope::Viewport,
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3248,7 +3238,9 @@ fn shared_capture_scoped_color_uses_the_object_id_attachment_as_its_mask() {
             uri: "arcweft://session/cli/frame/3/object.object.selected.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::Color,
-            scope: AgentCaptureScope::Object("object.selected".to_owned()),
+            scope: AgentImageScope::Object {
+                id: "object.selected".to_owned(),
+            },
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3277,7 +3269,7 @@ fn raster_capture_requires_retained_prepared_frame_attachments() {
             uri: "arcweft://session/cli/frame/3/color.rgba".to_owned(),
             image_kind: AgentObserveImageKind::RawRgba,
             capture_kind: AgentObserveCaptureKind::Color,
-            scope: AgentCaptureScope::Viewport,
+            scope: AgentImageScope::Viewport,
             page: 0,
             capture_step: 3,
             capture_time_seconds: 60.0,
@@ -3464,14 +3456,15 @@ fn native_observation_envelope_rejects_duplicate_assignment_identities() {
 
 #[test]
 fn native_assignment_predicates_preserve_kinds_and_metric_probes() {
-    use super::mcp_resources::{agent_mcp_compare_values, agent_mcp_probe_value};
+    use super::mcp_resources::agent_mcp_probe_value;
+    use arcweft_agent_protocol::predicate::CompareOp;
     let entity = AgentValue::Entity(PublicId::new("flow.opening").unwrap());
     let string = AgentValue::String("flow.opening".to_owned());
-    assert!(agent_mcp_compare_values(&entity, CompareOp::Eq, &entity));
-    assert!(agent_mcp_compare_values(&string, CompareOp::Eq, &string));
+    assert!(CompareOp::Eq.matches(&entity, &entity));
+    assert!(CompareOp::Eq.matches(&string, &string));
     for (left, right) in [(&entity, &string), (&string, &entity)] {
-        assert!(!agent_mcp_compare_values(left, CompareOp::Eq, right));
-        assert!(agent_mcp_compare_values(left, CompareOp::NotEq, right));
+        assert!(!CompareOp::Eq.matches(left, right));
+        assert!(CompareOp::NotEq.matches(left, right));
     }
     let mut report = test_agent_observation_report(None);
     report.signals.push(AgentAssignment {
@@ -3511,11 +3504,7 @@ fn native_assignment_predicates_preserve_kinds_and_metric_probes() {
             Some(AgentValue::F64(60.0))
         );
         let actual = agent_mcp_probe_value(&probe, &report).unwrap();
-        assert!(!agent_mcp_compare_values(
-            &actual,
-            CompareOp::Eq,
-            &AgentValue::String("60".to_owned())
-        ));
+        assert!(!CompareOp::Eq.matches(&actual, &AgentValue::String("60".to_owned())));
     }
     report.signals.push(AgentAssignment {
         name: "@signal.current_flow".to_owned(),
@@ -3556,4 +3545,49 @@ fn native_wait_json_preserves_signal_and_metric_value_kinds() {
     assert_eq!(json["stable_seen_before"], 1);
     assert_eq!(json["polls"], 2);
     assert_eq!(json["state_hash"], report.state_hash);
+}
+
+#[test]
+fn stdio_only_replies_to_requests_and_preserves_their_id_type() {
+    use super::mcp_protocol::agent_mcp_handle_message;
+    use serde_json::json;
+
+    let mut state = AgentMcpState::default();
+    for method in [
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+        "ping",
+    ] {
+        let notice = json!({"jsonrpc":"2.0", "method":method, "params":{}});
+        assert!(agent_mcp_handle_message(&notice.to_string(), &mut state, &[]).is_none());
+    }
+    for id in [json!(7), json!("7"), json!(-1)] {
+        let request = json!({"jsonrpc":"2.0", "id":id, "method":"ping"});
+        let reply = agent_mcp_handle_message(&request.to_string(), &mut state, &[]).unwrap();
+        assert_eq!(reply, json!({"jsonrpc":"2.0", "id":id, "result":{}}));
+    }
+    for (request, code, id) in [
+        ("{", -32700, json!(null)),
+        (
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            -32600,
+            json!(null),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":"caller","method":"unavailable"}"#,
+            -32601,
+            json!("caller"),
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#,
+            -32602,
+            json!(2),
+        ),
+    ] {
+        let response = agent_mcp_handle_message(request, &mut state, &[]).unwrap();
+        assert_eq!(response["error"]["code"], code);
+        assert_eq!(response["id"], id);
+        assert!(response.get("result").is_none());
+    }
 }

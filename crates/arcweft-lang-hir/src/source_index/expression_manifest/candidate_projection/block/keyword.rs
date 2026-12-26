@@ -75,12 +75,7 @@ impl CandidateValidationCursor<'_, '_> {
                     recovery,
                 )
             }
-            AttachedCandidateKeywordStatement::Signal {
-                target,
-                value,
-                arrow_recovery: _,
-                ..
-            } => {
+            AttachedCandidateKeywordStatement::Signal { target, value, .. } => {
                 let target =
                     self.validate_statement_expression(target, scope, HirExprSourceRole::Target)?;
                 let value =

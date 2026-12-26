@@ -14,10 +14,18 @@ fn task_outcome_contract_owns_one_exact_ready_payload() {
             .value(),
         &RuntimeValue::String("ready".to_owned())
     );
-    assert!(
-        direct
-            .try_result_ok(RuntimeValue::String("ready".to_owned()))
-            .is_err()
+    assert_eq!(
+        direct.try_result_ok(RuntimeValue::String("ready".to_owned())),
+        Err(TaskOutcomeValueError::NotResult {
+            semantic_type: direct.payload_semantic_identity()
+        }),
+    );
+    let program = TaskOutcomeContract::program(direct.payload_semantic_identity());
+    assert_eq!(
+        program.try_payload(RuntimeValue::String("ready".to_owned())),
+        Err(TaskOutcomeValueError::Binding(
+            TaskOutcomeBindingError::ProgramRequiresExecutable
+        )),
     );
 
     let fallible = TaskOutcomeContract::new(RuntimeCheckedType::Result {
@@ -38,13 +46,13 @@ fn task_outcome_contract_owns_one_exact_ready_payload() {
         error.value(),
         RuntimeValue::Variant(variant) if variant.owner() == &RuntimeVariantIdentity::Builtin(crate::pattern::RuntimeBuiltinVariantIdentity::Result) && variant.ordinal() == 1
     ));
-    assert!(fallible.try_result_ok(RuntimeValue::Bool(true)).is_err());
-    assert!(fallible.try_result_err(RuntimeValue::Bool(false)).is_err());
-    assert!(
-        fallible
-            .try_payload(RuntimeValue::String("unwrapped".to_owned()))
-            .is_err()
-    );
+    for rejected in [
+        fallible.try_result_ok(RuntimeValue::Bool(true)),
+        fallible.try_result_err(RuntimeValue::Bool(false)),
+        fallible.try_payload(RuntimeValue::String("unwrapped".to_owned())),
+    ] {
+        assert_eq!(rejected, Err(TaskOutcomeValueError::StandaloneTypeMismatch));
+    }
 }
 
 #[test]

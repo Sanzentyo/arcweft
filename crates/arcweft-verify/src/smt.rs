@@ -4,6 +4,10 @@
 //! deterministic SMT-LIB emission. Concrete process or library I/O stays in the
 //! `arcweft-verify-z3` and `arcweft-verify-oxiz` adapter crates.
 
+mod affine_bounds;
+mod theory_cases;
+pub use theory_cases::{Predicate, TheoryLimit};
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

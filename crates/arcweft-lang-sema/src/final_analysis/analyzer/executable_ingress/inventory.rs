@@ -105,7 +105,7 @@ impl PreparedExecutableDeclarationInventory {
                         })
                     })
                     .collect::<Vec<_>>();
-                statements.sort_by(|(left, _), (right, _)| left.cmp(right));
+                statements.sort_by_key(|(left, _)| *left);
                 let statements = statements
                     .into_iter()
                     .map(|(_, owner)| owner)

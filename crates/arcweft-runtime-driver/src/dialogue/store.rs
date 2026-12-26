@@ -11,15 +11,18 @@ use arcweft_character::id::CharacterId;
 use arcweft_core::plan::RuntimeLineId;
 use arcweft_core::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use arcweft_core::step::RuntimeDialogueContentEvent;
+use arcweft_text_model::DialogueContentCatalog;
 use arcweft_text_model::{LineDisplayFrame, LineDisplayStage, RichTextControl};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Runtime-driver-owned dialogue histories indexed by their persistent fiber owners.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialoguePresentationStore<F = LineDisplayFrame> {
+    read_lines: Arc<BTreeSet<RuntimeLineId>>,
     presentations: BTreeMap<DialoguePresentationId, DialoguePresentation<F>>,
     owners: BTreeMap<RuntimePersistentFiberId, DialoguePresentationId>,
     next_presentation_id: u64,
@@ -32,6 +35,7 @@ pub struct DialoguePresentationStore<F = LineDisplayFrame> {
 impl<F> Default for DialoguePresentationStore<F> {
     fn default() -> Self {
         Self {
+            read_lines: Arc::default(),
             presentations: BTreeMap::new(),
             owners: BTreeMap::new(),
             next_presentation_id: 0,
@@ -74,6 +78,26 @@ impl DialoguePresentation {
 }
 
 impl<F> DialoguePresentationStore<F> {
+    /// Only accepted final-page advances of explicitly identified lines contribute.
+    pub fn has_read(&self, line: &RuntimeLineId) -> bool {
+        self.read_lines.contains(line)
+    }
+
+    pub fn read_lines(&self) -> impl ExactSizeIterator<Item = &RuntimeLineId> {
+        self.read_lines.iter()
+    }
+
+    pub(crate) fn inherit_read_lines(&mut self, previous: &Self, catalog: &DialogueContentCatalog) {
+        self.read_lines = Arc::clone(&previous.read_lines);
+        if !self
+            .read_lines
+            .iter()
+            .all(|line| catalog.accepts_read_key(line))
+        {
+            Arc::make_mut(&mut self.read_lines).retain(|line| catalog.accepts_read_key(line));
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &DialoguePresentation<F>> {
         self.presentations.values()
     }
@@ -132,6 +156,7 @@ impl<F> DialoguePresentationStore<F> {
                     ))
                 })
                 .collect::<Result<_, E>>()?,
+            read_lines: self.read_lines,
             owners: self.owners,
             next_presentation_id: self.next_presentation_id,
             next_entry_id: self.next_entry_id,
@@ -222,7 +247,7 @@ fn dialogue_reveal_view(
         1_000
     } else {
         let value = (visible as u128 * 1_000) / total as u128;
-        u16::try_from(value).map_or(1_000, |value| value)
+        u16::try_from(value).unwrap_or(1_000)
     };
     DialogueViewReveal::from_progress(progress, reveal.is_complete())
 }
@@ -330,7 +355,7 @@ impl DialoguePresentationStore {
         if entry.current_stage().is_none() {
             return Err(DialogueAdvanceRejection::InvalidStage);
         }
-        Ok(entry.activation.clone())
+        Ok(entry.activation)
     }
 
     /// Emits each typed mark/effect coordinate exactly once when its authored
@@ -351,10 +376,7 @@ impl DialoguePresentationStore {
             };
             for &kind in reveal.reached_content_events() {
                 if entry.revealed_content_events.insert(kind) {
-                    events.push(RuntimeDialogueContentEvent::new(
-                        entry.activation.clone(),
-                        kind,
-                    ));
+                    events.push(RuntimeDialogueContentEvent::new(entry.activation, kind));
                 }
             }
         }
@@ -455,6 +477,7 @@ impl DialoguePresentationStore {
                     view: dialogue.view.view_id(),
                     frame: &entry.frame,
                     state: DialogueViewState {
+                        read: self.has_read(&entry.frame.line),
                         occurrence: DialogueViewOccurrence {
                             presentation: dialogue.id,
                             entry: entry.id,
@@ -512,7 +535,7 @@ impl DialoguePresentationStore {
             && let Some(activation) = activation
         {
             return Err(DialoguePresentationStoreError::UnknownActivation {
-                activation: activation.clone(),
+                activation: *activation,
             });
         }
         let mut next = self.clone();
@@ -546,6 +569,7 @@ impl DialoguePresentationStore {
     pub(crate) fn advance_dialogue(
         &mut self,
         target: DialogueAdvanceTarget,
+        catalog: &DialogueContentCatalog,
     ) -> (BundlePresentationTransition, Option<DialogueActivationId>) {
         match self.advance_target(target) {
             Ok(DialogueAdvanceOutcome::Stage {
@@ -569,14 +593,19 @@ impl DialoguePresentationStore {
                 revision,
                 line,
                 activation,
-            }) => (
-                BundlePresentationTransition::RuntimeLineAdvanceQueued {
-                    target,
-                    revision,
-                    line: line.clone(),
-                },
-                Some(activation),
-            ),
+            }) => {
+                if !self.has_read(&line) && catalog.accepts_read_key(&line) {
+                    Arc::make_mut(&mut self.read_lines).insert(line.clone());
+                }
+                (
+                    BundlePresentationTransition::RuntimeLineAdvanceQueued {
+                        target,
+                        revision,
+                        line,
+                    },
+                    Some(activation),
+                )
+            }
             Err(reason) => (
                 BundlePresentationTransition::DialogueAdvanceRejected {
                     target: Some(target),
@@ -714,7 +743,7 @@ impl DialoguePresentationStore {
                 ),
             });
         }
-        if !activations.insert(entry.activation.clone()) {
+        if !activations.insert(entry.activation) {
             return Err(DialoguePresentationStoreError::InvalidSnapshot {
                 message: format!(
                     "dialogue activation {:?} appears more than once",
@@ -970,7 +999,7 @@ impl DialoguePresentationStore {
             });
         }
         let line = entry.frame.line.clone();
-        let activation = entry.activation.clone();
+        let activation = entry.activation;
         entry.waiting_for_advance = false;
         dialogue
             .bump_revision()

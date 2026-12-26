@@ -546,6 +546,15 @@ impl<R> TypeRefSourceMap<R> {
         &self.components
     }
 
+    /// Components belonging to this node only, in canonical role order.
+    pub fn components_at(&self, owner: &TypeRefNodePath) -> &[TypeRefComponentSource<R>] {
+        let start = self
+            .components
+            .partition_point(|component| component.owner() < owner);
+        let tail = &self.components[start..];
+        &tail[..tail.partition_point(|component| component.owner() == owner)]
+    }
+
     /// Exact source for one semantic component.
     pub fn component_at(&self, owner: &TypeRefNodePath, role: TypeRefComponentRole) -> Option<&R> {
         self.components
@@ -631,21 +640,20 @@ fn validate_type_components(
     nodes: &BTreeMap<TypeRefNodePath, TypeRefNodeSource<TextRange>>,
     components: &[TypeRefComponentSource<TextRange>],
 ) -> Result<(), TypeRefSourceMapError> {
-    let mut seen = BTreeSet::new();
+    // Construction has already sorted the rows by (owner, role).
+    let mut previous = None;
     for component in components {
-        if !seen.insert((component.owner.clone(), component.role)) {
+        let key = (component.owner(), component.role());
+        if previous.replace(key) == Some(key) {
             return Err(TypeRefSourceMapError::DuplicateComponent {
                 owner: component.owner.clone(),
                 role: component.role,
             });
         }
-        let Some(owner) = nodes.get(&component.owner) else {
-            return Err(TypeRefSourceMapError::ComponentOutsideOwner {
-                owner: component.owner.clone(),
-                role: component.role,
-            });
-        };
-        if !contains(owner.whole, component.range) {
+        if nodes
+            .get(component.owner())
+            .is_none_or(|owner| !contains(owner.whole, component.range))
+        {
             return Err(TypeRefSourceMapError::ComponentOutsideOwner {
                 owner: component.owner.clone(),
                 role: component.role,

@@ -20,3 +20,6 @@ pub mod patterns;
 pub mod reference;
 pub mod text;
 pub mod types;
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

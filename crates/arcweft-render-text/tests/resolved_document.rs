@@ -1,4 +1,6 @@
 use arcweft_character::id::CharacterId;
+use arcweft_core::effect::RuntimeArtifactFingerprint;
+use arcweft_core::value::RuntimeDialogueContentValue;
 use arcweft_core::{plan::RuntimeLineId, runtime_id::RuntimeDialogueValueSlotId};
 use arcweft_dialogue::{InlineFailurePolicy, InlineFailureSelection};
 use arcweft_id::TextKey;
@@ -78,6 +80,7 @@ fn line(nodes: Vec<RichTextNode>) -> TestLine {
     .expect("test dialogue template");
     let spec = DialogueContentSpec::try_new(
         RuntimeLineId::canonical("resolved.document.test").expect("canonical test line"),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.resolved.document.test").expect("text key"),
         &template,
         support::character_plan("character.test"),
@@ -235,6 +238,43 @@ fn stage_resolution_borrows_the_frame_slice_and_retains_full_source_ranges() {
 }
 
 #[test]
+fn dialogue_revision_tracks_the_displayed_source_not_the_issuing_artifact() {
+    let line = line(vec![
+        RichTextNode::Text {
+            text: "続く".to_owned(),
+        },
+        RichTextNode::Control {
+            control: RichTextControl::Page,
+        },
+        RichTextNode::Text {
+            text: "続く".to_owned(),
+        },
+    ]);
+    let resolve = |artifact| {
+        let content = RuntimeDialogueContentValue::try_new(
+            RuntimeArtifactFingerprint::try_from_bytes(artifact).unwrap(),
+            line.template.id(),
+            line.template.digest(),
+            [],
+        )
+        .unwrap();
+        resolve_frame_with_template(&line.spec, &line.template, &content, &context()).unwrap()
+    };
+    let first = resolve([1; 32]);
+    let rebound = resolve([2; 32]);
+    assert_ne!(first.content.artifact(), rebound.content.artifact());
+    let cascade = TextStyleCascade::default();
+    let first_page = resolve_stage_document(&first, first.stage(0).unwrap(), &cascade).unwrap();
+    let rebound_page =
+        resolve_stage_document(&rebound, rebound.stage(0).unwrap(), &cascade).unwrap();
+    let next_page = resolve_stage_document(&first, first.stage(1).unwrap(), &cascade).unwrap();
+    assert_eq!(first_page.text(), next_page.text());
+    assert_ne!(first_page.source_range(), next_page.source_range());
+    assert_eq!(first_page.revision(), rebound_page.revision());
+    assert_ne!(first_page.revision(), next_page.revision());
+}
+
+#[test]
 fn document_projection_rebases_runs_and_ruby_without_cloning_text() {
     let source = RichTextDocument::new(vec![
         RichTextNode::Text {
@@ -384,6 +424,50 @@ fn cascade_applies_closed_color_and_font_values_without_losing_presentation() {
     assert_eq!(run.style().font_families(), &[TextFontFamily::Monospace]);
     assert_eq!(run.style().color(), TextColor::rgba(0x12, 0x34, 0x56, 255));
     assert_eq!(run.presentation().opacity, Some(Milli(500)));
+}
+
+#[test]
+fn a_ruby_base_borrows_inner_styles_without_leaking_them_to_the_reading_or_siblings() {
+    let strong = RichTextNode::Scope {
+        origin: arcweft_text_model::RichTextStyleOrigin::Generated,
+        style: Box::new(RichTextStyle::Strong),
+        body: vec![RichTextNode::Raw { text: "星".into() }],
+    };
+    let source = RichTextDocument::new(vec![
+        RichTextNode::Scope {
+            origin: arcweft_text_model::RichTextStyleOrigin::Generated,
+            style: Box::new(RichTextStyle::Color {
+                value: RichTextColor::Rgba8 {
+                    value: [192, 20, 70, 255],
+                },
+            }),
+            body: vec![
+                RichTextNode::Ruby {
+                    body: vec![strong],
+                    ruby: "ほし".into(),
+                },
+                RichTextNode::Text { text: "空".into() },
+            ],
+        },
+        RichTextNode::Text { text: "。".into() },
+    ]);
+    let inherited = style().with_color(TextColor::rgba(13, 39, 80, 255));
+    let cascade = TextStyleCascade::new(inherited.clone());
+    let resolved = resolve_document(&source, &cascade).unwrap();
+    let [base, sibling, outside] = resolved.runs() else {
+        panic!("three source runs")
+    };
+    let [reading] = resolved.ruby() else {
+        panic!("one ruby annotation")
+    };
+    assert_eq!(resolved.text(), "星空。");
+    assert_eq!(base.style().weight(), TextWeight::Bold);
+    assert_eq!(base.style().color(), TextColor::rgba(192, 20, 70, 255));
+    assert_eq!(reading.base_range(), base.range());
+    assert_eq!(reading.style(), sibling.style());
+    assert_eq!(sibling.style().weight(), inherited.weight());
+    assert_eq!(sibling.style().color(), base.style().color());
+    assert_eq!(outside.style(), &inherited);
 }
 
 #[test]

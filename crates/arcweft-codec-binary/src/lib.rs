@@ -7,6 +7,11 @@ use arcweft_data::{
     MapKind, Number, Result, ShapeAccess, ShapeRef, Value, encode_with_shape_ref,
 };
 
+#[cfg(feature = "bincode-interop")]
+mod bincode_interop;
+#[cfg(feature = "bincode-interop")]
+pub use bincode_interop::BincodeInteropCodec;
+
 const MAGIC: &[u8; 5] = b"AWBN1";
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -14,11 +19,11 @@ pub struct ArcweftBinaryCodec;
 
 impl Codec for ArcweftBinaryCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("awbin")
+        FormatId::new(arcweft_data::DataFormat::ArcweftBinary.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/vnd.arcweft.awbin"]
+        arcweft_data::DataFormat::ArcweftBinary.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -61,88 +66,6 @@ impl Codec for ArcweftBinaryCodec {
     }
 }
 
-/// Explicit interop boundary for projects that must read external bincode.
-///
-/// The implementation is intentionally feature-gated so Arcweft's primary
-/// binary format is not tied to bincode's API or release cadence.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BincodeInteropCodec;
-
-impl Codec for BincodeInteropCodec {
-    fn id(&self) -> FormatId {
-        FormatId::new("bincode-interop")
-    }
-
-    fn media_types(&self) -> &'static [&'static str] {
-        &["application/x-bincode"]
-    }
-
-    fn file_extensions(&self) -> &'static [&'static str] {
-        &["bin"]
-    }
-
-    fn encode_to(
-        &self,
-        value: &Value,
-        shape: ShapeRef<'_>,
-        access: &dyn ShapeAccess,
-        options: &EncodeOptions,
-        output: &mut arcweft_data::EncodeBuffer,
-    ) -> Result<()> {
-        #[cfg(feature = "bincode-interop")]
-        {
-            let _ = options;
-            let json = arcweft_codec_json::JsonCodec::project_value(value, shape, access)?;
-            bincode::serde::encode_into_std_write(&json, output, bincode::config::standard())
-                .map(|_| ())
-                .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))
-        }
-        #[cfg(not(feature = "bincode-interop"))]
-        {
-            let _ = (value, shape, access, options, output);
-            Err(DataError::unsupported(
-                "bincode interop support is disabled; enable feature `bincode-interop` only for explicit interop",
-            ))
-        }
-    }
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: ShapeRef<'_>,
-        access: &dyn ShapeAccess,
-        options: &DecodeOptions,
-    ) -> Result<Value> {
-        #[cfg(feature = "bincode-interop")]
-        {
-            let (json, consumed): (serde_json::Value, usize) =
-                bincode::serde::decode_from_slice(input, bincode::config::standard()).map_err(
-                    |error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()),
-                )?;
-            if !options.limits.allow_trailing_data && consumed != input.len() {
-                return Err(DataError::new(
-                    DataErrorKind::TrailingData,
-                    "bincode payload has trailing data",
-                ));
-            }
-            let codec = arcweft_codec_json::JsonCodec;
-            let json = serde_json::to_vec(&json).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            let value = codec.decode_value(&json, shape, access, options)?;
-            options.limits.validate(&value)?;
-            Ok(value)
-        }
-        #[cfg(not(feature = "bincode-interop"))]
-        {
-            let _ = (input, shape, access, options);
-            Err(DataError::unsupported(
-                "bincode interop support is disabled; enable feature `bincode-interop` only for explicit interop",
-            ))
-        }
-    }
-}
-
 fn write_value(out: &mut arcweft_data::EncodeBuffer, value: &Value) -> Result<()> {
     match value {
         Value::Unit => out.push(0)?,
@@ -154,6 +77,18 @@ fn write_value(out: &mut arcweft_data::EncodeBuffer, value: &Value) -> Result<()
         }
         Value::Number(Number::U(value)) => {
             out.push(4)?;
+            out.append(&value.to_le_bytes())?;
+        }
+        Value::Number(Number::F16(value)) => {
+            out.push(16)?;
+            out.append(&value.to_le_bytes())?;
+        }
+        Value::Number(Number::BF16(value)) => {
+            out.push(17)?;
+            out.append(&value.to_le_bytes())?;
+        }
+        Value::Number(Number::F128(value)) => {
+            out.push(18)?;
             out.append(&value.to_le_bytes())?;
         }
         Value::Number(Number::F32(value)) => {
@@ -318,6 +253,15 @@ impl<'a> Reader<'a> {
             4 => Ok(Value::Number(Number::U(u128::from_le_bytes(
                 self.read_array()?,
             )))),
+            16 => Ok(Value::Number(Number::F16(
+                arcweft_data::F16::from_le_bytes(self.read_array()?),
+            ))),
+            17 => Ok(Value::Number(Number::BF16(
+                arcweft_data::BF16::from_le_bytes(self.read_array()?),
+            ))),
+            18 => Ok(Value::Number(Number::F128(
+                arcweft_data::F128::from_le_bytes(self.read_array()?),
+            ))),
             5 => Ok(Value::Number(Number::F32(f32::from_le_bytes(
                 self.read_array()?,
             )))),

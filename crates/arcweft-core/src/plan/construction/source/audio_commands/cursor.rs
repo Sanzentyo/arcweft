@@ -6,30 +6,13 @@ use arcweft_interaction_model::audio::{
     AudioEffectParameterKind, AudioLoopMode, MicrophoneConstraints,
 };
 
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
     fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
-    }
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let result = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(result)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
     }
     fn flag(&mut self) -> Result<bool, Error> {
         match self.byte()? {
@@ -37,25 +20,6 @@ impl<'a> Cursor<'a> {
             1 => Ok(true),
             _ => Err(self.invalid("flag")),
         }
-    }
-    fn u16(&mut self) -> Result<u16, Error> {
-        Ok(u16::from_le_bytes(
-            self.raw(2)?.try_into().expect("source u16 width"),
-        ))
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(
-            self.raw(8)?.try_into().expect("source u64 width"),
-        ))
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.u32()? as usize;
-        self.raw(n)
     }
     fn loop_mode(&mut self) -> Result<AudioLoopMode, Error> {
         match self.byte()? {
@@ -81,7 +45,7 @@ impl<'a> Cursor<'a> {
             auto_gain_control: self.flag()?,
         })
     }
-    pub fn command(&mut self) -> Result<Command<&'a [u8]>, Error> {
+    pub(super) fn command(&mut self) -> Result<Command<&'a [u8]>, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -170,13 +134,5 @@ impl<'a> Cursor<'a> {
         };
         command.validate_metadata()?;
         Ok(command)
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

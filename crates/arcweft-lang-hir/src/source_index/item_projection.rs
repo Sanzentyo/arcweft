@@ -37,7 +37,7 @@ use crate::identity::{
     ExprId, HirTypedId, ItemId, LocalId, PatternId, ScopeId, StmtId, SyntheticOwner, TypeId,
 };
 use crate::item::{
-    HirActionDeclaration, HirCharacterAssignmentState, HirDeclarationMember,
+    HirActionDeclaration, HirAttributeArguments, HirCharacterAssignmentState, HirDeclarationMember,
     HirDeclarationMemberArena, HirDeclarationMemberId, HirDeclarationMemberIndex,
     HirDeclarationMemberIssue, HirDeclarationMemberKind, HirDeclarationMemberPoisonState,
     HirEnumItem, HirEnumVariantPayload, HirGenericParameter, HirItem, HirItemIssue, HirItemKind,
@@ -53,7 +53,7 @@ use crate::type_ref::HirType;
 
 struct RetainedAttributeProjection<'a> {
     attached: &'a AttachedOuterAttribute,
-    arguments: Box<[HirCallArgument]>,
+    arguments: HirAttributeArguments,
 }
 
 pub(crate) struct ItemValidationContext<'a> {
@@ -523,7 +523,7 @@ fn prefix_matches(
                 && attributes.iter().zip(retained_prefix.attributes()).all(
                     |(projected, retained)| {
                         resolved_path_projection_matches(retained.path(), projected.attached.path())
-                            && retained.arguments() == projected.arguments.as_ref()
+                            && retained.arguments() == &projected.arguments
                     },
                 )
         })
@@ -581,6 +581,22 @@ fn retained_attribute_projection<'a>(
         return Ok(None);
     }
 
+    if let Some(directive) = attached.lint_directive() {
+        if matches!(
+            directive,
+            arcweft_lang_syntax::lint::SyntaxLintDirective::Invalid
+        ) {
+            return Ok(None);
+        }
+        if directive.argument_count() != attached.arguments().len() {
+            return Err(());
+        }
+        return Ok(Some(RetainedAttributeProjection {
+            attached,
+            arguments: HirAttributeArguments::Lint(directive.clone()),
+        }));
+    }
+
     let mut arguments = Vec::with_capacity(attached.arguments().len());
     let mut child_states = Vec::with_capacity(attached.arguments().len());
     for attached_argument in attached.arguments() {
@@ -627,7 +643,7 @@ fn retained_attribute_projection<'a>(
     }
     Ok(Some(RetainedAttributeProjection {
         attached,
-        arguments: arguments.into_boxed_slice(),
+        arguments: HirAttributeArguments::Values(arguments.into_boxed_slice()),
     }))
 }
 
@@ -812,7 +828,7 @@ fn expected_struct_state(
                     arenas
                         .expressions
                         .resolve_prepared(slots, condition)
-                        .is_ok_and(|expression| expression.is_poisoned())
+                        .is_ok_and(HirExpr::is_poisoned)
                 });
                 (attached.body().is_missing_or_unclosed() || invariant_recovery)
                     .then_some(HirItemIssue::Recovery)

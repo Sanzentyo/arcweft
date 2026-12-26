@@ -227,7 +227,7 @@ impl TypeConstraintClient<Domain> for Client<'_> {
 
     fn open_probe_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _: ConstraintSourceId<u8>,
         _: Option<&PreparedEffectReadScope>,
     ) -> Result<(), SourceCheckpointFailure<Domain>> {
@@ -235,7 +235,7 @@ impl TypeConstraintClient<Domain> for Client<'_> {
     }
     fn close_probe_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _: (),
         disposition: crate::callable::ProbeCheckpointDisposition,
     ) -> Result<Option<()>, SourceCheckpointFailure<Domain>> {
@@ -243,7 +243,7 @@ impl TypeConstraintClient<Domain> for Client<'_> {
     }
     fn open_materialization_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _: &[ConstraintSourceId<u8>],
     ) -> Result<(), SourceCheckpointFailure<Domain>> {
         Ok(())
@@ -335,7 +335,7 @@ impl TypeConstraintClient<Domain> for Client<'_> {
 
     fn close_materialization_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _: (),
         sealed: Option<()>,
     ) -> Result<Option<()>, SourceCheckpointFailure<Domain>> {
@@ -666,7 +666,7 @@ fn specialization_cannot_open_a_known_expected_scheme() {
             check_foreign_graph: false,
         },
         TypeConstraintParameterScope::empty(),
-        &[source.clone()],
+        std::slice::from_ref(&source),
         PRODUCTION_CALLABLE_LIMITS,
     );
     assert!(

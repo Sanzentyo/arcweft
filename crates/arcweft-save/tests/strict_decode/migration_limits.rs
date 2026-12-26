@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use arcweft_data::{
-    Codec, CodecRegistry, DataErrorKind, DecodeOptions, EncodeOptions, FormatId, Result,
+    Codec, CodecRegistry, DataErrorKind, DataPath, DecodeOptions, EncodeOptions, FormatId, Result,
     ShapeAccess, ShapeRef, TypeShape, Value,
 };
 use arcweft_save::{SaveDecodeOptions, SaveEnvelope, SaveMigration, SaveSchemaId, decode_save};
@@ -94,7 +94,7 @@ fn codec_results_are_admitted_before_migration_and_shape_conversion() {
         )
         .expect_err("five logical nodes exceed four");
         assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
-        assert_eq!(error.path().to_string(), "$[1][0]");
+        assert_eq!(error.path(), &DataPath::root().index(1).index(0));
     }
     assert_eq!(
         visits.load(Ordering::SeqCst),
@@ -131,7 +131,7 @@ fn migration_results_are_admitted_before_conversion_or_publication() {
     )
     .expect_err("migration output contains three nodes");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
-    assert_eq!(error.path().to_string(), "$[1]");
+    assert_eq!(error.path(), &DataPath::root().index(1));
     assert_eq!(visits.load(Ordering::SeqCst), 1);
     options.codec.limits.max_nodes = 3;
     assert_eq!(

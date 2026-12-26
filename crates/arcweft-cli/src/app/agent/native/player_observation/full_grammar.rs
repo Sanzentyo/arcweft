@@ -145,7 +145,9 @@ fn raw_attachment(
         u64::from(metadata.width) * u64::from(metadata.height) * 4
     );
     let nonzero = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[3] > 0)
         .collect::<Vec<_>>();
     assert_eq!(
@@ -235,7 +237,9 @@ fn progressed_full_grammar_proxies_page_line_and_shader_keep_actual_readback() {
     let (metadata, bytes) = raw_attachment(&frame, run_object(&frame, "shader"), "color");
     assert!(metadata.content_pixels.unwrap() > 0);
     let blue_glow_pixels = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| {
             pixel[3] > 0
                 && pixel[2] > pixel[0].saturating_add(20)

@@ -47,10 +47,9 @@ pub(in crate::plan) enum RuntimeFunctionBodySourceError {
     },
     #[error("function body Source arithmetic overflow")]
     Arithmetic,
-    #[error("function body Source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("function body Source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("function body Source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("function body Source has invalid {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("function body Source ordinal {actual} differs from {expected}")]
@@ -83,8 +82,6 @@ pub(in crate::plan) enum RuntimeFunctionBodySourceError {
     Flow(Box<RuntimeFlowSourceError>),
     #[error("function body Source construction failed: {0}")]
     Construction(Box<RuntimePlanBuildError>),
-    #[error("function body Source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeFunctionBodySourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -120,12 +117,7 @@ impl Error {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 #[derive(Clone, Copy)]
 struct Counts {
     limits: RuntimeFunctionBodySourceLimits,
@@ -294,7 +286,7 @@ impl<'a> PreparedRuntimeFunctionBodySources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let (rows, footprint) = reading::inspect(bytes, limits, resources, meter, |_| {})?;
             Ok(Self {
                 bytes,
@@ -336,8 +328,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
             maximum,
         })
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(u64::try_from(bytes).map_err(|_| Error::Arithmetic)?)?;
-    Ok(())
 }

@@ -1148,7 +1148,7 @@ impl<'a> RuntimeBodySemanticContext<'a> {
             Op::AwaitMany { .. } => &[EndpointKind::AwaitManyBase, EndpointKind::AwaitManyChild],
             Op::Dialogue { .. } => &[EndpointKind::LineTask],
             Op::ReceiveAction { .. }
-            | Op::StandardMap(_)
+            | Op::StandardTransform(_)
             | Op::Let { .. }
             | Op::FormatOperandAttempt { .. }
             | Op::LetElse { .. }

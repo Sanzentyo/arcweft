@@ -25,6 +25,13 @@ use super::{
 };
 
 impl RuntimeExecutableInstantiation<'_> {
+    pub(super) fn type_scope(self) -> arcweft_lang_sema::types::GenericScope {
+        match self {
+            Self::Program { environment, .. } => environment.type_scope(),
+            _ => arcweft_lang_sema::types::GenericScope::default(),
+        }
+    }
+
     pub(super) fn runtime_type(
         self,
         ty: &arcweft_lang_sema::types::TypeKind,
@@ -33,10 +40,7 @@ impl RuntimeExecutableInstantiation<'_> {
         analysis: &FinalSemanticAnalysis,
     ) -> Result<RuntimeNormalizedType, RuntimeSemanticProjectionError> {
         let ty = self.instantiate_type(ty)?;
-        let scope = match self {
-            Self::Program { environment, .. } => environment.type_scope(),
-            _ => arcweft_lang_sema::types::GenericScope::default(),
-        };
+        let scope = self.type_scope();
         runtime_type_scoped_at(
             &ty,
             symbols,

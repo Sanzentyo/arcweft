@@ -8,18 +8,25 @@ mod basic;
 mod call;
 mod child_edges;
 mod choice;
+mod choice_menu;
+pub use self::choice_menu::{
+    HirChoiceAction, HirChoiceBranch, HirChoiceMenu, HirChoiceMenuError, HirChoiceOffer,
+    HirChoiceStep,
+};
 mod control;
 mod for_synthetic;
 mod lifetime_promotion;
 mod owned_body_edges;
+mod pipe;
+pub use self::pipe::HirPipeExpr;
 mod thread;
 
 pub use self::basic::{
     HirArrayRepeatExpr, HirAwaitBranch, HirAwaitBranchKind, HirAwaitExpr, HirBinaryExpr,
     HirBinaryOp, HirBorrowExpr, HirBorrowKind, HirBracketSequenceExpr, HirDereferenceExpr,
-    HirIndexExpr, HirPipeExpr, HirPlaceholderKind, HirRangeExpr, HirRecordExpr, HirRecordField,
-    HirRecordFieldIssue, HirRecordLiteralExpr, HirSelectExpr, HirSelectedMember, HirTryExpr,
-    HirTupleExpr, HirUnaryExpr, HirUnaryOp,
+    HirIndexExpr, HirPlaceholderKind, HirRangeExpr, HirRecordExpr, HirRecordField,
+    HirRecordFieldIssue, HirRecordLiteralExpr, HirSelectExpr, HirSelectedMember, HirShortCircuit,
+    HirTryExpr, HirTupleExpr, HirUnaryExpr, HirUnaryOp,
 };
 pub use self::call::{
     HirAssociatedCallSyntax, HirAssociatedReceiver, HirAssociatedReceiverError,

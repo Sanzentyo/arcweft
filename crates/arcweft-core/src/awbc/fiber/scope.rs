@@ -66,13 +66,14 @@ impl<V, O, N, B, R, G> super::FiberState<V, O, N, B, R, G> {
     }
 }
 
-impl<V, O, N, B, R, G: crate::presentation::resources::PresentationScopeStorage>
-    super::FiberState<V, O, N, B, R, G>
-{
+impl<V, O, N, B, R, G> super::FiberState<V, O, N, B, R, G> {
     pub(super) fn admit_presentation_scopes(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> AwbcSaveResult<()> {
+    ) -> AwbcSaveResult<()>
+    where
+        G: crate::presentation::resources::PresentationScopeStorage,
+    {
         let result = (|| {
             admission.validate_metadata(&self.presentation_bank)?;
             self.root
@@ -323,7 +324,7 @@ impl super::FiberState {
                 .destination
                 .registers
                 .iter()
-                .flat_map(|slot| slot.values())
+                .flat_map(RuntimePlaceStorage::values)
             {
                 for handle in value
                     .view()
@@ -388,6 +389,7 @@ impl super::FiberState {
         ledger.bind_scope(program, execution, fiber, frame.presentation_scope_target())
     }
 
+    #[cfg(test)]
     pub(crate) fn release_presentation_scope<V>(
         &mut self,
         program: &RuntimeProgramOwner,
@@ -640,7 +642,7 @@ impl<V> FiberScopeCleanup<V> {
         }
         work.collection(args.len())
             .map_err(|error| FiberStateError::Snapshot(error.into()))?;
-        let declaration = Self::declaration(frame.program, source)?;
+        let declaration = Self::declaration(frame.program(), source)?;
         resources
             .metadata_string(declaration.key)
             .map_err(|error| FiberStateError::Snapshot(error.into()))?;
@@ -664,7 +666,7 @@ impl<V> FiberScopeCleanup<V> {
                 .map_err(|error| FiberStateError::Snapshot(error.into()))?;
             for ty in [slot.ty, *expected] {
                 RuntimeProgramValueType::Awbc {
-                    program: frame.program,
+                    program: frame.program(),
                     ty,
                 }
                 .validate_admitted_view(value, frame.binding, resources)
@@ -736,7 +738,7 @@ impl<V> FiberDeferredRegistration<V> {
             outcome: declared_outcome,
             owner,
             captures: declared_captures,
-        } = super::instruction_at_site(frame.program, source)?
+        } = super::instruction_at_site(frame.program(), source)?
         else {
             return Err(FiberStateError::InvalidFrame);
         };
@@ -778,7 +780,7 @@ impl<V> FiberDeferredRegistration<V> {
             }
             for ty in [slot.ty, *expected] {
                 RuntimeProgramValueType::Awbc {
-                    program: frame.program,
+                    program: frame.program(),
                     ty,
                 }
                 .validate_admitted_view(value, frame.binding, resources)
@@ -803,17 +805,17 @@ impl<V> FiberDeferredRegistration<V> {
                 .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         }
         let function_id = frame
-            .program
+            .program()
             .defer_sites
             .get(site.index())
             .ok_or(FiberStateError::InvalidFrame)?;
         let function = frame
-            .program
+            .program()
             .functions
             .get(function_id.index())
             .ok_or(FiberStateError::InvalidFrame)?;
         let signature = frame
-            .program
+            .program()
             .signatures
             .get(function.signature.index())
             .ok_or(FiberStateError::InvalidFrame)?;
@@ -821,7 +823,7 @@ impl<V> FiberDeferredRegistration<V> {
             || !signature.result.is_some_and(|result| {
                 matches!(
                     frame
-                        .program
+                        .program()
                         .runtime_types
                         .get(result.index())
                         .map(AwbcRuntimeType::shape),
@@ -1017,7 +1019,7 @@ impl<V> FiberDeferredScope<V> {
             }
             if failure
                 .source_map
-                .is_some_and(|id| id.index() >= frame.program.source_map.len())
+                .is_some_and(|id| id.index() >= frame.program().source_map.len())
             {
                 return Err(FiberStateError::InvalidFrame);
             }
@@ -1038,7 +1040,7 @@ impl FiberDeferredRegistration {
         captures: &[(AwbcRegisterId, RuntimeValue)],
     ) -> Result<(), FiberStateError> {
         let context = FrameValueContext {
-            program,
+            code: program.resume_validation(),
             function: frame.function,
             layout: program
                 .frame_layouts
@@ -1070,7 +1072,7 @@ impl FiberScopeCleanup {
         source: FiberCursor,
     ) -> Result<(), FiberStateError> {
         let context = FrameValueContext {
-            program,
+            code: program.resume_validation(),
             function: frame.function,
             layout: program
                 .frame_layouts

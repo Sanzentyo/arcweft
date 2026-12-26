@@ -8,8 +8,10 @@ mod import;
 mod inspect;
 pub(in crate::app) mod jit;
 pub(in crate::app) mod local_embedding;
+mod locale;
 #[cfg(feature = "native-player")]
 mod native_player;
+mod new_project;
 mod progress;
 pub(crate) mod project;
 mod project_commands;
@@ -91,8 +93,10 @@ fn desktop_native_adapter_registrar(
 
 fn run_cli(cli: Cli, adapter_registrars: &[NativeAdapterRegistrar]) -> Result<(), ExitCode> {
     match cli.command {
+        CliCommand::New(options) => options.create(),
         CliCommand::Check(options) => project_check_command(&options),
         CliCommand::Compile(options) => compile_command(&options),
+        CliCommand::Locale { command } => locale::run(command),
         CliCommand::Import { command } => import_command(command),
         CliCommand::Inspect(options) => inspect_command(&options),
         CliCommand::Agent { command } => agent_command(command, adapter_registrars),

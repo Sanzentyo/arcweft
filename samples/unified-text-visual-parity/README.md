@@ -11,6 +11,11 @@ authored dialogue View, Fx, and capture. Five sequential dialogue pages cover:
 - a source-defined glyph transform plus a delayed typewriter reveal at fixed
   logical times.
 
+The four vertical pages use 34 px glyphs in a 125.6 px measure. This leaves
+the sideways letters and their following punctuation visible. The
+`vertical-lr` page uses `column_gap=28px` to fit two 17 px ruby tracks
+between columns, one for each of the adjacent bases.
+
 `pub style unified_text_panel` declares the text-style contribution.
 `pub view UnifiedTextPanel(dialogue: DialogueView)` explicitly places the
 speaker and rich dialogue content, and `arcw.toml` selects it for the main

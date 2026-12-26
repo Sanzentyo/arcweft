@@ -1,5 +1,0 @@
-error[E0599]: no associated function or constant named `try_new` found for struct `ResolvedCallable` in the current scope
- --> tests/ui/resolved_callable_constructor_is_internal.rs:4:42
-  |
-4 |     let _constructor = ResolvedCallable::try_new;
-  |                                          ^^^^^^^ associated function or constant not found in `ResolvedCallable`

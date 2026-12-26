@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use arcweft_data::{
-    CodecRegistry, DataError, DataErrorKind, DecodeOptions, EmptyShapeAccess, Result, ShapeRef,
-    TypeShape, Value, encode_with_shape,
+    CodecRegistry, DataError, DataErrorKind, DataPath, DecodeOptions, EmptyShapeAccess,
+    PathSegment, Result, ShapeRef, TypeShape, Value, encode_with_shape,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -400,9 +400,31 @@ where
     )?;
     arcweft_codec_json::JsonCodec::validate_document(payload, &options.codec.limits)?;
     let mut deserializer = serde_json::Deserializer::from_slice(payload);
-    let mut ignored = Vec::new();
+    let mut first_unknown = None;
     let value = serde_ignored::deserialize(&mut deserializer, |path| {
-        ignored.push(path.to_string());
+        // A map key may itself contain dots or brackets. Preserve the
+        // segments supplied by Serde before formatting the diagnostic.
+        first_unknown.get_or_insert_with(|| {
+            use serde_ignored::Path;
+            let mut result = DataPath::root();
+            let mut cursor = &path;
+            loop {
+                cursor = match cursor {
+                    Path::Root => return result,
+                    Path::Seq { parent, index } => {
+                        result.push_front(PathSegment::Index(*index));
+                        parent
+                    }
+                    Path::Map { parent, key } => {
+                        result.push_front(PathSegment::Field(key.clone()));
+                        parent
+                    }
+                    Path::Some { parent }
+                    | Path::NewtypeStruct { parent }
+                    | Path::NewtypeVariant { parent } => parent,
+                };
+            }
+        });
     })
     .map_err(|error| {
         DataError::new(
@@ -416,14 +438,12 @@ where
             format!("failed to decode typed JSON save payload: {error}"),
         )
     })?;
-    if !ignored.is_empty() {
+    if let Some(path) = first_unknown {
         return Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            format!(
-                "typed JSON save payload contains unknown field `{}`",
-                ignored.join("`, `")
-            ),
-        ));
+            DataErrorKind::UnknownField,
+            "typed JSON save payload contains an unknown field",
+        )
+        .with_path(path));
     }
     Ok(value)
 }
@@ -599,94 +619,42 @@ mod typed_json_tests {
     }
 
     #[test]
-    fn typed_json_save_rejects_future_schema_version() {
-        let bytes = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 2).unwrap();
-        let error = decode_strict_typed_json_save::<TypedPayload>(
-            &bytes,
-            &schema(),
-            1,
-            &SaveDecodeOptions::default(),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("newer than supported"));
-    }
-
-    #[test]
-    fn typed_json_save_rejects_predecessor_schema_version() {
+    fn typed_payload_requires_the_exact_schema_version_identity_and_codec() {
+        let options = SaveDecodeOptions::default();
         let bytes = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 1).unwrap();
-        let error = decode_strict_typed_json_save::<TypedPayload>(
-            &bytes,
-            &schema(),
-            2,
-            &SaveDecodeOptions::default(),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("requires migration to 2"));
-    }
-
-    #[test]
-    fn typed_json_save_rejects_schema_identity_mismatch() {
-        let bytes = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 1).unwrap();
-        let error = decode_strict_typed_json_save::<TypedPayload>(
-            &bytes,
-            &SaveSchemaId::new("arcweft.test.other"),
-            1,
-            &SaveDecodeOptions::default(),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("does not match expected"));
-    }
-
-    #[test]
-    fn typed_json_save_rejects_non_json_codec() {
-        let bytes = SaveEnvelope::new(schema(), 1, "msgpack", vec![0x80])
+        let other_codec = SaveEnvelope::new(schema(), 1, "msgpack", vec![0x80])
             .encode_bytes()
             .unwrap();
-        let error = decode_strict_typed_json_save::<TypedPayload>(
-            &bytes,
-            &schema(),
-            1,
-            &SaveDecodeOptions::default(),
-        )
-        .unwrap_err();
 
-        assert!(
-            error
-                .to_string()
-                .contains("does not match typed JSON codec")
-        );
+        // Check the envelope before a payload decoder could reject the body.
+        decode_typed_json_payload(&bytes, &schema(), 1, &options).unwrap();
+        let future = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 2).unwrap();
+        for (input, expected, version) in [
+            (&future, schema(), 1),
+            (&bytes, schema(), 2),
+            (&bytes, SaveSchemaId::new("arcweft.test.other"), 1),
+            (&other_codec, schema(), 1),
+        ] {
+            let error = decode_typed_json_payload(input, &expected, version, &options).unwrap_err();
+            assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
+        }
     }
 
     #[test]
-    fn typed_json_save_rejects_trailing_envelope_data() {
+    fn strict_json_rejects_trailing_envelope_data_even_if_general_decoding_allows_it() {
         let mut bytes = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 1).unwrap();
         bytes.push(0);
-        let error = decode_strict_typed_json_save::<TypedPayload>(
-            &bytes,
-            &schema(),
-            1,
-            &SaveDecodeOptions::default(),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("trailing data"));
-    }
-
-    #[test]
-    fn strict_typed_json_save_disables_the_trailing_data_escape_hatch() {
-        let mut bytes = encode_typed_json_save(&TypedPayload { value: 7 }, schema(), 1).unwrap();
-        bytes.push(0);
-        let options = SaveDecodeOptions {
+        let permissive = SaveDecodeOptions {
             allow_trailing_data: true,
             ..SaveDecodeOptions::default()
         };
-        let error = decode_strict_typed_json_save::<TypedPayload>(&bytes, &schema(), 1, &options)
-            .unwrap_err();
-
-        assert!(error.to_string().contains("trailing data"));
+        SaveEnvelope::decode_borrowed(&bytes, &permissive).unwrap();
+        for options in [SaveDecodeOptions::default(), permissive] {
+            let error =
+                decode_strict_typed_json_save::<TypedPayload>(&bytes, &schema(), 1, &options)
+                    .unwrap_err();
+            assert_eq!(error.kind(), &DataErrorKind::TrailingData);
+        }
     }
 
     #[test]
@@ -707,7 +675,8 @@ mod typed_json_tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("predecessor"));
+        assert_eq!(error.kind(), &DataErrorKind::UnknownField);
+        assert_eq!(error.path(), &DataPath::root().field("predecessor"));
     }
 
     #[test]
@@ -728,7 +697,8 @@ mod typed_json_tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("duplicate field `value`"));
+        assert_eq!(error.kind(), &DataErrorKind::DuplicateField);
+        assert_eq!(error.path(), &DataPath::root().field("value"));
     }
 
     #[test]
@@ -750,7 +720,6 @@ mod typed_json_tests {
         .unwrap_err();
 
         assert_eq!(error.kind(), &DataErrorKind::TrailingData);
-        assert!(error.to_string().contains("trailing characters"));
     }
 
     #[test]
@@ -776,6 +745,31 @@ mod typed_json_tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("payload.predecessor"));
+        assert_eq!(error.kind(), &DataErrorKind::UnknownField);
+        assert_eq!(
+            error.path(),
+            &DataPath::root().field("payload").field("predecessor")
+        );
+    }
+
+    #[test]
+    fn unknown_fields_keep_literal_keys_and_array_indices() {
+        let bytes = SaveEnvelope::new(
+            schema(),
+            1,
+            TYPED_JSON_CODEC_ID,
+            br#"[{"value":7},{"value":8,"a.b[2]":false,"extra":0}]"#.to_vec(),
+        )
+        .encode_bytes()
+        .unwrap();
+        let error = decode_strict_typed_json_save::<Vec<TypedPayload>>(
+            &bytes,
+            &schema(),
+            1,
+            &SaveDecodeOptions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), &DataErrorKind::UnknownField);
+        assert_eq!(error.path(), &DataPath::root().index(1).field("a.b[2]"));
     }
 }

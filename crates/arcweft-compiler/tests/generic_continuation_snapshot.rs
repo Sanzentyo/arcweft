@@ -1,4 +1,4 @@
-use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding};
 use arcweft_compiler::source::compile_source;
 use arcweft_core::awbc::fiber::{AwbcFiberStateSnapshot, FiberTerminalValue};
 use arcweft_core::awbc::schema::{AwbcProgram, AwbcRuntimeTypeShape, AwbcSignedIntKind};
@@ -908,7 +908,6 @@ fn awfb_bytes_from_source(source: &str, artifact_fingerprint: [u8; 32]) -> Vec<u
     .lower()
     .expect("generic continuation lowers to verified AWBC")
     .program;
-    let instruction_count = program.instructions.len();
     let accepted_product = compiled.dialogue_profile.product();
     let bundle = ArcweftBundle::try_new(
         BundleManifest {
@@ -919,17 +918,13 @@ fn awfb_bytes_from_source(source: &str, artifact_fingerprint: [u8; 32]) -> Vec<u
             adapter: None,
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint:
                     arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes(
                         artifact_fingerprint,
                     )
                     .expect("artifact fingerprint is non-zero"),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: compiled.plan.flows().len(),
-                bytecode_instructions: instruction_count,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         accepted_product.source_map().clone(),

@@ -2,7 +2,7 @@
 
 use super::{
     Counts, DOMAIN, Footprint, RuntimePatternSourceError as Error, RuntimePatternSourceLimits, Tag,
-    charge, limit, reference,
+    limit, reference,
 };
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::{
@@ -211,7 +211,7 @@ impl RuntimePattern {
                 }
                 limit("encoded bytes", length, limits.encoded_bytes)?;
             }
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             Ok(PreparedRuntimePatternEncoding {
                 rows,
                 literals,

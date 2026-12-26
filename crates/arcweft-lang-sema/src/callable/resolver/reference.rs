@@ -125,7 +125,6 @@ impl<'a> CallResolverRequest<'a> {
             prepared_continuations: context.prepared_continuations,
             work,
             limits: context.limits,
-            implicit_extension_receiver: None,
         })
     }
 }

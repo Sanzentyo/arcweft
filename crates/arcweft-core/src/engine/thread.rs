@@ -5,9 +5,7 @@ use crate::entry::RuntimeSchemaLimits;
 use crate::plan::task_source::{RuntimeTaskSourceError, RuntimeTaskSourceProgram};
 use crate::plan::{FlowOp, RuntimeFlowBodyRole, RuntimeTaskPlanSealLimits};
 use crate::runtime_id::RuntimeLocalDeclarationId;
-use crate::task::{
-    NeedProducerInstance, RuntimeTaskTemplateArguments, TaskIdentityError, TaskRequest, TaskSpec,
-};
+use crate::task::{RuntimeTaskTemplateArguments, TaskIdentityError, TaskSpec};
 use crate::value::{
     AwbcRuntimeValueSnapshotError, RuntimeEvalError, RuntimeRetainedValueAdmission,
 };
@@ -18,6 +16,18 @@ mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ProgramTaskPreparationError {
+    #[error("cannot reserve space for a Program worker: {0}")]
+    Capacity(#[from] std::collections::TryReserveError),
+    #[error("timeout requires its original native operation")]
+    TimeoutSource,
+    #[error("the Program fanout requires its original worker declaration")]
+    FanoutSource,
+    #[error("the Program fanout requires its own executing launch")]
+    FanoutLaunch,
+    #[error("the Program fanout source must be its owned sequence")]
+    FanoutSequence,
+    #[error("Program fanout item {index} was already moved")]
+    MovedItem { index: usize },
     #[error(transparent)]
     Admission(#[from] AwbcRuntimeValueSnapshotError),
     #[error(transparent)]
@@ -38,6 +48,30 @@ pub(super) enum ProgramTaskPreparationError {
     BindingMismatch,
     #[error("unknown Program task capture {0:?}")]
     UnknownCapture(RuntimeLocalDeclarationId),
+}
+
+impl From<ProgramTaskPreparationError> for crate::step::RuntimeDiagnostic {
+    fn from(error: ProgramTaskPreparationError) -> Self {
+        match error {
+            ProgramTaskPreparationError::Admission(source) => source.into(),
+            ProgramTaskPreparationError::Frame(source) => (*source).into(),
+            ProgramTaskPreparationError::Producer(source) => source.into(),
+            ProgramTaskPreparationError::Source(source) => source.into(),
+            ProgramTaskPreparationError::Task(source) => source.into(),
+            ProgramTaskPreparationError::Binding(source) => source.into(),
+            ProgramTaskPreparationError::BindingMismatch => Self::trapped(
+                crate::step::RuntimeTrapCode::PatternMismatch,
+                error.to_string(),
+            ),
+            _ => Self::new(error.to_string()),
+        }
+    }
+}
+
+impl From<RuntimeEvalError> for ProgramTaskPreparationError {
+    fn from(source: RuntimeEvalError) -> Self {
+        Self::Frame(Box::new(source))
+    }
 }
 
 pub(super) struct PreparedProgramTask {
@@ -193,7 +227,6 @@ impl Engine {
         let Some(template) = source.request_endpoint().program_template() else {
             return Err(crate::task::RuntimeTaskProducerSourceError::RequestKind.into());
         };
-        let producer = template.producer();
         let captures = template.captures();
         admission.validate_metadata_collection(captures.len())?;
         let values = captures
@@ -206,40 +239,23 @@ impl Engine {
                     .ok_or(ProgramTaskPreparationError::UnknownCapture(capture.local))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let checked = source.template_producer_spec(
+        let spec = source.program_task_spec(
             &program,
+            self.generation,
             RuntimeTaskTemplateArguments::ProgramTask { captures: &values },
             self.fiber.frame.env.function_instantiation(),
             &mut admission,
         )?;
-        admission.validate_metadata_string(&producer.debug_label)?;
-        admission.validate_metadata(&checked.source().assertion())?;
-        let instance = NeedProducerInstance::try_from(&checked)?;
         let pending_ops = match template.kernel() {
             crate::plan::RuntimeProgramTaskKernelRef::Flow(_) => {
-                let body = self
-                    .original_body_range(operation, RuntimeFlowBodyRole::Body)
-                    .map_err(Box::new)?;
-                self.prepare_task_root_work(body, false).map_err(Box::new)?
+                let body = self.original_body_range(operation, RuntimeFlowBodyRole::Body)?;
+                self.prepare_task_root_work(body, false)?
             }
-            crate::plan::RuntimeProgramTaskKernelRef::Fanout(_) => self
-                .prepare_program_fanout_work(operation.clone())
-                .map_err(Box::new)?,
+            crate::plan::RuntimeProgramTaskKernelRef::Fanout(_) => {
+                self.prepare_program_fanout_work(operation.clone())?
+            }
         };
-        let (child, next_fiber_id) = self
-            .prepare_child_fiber(pending_ops, &[])
-            .map_err(Box::new)?;
-        let spec = TaskSpec {
-            generation: self.generation,
-            producer: instance,
-            class: producer.class.clone(),
-            priority: producer.priority,
-            cancel_scope: producer.cancel_scope.clone(),
-            policy: producer.policy,
-            outcome: producer.outcome(),
-            request: TaskRequest::Program(checked.source().clone()),
-            debug_label: producer.debug_label.clone(),
-        };
+        let (child, next_fiber_id) = self.prepare_child_fiber(pending_ops, &[])?;
         Ok(PreparedProgramTask {
             spec,
             child,
@@ -261,12 +277,11 @@ impl Engine {
             captures,
             operation,
         } = prepared;
-        let captured = self
-            .fiber
-            .frame
-            .env
-            .prepare_local_captures(captures.iter().map(|capture| (capture.local, capture.mode)))
-            .map_err(Box::new)?;
+        self.child_fibers.try_reserve(1)?;
+        let captured =
+            self.fiber.frame.env.prepare_local_captures(
+                captures.iter().map(|capture| (capture.local, capture.mode)),
+            )?;
         let (accepted, launch, bindings) =
             self.need_producers
                 .ensure_program_task_with_binding(spec, |receipt| {

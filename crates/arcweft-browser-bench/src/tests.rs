@@ -3,7 +3,7 @@ use crate::recommend::browser_math_bench_recommendations;
 use crate::stability::browser_math_bench_stability;
 
 #[test]
-fn default_report_schema_serializes_without_paths() {
+fn report_exposes_webgpu_availability_and_measurements() {
     let cases = vec![bench_case(
         "tensor_add_f32_len256_capacity",
         "tensor_add_f32",
@@ -34,20 +34,42 @@ fn default_report_schema_serializes_without_paths() {
         }],
     };
 
-    let json = serde_json::to_string(&report).expect("report serializes");
-
-    assert!(json.contains("arcweft.browser_webgpu_bench.v1"));
-    assert!(json.contains("\"capacity\""));
-    assert!(json.contains("\"len\":512"));
-    assert!(json.contains("\"effective_gflops\""));
-    assert!(json.contains("\"submit_median_share\""));
-    assert!(json.contains("\"readback_median_share\""));
-    assert!(json.contains("\"recommendations\""));
-    assert!(json.contains("\"stability\""));
-    assert!(json.contains("\"round_index\""));
-    assert!(json.contains("\"mode_order_index\""));
-    assert!(!json.contains("\\\\"));
-    assert!(!json.contains("D:"));
+    let json = serde_json::to_value(&report).expect("report serializes");
+    assert_eq!(json["schema_version"], "arcweft.browser_webgpu_bench.v1");
+    let case = &json["cases"][0];
+    assert_eq!(case["shape"], serde_json::json!({"len": {"len": 256}}));
+    assert_eq!(case["capacity"], serde_json::json!({"len": {"len": 512}}));
+    assert_eq!(case["effective_gflops"], 0.001_024);
+    for key in ["submit_median_share", "readback_median_share"] {
+        assert_eq!(case.get(key), Some(&serde_json::Value::Null));
+    }
+    assert_eq!(case["round_index"], 0);
+    assert_eq!(case["mode_order_index"], 0);
+    let recommendation = &json["recommendations"][0];
+    assert_eq!(recommendation["selected_mode"], case["mode"]);
+    assert_eq!(recommendation["selected_capacity"], case["capacity"]);
+    assert_eq!(json["stability"][0]["measured_rounds"], 1);
+    assert_eq!(json["stability"][0]["median_of_medians_ms"], 0.25);
+    let run = &json["run"];
+    assert_eq!(
+        run,
+        &serde_json::json!({
+            "secure_context": true,
+            "cross_origin_isolated": false,
+            "webgpu": {
+                "available": false,
+                "fallback_reason": report.run.webgpu.fallback_reason,
+                "limits": null
+            }
+        })
+    );
+    assert_eq!(
+        json["skips"],
+        serde_json::json!([{
+            "scope": "webgpu",
+            "reason": run["webgpu"]["fallback_reason"]
+        }])
+    );
 }
 
 #[test]

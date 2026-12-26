@@ -21,8 +21,7 @@ pub(super) struct Owner<'a> {
     pub(super) states: &'a [RuntimeCallableStateSeedId],
 }
 pub(super) struct Reader<'a> {
-    bytes: &'a [u8],
-    offset: usize,
+    input: super::super::SourceCursor<'a, Error>,
     counts: Counts,
 }
 impl<'a> Reader<'a> {
@@ -33,7 +32,7 @@ impl<'a> Reader<'a> {
         limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
         let header = bytes
             .get(..DOMAIN.len() + 5)
-            .ok_or(Error::Truncated { offset: 0 })?;
+            .ok_or(super::super::SourceFramingError::Truncated { offset: 0 })?;
         if &header[..DOMAIN.len()] != DOMAIN {
             return Err(Error::Domain);
         }
@@ -55,35 +54,18 @@ impl<'a> Reader<'a> {
         rows: usize,
     ) -> Result<Self, Error> {
         Ok(Self {
-            bytes,
-            offset: 0,
+            input: super::super::SourceCursor::new(bytes),
             counts: Counts::new(limits, rows)?,
         })
     }
     pub(super) fn header(&mut self) -> Result<(), Error> {
-        let rows = Self::header_count(self.bytes, self.counts.limits)?;
+        let rows = Self::header_count(self.input.bytes, self.counts.limits)?;
         debug_assert_eq!(rows, self.counts.footprint.rows);
-        self.offset = DOMAIN.len() + 5;
+        self.input.offset = DOMAIN.len() + 5;
         Ok(())
     }
-    fn bytes(&mut self, length: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(length).ok_or(Error::Arithmetic)?;
-        let value = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(value)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.bytes(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.bytes(4)?.try_into().expect("source u32 width"),
-        ))
-    }
     fn count(&mut self) -> Result<usize, Error> {
-        let count = self.u32()? as usize;
+        let count = self.input.u32()? as usize;
         limit(
             "source elements",
             count,
@@ -92,7 +74,7 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
     fn ty(&mut self, owner: Option<&Owner<'_>>) -> Result<Option<RuntimeSemanticTypeId>, Error> {
-        let id = self.u32()?;
+        let id = self.input.u32()?;
         reference("type", id as usize, self.counts.limits.type_count, true)?;
         Ok(owner.map(|owner| {
             owner
@@ -108,7 +90,7 @@ impl<'a> Reader<'a> {
         &mut self,
         owner: Option<&Owner<'_>>,
     ) -> Result<Option<RuntimeFunctionSiteSeedId>, Error> {
-        let id = self.u32()? as usize;
+        let id = self.input.u32()? as usize;
         reference("function", id, self.counts.limits.function_count, true)?;
         Ok(owner.map(|owner| owner.functions[id - 1].clone()))
     }
@@ -116,14 +98,14 @@ impl<'a> Reader<'a> {
         &mut self,
         owner: Option<&Owner<'_>>,
     ) -> Result<Option<RuntimeCallableStateSeedId>, Error> {
-        let id = self.u32()? as usize;
+        let id = self.input.u32()? as usize;
         reference("state", id, self.counts.footprint.rows, false)?;
         Ok(owner.map(|owner| owner.states[id].clone()))
     }
     fn coordinate(&mut self) -> Result<Coordinate, Error> {
         Ok(Coordinate {
-            group: self.u32()?,
-            parameter: self.u32()?,
+            group: self.input.u32()?,
+            parameter: self.input.u32()?,
         })
     }
     fn list<T>(
@@ -149,12 +131,12 @@ impl<'a> Reader<'a> {
         })
     }
     fn input(&mut self) -> Result<Input, Error> {
-        Ok(match self.byte()? {
+        Ok(match self.input.byte()? {
             0 => Input::Retained {
-                position: self.u32()?,
+                position: self.input.u32()?,
             },
             1 => Input::Argument {
-                position: self.u32()?,
+                position: self.input.u32()?,
             },
             2 => Input::Attached,
             tag => {
@@ -175,15 +157,15 @@ impl<'a> Reader<'a> {
         )
     }
     fn position(&mut self, retain: bool) -> Result<Option<Position>, Error> {
-        Ok(match self.byte()? {
+        Ok(match self.input.byte()? {
             0 => retain.then_some(Position::Unapplied),
             1 => {
-                let group = self.u32()?;
+                let group = self.input.u32()?;
                 self.coordinates(retain)?
                     .map(|bound| Position::WithinGroup { group, bound })
             }
             2 => retain.then_some(Position::AfterGroup {
-                completed: self.u32()?,
+                completed: self.input.u32()?,
             }),
             tag => {
                 return Err(Error::Tag {
@@ -201,9 +183,9 @@ impl<'a> Reader<'a> {
         self.counts
             .mapped::<Retained<RuntimeSemanticTypeId>, Retained<RuntimePlanTypeId>>(count)?;
         self.list(count, owner.is_some(), |reader| {
-            let role = match reader.byte()? {
+            let role = match reader.input.byte()? {
                 0 => Role::Capture {
-                    position: reader.u32()?,
+                    position: reader.input.u32()?,
                 },
                 1 => Role::Parameter(reader.coordinate()?),
                 tag => {
@@ -225,7 +207,7 @@ impl<'a> Reader<'a> {
             .mapped::<Parameter<RuntimeSemanticTypeId>, Parameter<RuntimePlanTypeId>>(count)?;
         self.list(count, owner.is_some(), |reader| {
             let coordinate = reader.coordinate()?;
-            let kind = match reader.byte()? {
+            let kind = match reader.input.byte()? {
                 0 => Kind::Fixed,
                 1 => Kind::Rest,
                 2 => Kind::Optional,
@@ -252,7 +234,7 @@ impl<'a> Reader<'a> {
         &mut self,
         owner: Option<&Owner<'_>>,
     ) -> Result<Option<Attached<RuntimeSemanticTypeId, RuntimeFunctionSiteSeedId>>, Error> {
-        Ok(match self.byte()? {
+        Ok(match self.input.byte()? {
             0 => owner.map(|_| Attached::None),
             1 => self.ty(owner)?.map(|ty| Attached::Required { ty }),
             2 => {
@@ -264,7 +246,7 @@ impl<'a> Reader<'a> {
             }
             3 => {
                 let ty = self.ty(owner)?;
-                let default = match self.byte()? {
+                let default = match self.input.byte()? {
                     0 => owner.map(|_| Default::RequiresSpecialization),
                     1 => {
                         let function = self.function(owner)?;
@@ -296,7 +278,7 @@ impl<'a> Reader<'a> {
         owner: Option<&Owner<'_>>,
     ) -> Result<Option<Transition<RuntimeFunctionSiteSeedId, RuntimeCallableStateSeedId>>, Error>
     {
-        Ok(match self.byte()? {
+        Ok(match self.input.byte()? {
             0 => owner.map(|_| Transition::RequiresSpecialization),
             1 => {
                 let state = self.state(owner)?;
@@ -355,7 +337,7 @@ impl<'a> Reader<'a> {
         owner: Option<&Owner<'_>>,
     ) -> Result<Option<RuntimeCallableStateSeed>, Error> {
         let expected = u32::try_from(index).map_err(|_| Error::Arithmetic)?;
-        let actual = self.u32()?;
+        let actual = self.input.u32()?;
         if actual != expected {
             return Err(Error::Ordinal { expected, actual });
         }
@@ -384,11 +366,6 @@ impl<'a> Reader<'a> {
         self.counts.footprint
     }
     pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
+        self.input.finish()
     }
 }

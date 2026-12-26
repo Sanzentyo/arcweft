@@ -1,6 +1,5 @@
-use super::super::runtime_observation::agent_capture_scope_for_options;
 use super::super::{
-    AgentCaptureScope, AgentObserveOptions, agent_capture_time_millis,
+    AgentImageScope, AgentObserveOptions, agent_capture_time_millis,
     agent_capture_time_seconds_from_step,
 };
 
@@ -46,7 +45,7 @@ pub(in crate::app::agent::native) struct NativeFrameObservationRequest {
     pub(super) viewport_width: u32,
     pub(super) viewport_height: u32,
     pub(super) sample: NativeFrameSample,
-    pub(super) diagnostic_scope: AgentCaptureScope,
+    pub(super) diagnostic_scope: AgentImageScope,
 }
 
 impl From<&AgentObserveOptions> for NativeFrameObservationRequest {
@@ -57,7 +56,7 @@ impl From<&AgentObserveOptions> for NativeFrameObservationRequest {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
             sample: NativeFrameSample::new(options.capture_time_seconds, options.capture_step),
-            diagnostic_scope: agent_capture_scope_for_options(options),
+            diagnostic_scope: options.scope.clone(),
         }
     }
 }
@@ -72,7 +71,7 @@ impl NativeFrameObservationRequest {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
             sample: NativeFrameSample::new(options.capture_time_seconds, None),
-            diagnostic_scope: AgentCaptureScope::Viewport,
+            diagnostic_scope: AgentImageScope::Viewport,
         }
     }
 
@@ -104,7 +103,7 @@ mod tests {
         assert_eq!(initial.sample.reported_millis(), Some(2_000));
         assert!(matches!(
             initial.diagnostic_scope,
-            AgentCaptureScope::Layer(_)
+            AgentImageScope::Layer { .. }
         ));
         let progress = NativeFrameObservationRequest::for_progress(&options);
         assert_eq!(progress.steps, 4);
@@ -116,7 +115,7 @@ mod tests {
         assert_eq!(progress.sample.reported_millis(), None);
         assert!(matches!(
             progress.diagnostic_scope,
-            AgentCaptureScope::Viewport
+            AgentImageScope::Viewport
         ));
         assert_eq!(progress.clone().with_step_count(1).steps, 1);
         assert_eq!(progress.with_step_count(3).steps, 3);

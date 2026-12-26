@@ -1,53 +1,22 @@
 //! Counted emission borrows the original effect and delegates child expressions.
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeEvaluatedEffectSourceLimits, charge, limit};
+use super::{Counts, DOMAIN, Error, RuntimeEvaluatedEffectSourceLimits, limit};
 use crate::effect::{
-    RuntimeAssertionProfile, RuntimeDropPolicyExpr, RuntimeEffectExpr as Effect,
-    RuntimeEffectFieldExpr, RuntimeRegistryReadKind,
+    RuntimeDropPolicyExpr, RuntimeEffectExpr as Effect, RuntimeEffectFieldExpr,
+    RuntimeRegistryReadKind,
 };
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::task::semantic::TaskSemanticMeter;
 use crate::value::RuntimeExpr;
 
-pub(in crate::plan) struct EncodedRuntimeEvaluatedEffectSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeEvaluatedEffectSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl Effect {
     pub(in crate::plan) fn encode_source(
         &self,
         limits: RuntimeEvaluatedEffectSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeEvaluatedEffectSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let mut counts = Counts::new(limits)?;
@@ -58,7 +27,7 @@ impl Effect {
             };
             emit(self, &mut writer, &mut counts, resources, meter)?;
             let length = writer.length;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits)?;
             let mut writer = Writer {
@@ -69,10 +38,7 @@ impl Effect {
             emit(self, &mut writer, &mut emitted, resources, meter)?;
             debug_assert_eq!(writer.length, length);
             debug_assert_eq!(counts.footprint, emitted.footprint);
-            Ok(EncodedRuntimeEvaluatedEffectSource {
-                bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }
@@ -265,10 +231,7 @@ fn emit(
         } => {
             writer.byte(9)?;
             writer.raw(guard.as_bytes())?;
-            writer.byte(match profile {
-                RuntimeAssertionProfile::Always => 0,
-                RuntimeAssertionProfile::DebugOnly => 1,
-            })?;
+            writer.byte(profile.tag())?;
             writer.text(message, counts)?;
             writer.expression(condition, counts, resources, meter)?;
         }

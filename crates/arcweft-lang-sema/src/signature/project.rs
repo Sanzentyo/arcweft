@@ -7,15 +7,14 @@ use arcweft_source::SourceDocument;
 
 use crate::callable::{
     CallAnalysisOutcome, CallPoison, CallTargetFacts, CallableCandidateId, CallableDiagnostic,
-    CallableDiagnosticCode, CallableDiagnosticSeverity, CallableDiagnosticSubject,
-    CallableGroupIndex, CallableLimits, CallableLookupKey, CallableName, CallableParameter,
-    CallableParameterCoordinate, CallableParameterPassing, CallableParameterPresence,
-    CallableRecord, CallableResultSchema, CheckedCallApplication, CheckedCallExecutionArgument,
-    CheckedCallOperandDestination, CheckedCallResult, CheckedCallableCatalog, ResolvedCallable,
-    ResolvedCallableBaseInstantiation, ResolvedCallableOrigin, SemanticAttachedContentParameter,
-    SemanticParameter, SemanticParameterGroup, SemanticSignature, SemanticSignatureHelp,
-    SemanticSignatureIndex, SemanticSignatureRecovery, SignatureOrigin, SignatureQueryLimits,
-    SignatureQueryWorkMeter, SignatureWorkKind, SignatureWorkReport,
+    CallableDiagnosticCode, CallableDiagnosticSeverity, CallableDiagnosticSubject, CallableLimits,
+    CallableLookupKey, CallableName, CallableParameter, CallableParameterCoordinate,
+    CallableParameterPassing, CallableParameterPresence, CallableRecord, CallableResultSchema,
+    CheckedCallApplication, CheckedCallResult, CheckedCallableCatalog, ResolvedCallable,
+    ResolvedCallableOrigin, SemanticAttachedContentParameter, SemanticParameter,
+    SemanticParameterGroup, SemanticSignature, SemanticSignatureHelp, SemanticSignatureIndex,
+    SemanticSignatureRecovery, SignatureOrigin, SignatureQueryLimits, SignatureQueryWorkMeter,
+    SignatureWorkKind, SignatureWorkReport,
 };
 use crate::types::TypeKind;
 
@@ -28,7 +27,7 @@ pub(super) struct SignatureProjection<'a> {
     pub(super) document: &'a SourceDocument,
     pub(super) hir: &'a HirModule,
     pub(super) control: SignatureQueryControl<'a>,
-    pub(super) site: &'a FocusedCallSite,
+    pub(super) site: &'a FocusedCallSite<'a>,
     pub(super) facts: &'a CallTargetFacts,
     pub(super) checked: &'a CheckedCallableCatalog,
     pub(super) callable_limits: &'a CallableLimits,
@@ -76,11 +75,6 @@ pub(super) fn project_signature_help(
                 SignatureNotApplicable::NonCallableCallee,
             ));
         }
-        CallAnalysisOutcome::Missing(_) => {
-            return Ok(SignatureQueryOutcome::NotApplicable(
-                SignatureNotApplicable::UnknownCallee,
-            ));
-        }
     };
 
     for _ in selected_application
@@ -117,20 +111,35 @@ pub(super) fn project_signature_help(
         )?);
     }
 
-    let active_parameter = active_parameter(site, facts);
-    let (current_group, next_group) =
-        selected_application.map_or((CallableGroupIndex::ZERO, None), |application| {
-            (
-                application.core().current_group(),
-                match application.result() {
-                    crate::callable::CheckedCallResult::Value(_) => None,
-                    crate::callable::CheckedCallResult::ContentEmission(_) => None,
-                    crate::callable::CheckedCallResult::Continuation(continuation) => {
-                        Some(continuation.next_group())
-                    }
-                },
-            )
-        });
+    let current = candidates
+        .get(active_signature.get())
+        .ok_or(crate::callable::SemanticSignatureError::ActiveSignatureOutOfBounds)?;
+    let current_group = current.call_group();
+    let active_parameter = match site.focus {
+        super::surface::SignatureFocus::Dialogue(coordinate) => Some(coordinate),
+        super::surface::SignatureFocus::Invocation { active: None, .. } => None,
+        super::surface::SignatureFocus::Invocation {
+            arguments,
+            active: Some(ordinal),
+        } => {
+            if let Some(argument) = selected_application
+                .and_then(|application| application.core().execution().arguments().get(ordinal))
+            {
+                argument.unique_parameter()
+            } else {
+                current.parameter_for_prefix(hir, arguments, ordinal, || {
+                    control.check()?;
+                    signature_work
+                        .charge(SignatureWorkKind::ArgumentProjections, 1)
+                        .map_err(map_signature_accounting_error)
+                })?
+            }
+        }
+    };
+    let next_group = selected_application.and_then(|application| match application.result() {
+        CheckedCallResult::Value(_) | CheckedCallResult::ContentEmission(_) => None,
+        CheckedCallResult::Continuation(continuation) => Some(continuation.next_group()),
+    });
     let (diagnostics, omitted_diagnostics) = bounded_diagnostics(
         facts.diagnostics(),
         document.identity(),
@@ -248,9 +257,7 @@ fn project_signature(
     let effects = selected_application
         .map(|application| application.core().effects().clone())
         .map_or_else(|| candidate_effects(candidate, checked), Ok)?;
-    let current_group = selected_application.map_or(CallableGroupIndex::ZERO, |application| {
-        application.core().current_group()
-    });
+    let current_group = candidate.call_group();
     let canonical_callee = record.map_or_else(|| authored_callee.to_owned(), canonical_callee);
     let attached_content = project_attached_content(candidate, checked, hir)?;
     let documentation = match record {
@@ -396,96 +403,6 @@ fn candidate_effects(
             }
             .into()
         })
-}
-
-fn active_parameter(
-    site: &FocusedCallSite,
-    facts: &CallTargetFacts,
-) -> Option<CallableParameterCoordinate> {
-    if let Some(active) = site.active_parameter() {
-        return Some(active);
-    }
-    let active_argument = site.active_argument()?;
-    let (candidate, current_group, arguments): (
-        &ResolvedCallable,
-        CallableGroupIndex,
-        &[CheckedCallExecutionArgument],
-    ) = match facts.outcome() {
-        CallAnalysisOutcome::Selected(application) => (
-            application.core().candidates().selected().as_ref(),
-            application.core().current_group(),
-            application.core().execution().arguments(),
-        ),
-        CallAnalysisOutcome::Ambiguous(evidence) => (
-            evidence.candidates().first()?.as_ref(),
-            CallableGroupIndex::ZERO,
-            &[],
-        ),
-        CallAnalysisOutcome::Rejected(evidence) => (
-            evidence.candidates().first()?.as_ref(),
-            CallableGroupIndex::ZERO,
-            &[],
-        ),
-        CallAnalysisOutcome::NonCallable(_) | CallAnalysisOutcome::Missing(_) => return None,
-    };
-    if let Some(argument) = arguments.get(active_argument) {
-        let mut mapped = argument
-            .slots()
-            .iter()
-            .filter_map(|slot| match slot.destination() {
-                CheckedCallOperandDestination::Parameter(coordinate) => Some(*coordinate),
-                CheckedCallOperandDestination::Open(_) => None,
-            });
-        let first = mapped.next();
-        return (first.is_some() && mapped.all(|candidate| Some(candidate) == first))
-            .then_some(first)
-            .flatten();
-    }
-
-    let group = candidate.schema().group(current_group)?;
-    let mut provided = vec![false; group.parameters().len()];
-    if let ResolvedCallableBaseInstantiation::Extension {
-        group: implicit_group,
-        parameter,
-        ..
-    } = candidate.instantiation()
-        && *implicit_group == current_group
-        && let Some(provided) = provided.get_mut(parameter.get())
-    {
-        *provided = true;
-    }
-    for coordinate in arguments
-        .iter()
-        .flat_map(|argument| argument.slots())
-        .filter_map(|slot| match slot.destination() {
-            CheckedCallOperandDestination::Parameter(coordinate) => Some(*coordinate),
-            CheckedCallOperandDestination::Open(_) => None,
-        })
-        .filter(|coordinate| coordinate.group() == current_group)
-    {
-        let Some(parameter) = group.parameters().get(coordinate.parameter().get()) else {
-            continue;
-        };
-        if !matches!(
-            parameter.passing(),
-            CallableParameterPassing::RestPositional | CallableParameterPassing::RestNamed
-        ) {
-            provided[parameter.index().get()] = true;
-        }
-    }
-    group
-        .parameters()
-        .iter()
-        .find(|parameter| {
-            !provided[parameter.index().get()]
-                && matches!(
-                    parameter.passing(),
-                    CallableParameterPassing::PositionalOrNamed
-                        | CallableParameterPassing::PositionalOnly
-                        | CallableParameterPassing::RestPositional
-                )
-        })
-        .map(|parameter| CallableParameterCoordinate::new(current_group, parameter.index()))
 }
 
 fn candidate_record<'a>(

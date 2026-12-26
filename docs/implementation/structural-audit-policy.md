@@ -90,6 +90,18 @@ above. Blocking violations require independent structured evidence, such as a
 forbidden edge in the Cargo metadata dependency graph. Do not promote a source
 spelling or file location to blocking acceptance evidence.
 
+## Resolved executable dependencies
+
+The audit uses Cargo's unit graph for each package in isolation on the current
+target. It walks normal build edges from selected roots, skips build scripts,
+and reports a shortest route to each forbidden library target. A failed or
+empty graph is an audit error.
+
+- `ARCH005` protects the default `arcweft-lsp` and `arcweft-verify-lsp`
+  graphs from the runtime host, accelerator, Cranelift, Arrow and Parquet.
+- `ARCH006` keeps the CLI built with `--no-default-features` free of Glyphon
+  and wgpu. Native capture and the native player retain their GPU features.
+
 ## Canonical command
 
 ```bash

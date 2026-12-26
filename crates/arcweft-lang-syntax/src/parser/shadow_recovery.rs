@@ -4,77 +4,67 @@ use arcweft_source::SourceRange;
 
 use super::cursor::DocumentParser;
 use crate::grammar::event::{ExpectedToken, PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
-pub(super) fn emit_open_delimiter(
-    parser: &mut DocumentParser<'_, '_>,
-    kind: SyntaxKind,
-    spelling: &str,
-) {
-    parser.start(kind, SyntaxRole::OpenDelimiter);
-    debug_assert!(parser.at(spelling));
+pub(super) fn emit_open_delimiter(parser: &mut DocumentParser<'_, '_>, open: FixedPunctuation) {
+    parser.start(open.node(), SyntaxRole::OpenDelimiter);
+    debug_assert!(parser.at(open.spelling()));
     parser.bump();
     parser.finish();
 }
 
 pub(super) fn emit_close_delimiter(
     parser: &mut DocumentParser<'_, '_>,
-    kind: SyntaxKind,
-    spelling: &'static str,
+    close: FixedPunctuation,
     diagnostic: &'static str,
 ) {
-    parser.start(kind, SyntaxRole::CloseDelimiter);
-    if parser.at(spelling) {
+    parser.start(close.node(), SyntaxRole::CloseDelimiter);
+    if parser.at(close.spelling()) {
         parser.bump();
     } else {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: ExpectedToken::try_with_spelling(SyntaxKind::PunctuationToken, spelling)
-                .expect("real grammar punctuation token"),
+            expected: close.expected(),
             at,
         });
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
             diagnostic,
             SourceRange::new(at, at),
-            format!("missing closing `{spelling}`"),
+            format!("missing closing `{}`", close.spelling()),
         )));
     }
     parser.finish();
 }
 
-pub(super) fn emit_missing_delimiter(
+pub(super) fn emit_missing_punctuation_node(
     parser: &mut DocumentParser<'_, '_>,
-    kind: SyntaxKind,
+    punctuation: FixedPunctuation,
     role: SyntaxRole,
 ) {
-    parser.start(kind, role);
+    parser.start(punctuation.node(), role);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: punctuation.expected(),
         at: parser.current_offset(),
     });
     parser.finish();
 }
 
-/// Emits one required punctuation owner as either authored bytes or the exact
-/// parser-selected insertion site.  The caller supplies the domain role, so
-/// attached consumers never need to search source text for the token.
+/// Preserve the exact token even when the grammar role has no authored bytes.
 pub(super) fn emit_required_punctuation(
     parser: &mut DocumentParser<'_, '_>,
-    kind: SyntaxKind,
+    punctuation: FixedPunctuation,
     role: SyntaxRole,
-    spelling: &'static str,
     diagnostic: &'static str,
     message: &'static str,
 ) -> bool {
-    parser.start(kind, role);
-    let authored = if parser.at(spelling) {
+    parser.start(punctuation.node(), role);
+    let authored = if parser.at(punctuation.spelling()) {
         parser.bump();
         true
     } else {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: ExpectedToken::try_with_spelling(SyntaxKind::PunctuationToken, spelling)
-                .expect("real grammar punctuation token"),
+            expected: punctuation.expected(),
             at,
         });
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -231,7 +221,7 @@ pub(super) fn find_statement_terminator(
             && let Some(next) = first_significant(parser, index + 1, end)
             && parser
                 .token_at(next)
-                .is_some_and(|next| parser.text_of(next) == ".")
+                .is_some_and(|next| matches!(parser.text_of(next), "." | "|>"))
         {
             // Consume trivia once; repeatedly looking through a long run of
             // empty/comment lines would make this boundary scan quadratic.

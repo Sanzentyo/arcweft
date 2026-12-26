@@ -1,5 +1,6 @@
 //! Real adapter tensors through a checked environment function value.
 
+use arcweft_core::value::RuntimeDenseNumericValue as DenseValue;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use arcweft_adapter_context::standard::inference_tensor_manifest;
@@ -117,7 +118,7 @@ fn environment_tensor_value_preserves_elements_and_one_op_restoration() {
         let awbc_value = awbc.take_program_result().unwrap().unwrap().1;
         assert!(awbc.take_program_result().unwrap().is_none());
         assert_eq!(native_value, awbc_value);
-        let RuntimeValue::TensorF32(value) = native_value else {
+        let RuntimeValue::DenseNumeric(DenseValue::TensorF32(value)) = native_value else {
             panic!("the declared whole-formal adapter result is a tensor")
         };
         assert_eq!(value.shape().dims(), &[2, 2]);

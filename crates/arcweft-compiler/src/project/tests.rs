@@ -25,7 +25,7 @@ use arcweft_lang_syntax::ast::{
 };
 use arcweft_lang_syntax::{
     incremental::{ParsedSource, SyntaxDatabase},
-    lint::{SyntaxLintCode, SyntaxLintSeverity},
+    lint::SyntaxLintCode,
     parser::ParseOptions,
 };
 use arcweft_launch::{LaunchProfileSelection, ProfileId, accepted::SourceBackedManifest};
@@ -48,7 +48,18 @@ fn compilation_state(
     BTreeMap<CanonicalModulePath, ParsedSource>,
 ) {
     let mut syntax = SyntaxDatabase::try_new().expect("test syntax database");
-    let parsed = project
+    let parsed = parse_modules(&mut syntax, project);
+    (
+        ProjectCompilationSession::try_new().expect("test HIR database"),
+        parsed,
+    )
+}
+
+fn parse_modules(
+    syntax: &mut SyntaxDatabase,
+    project: &ProjectSources,
+) -> BTreeMap<CanonicalModulePath, ParsedSource> {
+    project
         .modules()
         .map(|source| {
             let parsed = syntax
@@ -60,11 +71,7 @@ fn compilation_state(
                 .expect("attached test project source");
             (source.module().clone(), parsed)
         })
-        .collect();
-    (
-        ProjectCompilationSession::try_new().expect("test HIR database"),
-        parsed,
-    )
+        .collect()
 }
 
 fn test_project(source_text: &str) -> (ProjectSources, ProjectCompilationContext) {
@@ -173,6 +180,42 @@ fn manifest_document(name: &str) -> Arc<SourceDocument> {
         )
         .expect("manifest document"),
     )
+}
+
+#[test]
+fn const_cache_reuses_only_the_same_closed_computation() {
+    let source =
+        "fn compute() -> i32 { 40i32 + 2i32 }\nflow main() -> i32 { return const { compute() } }";
+    let (project, context) = test_project(source);
+    let mut session = ProjectCompilationSession::try_new().expect("test HIR database");
+    let mut syntax = SyntaxDatabase::try_new().unwrap();
+    let mut parsed = parse_modules(&mut syntax, &project);
+    let first = compile_project(&mut session, &project, &parsed, &context).unwrap();
+    let original = *first.const_queries().next().unwrap();
+    assert!(!original.reused);
+    let second = compile_project(&mut session, &project, &parsed, &context).unwrap();
+    let hit = second.const_queries().next().unwrap();
+    assert!(hit.reused);
+    assert_eq!(hit.output, original.output);
+    let (changed, context) = test_project(&source.replace("40i32", "39i32"));
+    let previous = parsed.values_mut().next().unwrap();
+    let offset = source.find("40i32").unwrap();
+    let span = previous
+        .document()
+        .span(SourceRange::new(offset, offset + 2))
+        .unwrap();
+    *previous = syntax
+        .reparse(
+            previous,
+            &[arcweft_source::SourceEdit::new(span, "39")],
+            ParseOptions::default(),
+        )
+        .unwrap();
+    let third = compile_project(&mut session, &changed, &parsed, &context).unwrap();
+    let revised = third.const_queries().next().unwrap();
+    assert!(!revised.reused);
+    assert_ne!(revised.input, original.input);
+    assert_ne!(revised.output, original.output);
 }
 
 #[test]
@@ -1192,16 +1235,56 @@ flow main() {
     let (mut session, parsed_sources) = compilation_state(&project);
     let error = compile_project(&mut session, &project, &parsed_sources, &context)
         .expect_err("a tuple instance has no selected DisplayText implementation");
-    assert!(
-        error.diagnostics().iter().any(|diagnostic| {
-            diagnostic
-                .diagnostic()
-                .message()
-                .contains("closed generic interpolation has no supported DisplayText witness")
-        }),
-        "diagnostics={:?}",
-        error.diagnostics()
+    let [failure] = error.diagnostics() else {
+        panic!("one interpolation rejection: {error:?}")
+    };
+    assert_eq!(
+        failure.diagnostic().code().unwrap().as_str(),
+        "compiler.dialogue.missing_display_text"
     );
+}
+
+#[test]
+fn inline_dialogue_bodies_preserve_display_methods_and_global_slot_order() {
+    use arcweft_core::runtime_id::RuntimeDialogueValueSlotId;
+
+    let (project, context) = test_dialogue_project(
+        r#"
+pub character alice { display = "Alice" }
+struct RouteInfo { label: String }
+impl DisplayText for RouteInfo {
+    fn display_text(self, ctx: DisplayContext) -> Result<Content, DisplayError> {
+        Ok(fmt(self.label))
+    }
+}
+flow main(value: RouteInfo) {
+    alice[#[1i64]#strong()[#[value]#ruby("とうきょう")[#[value]]]#[2i64]];
+}
+"#,
+    );
+    let (mut session, sources) = compilation_state(&project);
+    let compiled = compile_project(&mut session, &project, &sources, &context)
+        .expect("structural content retains project DisplayText witnesses");
+    let facts = compiled.runtime_facts();
+    let [fragment] = facts.dialogue_content_fragments() else {
+        panic!("structural markup shares the enclosing dialogue template");
+    };
+    assert_eq!(fragment.values().len(), 4);
+    for (index, value) in fragment.values().iter().enumerate() {
+        assert_eq!(
+            Some(value.slot()),
+            RuntimeDialogueValueSlotId::from_zero_based(index)
+        );
+        assert_eq!(value.project_display().is_some(), matches!(index, 1 | 2));
+        if let Some(display) = value.project_display() {
+            assert!(facts.format_template(display.template()).is_some());
+            assert!(
+                facts
+                    .trait_methods()
+                    .any(|method| method.key() == display.method())
+            );
+        }
+    }
 }
 
 #[test]
@@ -1621,27 +1704,10 @@ fn source_project_call_failure_enters_fmt_inline_fallback() {
         step::{RuntimeStepInput, RuntimeStepOptions},
         value::{
             RuntimeDialogueContentBinding, RuntimeDialogueContentValue,
-            RuntimeDialogueFormattedFailureSelection, RuntimeDialogueFormattedOutcome,
-            RuntimeValue,
+            RuntimeDialogueFormattedOutcome, RuntimeValue,
         },
     };
-
-    fn is_recovered_fallback(failure: &RuntimeDialogueFormattedFailureSelection) -> bool {
-        let RuntimeDialogueFormattedFailureSelection::OnError(RuntimeValue::Variant(policy)) =
-            failure
-        else {
-            return false;
-        };
-        let Some(RuntimeValue::Variant(source)) = policy.payload() else {
-            return false;
-        };
-        let Some(RuntimeValue::Tuple(fields)) = source.payload() else {
-            return false;
-        };
-        policy.name() == "Fallback"
-            && source.name() == "Text"
-            && matches!(fields.first(), Some(RuntimeValue::String(text)) if text == "recovered")
-    }
+    use arcweft_text_model::DialogueContentMaterializer;
 
     let (project, context) = test_project(
         r#"
@@ -1664,11 +1730,15 @@ flow main() -> String {
     let compiled = compile_project(&mut session, &project, &parsed_sources, &context)
         .expect("Flow-lowered fmt operands compile as one selected attempt");
     let mut plan = compiled.runtime_plan().plan.clone();
-    plan.bind_artifact(
-        arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x6d; 32])
-            .expect("test artifact fingerprint"),
-    )
-    .expect("source plan binds its test artifact");
+    let artifact =
+        arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x6d; 32]).unwrap();
+    plan.bind_artifact(artifact).unwrap();
+    let catalog = compiled
+        .runtime_plan()
+        .dialogue_content_catalog
+        .fragment_catalog(artifact)
+        .unwrap();
+    let materializer = DialogueContentMaterializer::new(&catalog);
     assert!(plan.format_attempts().iter().any(|attempt| {
         attempt
             .operands()
@@ -1710,8 +1780,14 @@ flow main() -> String {
             else {
                 continue;
             };
-            observed_fallback |= matches!(value.outcome(), RuntimeDialogueFormattedOutcome::Failure { reason, .. } if reason.contains("division by zero"))
-                && is_recovered_fallback(value.failure_selection());
+            if matches!(
+                value.outcome(),
+                RuntimeDialogueFormattedOutcome::Failure { .. }
+            ) {
+                let rendered = materializer.materialize(&content).unwrap();
+                assert_eq!(rendered.document().resolved_text(), "recovered");
+                observed_fallback = true;
+            }
         }
         match &engine.fiber().frame.status {
             FlowFiberStatus::Done(FlowExit::Return(value)) => {
@@ -1761,7 +1837,7 @@ fn recovered_source_commits_poisoned_hir_for_tooling() {
         let (mut compiler, parsed_sources) = compilation_state(&project);
         let error = compile_project(&mut compiler, &project, &parsed_sources, &context)
             .expect_err("recovered declaration remains non-executable");
-        assert_eq!(error.stage(), ProjectCompileStage::Readiness.as_str());
+        assert_eq!(error.stage(), ProjectCompileStage::Readiness);
         let tooling = error
             .compilation_lease()
             .map(crate::project::ProjectCompilationLease::tooling_lease)
@@ -1795,7 +1871,7 @@ fn recovered_source_commits_poisoned_hir_for_tooling() {
             &mut cache,
         )
         .expect_err("cached compilation must not execute recovered HIR");
-        assert_eq!(error.stage(), ProjectCompileStage::Readiness.as_str());
+        assert_eq!(error.stage(), ProjectCompileStage::Readiness);
         assert!(
             error
                 .compilation_lease()
@@ -1859,6 +1935,22 @@ fn project_compile_diagnostics_own_typed_diagnostic_and_source_snapshot() {
 }
 
 #[test]
+fn blocking_lint_keeps_the_tooling_lease_and_refuses_publication() {
+    let (project, context) = test_project("flow @flow.opening start {}\n");
+    let (mut session, parsed) = compilation_state(&project);
+    let error = compile_project(&mut session, &project, &parsed, &context)
+        .expect_err("mismatched public Flow binding");
+    assert_eq!(error.stage(), ProjectCompileStage::Lint);
+    let [issue] = error.diagnostics() else {
+        panic!("{error:?}")
+    };
+    assert_eq!(issue.diagnostic().code().unwrap().as_str(), "AWF0102");
+    let lease = error.compilation_lease().expect("retained HIR");
+    assert_eq!(lease.tooling_lease().diagnostics().len(), 1);
+    assert_eq!(lease.tooling_lease().modules().len(), 1);
+}
+
+#[test]
 fn compiled_project_modules_retain_typed_non_blocking_lints() {
     let (project, context) = test_project("flow @flow.opening opening {\n}\n");
     let (mut session, parsed_sources) = compilation_state(&project);
@@ -1880,7 +1972,7 @@ fn compiled_project_modules_retain_typed_non_blocking_lints() {
             .modules()
             .iter()
             .flat_map(CompiledProjectModule::syntax_lints)
-            .filter(|lint| lint.severity() == SyntaxLintSeverity::Warning)
+            .filter(|lint| lint.severity() == DiagnosticSeverity::Warning)
             .count()
     );
 }
@@ -2217,7 +2309,7 @@ fn project_dialogue_collision_projects_exact_cross_module_source_labels() {
         .expect_err("duplicate dialogue line IDs reject the project transaction");
     assert_eq!(
         error.stage(),
-        ProjectCompileStage::TypeCheck.as_str(),
+        ProjectCompileStage::TypeCheck,
         "diagnostics={:?}",
         error.diagnostics(),
     );
@@ -2286,7 +2378,7 @@ fn failed_project_build_preserves_the_previous_accepted_hir_project_arc() {
         &collision_context,
     )
     .expect_err("collision candidate rejects without replacing accepted cache");
-    assert_eq!(error.stage(), ProjectCompileStage::TypeCheck.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::TypeCheck);
 
     let rebuilt = compile_project(
         &mut session,
@@ -2312,7 +2404,7 @@ fn project_parse_diagnostics_retain_the_attached_source_payload() {
     let (mut compiler, parsed_sources) = compilation_state(&project);
     let error = compile_project(&mut compiler, &project, &parsed_sources, &context)
         .expect_err("malformed View export must remain non-executable");
-    assert_eq!(error.stage(), ProjectCompileStage::Readiness.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::Readiness);
     let tooling = error
         .compilation_lease()
         .map(crate::project::ProjectCompilationLease::tooling_lease)
@@ -2363,7 +2455,7 @@ fn fatal_pre_hir_failure_exposes_no_tooling_lease() {
     let error = compile_project(&mut compiler, &project, &parsed_sources, &context)
         .expect_err("missing accepted ParsedSource is fatal before HIR publication");
 
-    assert_eq!(error.stage(), ProjectCompileStage::Parse.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::Parse);
     assert!(
         error
             .compilation_lease()
@@ -2408,7 +2500,7 @@ fn recovered_module_never_enters_runtime_plan_or_compile_cache() {
     )
     .expect_err("recovered module cannot reach executable products");
 
-    assert_eq!(error.stage(), ProjectCompileStage::Readiness.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::Readiness);
     let tooling = error
         .compilation_lease()
         .map(crate::project::ProjectCompilationLease::tooling_lease)
@@ -2476,6 +2568,52 @@ fn pending_store_state_is_one_way() {
         discarded.flush(&mut cache),
         Err(PendingStoreTransitionError::AlreadyFinalized)
     );
+}
+
+#[test]
+fn linked_errors_retain_only_exact_revisions_used_by_labels_and_edits() {
+    use arcweft_source::{DiagnosticApplicability, DiagnosticSuggestion, SourceEdit};
+
+    fn document(path: &str, text: &str) -> SourceDocument {
+        SourceDocument::try_new(
+            SourceDocumentId::try_new(format!("arcweft-project://linked/{path}")).unwrap(),
+            SourceName::path(path),
+            text,
+        )
+        .unwrap()
+    }
+
+    let body = document("body.arcw", "値");
+    let declaration = document("decl.arcw", "i32");
+    let edit = document("edit.arcw", "1u32");
+    let stale = document("decl.arcw", "u32");
+    let unrelated = document("other.arcw", "i32");
+    let span = |doc: &SourceDocument| doc.span(SourceRange::new(0, 3)).unwrap();
+    let diagnostic = Diagnostic::new(DiagnosticSeverity::Error, "wrong type")
+        .with_label(DiagnosticLabel::primary(span(&body), None))
+        .with_label(DiagnosticLabel::secondary(span(&declaration), None))
+        .with_label(DiagnosticLabel::secondary(span(&stale), None))
+        .with_suggestion(
+            DiagnosticSuggestion::new("use i32", DiagnosticApplicability::MachineApplicable)
+                .with_edit(SourceEdit::new(
+                    edit.span(SourceRange::new(1, 4)).unwrap(),
+                    "i32",
+                )),
+        );
+
+    let error = linked_error(ProjectCompileStage::TypeCheck, [diagnostic])
+        .with_sources([&edit, &declaration, &unrelated, &body].map(|doc| (None, doc)));
+    let row = &error.diagnostics()[0];
+    assert_eq!(row.source().unwrap().document(), &body);
+    assert_eq!(row.sources().len(), 3);
+    for expected in [&declaration, &edit] {
+        assert_eq!(
+            row.source_for(expected.identity()).unwrap().document(),
+            expected
+        );
+    }
+    assert!(row.source_for(stale.identity()).is_none());
+    assert!(row.source_for(unrelated.identity()).is_none());
 }
 
 #[test]
@@ -2635,7 +2773,7 @@ fn pending_stores_discard_on_registration_error() {
         &mut cache,
     )
     .expect_err("unknown character owner rejects project");
-    assert_eq!(error.stage(), ProjectCompileStage::Registration.as_str());
+    assert_eq!(error.stage(), ProjectCompileStage::Registration);
     assert!(
         error
             .compilation_lease()
@@ -2977,12 +3115,46 @@ fn agent_project_graph_preserves_canonical_public_flow_ids_across_modules() {
     for flow in runtime.plan.flows() {
         assert!(decoded.flow_function(&flow.id).is_some());
     }
-    assert!(flow_symbols.iter().all(|symbol| {
-        symbol
-            .symbol_id
-            .as_str()
-            .starts_with("project:entity:flow:v1:")
-    }));
+    let expected = index
+        .entities()
+        .iter()
+        .filter_map(|(identity, entity)| {
+            let arcweft_lang_sema::project_index::ProjectEntityId::StructuralFlow(declaration) =
+                identity
+            else {
+                return None;
+            };
+            Some((
+                entity.public_id().as_str(),
+                arcweft_agent_protocol::ids::AgentProjectGraphSymbolId::structural_flow(
+                    declaration.semantic_digest().as_bytes(),
+                ),
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let actual = flow_symbols
+        .iter()
+        .map(|symbol| {
+            (
+                symbol.public_id.as_ref().unwrap().as_str(),
+                symbol.symbol_id.clone(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(actual, expected);
+    let summary_id = arcweft_agent_protocol::ids::AgentProjectGraphSymbolId::summary();
+    let entities = round_trip
+        .edges
+        .iter()
+        .filter(|edge| edge.from_symbol_id == summary_id && edge.edge_kind == "contains_entity")
+        .map(|edge| &edge.to_symbol_id)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(entities.len(), index.entities().len());
+    assert!(
+        flow_symbols
+            .iter()
+            .all(|symbol| entities.contains(&symbol.symbol_id))
+    );
     assert_ne!(flow_symbols[0].symbol_id, flow_symbols[1].symbol_id);
     assert_ne!(
         flow_symbols[0].qualified_name,
@@ -4352,12 +4524,16 @@ fn semantic_rejection_retains_original_error_and_pre_executable_lease() {
     let diagnostic = rejection
         .source_diagnostic()
         .expect("canonical source diagnostic");
-    assert!(
-        error
-            .diagnostics()
-            .iter()
-            .any(|row| row.diagnostic() == &diagnostic)
+    let row = error
+        .diagnostics()
+        .iter()
+        .find(|row| row.diagnostic() == &diagnostic)
+        .expect("semantic diagnostic retains its original spans");
+    assert_eq!(
+        row.source().unwrap().document(),
+        project.root_module().document().as_ref()
     );
+    assert_eq!(row.module(), Some(project.root_module().module()));
     let lease = error
         .compilation_lease()
         .expect("accepted HIR is retained on semantic rejection");

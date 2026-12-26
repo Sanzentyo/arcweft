@@ -1,5 +1,8 @@
 {
   "case_name": "malformed",
+  "preflight_rejection": {
+    "kind": "truncated_container"
+  },
   "before": {
     "label": "malformed-before",
     "shell": {
@@ -15,14 +18,18 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "active_content_root": "48b2dcb0084e60cbf1ce756e9bc0f91fb133382da4fc905f7a437bcd05c8159e",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -33,7 +40,6 @@
     "patch_report": {
       "state": "idle",
       "source": null,
-      "message": "idle",
       "compatibility": null
     },
     "direct_image_probe": {
@@ -54,8 +60,7 @@
       "generation": null,
       "compatibility": null,
       "content_root": null,
-      "rejection_source": "embedding_api",
-      "rejection_message": "failed to decode AWFB patch bundle: invalid AWFB patch container: AWFB container is truncated"
+      "rejection_source": "embedding_api"
     }
   ],
   "after_commit": {
@@ -73,17 +78,27 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "active_content_root": "48b2dcb0084e60cbf1ce756e9bc0f91fb133382da4fc905f7a437bcd05c8159e",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
+        "line": {
+          "path": {
+            "segments": [
+              "opening"
+            ]
+          }
+        },
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -91,7 +106,6 @@
     "patch_report": {
       "state": "rejected",
       "source": "embedding_api",
-      "message": "failed to decode AWFB patch bundle: invalid AWFB patch container: AWFB container is truncated",
       "compatibility": null
     },
     "direct_image_probe": {
@@ -105,6 +119,5 @@
         255
       ]
     }
-  },
-  "observations": []
+  }
 }

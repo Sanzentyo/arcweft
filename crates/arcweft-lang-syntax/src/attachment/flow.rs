@@ -21,7 +21,7 @@ use super::{
     AttachedGenericParameterGroup, AttachedItemPrefix, AttachedWhereClause, SyntaxAccessError,
     SyntaxNodeHandle, TypedItemNode,
 };
-use crate::grammar::contract_projection::PendingFlowContractMode;
+use crate::grammar::contract_projection::PendingContractMode;
 use crate::grammar::flow_projection::{
     PendingFlowDeclarationProjection, PendingFlowIdentity, PendingFlowPublicId,
     PendingFlowPublicIdForm,
@@ -332,21 +332,25 @@ impl AttachedFlowDeclaration {
     }
 }
 
-/// Closed Flow contract mode together with its exact authored token site.
+/// Closed executable contract mode together with its exact authored token site.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AttachedFlowContractMode {
+pub enum AttachedContractMode {
     Default,
     Prove(SourceSpan),
     Check(SourceSpan),
     Debug(SourceSpan),
+    Document(SourceSpan),
 }
 
-impl AttachedFlowContractMode {
+impl AttachedContractMode {
     /// Returns the exact authored mode token, or `None` for the default mode.
     pub const fn source_span(&self) -> Option<&SourceSpan> {
         match self {
             Self::Default => None,
-            Self::Prove(source) | Self::Check(source) | Self::Debug(source) => Some(source),
+            Self::Prove(source)
+            | Self::Check(source)
+            | Self::Debug(source)
+            | Self::Document(source) => Some(source),
         }
     }
 }
@@ -354,12 +358,12 @@ impl AttachedFlowContractMode {
 /// One scalar condition with its parser-selected closed mode.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachedFlowContractCondition {
-    mode: AttachedFlowContractMode,
+    mode: AttachedContractMode,
     expression: AttachedExpressionNode,
 }
 
 impl AttachedFlowContractCondition {
-    pub const fn mode(&self) -> &AttachedFlowContractMode {
+    pub const fn mode(&self) -> &AttachedContractMode {
         &self.mode
     }
 
@@ -490,9 +494,9 @@ impl AttachedFlowContractClause {
         let projection = syntax
             .contract_clause_projection()
             .cloned()
-            .ok_or(SyntaxAccessError::MissingFlowContractProjection { id: syntax.id() })?;
+            .ok_or(SyntaxAccessError::MissingContractProjection { id: syntax.id() })?;
         if !projection.ranges_are_valid_for(syntax.kind(), syntax.range()) {
-            return Err(SyntaxAccessError::InvalidFlowContractProjection { id: syntax.id() });
+            return Err(SyntaxAccessError::InvalidContractProjection { id: syntax.id() });
         }
         let keyword = syntax.source_span_for_range(projection.clause_keyword());
         let mode = attached_mode(syntax, projection.mode());
@@ -539,9 +543,9 @@ impl AttachedFlowContractClause {
                 source_ordinal: expected_ordinal,
                 keyword,
                 no_effect_keyword: syntax.source_span_for_range(
-                    projection.no_effect_keyword().ok_or(
-                        SyntaxAccessError::InvalidFlowContractProjection { id: syntax.id() },
-                    )?,
+                    projection
+                        .no_effect_keyword()
+                        .ok_or(SyntaxAccessError::InvalidContractProjection { id: syntax.id() })?,
                 ),
                 expression: scalar_expression(syntax)?,
             }),
@@ -617,7 +621,7 @@ impl AttachedFlowContractClause {
         }
     }
 
-    pub const fn mode(&self) -> Option<&AttachedFlowContractMode> {
+    pub const fn mode(&self) -> Option<&AttachedContractMode> {
         match self {
             Self::Requires { condition, .. }
             | Self::Ensures { condition, .. }
@@ -1021,27 +1025,30 @@ fn invalid_flow(owner: &SyntaxNodeHandle) -> SyntaxAccessError {
     SyntaxAccessError::InvalidFlowDeclarationShape { id: owner.id() }
 }
 
-fn attached_mode(
+pub(super) fn attached_mode(
     syntax: &SyntaxNodeHandle,
-    mode: PendingFlowContractMode,
-) -> AttachedFlowContractMode {
+    mode: PendingContractMode,
+) -> AttachedContractMode {
     match mode {
-        PendingFlowContractMode::Default => AttachedFlowContractMode::Default,
-        PendingFlowContractMode::Prove(source) => {
-            AttachedFlowContractMode::Prove(syntax.source_span_for_range(source))
+        PendingContractMode::Default => AttachedContractMode::Default,
+        PendingContractMode::Prove(source) => {
+            AttachedContractMode::Prove(syntax.source_span_for_range(source))
         }
-        PendingFlowContractMode::Check(source) => {
-            AttachedFlowContractMode::Check(syntax.source_span_for_range(source))
+        PendingContractMode::Check(source) => {
+            AttachedContractMode::Check(syntax.source_span_for_range(source))
         }
-        PendingFlowContractMode::Debug(source) => {
-            AttachedFlowContractMode::Debug(syntax.source_span_for_range(source))
+        PendingContractMode::Document(source) => {
+            AttachedContractMode::Document(syntax.source_span_for_range(source))
+        }
+        PendingContractMode::Debug(source) => {
+            AttachedContractMode::Debug(syntax.source_span_for_range(source))
         }
     }
 }
 
 fn scalar_condition(
     syntax: &SyntaxNodeHandle,
-    mode: AttachedFlowContractMode,
+    mode: AttachedContractMode,
 ) -> Result<AttachedFlowContractCondition, SyntaxAccessError> {
     Ok(AttachedFlowContractCondition {
         mode,

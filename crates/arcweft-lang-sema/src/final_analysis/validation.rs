@@ -210,7 +210,7 @@ pub(super) fn accepted_type_owners(
                         remove_type_subtree(module, nominal_receiver, &mut accepted)?;
                     }
                 }
-                CallAnalysisOutcome::Ambiguous(evidence) => match evidence.callee() {
+                outcome => match outcome.unselected_callee() {
                     Some(CallCalleeClassificationFact::Value { expression })
                         if expression == *value_receiver =>
                     {
@@ -218,8 +218,8 @@ pub(super) fn accepted_type_owners(
                     }
                     Some(CallCalleeClassificationFact::AssociatedType { receiver, .. })
                         if receiver == nominal_receiver => {}
-                    None if !expressions.contains_key(&owner)
-                        || expressions.get(&owner).is_some_and(|expression| {
+                    None if !matches!(outcome, CallAnalysisOutcome::NonCallable(_))
+                        && expressions.get(&owner).is_none_or(|expression| {
                             matches!(
                                 expression.resolution(),
                                 CheckedExpressionResolution::Effect(_)
@@ -228,46 +228,6 @@ pub(super) fn accepted_type_owners(
                     {
                         remove_type_subtree(module, nominal_receiver, &mut accepted)?;
                     }
-                    Some(_) | None => return Err(FinalSemanticAnalysisError::CallFactMismatch),
-                },
-                CallAnalysisOutcome::Rejected(evidence) => match evidence.callee() {
-                    Some(CallCalleeClassificationFact::Value { expression })
-                        if expression == *value_receiver =>
-                    {
-                        remove_type_subtree(module, nominal_receiver, &mut accepted)?;
-                    }
-                    Some(CallCalleeClassificationFact::AssociatedType { receiver, .. })
-                        if receiver == nominal_receiver => {}
-                    None if !expressions.contains_key(&owner)
-                        || expressions.get(&owner).is_some_and(|expression| {
-                            matches!(
-                                expression.resolution(),
-                                CheckedExpressionResolution::Effect(_)
-                            )
-                        }) =>
-                    {
-                        remove_type_subtree(module, nominal_receiver, &mut accepted)?;
-                    }
-                    Some(_) | None => return Err(FinalSemanticAnalysisError::CallFactMismatch),
-                },
-                CallAnalysisOutcome::NonCallable(evidence) => match evidence.callee() {
-                    Some(CallCalleeClassificationFact::Value { expression })
-                        if expression == *value_receiver =>
-                    {
-                        remove_type_subtree(module, nominal_receiver, &mut accepted)?;
-                    }
-                    Some(CallCalleeClassificationFact::AssociatedType { receiver, .. })
-                        if receiver == nominal_receiver => {}
-                    Some(_) | None => return Err(FinalSemanticAnalysisError::CallFactMismatch),
-                },
-                CallAnalysisOutcome::Missing(evidence) => match evidence.callee() {
-                    Some(CallCalleeClassificationFact::Value { expression })
-                        if expression == *value_receiver =>
-                    {
-                        remove_type_subtree(module, nominal_receiver, &mut accepted)?;
-                    }
-                    Some(CallCalleeClassificationFact::AssociatedType { receiver, .. })
-                        if receiver == nominal_receiver => {}
                     Some(_) | None => return Err(FinalSemanticAnalysisError::CallFactMismatch),
                 },
             }
@@ -870,37 +830,22 @@ fn nominal_fallback_receiver_matches(
                 } if *value_receiver == owner
             )
         {
-            let accepted = match call_fact.outcome() {
-                CallAnalysisOutcome::Selected(application) => application
-                    .core()
-                    .direct_type_receiver()
-                    .is_some_and(|receiver| receiver == fact_type),
-                CallAnalysisOutcome::Ambiguous(evidence) => {
-                    matches!(
-                        evidence.callee(),
-                        Some(CallCalleeClassificationFact::AssociatedType { .. })
-                    ) || (matches!(
-                        evidence.callee(),
-                        Some(CallCalleeClassificationFact::Value { expression })
-                            if expression == owner
-                    ) && free_path_call_target(call_fact))
-                }
-                CallAnalysisOutcome::Rejected(evidence) => {
-                    matches!(
-                        evidence.callee(),
-                        Some(CallCalleeClassificationFact::AssociatedType { .. })
-                    ) || (matches!(
-                        evidence.callee(),
-                        Some(CallCalleeClassificationFact::Value { expression })
-                            if expression == owner
-                    ) && free_path_call_target(call_fact))
-                }
-                CallAnalysisOutcome::Missing(evidence) => matches!(
-                    evidence.callee(),
-                    Some(CallCalleeClassificationFact::AssociatedType { .. })
-                ),
-                CallAnalysisOutcome::NonCallable(_) => false,
-            };
+            let accepted =
+                match call_fact.outcome() {
+                    CallAnalysisOutcome::Selected(application) => application
+                        .core()
+                        .direct_type_receiver()
+                        .is_some_and(|receiver| receiver == fact_type),
+                    outcome @ (CallAnalysisOutcome::Ambiguous(_)
+                    | CallAnalysisOutcome::Rejected(_)) => match outcome.unselected_callee() {
+                        Some(CallCalleeClassificationFact::AssociatedType { .. }) => true,
+                        Some(CallCalleeClassificationFact::Value { expression }) => {
+                            expression == owner && free_path_call_target(call_fact)
+                        }
+                        None => false,
+                    },
+                    CallAnalysisOutcome::NonCallable(_) => false,
+                };
             if accepted {
                 return Ok(true);
             }
@@ -934,7 +879,7 @@ fn free_path_call_target(call: &CallTargetFacts) -> bool {
                     .iter()
                     .all(|candidate| is_free(candidate))
         }
-        CallAnalysisOutcome::Missing(_) | CallAnalysisOutcome::NonCallable(_) => false,
+        CallAnalysisOutcome::NonCallable(_) => false,
     }
 }
 
@@ -964,70 +909,44 @@ fn expression_resolution_matches(
             kind,
             CheckedExpressionResolution::Value(CheckedValueResolution::DialogueVoiceReference(voice)),
         ) => matches!(kind, HirExprKind::EntityReference(reference)
-            if reference.as_resolved().and_then(|reference| reference.catalog_resource_id())
+            if reference.as_resolved().and_then(HirIdRef::catalog_resource_id)
                 .is_some_and(|id| matches!(id, arcweft_id::CatalogResourceId::Voice(authored) if &authored == voice))),
-        (
-            HirExprKind::Path(_) | HirExprKind::EntityReference(_),
-            CheckedExpressionResolution::Value(_),
-        )
-        | (
-            HirExprKind::Path(_),
-            CheckedExpressionResolution::Select(CheckedSelectResolution::Field(_)),
-        )
-        | (HirExprKind::Select(_), CheckedExpressionResolution::Select(_))
-        | (
-            HirExprKind::Record(_) | HirExprKind::RecordLiteral(_) | HirExprKind::Path(_),
-            CheckedExpressionResolution::Nominal(_),
-        )
-        | (
-            HirExprKind::Path(_) | HirExprKind::ShortVariant(_),
-            CheckedExpressionResolution::Variant(_),
-        )
-        | (HirExprKind::Select(_), CheckedExpressionResolution::Variant(_))
-        | (HirExprKind::ShortVariant(_), CheckedExpressionResolution::StageLook(_))
-        | (
-            HirExprKind::Path(_)
-            | HirExprKind::Select(_)
-            | HirExprKind::Call(_)
-            | HirExprKind::LifetimePath(_),
-            CheckedExpressionResolution::Effect(_),
-        )
-        | (
-            HirExprKind::EntityReference(_),
-            CheckedExpressionResolution::DialogueLineReference(_)
-            | CheckedExpressionResolution::DialogueLineCoordinate(_)
-            | CheckedExpressionResolution::DialogueTextKeyCoordinate(_),
-        )
-        | (
-            HirExprKind::Call(_),
-            CheckedExpressionResolution::CharacterDialogueFactory(_)
-            | CheckedExpressionResolution::CharacterDialogueReconfigure(_)
-            | CheckedExpressionResolution::Call
-            | CheckedExpressionResolution::LifetimePromotion(_)
-            | CheckedExpressionResolution::LifetimeOutlives(_)
-            | CheckedExpressionResolution::ViewFxApplication(_)
-            | CheckedExpressionResolution::ViewCall(_)
-            | CheckedExpressionResolution::StyleValue(_),
-        )
-        | (
-            HirExprKind::Path(_),
-            CheckedExpressionResolution::CompileTimeCallee(_)
-                | CheckedExpressionResolution::TypeValue(_),
-        )
-        | (
-            HirExprKind::Path(_) | HirExprKind::ShortVariant(_),
-            CheckedExpressionResolution::CompileTimeEnum(_),
-        )
-        | (HirExprKind::Await(_), CheckedExpressionResolution::Await(_))
-        | (HirExprKind::Choice(_), CheckedExpressionResolution::Choice(_))
-        | (
-            HirExprKind::Placeholder(HirPlaceholderKind::PartialApplication),
-            CheckedExpressionResolution::ImplicitParameter(_),
-        )
-        | (
-            HirExprKind::Placeholder(HirPlaceholderKind::PipeLeft),
-            CheckedExpressionResolution::PipeLeft(_),
-        ) => true,
+        (HirExprKind::Path(_) | HirExprKind::EntityReference(_),
+CheckedExpressionResolution::Value(_)) |
+(HirExprKind::Path(_),
+CheckedExpressionResolution::Select(CheckedSelectResolution::Field(_)) |
+CheckedExpressionResolution::CompileTimeCallee(_) |
+CheckedExpressionResolution::TypeValue(_)) |
+(HirExprKind::Select(_),
+CheckedExpressionResolution::Select(_) |
+CheckedExpressionResolution::Variant(_)) |
+(HirExprKind::Record(_) | HirExprKind::RecordLiteral(_) |
+HirExprKind::Path(_), CheckedExpressionResolution::Nominal(_)) |
+(HirExprKind::Path(_) | HirExprKind::ShortVariant(_),
+CheckedExpressionResolution::Variant(_) |
+CheckedExpressionResolution::CompileTimeEnum(_)) |
+(HirExprKind::ShortVariant(_), CheckedExpressionResolution::StageLook(_)) |
+(HirExprKind::Path(_) | HirExprKind::Select(_) | HirExprKind::Call(_) |
+HirExprKind::LifetimePath(_), CheckedExpressionResolution::Effect(_)) |
+(HirExprKind::EntityReference(_),
+CheckedExpressionResolution::DialogueLineReference(_) |
+CheckedExpressionResolution::DialogueLineCoordinate(_) |
+CheckedExpressionResolution::DialogueTextKeyCoordinate(_)) |
+(HirExprKind::Call(_),
+CheckedExpressionResolution::CharacterDialogueFactory(_) |
+CheckedExpressionResolution::CharacterDialogueReconfigure(_) |
+CheckedExpressionResolution::Call |
+CheckedExpressionResolution::LifetimePromotion(_) |
+CheckedExpressionResolution::LifetimeOutlives(_) |
+CheckedExpressionResolution::ViewFxApplication(_) |
+CheckedExpressionResolution::ViewCall(_) |
+CheckedExpressionResolution::StyleValue(_)) |
+(HirExprKind::Await(_), CheckedExpressionResolution::Await(_)) |
+(HirExprKind::Choice(_), CheckedExpressionResolution::Choice(_)) |
+(HirExprKind::Placeholder(HirPlaceholderKind::PartialApplication),
+CheckedExpressionResolution::ImplicitParameter(_)) |
+(HirExprKind::Placeholder(HirPlaceholderKind::PipeLeft),
+CheckedExpressionResolution::PipeLeft(_)) => true,
         (
             HirExprKind::AttachedContentApplication(application),
             CheckedExpressionResolution::DialogueApplication { rich_text, .. },
@@ -1491,12 +1410,7 @@ fn validate_expression_resolution(
             } => {
                 validate_builtin_field_receiver(modules, expressions, owner, *receiver)?;
                 validate_field_selection(semantic_shapes, modules, expressions, owner, ty, field)?;
-                (match projection {
-                    crate::dialogue_view::DialogueProjectionCoordinate::Character(character) => {
-                        character.field()
-                    }
-                    other => other.field(),
-                } == field.diagnostic_name().as_str())
+                (projection.field() == field.diagnostic_name().as_str())
                 .then_some(())
                 .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)
             }
@@ -2033,52 +1947,12 @@ fn validate_choice(
     let HirExprKind::Choice(authored) = expression.kind() else {
         return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
     };
-    let public_id = authored
-        .id()
-        .map(|id| super::choice_identity::public_id(symbols, module, expression.scope(), id))
-        .transpose()?;
-    if choice.public_id() != public_id.as_ref()
-        || choice.option_ids().len() != authored.body().items().len()
-    {
-        return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-    }
-    let mut option_ids = BTreeSet::new();
-    let mut gotos = Vec::new();
-    for (ordinal, (authored, admitted)) in authored
-        .body()
-        .items()
-        .iter()
-        .zip(choice.option_ids())
-        .enumerate()
-    {
-        let arcweft_lang_hir::expr::HirChoiceItem::CompactArm(arm) = authored else {
-            return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-        };
-        let expected = super::choice_identity::option_id(arm.id(), public_id.as_ref())?;
-        if admitted != &expected
-            || Some(admitted) == public_id.as_ref()
-            || !option_ids.insert(admitted)
-        {
-            return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-        }
-        if let arcweft_lang_hir::expr::HirChoiceCompactAction::Goto(reference) = arm.action() {
-            let ordinal = u32::try_from(ordinal)
-                .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
-            let target = super::choice_identity::goto(symbols, module, owner, ordinal, reference)?;
-            validate_project_item(symbols, modules, &target)?;
-            let source_span = required_expression_source(
-                module,
-                owner,
-                HirExprSourceRole::ChoiceCompactArm {
-                    arm: ordinal,
-                    part: arcweft_lang_hir::source_index::HirChoiceCompactArmSourcePart::GotoTarget,
-                },
-            )?;
-            checked_callables.validate_empty_flow_transfer(&target, owner, source_span)?;
-            gotos.push(super::CheckedChoiceGoto::new(ordinal, target));
-        }
-    }
-    if choice.gotos() != gotos.as_slice() {
+    let projection =
+        super::choice_identity::project(symbols, module, owner, |target, source_span| {
+            validate_project_item(symbols, modules, target)?;
+            checked_callables.validate_empty_flow_transfer(target, owner, source_span)
+        })?;
+    if choice.routes() != &projection.routes {
         return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
     }
 
@@ -2391,6 +2265,7 @@ fn validate_value(
         | CheckedValueResolution::RegistryRead(_)
         | CheckedValueResolution::PresentationAddress(_)
         | CheckedValueResolution::Registered(_)
+        | CheckedValueResolution::StandardFloat(_)
         | CheckedValueResolution::Constant(_) => Ok(()),
     }
 }
@@ -2952,22 +2827,16 @@ fn validate_conformance(
     modules: &BTreeMap<HirModuleId, &HirModule>,
     conformance: &CheckedTraitConformance,
 ) -> Result<(), FinalSemanticAnalysisError> {
-    let implementation = resolve_item(modules, conformance.implementation())?;
-    let HirItemKind::Impl(implementation) = implementation.kind() else {
-        return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-    };
-    let method = implementation
-        .members()
-        .get(usize::from(conformance.method()));
-    let Some(arcweft_lang_hir::item::HirImplMember::Function(method)) = method else {
-        return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-    };
-    if conformance.declaration().kind() != arcweft_lang_hir::symbol::ImplMethodKind::Trait
-        || method
-            .name()
-            .resolved()
-            .map(arcweft_lang_hir::leaf::HirName::as_str)
-            != Some(conformance.declaration().method().as_str())
+    let owner = conformance.implementation();
+    let module = resolve_module(modules, owner.module())?;
+    module
+        .resolve_item(owner)
+        .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
+    let declaration = conformance.declaration();
+    if declaration.kind() != arcweft_lang_hir::symbol::ImplMethodKind::Trait
+        || declaration
+            .resolve_at(module, owner, conformance.method())
+            .is_none()
     {
         return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
     }
@@ -2984,13 +2853,7 @@ fn validate_conformance(
         super::CheckedTraitIdentity::StandardIterator => Some("next"),
         super::CheckedTraitIdentity::StandardIntoIterator => Some("into_iter"),
     };
-    if expected_method.is_some_and(|expected| {
-        method
-            .name()
-            .resolved()
-            .map(arcweft_lang_hir::leaf::HirName::as_str)
-            != Some(expected)
-    }) {
+    if expected_method.is_some_and(|expected| declaration.method().as_str() != expected) {
         return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
     }
     Ok(())
@@ -3089,19 +2952,16 @@ fn validate_content_application_call_acceptance(
         return Err(FinalSemanticAnalysisError::UnacceptedCall);
     };
     let core = application.core();
-    let result_matches = match (text_proxy_object, application.result()) {
-        (false, CheckedCallResult::Value(_)) | (false, CheckedCallResult::ContentEmission(_)) => {
-            true
+    let result_matches = match application.result() {
+        CheckedCallResult::Value(_) => !text_proxy_object,
+        CheckedCallResult::ContentEmission(identity) => {
+            !text_proxy_object
+                || matches!(
+                    identity,
+                    crate::callable::ContentCallableIdentity::TextProxyObject { .. }
+                )
         }
-        (
-            true,
-            CheckedCallResult::ContentEmission(
-                crate::callable::ContentCallableIdentity::TextProxyObject { .. },
-            ),
-        ) => true,
-        (true, CheckedCallResult::ContentEmission(_))
-        | (true, CheckedCallResult::Value(_))
-        | (_, CheckedCallResult::Continuation(_)) => false,
+        CheckedCallResult::Continuation(_) => false,
     };
     if core.site()
         != (crate::callable::CheckedCallSite::AttachedContentApplication {
@@ -3190,7 +3050,7 @@ fn validate_call_acceptance(
         }
         CallAnalysisOutcome::Ambiguous(evidence) if evidence.candidates().len() >= 2 => Ok(()),
         CallAnalysisOutcome::Rejected(evidence) if !evidence.candidates().is_empty() => Ok(()),
-        CallAnalysisOutcome::NonCallable(_) | CallAnalysisOutcome::Missing(_) => Ok(()),
+        CallAnalysisOutcome::NonCallable(_) => Ok(()),
         CallAnalysisOutcome::Ambiguous(_) | CallAnalysisOutcome::Rejected(_) => {
             Err(FinalSemanticAnalysisError::UnacceptedCall)
         }
@@ -3201,13 +3061,7 @@ fn validate_call_callee(
     modules: &BTreeMap<HirModuleId, &HirModule>,
     call: &CallTargetFacts,
 ) -> Result<(), FinalSemanticAnalysisError> {
-    let callee = match call.outcome() {
-        CallAnalysisOutcome::Selected(_) => return Ok(()),
-        CallAnalysisOutcome::Ambiguous(evidence) => evidence.callee(),
-        CallAnalysisOutcome::Rejected(evidence) => evidence.callee(),
-        CallAnalysisOutcome::NonCallable(evidence) => evidence.callee(),
-        CallAnalysisOutcome::Missing(evidence) => evidence.callee(),
-    };
+    let callee = call.outcome().unselected_callee();
     match callee {
         Some(CallCalleeClassificationFact::Value { expression }) => {
             resolve_module(modules, expression.module())?
@@ -3368,9 +3222,9 @@ fn validate_call_target(
                 validate_resolved_callable(symbols, modules, candidate)?;
             }
         }
-        // These sealed outcomes have no callable candidate to validate. Their
-        // typed callee, source and unavailable result are checked separately.
-        CallAnalysisOutcome::NonCallable(_) | CallAnalysisOutcome::Missing(_) => {}
+        // A non-callable has no candidate. Its typed callee, source and
+        // unavailable result are checked separately.
+        CallAnalysisOutcome::NonCallable(_) => {}
     }
     Ok(())
 }

@@ -5,41 +5,75 @@
 //! CLI's human output.
 
 use serde_json::{Value, json};
+use std::num::NonZeroUsize;
 
 use crate::{
     ReplBaseChangeOutcome, ReplBindingEvidence, ReplBindingRecord, ReplBindingStatus,
-    ReplCapabilityReport, ReplCellExecutionStatus, ReplCellId, ReplCellList, ReplCellRecord,
-    ReplCodegenStatus, ReplDebugEventCount, ReplExecutionRecord, ReplGenerationEvidence,
-    ReplGenerationId, ReplHostEffectEvidence, ReplProgramStats, ReplTierDiagnostic,
-    ReplTierDiagnosticSeverity, ReplTierInvalidationReason, ReplTierInvalidationToken,
-    ReplTierStatusProjection, ReplTierStatusRecord, ReplTransactionError, ReplWarmOutcome,
-    ReplWarmUnsupportedReason,
+    ReplCapabilityReport, ReplCellId, ReplCellList, ReplCellRecord, ReplCodegenStatus,
+    ReplDebugEventCount, ReplExecutionRecord, ReplGenerationEvidence, ReplGenerationId,
+    ReplHostEffectEvidence, ReplProgramStats, ReplTierDiagnostic, ReplTierDiagnosticSeverity,
+    ReplTierInvalidationReason, ReplTierInvalidationToken, ReplTierStatusProjection,
+    ReplTierStatusRecord, ReplTransactionError, ReplWarmOutcome, ReplWarmUnsupportedReason,
 };
 
 use super::types::{
     ReplBackgroundQueuedEvidence, ReplBackgroundRequest, ReplCancelEvidence, ReplCancelOutcome,
-    ReplCancelTarget, ReplCellSubmissionEvidence, ReplCommandDiagnostic,
-    ReplCommandDiagnosticSeverity, ReplCommandEvidence, ReplCommandResult, ReplCommandStatus,
-    ReplCommandTarget, ReplGenerationCommandEvidence, ReplHelpEvidence, ReplLoadEvidence,
-    ReplObservationEvidence, ReplReloadEvidence, ReplResetEvidence, ReplStepEvidence,
-    ReplTaskRecord, ReplTaskStatus, ReplTasksEvidence, ReplTracePolicy, ReplUndoEvidence,
+    ReplCancelTarget, ReplCellSubmissionEvidence, ReplCommandDiagnostic, ReplCommandEvidence,
+    ReplCommandId, ReplCommandResult, ReplCommandStatus, ReplCommandTarget,
+    ReplGenerationCommandEvidence, ReplHelpEvidence, ReplLoadEvidence, ReplObservationEvidence,
+    ReplReloadEvidence, ReplResetEvidence, ReplStepEvidence, ReplTaskRecord, ReplTasksEvidence,
+    ReplUndoEvidence,
 };
 
 /// Projection controls for protocol-facing REPL command JSON.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct ReplCommandJsonOptions {
-    pub max_items: usize,
-    pub max_string_bytes: usize,
+    pub max_items: NonZeroUsize,
+    pub max_string_bytes: NonZeroUsize,
     pub include_diagnostics: bool,
 }
 
 impl Default for ReplCommandJsonOptions {
     fn default() -> Self {
         Self {
-            max_items: 32,
-            max_string_bytes: 240,
+            max_items: const { NonZeroUsize::new(32).unwrap() },
+            max_string_bytes: const { NonZeroUsize::new(240).unwrap() },
             include_diagnostics: true,
         }
+    }
+}
+
+impl ReplCommandJsonOptions {
+    /// The same visibility decision applies to a result and any protocol mirror.
+    #[must_use]
+    pub fn diagnostics<'a>(
+        &self,
+        diagnostics: &'a [ReplCommandDiagnostic],
+    ) -> &'a [ReplCommandDiagnostic] {
+        if self.include_diagnostics {
+            diagnostics
+        } else {
+            &[]
+        }
+    }
+
+    /// The command envelope is shared by the session and host-specific extensions.
+    #[must_use]
+    pub fn command(
+        &self,
+        id: ReplCommandId,
+        status: ReplCommandStatus,
+        evidence: Value,
+        diagnostics: &[ReplCommandDiagnostic],
+    ) -> Value {
+        let mut result = json!({
+            "command_id": id,
+            "status": status.as_str(),
+            "diagnostics": self.diagnostics(diagnostics),
+        });
+        result["evidence"] = evidence;
+        result
     }
 }
 
@@ -49,68 +83,75 @@ pub fn repl_command_result_json(
     result: &ReplCommandResult,
     options: &ReplCommandJsonOptions,
 ) -> Value {
-    let diagnostics = if options.include_diagnostics {
-        result
-            .diagnostics
-            .iter()
-            .map(diagnostic_json)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    json!({
-        "command_id": result.command_id.as_u64(),
-        "status": status_label(result.status),
-        "evidence": evidence_json(&result.evidence, options),
-        "diagnostics": diagnostics,
-    })
+    options.command(
+        result.command_id,
+        result.status,
+        evidence_json(&result.evidence, options),
+        &result.diagnostics,
+    )
 }
 
-/// Projects a failed REPL transaction without discarding typed parser payloads.
+/// Preserve the transaction boundary and the typed cause on every rejection.
+/// Compiler spans move together. A diagnostic that touches generated code
+/// keeps the entire project report in the synthetic document.
 #[must_use]
 pub fn repl_transaction_error_json(error: &ReplTransactionError) -> Value {
-    let Some(coordinate_space) = error.parse_coordinate_space() else {
-        return json!(error.to_string());
-    };
-    if let Some(diagnostics) = error.attached_parse_diagnostics() {
-        return json!({
-            "kind": "parse",
-            "diagnostics": diagnostics
-                .iter()
-                .map(|diagnostic| attached_parse_diagnostic_json(diagnostic, coordinate_space))
-                .collect::<Vec<_>>(),
-        });
-    }
-    json!(error.to_string())
-}
+    use crate::error::{ReplParseCoordinateSpace, ReplTransactionError as Failure};
+    use arcweft_compiler::project::ProjectCompileFailureReport;
 
-fn attached_parse_diagnostic_json(
-    diagnostic: &arcweft_lang_syntax::incremental::SyntaxDiagnostic,
-    coordinate_space: crate::ReplParseCoordinateSpace,
-) -> Value {
-    json!({
-        "kind": "attached_source",
-        "code": diagnostic.code(),
-        "message": diagnostic.message(),
-        "range": {
-            "coordinate_space": coordinate_space.as_str(),
-            "start": diagnostic.primary().range().start(),
-            "end": diagnostic.primary().range().end(),
-        },
-        "related": diagnostic.related().into_iter().map(|related| {
-            json!({
-                "range": {
-                    "coordinate_space": coordinate_space.as_str(),
-                    "start": related.range().start(),
-                    "end": related.range().end(),
-                },
-                "message": "related syntax recovery",
-            })
-        }).collect::<Vec<_>>(),
-        "expected": [],
-        "found": Value::Null,
-        "recovery": [],
-    })
+    let phase = error.phase().as_str();
+    let kind = match error {
+        Failure::CommandInputDelegated { command } => {
+            return json!({
+                "phase": phase, "kind": "command_input", "command": command,
+            });
+        }
+        Failure::Incomplete {
+            expected,
+            diagnostics,
+        } => {
+            let diagnostics = crate::AgentSyntaxDiagnosticProjection::attached(
+                diagnostics,
+                ReplParseCoordinateSpace::SourceUtf8Bytes,
+            );
+            return json!({
+                "phase": phase,
+                "kind": "incomplete",
+                "expected": expected.iter().map(arcweft_lang_syntax::parser::ExpectedToken::text).collect::<Vec<_>>(),
+                "diagnostics": diagnostics.map(|projection| projection.json()).collect::<Vec<_>>(),
+            });
+        }
+        Failure::InvalidInput => "invalid_input",
+        Failure::AttachedParse {
+            diagnostics,
+            coordinate_space,
+        } => {
+            let diagnostics =
+                crate::AgentSyntaxDiagnosticProjection::attached(diagnostics, *coordinate_space);
+            return json!({
+                "phase": phase,
+                "kind": "parse",
+                "diagnostics": diagnostics.map(|projection| projection.json()).collect::<Vec<_>>(),
+            });
+        }
+        Failure::Project { error, mapping } => {
+            let report = || ProjectCompileFailureReport::from(error.as_ref());
+            let (space, failure) = match report().try_map_spans(|span| mapping.input_span(span)) {
+                Ok(local) => (ReplParseCoordinateSpace::SourceUtf8Bytes, local),
+                Err(_) => (ReplParseCoordinateSpace::SyntheticSourceUtf8Bytes, report()),
+            };
+            return json!({
+                "phase": phase, "kind": "project", "coordinate_space": space.as_str(), "failure": failure,
+            });
+        }
+        Failure::Compile { .. } => "compile",
+        Failure::EffectPolicy { .. } => "effect_policy",
+        Failure::Verifier { .. } => "verifier",
+        Failure::ProjectBinding { .. } => "project_binding",
+        Failure::SourceProjection(_) => "source_projection",
+        Failure::Commit { .. } => "commit",
+    };
+    json!({"phase": phase, "kind": kind, "message": error.to_string()})
 }
 
 fn evidence_json(evidence: &ReplCommandEvidence, options: &ReplCommandJsonOptions) -> Value {
@@ -165,8 +206,8 @@ fn tasks_json(value: &ReplTasksEvidence, options: &ReplCommandJsonOptions) -> Va
     json!({
         "kind": "tasks",
         "include_completed": value.include_completed,
-        "tasks": value.tasks.tasks.iter().take(options.max_items).map(task_json).collect::<Vec<_>>(),
-        "truncated": value.tasks.tasks.len() > options.max_items,
+        "tasks": value.tasks.tasks.iter().take(options.max_items.get()).map(task_json).collect::<Vec<_>>(),
+        "truncated": value.tasks.tasks.len() > options.max_items.get(),
         "total_tasks": value.tasks.tasks.len(),
     })
 }
@@ -174,7 +215,7 @@ fn tasks_json(value: &ReplTasksEvidence, options: &ReplCommandJsonOptions) -> Va
 fn task_json(value: &ReplTaskRecord) -> Value {
     json!({
         "correlation": &value.dispatch.correlation,
-        "status": task_status_label(value.status),
+        "status": value.status.as_str(),
         "dispatch_epoch": value.dispatch.logical_epoch,
         "dispatch_sequence": value.dispatch.sequence,
         "cursor": value.cursor,
@@ -218,8 +259,8 @@ fn reload_json(value: &ReplReloadEvidence) -> Value {
 fn cells_json(value: &ReplCellList, options: &ReplCommandJsonOptions) -> Value {
     json!({
         "kind": "cells",
-        "cells": value.cells.iter().take(options.max_items).map(|cell| cell_json(cell, options)).collect::<Vec<_>>(),
-        "truncated": value.cells.len() > options.max_items,
+        "cells": value.cells.iter().take(options.max_items.get()).map(|cell| cell_json(cell, options)).collect::<Vec<_>>(),
+        "truncated": value.cells.len() > options.max_items.get(),
         "total_cells": value.cells.len(),
     })
 }
@@ -229,7 +270,7 @@ fn cell_json(value: &ReplCellRecord, options: &ReplCommandJsonOptions) -> Value 
         "id": value.id.label(),
         "ordinal": value.ordinal,
         "kind": value.kind.as_str(),
-        "source": summarized_string(&value.source, options.max_string_bytes),
+        "source": summarized_string(&value.source, options.max_string_bytes.get()),
         "source_hash": &value.source_hash,
         "synthetic_source_hash": &value.synthetic_source_hash,
         "synthetic_controller_name": &value.synthetic_controller_name,
@@ -240,9 +281,9 @@ fn cell_json(value: &ReplCellRecord, options: &ReplCommandJsonOptions) -> Value 
         "entry": &value.entry,
         "program_stats": program_stats_json(&value.program_stats),
         "verified_effects": &value.verified_effects,
-        "bindings": value.bindings.iter().take(options.max_items).map(binding_record_json).collect::<Vec<_>>(),
-        "bindings_truncated": value.bindings.len() > options.max_items,
-        "execution": execution_json(&value.execution),
+        "bindings": value.bindings.iter().take(options.max_items.get()).map(binding_record_json).collect::<Vec<_>>(),
+        "bindings_truncated": value.bindings.len() > options.max_items.get(),
+        "execution": repl_execution_json(&value.execution, options),
     })
 }
 
@@ -311,8 +352,8 @@ fn warm_json(value: &ReplWarmOutcome, options: &ReplCommandJsonOptions) -> Value
         "warmed_cells": cell_labels(&value.warmed_cells),
         "warmed_regions": bounded_strings(&value.warmed_regions, options),
         "invalidated_artifacts": bounded_strings(&value.invalidated_artifacts, options),
-        "diagnostics": value.diagnostics.iter().take(options.max_items).map(tier_diagnostic_json).collect::<Vec<_>>(),
-        "diagnostics_truncated": value.diagnostics.len() > options.max_items,
+        "diagnostics": value.diagnostics.iter().take(options.max_items.get()).map(tier_diagnostic_json).collect::<Vec<_>>(),
+        "diagnostics_truncated": value.diagnostics.len() > options.max_items.get(),
     })
 }
 
@@ -326,19 +367,19 @@ fn codegen_json(value: &ReplCodegenStatus, options: &ReplCommandJsonOptions) -> 
         "warmed_generations": generation_labels(&value.warmed_generations),
         "warmed_cells": cell_labels(&value.warmed_cells),
         "warmed_regions": bounded_strings(&value.warmed_regions, options),
-        "pending_jobs": value.pending_jobs.iter().take(options.max_items).map(|job| json!({
+        "pending_jobs": value.pending_jobs.iter().take(options.max_items.get()).map(|job| json!({
             "request_id": job.request_id,
             "generation": job.generation.as_u64(),
             "overlay_hash": &job.overlay_hash,
             "cells": cell_labels(&job.cells),
             "status": job.status.as_str(),
         })).collect::<Vec<_>>(),
-        "pending_jobs_truncated": value.pending_jobs.len() > options.max_items,
-        "failures": value.failures.iter().take(options.max_items).map(tier_diagnostic_json).collect::<Vec<_>>(),
-        "failures_truncated": value.failures.len() > options.max_items,
+        "pending_jobs_truncated": value.pending_jobs.len() > options.max_items.get(),
+        "failures": value.failures.iter().take(options.max_items.get()).map(tier_diagnostic_json).collect::<Vec<_>>(),
+        "failures_truncated": value.failures.len() > options.max_items.get(),
         "invalidated_artifacts": bounded_strings(&value.invalidated_artifacts, options),
-        "diagnostics": value.diagnostics.iter().take(options.max_items).map(tier_diagnostic_json).collect::<Vec<_>>(),
-        "diagnostics_truncated": value.diagnostics.len() > options.max_items,
+        "diagnostics": value.diagnostics.iter().take(options.max_items.get()).map(tier_diagnostic_json).collect::<Vec<_>>(),
+        "diagnostics_truncated": value.diagnostics.len() > options.max_items.get(),
     })
 }
 
@@ -362,16 +403,7 @@ fn cell_submission_rejected_json(value: &ReplCellSubmissionEvidence) -> Value {
     json!({
         "kind": "cell_submission_rejected",
         "source_len": value.source_len,
-        "policy": trace_policy_label(value.policy),
-    })
-}
-
-fn diagnostic_json(value: &ReplCommandDiagnostic) -> Value {
-    json!({
-        "severity": diagnostic_severity_label(value.severity),
-        "code": value.code.as_str(),
-        "message": &value.message,
-        "field": &value.field,
+        "policy": value.policy.as_str(),
     })
 }
 
@@ -398,8 +430,8 @@ fn binding_evidence_json(value: &ReplBindingEvidence, options: &ReplCommandJsonO
     json!({
         "base_program_hash": &value.base_program_hash,
         "generation": value.generation.as_u64(),
-        "bindings": value.bindings.iter().take(options.max_items).map(binding_record_json).collect::<Vec<_>>(),
-        "truncated": value.bindings.len() > options.max_items,
+        "bindings": value.bindings.iter().take(options.max_items.get()).map(binding_record_json).collect::<Vec<_>>(),
+        "truncated": value.bindings.len() > options.max_items.get(),
         "total_bindings": value.bindings.len(),
     })
 }
@@ -427,8 +459,8 @@ fn tier_invalidations_json(
     options: &ReplCommandJsonOptions,
 ) -> Value {
     json!({
-        "items": values.iter().take(options.max_items).map(tier_invalidation_json).collect::<Vec<_>>(),
-        "truncated": values.len() > options.max_items,
+        "items": values.iter().take(options.max_items.get()).map(tier_invalidation_json).collect::<Vec<_>>(),
+        "truncated": values.len() > options.max_items.get(),
         "total": values.len(),
     })
 }
@@ -446,8 +478,8 @@ fn tier_invalidation_json(value: &ReplTierInvalidationToken) -> Value {
 
 fn tier_status_json(value: &ReplTierStatusProjection, options: &ReplCommandJsonOptions) -> Value {
     json!({
-        "records": value.records.iter().take(options.max_items).map(tier_status_record_json).collect::<Vec<_>>(),
-        "truncated": value.records.len() > options.max_items,
+        "records": value.records.iter().take(options.max_items.get()).map(tier_status_record_json).collect::<Vec<_>>(),
+        "truncated": value.records.len() > options.max_items.get(),
         "total_records": value.records.len(),
     })
 }
@@ -472,17 +504,62 @@ fn program_stats_json(value: &ReplProgramStats) -> Value {
     })
 }
 
-fn execution_json(value: &ReplExecutionRecord) -> Value {
+/// Execution evidence shared between immediate submissions and cell history.
+/// Host responses are supplied only on the live submission path.
+#[must_use]
+pub fn repl_execution_json(value: &ReplExecutionRecord, options: &ReplCommandJsonOptions) -> Value {
+    let diagnostics: Vec<_> = value
+        .assertion_diagnostics
+        .iter()
+        .take(if options.include_diagnostics {
+            options.max_items.get()
+        } else {
+            0
+        })
+        .map(|observed| {
+            let diagnostic = observed.diagnostic();
+            let mut json = json!(diagnostic);
+            let message = diagnostic.message();
+            if message.len() > options.max_string_bytes.get() {
+                json["message"] =
+                    json!(&message[..message.floor_char_boundary(options.max_string_bytes.get())]);
+                json["message_truncated"] = json!(true);
+            }
+            json
+        })
+        .collect();
+    let exit = value.exit.as_ref();
     json!({
-        "status": cell_execution_status_label(value.status),
+        "status": value.status.as_str(),
         "steps": value.steps,
         "host_calls": value.host_calls,
-        "responses": value.responses.len(),
+        "response_count": value.responses.len(),
         "events_emitted": value.events_emitted,
-        "final_status": &value.final_status,
-        "error": &value.error,
+        "final_status": exit.map(arcweft_core::engine::FlowExit::status_label),
+        "return_value": exit.and_then(arcweft_core::engine::FlowExit::returned),
+        "assertion_failure_count": value.assertion_diagnostics.len(),
+        "assertion_diagnostics_truncated": diagnostics.len() < value.assertion_diagnostics.len(),
+        "assertion_diagnostics": diagnostics,
+        "error": value.error.as_ref().map(ToString::to_string),
+        "failure": value.error.as_ref().map(execution_failure_json),
         "host_effects": host_effects_json(&value.host_effects),
+        "partially_effectful": value.host_effects.partially_effectful,
     })
+}
+
+fn execution_failure_json(error: &crate::ReplExecutionError) -> Value {
+    use crate::ReplExecutionError as Error;
+    match error {
+        Error::Controller(diagnostic) => json!({"kind": "controller", "diagnostic": diagnostic}),
+        Error::StepBudget { max_steps } => json!({"kind":"step_budget","max_steps":max_steps}),
+        Error::AgentAssertion { kind, .. } => json!({"kind":"agent_assertion","assertion":kind}),
+        Error::UnsupportedBindings(bindings) => {
+            json!({"kind":"unsupported_bindings","bindings":bindings})
+        }
+        Error::Assertion(_) => json!({"kind":"assertion_projection"}),
+        Error::Source(_) => json!({"kind":"source_projection"}),
+        Error::Runner(_) => json!({"kind":"runner"}),
+    }
 }
 
 fn host_effects_json(value: &ReplHostEffectEvidence) -> Value {
@@ -551,8 +628,8 @@ fn base_change_outcome_json(value: &ReplBaseChangeOutcome) -> Value {
 
 fn bounded_strings(values: &[String], options: &ReplCommandJsonOptions) -> Value {
     json!({
-        "items": values.iter().take(options.max_items).map(|value| summarized_string(value, options.max_string_bytes)).collect::<Vec<_>>(),
-        "truncated": values.len() > options.max_items,
+        "items": values.iter().take(options.max_items.get()).map(|value| summarized_string(value, options.max_string_bytes.get())).collect::<Vec<_>>(),
+        "truncated": values.len() > options.max_items.get(),
         "total": values.len(),
     })
 }
@@ -561,10 +638,7 @@ fn summarized_string(value: &str, max_bytes: usize) -> Value {
     if value.len() <= max_bytes {
         return json!({ "text": value, "truncated": false, "bytes": value.len() });
     }
-    let mut end = max_bytes.min(value.len());
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = value.floor_char_boundary(max_bytes);
     json!({
         "text": &value[..end],
         "truncated": true,
@@ -580,24 +654,6 @@ fn generation_labels(values: &[ReplGenerationId]) -> Vec<u64> {
     values.iter().map(|value| value.as_u64()).collect()
 }
 
-fn status_label(value: ReplCommandStatus) -> &'static str {
-    match value {
-        ReplCommandStatus::Ok => "ok",
-        ReplCommandStatus::Queued => "queued",
-        ReplCommandStatus::Rejected => "rejected",
-        ReplCommandStatus::Error => "error",
-        ReplCommandStatus::ExitRequested => "exit_requested",
-    }
-}
-
-fn diagnostic_severity_label(value: ReplCommandDiagnosticSeverity) -> &'static str {
-    match value {
-        ReplCommandDiagnosticSeverity::Info => "info",
-        ReplCommandDiagnosticSeverity::Warning => "warning",
-        ReplCommandDiagnosticSeverity::Error => "error",
-    }
-}
-
 fn tier_diagnostic_severity_label(value: ReplTierDiagnosticSeverity) -> &'static str {
     match value {
         ReplTierDiagnosticSeverity::Info => "info",
@@ -606,36 +662,10 @@ fn tier_diagnostic_severity_label(value: ReplTierDiagnosticSeverity) -> &'static
     }
 }
 
-fn task_status_label(value: ReplTaskStatus) -> &'static str {
-    match value {
-        ReplTaskStatus::Pending => "pending",
-        ReplTaskStatus::Running => "running",
-        ReplTaskStatus::Completed => "completed",
-        ReplTaskStatus::Cancelled => "cancelled",
-        ReplTaskStatus::Failed => "failed",
-    }
-}
-
 fn binding_status_label(value: ReplBindingStatus) -> &'static str {
     match value {
         ReplBindingStatus::Active => "active",
         ReplBindingStatus::Invalidated => "invalidated",
-    }
-}
-
-fn cell_execution_status_label(value: ReplCellExecutionStatus) -> &'static str {
-    match value {
-        ReplCellExecutionStatus::PendingExecution => "pending_execution",
-        ReplCellExecutionStatus::Executed => "executed",
-        ReplCellExecutionStatus::ExecutionFailed => "execution_failed",
-        ReplCellExecutionStatus::Invalidated => "invalidated",
-    }
-}
-
-fn trace_policy_label(value: ReplTracePolicy) -> &'static str {
-    match value {
-        ReplTracePolicy::ReadWrite => "read_write",
-        ReplTracePolicy::ReadOnlyTrace => "read_only_trace",
     }
 }
 

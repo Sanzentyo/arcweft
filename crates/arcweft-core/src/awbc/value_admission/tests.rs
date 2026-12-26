@@ -43,20 +43,78 @@ fn color_values_are_admitted_only_by_the_awbc_color_type() {
 }
 
 #[test]
+fn const_identity_retains_float_bits_while_external_ingress_is_finite() {
+    use arcweft_primitives::float::{FloatBits, FloatFormat};
+
+    let program = program(FloatFormat::ALL.map(Type::Float));
+    let limits = RuntimeSchemaLimits::engine_default();
+    for (index, format) in FloatFormat::ALL.into_iter().enumerate() {
+        let ty = AwbcTypeId(u32::try_from(index).unwrap());
+        let digest = |bits: FloatBits| {
+            program
+                .const_value_digest(ty, &bits.into(), limits)
+                .unwrap()
+        };
+        let negative = format.round_integer(0, true);
+        let positive = format.round_integer(0, false);
+        let nan = FloatBits::constant(format, "nan").unwrap();
+        let payload = match nan {
+            FloatBits::F16(bits) => FloatBits::F16(bits | 1),
+            FloatBits::BF16(bits) => FloatBits::BF16(bits | 1),
+            FloatBits::F32(bits) => FloatBits::F32(bits | 1),
+            FloatBits::F64(bits) => FloatBits::F64(bits | 1),
+            FloatBits::F128(bits) => FloatBits::F128(bits | 1),
+        };
+        assert_ne!(digest(negative), digest(positive));
+        assert_ne!(digest(nan), digest(payload));
+        let external = |bits: FloatBits| program.accepts_value(ty, &bits.into(), limits);
+        assert_eq!(external(positive).unwrap(), external(negative).unwrap());
+        assert!(matches!(
+            external(nan),
+            Err(AwbcValueAdmissionError::Value {
+                source: RuntimeSchemaError::NonFinite { .. },
+                ..
+            })
+        ));
+        let value: RuntimeValue = payload.into();
+        let mut budget = limits;
+        budget.max_encoded_bytes = u64::try_from(format.bytes()).unwrap();
+        assert!(program.const_value_digest(ty, &value, budget).is_err());
+        budget.max_encoded_bytes += 1;
+        assert_eq!(
+            program.const_value_digest(ty, &value, budget).unwrap(),
+            digest(payload)
+        );
+    }
+}
+
+#[test]
+fn const_identity_includes_range_endpoints_and_inclusivity() {
+    let (program, _) = range_programs();
+    let digest = |last, inclusive| {
+        let range = RuntimeValue::Range(RuntimeRange::Int {
+            start: Some(RuntimeInt::I16(1)),
+            end: Some(RuntimeInt::I16(last)),
+            inclusive,
+        });
+        program
+            .const_value_digest(AwbcTypeId(2), &range, RuntimeSchemaLimits::engine_default())
+            .unwrap()
+    };
+    assert_ne!(digest(4, true), digest(5, true));
+    assert_ne!(digest(4, true), digest(4, false));
+}
+
+#[test]
 fn dense_numeric_admission_preserves_kind_width_and_snapshot_bits_for_both_owners() {
     use crate::math::{
-        RuntimeDenseNumericElements as Elements, RuntimeDenseNumericPayload,
-        RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width,
+        FloatFormat, RuntimeDenseNumericElements as Elements, RuntimeDenseNumericPayload,
+        RuntimeDenseNumericType as Dense,
     };
     use crate::plan::{
         RuntimePlanBuilder, RuntimePlanTypeProjection as Projection, RuntimePlanTypeSeed,
     };
-    let types = [
-        Dense::Matrix(Width::F32),
-        Dense::Matrix(Width::F64),
-        Dense::Tensor(Width::F32),
-        Dense::Tensor(Width::F64),
-    ];
+    let types = Dense::ALL;
     let program = program(types.map(Type::from));
     let mut builder = RuntimePlanBuilder::new();
     builder
@@ -74,8 +132,22 @@ fn dense_numeric_admission_preserves_kind_width_and_snapshot_bits_for_both_owner
     let limits = RuntimeSchemaLimits::engine_default();
     for (index, ty) in types.into_iter().enumerate() {
         for finite in [true, false] {
-            let elements = match ty.scalar_width() {
-                Width::F32 => Elements::F32(vec![
+            let elements = match ty.scalar_format() {
+                FloatFormat::F16 => {
+                    Elements::F16(vec![0x8000, if finite { 0x3d00 } else { 0x7e42 }])
+                }
+                FloatFormat::BF16 => {
+                    Elements::BF16(vec![0x8000, if finite { 0x3fa0 } else { 0x7fc2 }])
+                }
+                FloatFormat::F128 => Elements::F128(vec![
+                    1 << 127,
+                    if finite {
+                        0x3fff << 112
+                    } else {
+                        0x7fff_8000_0000_0000_0000_0000_0000_0042
+                    },
+                ]),
+                FloatFormat::F32 => Elements::F32(vec![
                     (-0.0_f32).to_bits(),
                     if finite {
                         1.25_f32.to_bits()
@@ -83,7 +155,7 @@ fn dense_numeric_admission_preserves_kind_width_and_snapshot_bits_for_both_owner
                         0x7fc0_0042
                     },
                 ]),
-                Width::F64 => Elements::F64(vec![
+                FloatFormat::F64 => Elements::F64(vec![
                     (-0.0_f64).to_bits(),
                     if finite {
                         1.25_f64.to_bits()
@@ -98,6 +170,10 @@ fn dense_numeric_admission_preserves_kind_width_and_snapshot_bits_for_both_owner
                 let semantic = program.runtime_types[expected].semantic_identity();
                 let native = plan.type_table().id_for_semantic(semantic).unwrap();
                 let awbc = AwbcTypeId(u32::try_from(expected).unwrap());
+                assert_eq!(
+                    program.const_value_digest(awbc, &value, limits).is_ok(),
+                    expected == index
+                );
                 assert_eq!(
                     program.validate_live_value(awbc, &value, limits).is_ok(),
                     expected == index
@@ -846,7 +922,7 @@ fn nominal_variant_correlates_every_owner_atom_and_the_complete_case_row() {
             ordinal,
             name,
             payload,
-            type_instantiation,
+            ..
         } = &mut value
         else {
             unreachable!()

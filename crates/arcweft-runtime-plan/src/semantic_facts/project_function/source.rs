@@ -3,13 +3,12 @@
 use arcweft_lang_hir::{
     identity::{ExprId, LocalId, PatternId, ScopeId, StmtId, TypeId},
     item::{
-        HirFlowItem, HirFunctionBody, HirFunctionItem, HirImplFunction, HirImplMember, HirItemKind,
+        HirFlowItem, HirFunctionBody, HirFunctionItem, HirImplFunction, HirItemKind,
         HirMethodParameter, HirMethodReceiver, HirParameter,
     },
     module::HirModule,
     project::HirDeclarationBodyRootRole,
     source_index::HirCallableSourceOwner,
-    symbol::ImplMethodKind,
 };
 
 use super::{RuntimeProjectCallable, RuntimeProjectFunctionBody, RuntimeProjectParameterKind};
@@ -37,22 +36,10 @@ impl<'hir> RuntimeProjectFunctionSource<'hir> {
             (
                 CallableDeclarationKey::ImplMethod(method),
                 HirCallableSourceOwner::ImplFunction { member },
-                HirItemKind::Impl(implementation),
-            ) => {
-                let kind = if implementation.trait_ref().is_some() {
-                    ImplMethodKind::Trait
-                } else {
-                    ImplMethodKind::Inherent
-                };
-                let HirImplMember::Function(function) =
-                    implementation.members().get(usize::from(member))?
-                else {
-                    return None;
-                };
-                (method.kind() == kind
-                    && function.name().resolved()?.as_str() == method.method().as_str())
-                .then_some(Self::Method(function))
-            }
+                HirItemKind::Impl(_),
+            ) => method
+                .resolve_at(module, callable.owner(), member)
+                .map(Self::Method),
             (
                 CallableDeclarationKey::Flow(_),
                 HirCallableSourceOwner::Item,

@@ -140,17 +140,80 @@ impl HirFlowReturn {
     }
 }
 
-/// Authored proof/checking mode for one condition-form Flow contract.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractPhase {
+    Requires,
+    Ensures,
+    Invariant,
+}
+
+impl ContractPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Requires => "requires",
+            Self::Ensures => "ensures",
+            Self::Invariant => "invariant",
+        }
+    }
+
+    pub const fn on_entry(self) -> bool {
+        matches!(self, Self::Requires | Self::Invariant)
+    }
+
+    pub const fn on_return(self) -> bool {
+        matches!(self, Self::Ensures | Self::Invariant)
+    }
+}
+
+/// Source position of a clause in the enclosing declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ContractSite {
+    pub phase: ContractPhase,
+    pub ordinal: u32,
+    pub mode: HirContractMode,
+}
+
+/// Authored checking mode for an executable contract condition.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum HirContractMode {
     Default,
     Prove,
     CheckRuntime,
     DebugCheck,
+    DocumentOnly,
+}
+
+impl HirContractMode {
+    pub const fn semantic_transcript_tag(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Prove => 1,
+            Self::CheckRuntime => 2,
+            Self::DebugCheck => 3,
+            Self::DocumentOnly => 4,
+        }
+    }
+}
+
+impl From<&arcweft_lang_syntax::attachment::AttachedContractMode> for HirContractMode {
+    fn from(mode: &arcweft_lang_syntax::attachment::AttachedContractMode) -> Self {
+        use arcweft_lang_syntax::attachment::AttachedContractMode as Mode;
+        match mode {
+            Mode::Default => Self::Default,
+            Mode::Check(_) => Self::CheckRuntime,
+            Mode::Debug(_) => Self::DebugCheck,
+            Mode::Prove(_) => Self::Prove,
+            Mode::Document(_) => Self::DocumentOnly,
+        }
+    }
 }
 
 /// One condition-form contract expression and its authored checking mode.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HirContractCondition {
     mode: HirContractMode,
     expression: ExprId,

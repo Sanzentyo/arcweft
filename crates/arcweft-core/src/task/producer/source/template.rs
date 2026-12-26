@@ -203,6 +203,26 @@ impl RuntimeTaskSourceRef<'_> {
         Ok(spec)
     }
 
+    /// Admit the same original operation and captured arguments in either engine.
+    pub(crate) fn program_task_spec<V: RuntimeStoredValue>(
+        &self,
+        program: &RuntimeTaskSourceProgram,
+        generation: crate::task::GenerationId,
+        arguments: RuntimeTaskTemplateArguments<'_, V>,
+        binding: Option<&RuntimeFunctionEffectInstantiation>,
+        admission: &mut RuntimeRetainedValueAdmission,
+    ) -> Result<crate::task::TaskSpec, RuntimeTaskProducerSourceError> {
+        let template = self
+            .request_endpoint()
+            .program_template()
+            .ok_or(RuntimeTaskProducerSourceError::RequestKind)?;
+        let checked = self.template_producer_spec(program, arguments, binding, admission)?;
+        let producer = template.producer();
+        admission.validate_metadata_string(&producer.debug_label)?;
+        admission.validate_metadata(&checked.source().assertion())?;
+        checked.into_program_request(generation, producer)
+    }
+
     /// Validates the complete capture grammar and actual source/item types on
     /// the caller's existing bank. Borrowed views hash the existing tuple ABI;
     /// no argument value, request definition or lease is copied before success.
@@ -281,7 +301,7 @@ impl RuntimeTaskSourceRef<'_> {
                 Some(FlowOp::AwaitMany { target, .. }),
                 RuntimeTaskTemplateArguments::AwaitManyBase { .. },
             ) if self.request_endpoint().kind() == EndpointKind::AwaitManyBase => {
-                locals = arguments.capture_locals(&target, admission)?;
+                locals = arguments.capture_locals(target, admission)?;
             }
             (
                 None,
@@ -291,14 +311,14 @@ impl RuntimeTaskSourceRef<'_> {
                 && self.request_endpoint().kind() == EndpointKind::AwaitManyBase =>
             {
                 admission.validate_metadata_collection(items.len())?;
-                locals = arguments.capture_locals(&target, admission)?;
+                locals = arguments.capture_locals(target, admission)?;
             }
             (
                 None,
                 Some(FlowOp::AwaitMany { target, .. }),
                 RuntimeTaskTemplateArguments::AwaitManyChild { .. },
             ) if self.request_endpoint().kind() == EndpointKind::AwaitManyChild => {
-                locals = arguments.capture_locals(&target, admission)?;
+                locals = arguments.capture_locals(target, admission)?;
             }
             _ => return Err(RuntimeTaskProducerSourceError::RequestKind),
         }
@@ -538,7 +558,7 @@ impl RuntimeTaskSourceRef<'_> {
             }
         }
         .map_err(|error| {
-            let error = AwbcRuntimeValueSnapshotError::from(error);
+            let error = error;
             admission.retain_failure(error.clone());
             RuntimeTaskProducerSourceError::Admission(error)
         })?;

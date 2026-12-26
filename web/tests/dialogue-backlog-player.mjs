@@ -1,45 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { collectConsoleErrors, withPlayerBrowser } from "./player-server.mjs";
+import { assertPlayerHealthy, readPlayerCanvas } from "./player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const out = process.argv[2];
 const prefix = "std.player.dialogue_backlog.";
-const mime = new Map([
-  [".css", "text/css"], [".html", "text/html"], [".js", "text/javascript"],
-  [".ttf", "font/ttf"], [".wasm", "application/wasm"],
-]);
-const server = createServer(async (request, response) => {
-  const url = new URL(request.url, "http://127.0.0.1");
-  const path = resolve(root, "." + decodeURIComponent(url.pathname));
-  if (url.pathname === "/favicon.ico") return response.writeHead(204).end();
-  if (!path.startsWith(resolve(root) + sep)) return response.writeHead(403).end();
-  try {
-    const body = await readFile(path);
-    response.writeHead(200, { "content-type": mime.get(extname(path)) ?? "application/octet-stream" }).end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
-});
-await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
-let browser;
-try {
-  const args = ["--enable-unsafe-webgpu"];
-  if (process.platform === "win32") args.push("--use-angle=d3d11");
-  browser = await chromium.launch({ channel: "chrome", headless: true, args });
+
+await withPlayerBrowser(async (browser, baseUrl) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  const errors = collectConsoleErrors(page);
   await installManualLogicalClock(page);
-  await page.goto(`http://127.0.0.1:${server.address().port}/index.html?bundle=/modern-feedback-view.awfb`);
+  await page.goto(`${baseUrl}/index.html?bundle=/modern-feedback-view.awfb`);
   const canvas = page.locator("#arcweft-canvas");
   const frame = () => page.evaluate(() => ({
-    fatal: window.__arcweftFatal?.message,
     tick: window.__arcweftLastObservation?.logical_tick,
     text: window.__arcweftLastFrameObservation?.text?.map(({ text, visible_text, owner }) => ({
       text, visible: visible_text, id: owner?.semantic_id, bounds: owner?.object_bounds,
@@ -49,7 +24,7 @@ try {
     await page.waitForFunction(([t, expected]) => window.__arcweftFatal ||
       ((window.__arcweftLastFrameObservation?.text?.some((item) => item.text.includes(t)) ?? false) === expected),
       [text, visible], { timeout: 30_000 });
-    assert.equal((await frame()).fatal, undefined);
+    await assertPlayerHealthy(page);
   };
   const click = async (label) => {
     const f = await frame();
@@ -96,7 +71,7 @@ try {
   assert.deepEqual(paused, modal);
   if (out) {
     await mkdir(out, { recursive: true });
-    await canvas.screenshot({ path: join(out, "web-backlog.png") });
+    await writeFile(join(out, "web-backlog.png"), await readPlayerCanvas(page));
   }
   await click("Close");
   await waitText("Dialogue backlog", false);
@@ -116,7 +91,7 @@ try {
   assert.ok(historyRows.length >= 2, JSON.stringify(history));
   assert.ok(historyRows[0].text.includes("Enter your name, then press Continue."));
   assert.ok(historyRows.at(-1).text.trim().startsWith("We"));
-  if (out) await canvas.screenshot({ path: join(out, "web-backlog-history.png") });
+  if (out) await writeFile(join(out, "web-backlog-history.png"), await readPlayerCanvas(page));
 
   await click("Close");
   await waitText("Dialogue backlog", false);
@@ -139,7 +114,7 @@ try {
     await page.waitForFunction(([id, expected]) => window.__arcweftFatal ||
       (window.__arcweftLastFrameObservation?.text?.some((item) => item.owner?.semantic_id === id) ?? false) === expected,
       [oldest, present], { timeout: 10_000 });
-    assert.equal((await frame()).fatal, undefined);
+    await assertPlayerHealthy(page);
   };
   await waitOccurrence(false);
   await click("Earlier");
@@ -152,7 +127,4 @@ try {
   const evidence = { before, modal, paused, closed, resumed, history, earlier };
   if (out) await writeFile(join(out, "web-backlog.json"), JSON.stringify(evidence, null, 2));
   console.log(JSON.stringify({ before: before.tick, paused: paused.tick, closed: closed.tick, resumed: resumed.tick, shown, resumedText: dialogue(resumed).visible }));
-} finally {
-  await browser?.close();
-  await new Promise((closed) => server.close(closed));
-}
+});

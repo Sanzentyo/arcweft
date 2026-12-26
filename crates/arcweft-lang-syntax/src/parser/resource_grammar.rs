@@ -7,7 +7,7 @@ use super::declaration::{emit_outer_prefixes, emit_visibility};
 use super::expression::{emit_entity_reference, emit_expression};
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter, expected,
     find_matching_close, find_top_level_boundary, first_significant, token_count, token_text,
     trimmed_end,
 };
@@ -18,7 +18,7 @@ use crate::expressions::{
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::id_ref::AuthoredIdRoot;
 use crate::types::TypeRef;
 
@@ -107,7 +107,7 @@ fn emit_colon(parser: &mut DocumentParser<'_, '_>) {
 
     let at = parser.current_offset();
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::COLON.expected(),
         at,
     });
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -152,7 +152,7 @@ fn emit_resource_body(parser: &mut DocumentParser<'_, '_>) {
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -165,7 +165,7 @@ fn emit_resource_body(parser: &mut DocumentParser<'_, '_>) {
     }
 
     parser.start(SyntaxKind::ResourceBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     parser.start(SyntaxKind::FieldList, SyntaxRole::Element(0));
@@ -175,14 +175,13 @@ fn emit_resource_body(parser: &mut DocumentParser<'_, '_>) {
     if parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.resource.missing_body",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -320,7 +319,7 @@ fn emit_missing_assignment(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::EqualsNode, SyntaxRole::Equals);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::EQUALS.expected(),
         at,
     });
     parser.finish();

@@ -12,7 +12,6 @@ arcweft-core = { workspace = true }
 arcweft-id = { workspace = true }
 arcweft-interaction-model.workspace = true
 arcweft-presentation.workspace = true
-arcweft-ref = { workspace = true }
 arcweft-resource-model.workspace = true
 arcweft-rich-text-schema = { workspace = true }
 arcweft-source = { workspace = true }
@@ -22,7 +21,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
 [lib]
 path = "src/lib.rs"
 

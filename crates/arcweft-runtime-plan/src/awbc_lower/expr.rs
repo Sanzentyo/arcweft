@@ -169,12 +169,7 @@ impl<'a, 'b, 'plan> AwbcExprLowerer<'a, 'b, 'plan> {
                         entity_ty,
                     ));
                 }
-                operands.extend(
-                    agent
-                        .operands()
-                        .into_iter()
-                        .map(|operand| self.lower(operand)),
-                );
+                operands.extend(agent.operands().map(|operand| self.lower(operand)));
                 let constructor = agent.constructor();
                 let ty = admitted_plan_type(self.inventory, self.plan, expr.ty());
                 let dst = self.frame.temp(ty);
@@ -766,7 +761,9 @@ impl<'a, 'b, 'plan> AwbcExprLowerer<'a, 'b, 'plan> {
                 let result_ty = admitted_plan_type(self.inventory, self.plan, expr.ty());
                 let dst = self.frame.temp(result_ty);
                 let intrinsic = self.intern_intrinsic(
-                    &RuntimeCallTarget::intrinsic(RuntimeIntrinsic::CoreSeqSum),
+                    &RuntimeCallTarget::intrinsic(RuntimeIntrinsic::CoreSeqSum(
+                        arcweft_core::value::SumAccumulator::I64,
+                    )),
                     &[source_ty],
                     Some(result_ty),
                 );
@@ -1030,7 +1027,7 @@ impl<'a, 'b, 'plan> AwbcExprLowerer<'a, 'b, 'plan> {
         assignment: &arcweft_core::value::RuntimeAssignment,
         value: &RuntimeExpr,
     ) {
-        let place = self.lower_mutable_place(&assignment.place(), "assignment");
+        let place = self.lower_mutable_place(assignment.place(), "assignment");
         let value = self.lower(value);
         self.inventory.push_instruction(AwbcInstruction::Assign {
             place,
@@ -1249,12 +1246,7 @@ pub(crate) fn lower_pending_closures(inventory: &mut AwbcInventory, plan: &Runti
                         }
 
                         lower_closure_body(
-                            inventory,
-                            &mut frame,
-                            plan,
-                            &mut body,
-                            &expression,
-                            &path,
+                            inventory, &mut frame, plan, &mut body, expression, &path,
                         );
                         let layout = inventory.intern_frame_layout(function, frame.finish());
                         let block = body.block_start;
@@ -1367,7 +1359,7 @@ pub(crate) fn lower_pending_closures(inventory: &mut AwbcInventory, plan: &Runti
     }
 }
 
-fn ensure_function_site(
+pub(super) fn ensure_function_site(
     inventory: &mut AwbcInventory,
     plan: &RuntimePlan,
     site: arcweft_core::runtime_id::RuntimeFunctionSiteId,

@@ -4,7 +4,7 @@ use super::{
     CheckedProjectNominal, CheckedVariantCase, CheckedVariantOwner, CheckedVariantOwnerError,
     VariantOwnerKind,
 };
-use crate::env::{EnumVariantPayload, EnvironmentEnumSchema};
+use crate::env::{EnumVariantPayload, RegisteredEnumSchema};
 use crate::types::{
     CanonicalEffects, CharacterNominalType, ProjectNominalType, TypeEffectDomain, TypeKind,
     VariantPayloadSealError, VariantPayloadShape, VariantPayloadType, VariantPayloadTypeShape,
@@ -85,7 +85,7 @@ impl<D: TypeEffectDomain> PreparedVariantOwnerSeed<D> {
     /// domain. The same control pays for metadata and each projected field
     /// before that field is copied into the new owner.
     pub(crate) fn try_environment_with<C, E>(
-        schema: &EnvironmentEnumSchema,
+        schema: &RegisteredEnumSchema<'_>,
         ty: TypeKind<D>,
         control: &mut C,
         mut project: impl FnMut(&TypeKind, &mut C) -> Result<TypeKind<D>, E>,
@@ -109,11 +109,11 @@ impl<D: TypeEffectDomain> PreparedVariantOwnerSeed<D> {
             },
         };
         let mut cases = Vec::new();
-        for (ordinal, variant) in schema.variants().iter().enumerate() {
+        for (ordinal, (name, payload)) in schema.cases().enumerate() {
             let ordinal = u32::try_from(ordinal)
                 .map_err(|_| E::from(CheckedVariantOwnerError::CaseOrdinalOverflow))?;
             control.visit_binding().map_err(E::from)?;
-            let payload = match variant.payload() {
+            let payload = match payload {
                 EnumVariantPayload::Unit => None,
                 EnumVariantPayload::Tuple(fields) => {
                     for _ in fields {
@@ -144,7 +144,7 @@ impl<D: TypeEffectDomain> PreparedVariantOwnerSeed<D> {
             cases.push(PreparedVariantCaseSeed {
                 ordinal,
                 payload,
-                diagnostic_name: Some(variant.name().to_owned()),
+                diagnostic_name: Some(name.to_owned()),
             });
         }
         Ok(Self {
@@ -318,7 +318,7 @@ impl<D: TypeEffectDomain> PreparedVariantOwnerSeed<D> {
 // Stable case and field identities are issued only from canonical types.
 impl PreparedVariantOwnerSeed {
     pub(crate) fn try_environment(
-        schema: &EnvironmentEnumSchema,
+        schema: &RegisteredEnumSchema<'_>,
         ty: &TypeKind,
     ) -> Result<Self, CheckedVariantOwnerError> {
         Self::try_environment_with(

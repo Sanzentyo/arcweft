@@ -68,7 +68,7 @@ fn mark_group() -> (LineTaskGroup, RuntimeDialogueMarkId, RuntimePlanTypeId) {
 fn mark_selection_is_reducer_authorized_and_restores_only_after_completed_work() {
     let (group, mark, ty) = mark_group();
     let activation = activation();
-    let mut reducer = LineTaskLiveState::new(&group, activation.clone());
+    let mut reducer = LineTaskLiveState::new(&group, activation);
     let marks = BTreeSet::new();
     progress_live_line_task_group(
         &group,
@@ -99,7 +99,7 @@ fn mark_selection_is_reducer_authorized_and_restores_only_after_completed_work()
     assert!(reducer.accepts_result_selection(&group, &tag));
     assert!(!reducer.accepts_result_selection(
         &group,
-        &LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Node(node(0))),
+        &LineTaskWorkTag::activation(activation, LineTaskWork::Node(node(0))),
     ));
 
     let mut result = RuntimeDialogueActivationState::<RuntimePlanTypeId>::new();
@@ -119,7 +119,7 @@ fn mark_selection_is_reducer_authorized_and_restores_only_after_completed_work()
     let mut wrong_source = RuntimeDialogueActivationState::<RuntimePlanTypeId>::new();
     wrong_source
         .select_result(
-            &LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Node(node(0))),
+            &LineTaskWorkTag::activation(activation, LineTaskWork::Node(node(0))),
             ty,
             RuntimeValue::String("forged".to_owned()),
         )
@@ -142,7 +142,7 @@ fn mark_selection_is_reducer_authorized_and_restores_only_after_completed_work()
 fn cancellation_can_supersede_one_mark_selection_without_mutating_on_rejection() {
     let (_, _, ty) = mark_group();
     let activation = activation();
-    let mark = LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Node(node(2)));
+    let mark = LineTaskWorkTag::activation(activation, LineTaskWork::Node(node(2)));
     let cancellation = LineTaskWorkTag::activation(
         activation,
         LineTaskWork::Cancellation(InputActionId::new("SkipLine").expect("action")),
@@ -189,7 +189,7 @@ fn cancellation_can_supersede_one_mark_selection_without_mutating_on_rejection()
 fn selected_affine_handle_leaves_child_custody_before_child_scope_closes() {
     let (_, _, ty) = mark_group();
     let activation = activation();
-    let tag = LineTaskWorkTag::activation(activation.clone(), LineTaskWork::Node(node(2)));
+    let tag = LineTaskWorkTag::activation(activation, LineTaskWork::Node(node(2)));
     let kind = RuntimeHandleKind::Voice;
     let owner = RuntimeOpaqueTypeOwner::exact_with(
         kind.try_producer().expect("voice producer"),
@@ -266,7 +266,7 @@ fn cancellation_selection_restores_only_after_its_joined_handler_completes() {
         .into_boxed_slice(),
         LineTaskCleanup::default(),
     );
-    let mut reducer = LineTaskLiveState::new(&group, activation.clone());
+    let mut reducer = LineTaskLiveState::new(&group, activation);
     let input_actions = [action];
     let (_, commands) = cancel_live_line_task_group(
         &group,

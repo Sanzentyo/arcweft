@@ -129,10 +129,10 @@ impl BundleSession {
     }
 
     pub fn active_container_content_root(&self) -> Option<BundleDigest> {
-        match self.active_generation().artifact_identity.awfb_container() {
-            Some(identity) => Some(identity.content_root),
-            None => None,
-        }
+        self.active_generation()
+            .artifact_identity
+            .awfb_container()
+            .map(|identity| identity.content_root)
     }
 
     /// Returns the logical identity of the active AWFB container, when present.

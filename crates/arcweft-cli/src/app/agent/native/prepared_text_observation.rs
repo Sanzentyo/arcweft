@@ -7,14 +7,14 @@ pub(super) use owner::PreparedTextObservationOwner;
 pub(super) use view::agent_view_prepared_text_objects;
 
 use super::image_mapping::{
-    agent_ceil_viewport_f32, agent_floor_viewport_f32, agent_object_capture_refs_with_source,
-    agent_union_bbox, agent_uri_component,
+    agent_ceil_viewport_f32, agent_floor_viewport_f32, agent_union_bbox, agent_uri_component,
+    with_object_captures,
 };
 use super::*;
 use arcweft_agent_protocol::rich_text::{AgentGlyphOrientation, AgentGlyphVerticalForm};
 use arcweft_agent_protocol::text_context::{AgentTextContextCatalog, AgentTextContextEntry};
 use arcweft_glyphon::{PreparedTextGeometry, PreparedTextItem};
-use arcweft_presentation::hit::HitRect;
+
 use arcweft_render_wgpu::geometry::{PreparedFrame, PreparedTextOwner};
 use arcweft_text_layout::{GlyphOrientation, GlyphVerticalForm, LayoutRect, TextLayoutGlyph};
 use arcweft_text_model::{
@@ -156,17 +156,7 @@ fn dialogue_view_object(
     } else {
         "rich_text_view"
     };
-    let source = AgentCaptureSourceIdentity::Object {
-        id: object_id.clone(),
-        parent_id: parent_id.clone(),
-        entity: Some(frame.character.id.as_str().to_owned()),
-        layer: layer.to_owned(),
-        role: role.to_owned(),
-        object_layer: None,
-        object_depth: None,
-        rich_text: None,
-    };
-    Ok(AgentObservedObject {
+    let object = AgentObservedObject {
         id: object_id.clone(),
         parent_id,
         entity: Some(frame.character.id.as_str().to_owned()),
@@ -176,13 +166,7 @@ fn dialogue_view_object(
         enabled: true,
         bbox: bbox.clone(),
         polygon: bbox.polygon(),
-        capture_refs: agent_text_object_capture_refs(
-            capture_step,
-            &object_id,
-            &bbox,
-            source,
-            entry,
-        ),
+        capture_refs: agent_object_capture_refs(&object_id),
         object_layer: None,
         object_depth: None,
         text: Some(frame.text.clone()),
@@ -191,7 +175,12 @@ fn dialogue_view_object(
         content: AgentObservedObjectContent::RichText(
             arcweft_agent_protocol::object::AgentTextObjectContent::default(),
         ),
-    })
+    };
+    Ok(with_object_captures(
+        object,
+        capture_step,
+        agent_text_capture_page(entry),
+    ))
 }
 
 fn dialogue_children(
@@ -799,17 +788,7 @@ fn dialogue_child_object(
         .element_parent_id(Some(&spec.reference))
         .expect("admitted element has its owning parent");
     let layer = format!("{}.rich_text", dialogue.layer);
-    let source = AgentCaptureSourceIdentity::Object {
-        id: id.clone(),
-        parent_id: parent_id.clone(),
-        entity: dialogue.entity.clone(),
-        layer: layer.clone(),
-        role: spec.role.to_owned(),
-        object_layer: spec.reference.object_layer.clone(),
-        object_depth: spec.reference.object_depth,
-        rich_text: Some((&spec.reference).into()),
-    };
-    AgentObservedObject {
+    let object = AgentObservedObject {
         id: id.clone(),
         parent_id,
         entity: dialogue.entity.clone(),
@@ -819,35 +798,22 @@ fn dialogue_child_object(
         enabled: dialogue.enabled,
         bbox: spec.bbox.clone(),
         polygon: spec.bbox.polygon(),
-        capture_refs: agent_text_object_capture_refs(step, &id, spec.bbox, source, entry),
+        capture_refs: agent_object_capture_refs(&id),
         object_layer: spec.reference.object_layer.clone(),
         object_depth: spec.reference.object_depth,
         text: Some(spec.text.clone()),
         text_context: dialogue.text_context.clone(),
         rich_text_ref: Some(spec.reference),
         content: dialogue.content.clone(),
-    }
+    };
+    with_object_captures(object, step, agent_text_capture_page(entry))
 }
 
-fn agent_text_object_capture_refs(
-    step: usize,
-    id: &str,
-    bbox: &AgentBBox,
-    source: AgentCaptureSourceIdentity,
-    entry: &AgentTextContextEntry,
-) -> AgentObjectCaptureRefs {
-    let page = entry
+fn agent_text_capture_page(entry: &AgentTextContextEntry) -> usize {
+    entry
         .content
         .display_stage()
-        .map_or(0, |stage| stage.frame().page_index);
-    let mut refs = agent_object_capture_refs_with_source("cli", step, id, bbox, source);
-    for capture in &mut refs.captures {
-        capture.page = page;
-        if page != 0 {
-            capture.uri.push_str(&format!("?page={page}"));
-        }
-    }
-    refs
+        .map_or(0, |stage| stage.frame().page_index)
 }
 
 fn global_range(

@@ -13,6 +13,7 @@ pub enum InteractionPayload {
     F64(f64),
     Text(String),
     Entity(Identifier),
+    Choice(crate::choice::ChoiceSelection),
     List(Vec<Self>),
     Map(BTreeMap<String, Self>),
 }
@@ -28,6 +29,7 @@ impl InteractionPayload {
             Self::F64(_) => "f64",
             Self::Text(_) => "text",
             Self::Entity(_) => "entity",
+            Self::Choice(_) => "choice",
             Self::List(_) => "list",
             Self::Map(_) => "map",
         }

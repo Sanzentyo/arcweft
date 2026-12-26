@@ -207,7 +207,8 @@ impl PreparedRuntimePlanSemantic<'_, '_> {
                 // A budget rejection by completion is the original sticky
                 // encoding failure, even if the upper owner maps its error.
                 self.meter.status()?;
-                let key = completed
+
+                completed
                     .and_then(|key| {
                         invocation.verify(key, core_prefix_bytes)?;
                         Ok(key)
@@ -215,8 +216,7 @@ impl PreparedRuntimePlanSemantic<'_, '_> {
                     .map_err(|source| {
                         self.meter.reject_owner();
                         RuntimeTaskPlanSealError::ViewAuthority { ordinal, source }
-                    })?;
-                key
+                    })?
             } else {
                 let mut transcript = self.task_prefix(ordinal)?;
                 binding.write(&mut transcript);
@@ -411,7 +411,7 @@ impl UnsealedRuntimePlanImage {
                 _ => {}
             }
             if matches!(row.producer, crate::plan::RuntimeCodeOwner::LineTask { .. })
-                && !source.is_some_and(|source| source.coordinate().ordinal() as usize == ordinal)
+                && source.is_none_or(|source| source.coordinate().ordinal() as usize != ordinal)
             {
                 return Err(RuntimeBodySemanticError::InvalidRequestSource.into());
             }

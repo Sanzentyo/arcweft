@@ -173,7 +173,11 @@ fn spacing_conversion_has_exact_nonnegative_fixed_point_bounds() {
                 project_view_fixture_with_entry(&source, "arcweft-test://spacing-invalid-bound")
                     .compile()
                     .unwrap_err();
-            assert_eq!(error.stage(), "view-lower", "{value}: {error:?}");
+            assert_eq!(
+                error.stage(),
+                arcweft_compiler::project::ProjectCompileStage::ViewLower,
+                "{value}: {error:?}"
+            );
         }
     }
 }

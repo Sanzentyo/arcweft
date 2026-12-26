@@ -390,13 +390,11 @@ fn load_with_previous(
     let manifest_source = budget.read_document(manifest_path)?;
     let project_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let manifest_document = Arc::new(SourceDocument::try_new(
-        manifest_document_id(manifest_path)?,
+        local_manifest_document_id(manifest_path)?,
         SourceName::path(manifest_path.display().to_string()),
         manifest_source,
     )?);
-    let manifest = Arc::new(SourceBackedManifest::decode(Arc::clone(
-        &manifest_document,
-    ))?);
+    let manifest = Arc::new(SourceBackedManifest::decode_primary(manifest_document)?);
     let package = manifest.manifest().package().id.as_str();
     let source_root = project_root.join(manifest.manifest().build().source_dir.as_path());
     let source_paths = collect_arcw_files(&source_root, limits.documents(), budget.documents)?;
@@ -430,7 +428,9 @@ fn load_with_previous(
     )
 }
 
-pub(crate) fn manifest_document_id(
+/// Source for diagnostics before the package declaration is known.
+/// A successful primary decode binds the accepted source to its package.
+pub(crate) fn local_manifest_document_id(
     manifest_path: &Path,
 ) -> Result<SourceDocumentId, ProjectLoadError> {
     let digest = blake3::hash(manifest_path.to_string_lossy().as_bytes());

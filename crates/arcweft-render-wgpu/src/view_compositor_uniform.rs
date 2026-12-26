@@ -54,36 +54,47 @@ pub(crate) struct ViewCompositorUniform {
 }
 
 impl ViewCompositorUniform {
-    pub(crate) fn composite(opacity: f32, blend: ViewBlendShaderMode) -> Self {
+    pub(crate) fn composite(opacity: f32) -> Self {
         Self {
-            params0: [opacity.clamp(0.0, 1.0), shader_mode_to_f32(blend), 0.0, 0.0],
-            pass_kind: if blend == ViewBlendShaderMode::Normal {
-                PASS_COMPOSITE
-            } else {
-                PASS_BLEND
-            },
+            params0: [opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+            pass_kind: PASS_COMPOSITE,
             ..Self::from_matrix(ViewColorMatrix::identity())
         }
     }
 
     pub(crate) fn composite_to_final_target(
         opacity: f32,
-        blend: ViewBlendShaderMode,
         target_format: wgpu::TextureFormat,
     ) -> Self {
-        let mut uniform = Self::composite(opacity, blend);
+        let mut uniform = Self::composite(opacity);
         uniform.output_encoding = ViewOutputEncoding::for_target_format(target_format).as_uniform();
         uniform
     }
 
+    pub(crate) fn group_blend(
+        mode: ViewBlendShaderMode,
+        filtered_bounds_uv: Option<[f32; 4]>,
+    ) -> Self {
+        Self {
+            params0: [
+                shader_mode_to_f32(mode),
+                f32::from(filtered_bounds_uv.is_some()),
+                0.0,
+                0.0,
+            ],
+            params1: filtered_bounds_uv.unwrap_or_default(),
+            params2: [1.0, 1.0, 0.0, 0.0],
+            pass_kind: PASS_BLEND,
+            ..Self::from_matrix(ViewColorMatrix::identity())
+        }
+    }
+
     pub(crate) fn clipped_composite(
         opacity: f32,
-        blend: ViewBlendShaderMode,
         rect_logical: [f32; 4],
         target_logical_extent: [f32; 2],
     ) -> Self {
         Self {
-            params0: [opacity.clamp(0.0, 1.0), shader_mode_to_f32(blend), 0.0, 0.0],
             params1: rect_logical,
             params2: [
                 target_logical_extent[0].max(0.0001),
@@ -91,12 +102,8 @@ impl ViewCompositorUniform {
                 0.0,
                 0.0,
             ],
-            pass_kind: if blend == ViewBlendShaderMode::Normal {
-                PASS_CLIPPED_COMPOSITE
-            } else {
-                PASS_BLEND
-            },
-            ..Self::from_matrix(ViewColorMatrix::identity())
+            pass_kind: PASS_CLIPPED_COMPOSITE,
+            ..Self::composite(opacity)
         }
     }
 
@@ -114,7 +121,6 @@ impl ViewCompositorUniform {
     ) -> Self {
         let mut uniform = Self::clipped_composite(
             1.0,
-            ViewBlendShaderMode::Normal,
             [visible.x, visible.y, visible.width, visible.height],
             logical_extent,
         );
@@ -246,9 +252,11 @@ impl ViewCompositorUniform {
     pub(crate) fn mask(
         channel: ViewMaskChannel,
         sampling: ViewMaskSamplingPlan,
-        source_extent: ViewTextureExtent,
+        gradient: Option<&ViewMaskGradientPlan>,
+        logical_extent: [f32; 2],
+        origin_logical: [f32; 2],
     ) -> Self {
-        Self {
+        let mut uniform = Self {
             params0: [
                 mask_channel_to_f32(channel),
                 repeat_mode_to_f32(sampling.repeat_mode_x),
@@ -256,14 +264,14 @@ impl ViewCompositorUniform {
                 0.0,
             ],
             params1: [
-                sampling.tile_origin_px[0],
-                sampling.tile_origin_px[1],
+                sampling.tile_origin_px[0] - origin_logical[0],
+                sampling.tile_origin_px[1] - origin_logical[1],
                 sampling.tile_size_px[0],
                 sampling.tile_size_px[1],
             ],
             params2: [
-                dimension_to_f32(source_extent.width),
-                dimension_to_f32(source_extent.height),
+                logical_extent[0],
+                logical_extent[1],
                 sampling.tile_stride_px[0],
                 sampling.tile_stride_px[1],
             ],
@@ -275,16 +283,10 @@ impl ViewCompositorUniform {
             ],
             pass_kind: PASS_MASK,
             ..Self::from_matrix(ViewColorMatrix::identity())
-        }
-    }
-
-    pub(crate) fn gradient_mask(
-        channel: ViewMaskChannel,
-        sampling: ViewMaskSamplingPlan,
-        gradient: &ViewMaskGradientPlan,
-        source_extent: ViewTextureExtent,
-    ) -> Self {
-        let mut uniform = Self::mask(channel, sampling, source_extent);
+        };
+        let Some(gradient) = gradient else {
+            return uniform;
+        };
         uniform.pass_kind = PASS_MASK_GRADIENT;
         uniform.params0[3] = gradient_kind_to_f32(gradient.kind);
         uniform.matrix[0] = gradient_header_0(gradient.kind);
@@ -498,7 +500,7 @@ fn gradient_kind_to_f32(kind: ViewMaskGradientKind) -> f32 {
 
 fn gradient_header_0(kind: ViewMaskGradientKind) -> [f32; 4] {
     match kind {
-        ViewMaskGradientKind::Linear { angle_degrees } => [angle_degrees, 0.0, 0.0, 0.0],
+        ViewMaskGradientKind::Linear { slope } => [slope[0], slope[1], 0.0, 0.0],
         ViewMaskGradientKind::Radial { center_px, .. } => [0.0, center_px[0], center_px[1], 0.0],
         ViewMaskGradientKind::Conic {
             center_px,
@@ -576,7 +578,6 @@ fn split_seed(seed: u64) -> [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::ViewCompositorUniform;
-    use crate::view_blend::ViewBlendShaderMode;
     use crate::view_box_shadow::ViewBoxShadowPassPlan;
     use crate::view_clip_path::ViewClipGeometryPlan;
     use crate::view_scene::{ViewBoxShadow, ViewBoxShadowList, ViewColorRgba8};
@@ -627,26 +628,16 @@ mod tests {
 
     #[test]
     fn final_target_composite_encodes_display_unorm_formats() {
-        let rgba = ViewCompositorUniform::composite_to_final_target(
-            1.0,
-            ViewBlendShaderMode::Normal,
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
-        let bgra = ViewCompositorUniform::composite_to_final_target(
-            1.0,
-            ViewBlendShaderMode::Normal,
-            wgpu::TextureFormat::Bgra8Unorm,
-        );
+        let rgba =
+            ViewCompositorUniform::composite_to_final_target(1.0, wgpu::TextureFormat::Rgba8Unorm);
+        let bgra =
+            ViewCompositorUniform::composite_to_final_target(1.0, wgpu::TextureFormat::Bgra8Unorm);
         let rgba_srgb = ViewCompositorUniform::composite_to_final_target(
             1.0,
-            ViewBlendShaderMode::Normal,
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
-        let rgba_float = ViewCompositorUniform::composite_to_final_target(
-            1.0,
-            ViewBlendShaderMode::Normal,
-            wgpu::TextureFormat::Rgba16Float,
-        );
+        let rgba_float =
+            ViewCompositorUniform::composite_to_final_target(1.0, wgpu::TextureFormat::Rgba16Float);
 
         assert_eq!(rgba.output_encoding, super::OUTPUT_ENCODING_SRGB);
         assert_eq!(bgra.output_encoding, super::OUTPUT_ENCODING_SRGB);

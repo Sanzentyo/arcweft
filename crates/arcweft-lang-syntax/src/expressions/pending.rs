@@ -808,9 +808,6 @@ fn contiguous_roles(
     role: impl Fn(u32) -> ExpressionComponentRole,
     roles: &HashSet<ExpressionComponentRole>,
 ) -> bool {
-    (0..count).all(|ordinal| {
-        u32::try_from(ordinal)
-            .ok()
-            .is_some_and(|ordinal| roles.contains(&role(ordinal)))
-    })
+    (0..count)
+        .all(|ordinal| u32::try_from(ordinal).is_ok_and(|ordinal| roles.contains(&role(ordinal))))
 }

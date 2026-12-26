@@ -31,7 +31,9 @@ use crate::identity::{
 };
 #[cfg(test)]
 use crate::item::HirDeclarationMemberIndexBuilder;
-use crate::item::{HirDeclarationMember, HirDeclarationMemberIndex, HirItem, HirItemKind};
+use crate::item::{
+    HirDeclarationMember, HirDeclarationMemberIndex, HirImplItem, HirItem, HirItemKind,
+};
 use crate::line_identity::HirDialogueLineSiteInventory;
 use crate::lowering::{HirInvariantFailure, HirLimitError, HirLowerFailure, HirModuleKey};
 use crate::pattern::HirPattern;
@@ -360,57 +362,54 @@ impl HirModuleArenas {
             .all(|owner| self.items.resolve_prepared(slots, *owner).is_ok())
     }
 
-    fn validates_source_ordered_items(
+    fn index_source_implementations(
         &self,
         slots: &SlotSnapshot,
         source_ordered_items: &[ItemId],
         parsed: &ParsedSource,
-    ) -> bool {
-        let Ok(entries) = parsed.entries() else {
-            return false;
-        };
+    ) -> Option<Box<[ItemId]>> {
         let mut authored_positions = BTreeMap::new();
-        for (position, entry) in entries
+        for (position, entry) in parsed
+            .entries()
+            .ok()?
             .into_iter()
             .filter(|entry| !matches!(entry, SourceFileEntryNode::Attribute(_)))
             .enumerate()
         {
             if authored_positions.insert(entry.id(), position).is_some() {
-                return false;
+                return None;
             }
         }
 
         let mut seen = BTreeSet::new();
         let mut previous_position = None;
+        let mut implementations = Vec::new();
         for &item in source_ordered_items {
             if item.module() != slots.snapshot_id().module() || !seen.insert(item) {
-                return false;
+                return None;
             }
-            if self.items.resolve_prepared(slots, item).is_err() {
-                return false;
-            }
-            let Ok(metadata) = slots.resolve_prepared(item) else {
-                return false;
-            };
+            let value = self.items.resolve_prepared(slots, item).ok()?;
+            let metadata = slots.resolve_prepared(item).ok()?;
             let HirOrigin::Source(origin) = metadata.origin() else {
-                return false;
+                return None;
             };
-            let Some(&position) = authored_positions.get(&origin.syntax()) else {
-                return false;
-            };
+            let &position = authored_positions.get(&origin.syntax())?;
             if previous_position.is_some_and(|previous| previous >= position) {
-                return false;
+                return None;
             }
             previous_position = Some(position);
+            if matches!(value.kind(), HirItemKind::Impl(_)) {
+                implementations.push(item);
+            }
         }
 
-        self.items.try_iter_prepared(slots).is_ok_and(|items| {
-            items.into_iter().all(|(item, _)| {
-                slots.resolve_prepared(item).is_ok_and(|metadata| {
-                    matches!(metadata.origin(), HirOrigin::Source(_)) == seen.contains(&item)
-                })
-            })
-        })
+        for (item, _) in self.items.try_iter_prepared(slots).ok()? {
+            let metadata = slots.resolve_prepared(item).ok()?;
+            if matches!(metadata.origin(), HirOrigin::Source(_)) != seen.contains(&item) {
+                return None;
+            }
+        }
+        Some(implementations.into_boxed_slice())
     }
 
     pub(crate) const fn items(&self) -> &ArenaSnapshot<HirItem, ItemId> {
@@ -463,6 +462,7 @@ pub struct HirModule {
     arenas: HirModuleArenas,
     source_ordered_items: Box<[ItemId]>,
     declaration_members: HirDeclarationMemberIndex,
+    source_ordered_impls: Box<[ItemId]>,
     source_components: HirSourceIndex,
     candidate_provenance: Arc<crate::source_index::HirCandidateProvenance>,
     dialogue_line_sites: HirDialogueLineSiteInventory,
@@ -572,9 +572,9 @@ impl HirModule {
             &source_components,
             &diagnostics,
         )?;
-        if !arenas.validates_source_ordered_items(&slots, &source_ordered_items, parsed) {
-            return Err(HirInvariantFailure::InvalidSourceOrderedItems.into());
-        }
+        let source_ordered_impls = arenas
+            .index_source_implementations(&slots, &source_ordered_items, parsed)
+            .ok_or(HirInvariantFailure::InvalidSourceOrderedItems)?;
         let status = if parsed.status() == ParseStatus::Recovered
             || slots
                 .poisoned_live_owners()
@@ -597,6 +597,7 @@ impl HirModule {
             arenas,
             source_ordered_items,
             declaration_members,
+            source_ordered_impls,
             source_components,
             candidate_provenance: Arc::new(candidate_provenance),
             dialogue_line_sites,
@@ -669,6 +670,17 @@ impl HirModule {
     /// intentionally absent from this sequence.
     pub fn source_ordered_items(&self) -> &[ItemId] {
         &self.source_ordered_items
+    }
+
+    // Publication numbers only authored impls. Arena order may change on reuse.
+    pub(crate) fn source_impl(&self, ordinal: u32) -> Option<(ItemId, &HirImplItem)> {
+        let &owner = self
+            .source_ordered_impls
+            .get(usize::try_from(ordinal).ok()?)?;
+        let HirItemKind::Impl(item) = self.resolve_item(owner).ok()?.kind() else {
+            return None;
+        };
+        Some((owner, item))
     }
 
     pub(crate) const fn slots(&self) -> &Arc<SlotSnapshot> {
@@ -879,6 +891,16 @@ impl HirModule {
             }
             HirSourceQuery::Expr { owner, role } => {
                 let metadata = self.resolve_source_owner(query, *owner)?;
+                // Publication checks every expression requirement and its attached
+                // component against the payload. Reuse that proof on successful
+                // lookups. Derive diagnostics for unknown ordinals only on a miss.
+                let status = source_owner_status(metadata);
+                if query.is_slot_whole() {
+                    return Ok(HirResolvedSourceRole::whole(metadata.source_site(), status));
+                }
+                if let Some(requirement) = self.source_components.requirement(query) {
+                    return Ok(HirResolvedSourceRole::component(requirement, status));
+                }
                 let payload = self
                     .arenas
                     .expressions
@@ -955,11 +977,7 @@ impl HirModule {
                 return self.resolve_thread_body_source_role(query, *owner, *role);
             }
         };
-        let status = if metadata.is_poisoned() {
-            HirSourceOwnerStatus::Poisoned
-        } else {
-            HirSourceOwnerStatus::Clean
-        };
+        let status = source_owner_status(metadata);
         if query.is_slot_whole() {
             return Ok(HirResolvedSourceRole::whole(metadata.source_site(), status));
         }
@@ -1831,9 +1849,7 @@ fn recovery_query_applies(
                 | HirThreadBodySourceRole::OpenDelimiter
                 | HirThreadBodySourceRole::CloseDelimiter
                 | HirThreadBodySourceRole::IndentationIntroducer => true,
-                HirThreadBodySourceRole::Item { ordinal, .. } => usize::try_from(*ordinal)
-                    .ok()
-                    .is_some_and(|ordinal| ordinal < body.items().len()),
+                HirThreadBodySourceRole::Item { ordinal, .. } => usize::try_from(*ordinal).is_ok_and(|ordinal| ordinal < body.items().len()),
             }
         }
     }

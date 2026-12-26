@@ -22,7 +22,6 @@ use super::{
     CallableQueryLimitError, CallableResultSchema, CallableSource, CheckedCallApplication,
     CheckedCallOperandDestination, CheckedCallSite, NonCallableSource, ResolvedCallable,
     SemanticSignatureError, SignatureOrigin, SignatureQueryWorkReport, SignatureWorkReport,
-    UnknownCallKind,
 };
 
 /// Immutable semantic facts committed for one checked call expression.
@@ -61,7 +60,6 @@ pub enum CallAnalysisOutcome {
     Ambiguous(CheckedAmbiguousCallEvidence),
     Rejected(CheckedRejectedCallEvidence),
     NonCallable(CheckedNonCallableEvidence),
-    Missing(CheckedMissingCallEvidence),
 }
 
 impl CallAnalysisOutcome {
@@ -71,7 +69,17 @@ impl CallAnalysisOutcome {
             Self::Ambiguous(evidence) => evidence.site(),
             Self::Rejected(evidence) => evidence.site(),
             Self::NonCallable(evidence) => evidence.site(),
-            Self::Missing(evidence) => evidence.site(),
+        }
+    }
+
+    /// Only unselected calls retain their pre-resolution classification.
+    /// A selected application owns the executable callee instead.
+    pub(crate) const fn unselected_callee(&self) -> Option<CallCalleeClassificationFact> {
+        match self {
+            Self::Selected(_) => None,
+            Self::Ambiguous(evidence) => evidence.callee(),
+            Self::Rejected(evidence) => evidence.callee(),
+            Self::NonCallable(evidence) => evidence.callee(),
         }
     }
 
@@ -86,7 +94,7 @@ impl CallAnalysisOutcome {
                 .candidates()
                 .first()
                 .map(|candidate| candidate.id()),
-            Self::NonCallable(_) | Self::Missing(_) => None,
+            Self::NonCallable(_) => None,
         }
     }
 
@@ -97,7 +105,7 @@ impl CallAnalysisOutcome {
             Self::Selected(application) => application.core().candidates().candidates(),
             Self::Ambiguous(evidence) => evidence.candidates(),
             Self::Rejected(evidence) => evidence.candidates(),
-            Self::NonCallable(_) | Self::Missing(_) => &[],
+            Self::NonCallable(_) => &[],
         };
         candidates.iter().map(|candidate| candidate.id())
     }
@@ -109,7 +117,7 @@ impl CallAnalysisOutcome {
             Self::Selected(application) => application.core().candidates().candidates(),
             Self::Ambiguous(evidence) => evidence.considered(),
             Self::Rejected(evidence) => evidence.candidates(),
-            Self::NonCallable(_) | Self::Missing(_) => &[],
+            Self::NonCallable(_) => &[],
         };
         candidates.iter().map(|candidate| candidate.id())
     }
@@ -125,7 +133,6 @@ impl CallAnalysisOutcome {
             Self::NonCallable(evidence) => {
                 visitor(crate::types::ScopedTypeView::at_root(evidence.ty()))
             }
-            Self::Missing(_) => Ok(()),
         }
     }
 }
@@ -289,37 +296,6 @@ impl CheckedNonCallableEvidence {
     }
 }
 
-/// Final tooling evidence for an unresolved call target.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CheckedMissingCallEvidence {
-    site: CheckedCallSite,
-    callee: Option<CallCalleeClassificationFact>,
-    kind: UnknownCallKind,
-}
-
-impl CheckedMissingCallEvidence {
-    pub(crate) fn seal(
-        site: CheckedCallSite,
-        callee: Option<CallCalleeClassificationFact>,
-        kind: UnknownCallKind,
-    ) -> Result<Self, SemanticSignatureError> {
-        validate_callee_for_site(callee, site)?;
-        Ok(Self { site, callee, kind })
-    }
-
-    pub const fn site(&self) -> CheckedCallSite {
-        self.site
-    }
-
-    pub const fn callee(&self) -> Option<CallCalleeClassificationFact> {
-        self.callee
-    }
-
-    pub const fn kind(&self) -> UnknownCallKind {
-        self.kind
-    }
-}
-
 /// Typed final-HIR source owned by one expanded call-argument slot.
 ///
 /// Ordinary slots own an expression identity. Compact numeric-sequence
@@ -453,8 +429,7 @@ impl CallTargetFacts {
             CallAnalysisOutcome::Selected(application) => Some(application),
             CallAnalysisOutcome::Ambiguous(_)
             | CallAnalysisOutcome::Rejected(_)
-            | CallAnalysisOutcome::NonCallable(_)
-            | CallAnalysisOutcome::Missing(_) => None,
+            | CallAnalysisOutcome::NonCallable(_) => None,
         }
     }
     /// Returns callable diagnostics committed for this call.

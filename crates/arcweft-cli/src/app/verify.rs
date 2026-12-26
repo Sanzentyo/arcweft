@@ -32,7 +32,7 @@ use arcweft_verify::{
 use arcweft_verify_oxiz::OxizBackend;
 use arcweft_verify_z3::ExternalZ3Backend;
 use clap::Args;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
@@ -59,9 +59,14 @@ pub(super) fn verify_command(options: &VerifyOptions) -> Result<(), ExitCode> {
     if let Some(path) = options.emit_smt.as_ref() {
         emit_smt(path, &report)?;
     }
-    if matches!(options.backend, BackendKind::Oxiz | BackendKind::Z3) {
-        let z3_command = resolve_z3_command(options);
-        solve_report(&mut report, options.backend, z3_command.as_deref());
+    match options.backend {
+        BackendKind::Emit => {}
+        BackendKind::Oxiz => solve_report(&mut report, &OxizBackend),
+        BackendKind::Z3 => {
+            let solver = resolve_z3_command(options)
+                .map_or_else(ExternalZ3Backend::default, ExternalZ3Backend::new);
+            solve_report(&mut report, &solver);
+        }
     }
     if options.json {
         print_json(&report)?;
@@ -459,24 +464,10 @@ fn z3_command_from_bin(value: OsString) -> OsString {
     }
 }
 
-fn solve_report(report: &mut VerificationReport, backend: BackendKind, z3_command: Option<&OsStr>) {
-    for index in 0..report.obligations.len() {
-        let obligation = &report.obligations[index];
-        let Some(problem) = &obligation.smt else {
-            report.record_unavailable_solver_input(index, backend);
-            continue;
-        };
-        let outcome = match backend {
-            BackendKind::Emit => continue,
-            BackendKind::Oxiz => OxizBackend.check(problem),
-            BackendKind::Z3 => {
-                let backend = z3_command.map_or_else(ExternalZ3Backend::default, |command| {
-                    ExternalZ3Backend::new(command.to_os_string())
-                });
-                backend.check(problem)
-            }
-        };
-        let obligation = obligation.id.clone();
+fn solve_report(report: &mut VerificationReport, solver: &dyn SmtBackend) {
+    let backend = report.policy.backend;
+    report.solve_with(|obligation, problem| {
+        let outcome = solver.check(problem);
         match &outcome {
             Ok(check) if check.model.is_empty() => {
                 eprintln!("solver[{backend:?}] {obligation}: {:?}", check.outcome);
@@ -487,8 +478,8 @@ fn solve_report(report: &mut VerificationReport, backend: BackendKind, z3_comman
             ),
             Err(error) => eprintln!("solver[{backend:?}] {obligation}: {error}"),
         }
-        report.record_solver_check(&obligation, backend, outcome);
-    }
+        outcome
+    });
 }
 
 #[cfg(test)]

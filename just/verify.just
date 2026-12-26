@@ -5,7 +5,10 @@ fmt-check:
     @cargo fmt --all --check
 
 clippy:
-    @cargo clippy --workspace --all-targets --all-features
+    @cargo clippy --locked --workspace --all-targets --all-features
+
+check-language-examples:
+    @node tools/check-language-examples.mjs
 
 structure-audit:
     @cargo +nightly -Zscript tools/structure-audit.rs --root .
@@ -16,57 +19,47 @@ structure-audit-gate:
 test: test-workspace
 
 test-workspace:
-    @cargo nextest run --workspace --lib --tests --exclude arcweft-cli
-    @cargo nextest run -p arcweft-cli --lib --bins
-    @cargo nextest run -p arcweft-cli --test runtime_native_options --test check_core_cli --test native_style_parity_sample --test release_trust_json --test arcw_fixtures_check_run --test seq04_8_4_persistent_cache_build_cli_goldens
+    @pwsh -NoProfile -File tools/test-workspace.ps1
 
-# Same surface as test-workspace, selected by the changed crate's transitive consumers.
+# Select transitive consumers on the same test surface. Empty groups are reported.
 test-affected crate:
-    @cargo nextest run --workspace --lib --tests --exclude arcweft-cli -E "rdeps(={{crate}})" --no-tests pass
-    @cargo nextest run -p arcweft-cli --lib --bins -E "rdeps(={{crate}})" --no-tests pass
-    @cargo nextest run -p arcweft-cli --test runtime_native_options --test check_core_cli --test native_style_parity_sample --test release_trust_json --test arcw_fixtures_check_run --test seq04_8_4_persistent_cache_build_cli_goldens -E "rdeps(={{crate}})" --no-tests pass
+    @pwsh -NoProfile -File tools/test-workspace.ps1 -Affected {{quote(crate)}}
 
 test-workspace-profile:
     @Write-Host "test-workspace"; $sw = [System.Diagnostics.Stopwatch]::StartNew(); just test-workspace; $code = $LASTEXITCODE; $sw.Stop(); Write-Host ("elapsed_seconds={0:N3}" -f $sw.Elapsed.TotalSeconds); if ($code -ne 0) { exit $code }
 
 # Proof persisted-boundary row: execute each real typed owner without a cross-crate codec alias.
 awbc_bundle_save_checkpoint_cache_round_trip_without_session_ids:
-    @cargo test -p arcweft-core --lib --all-features awbc::tests::canonical_awbc_assertion_payload_round_trips_as_typed_identity -- --exact
-    @cargo test -p arcweft-bundle --lib --all-features tests::awfb_round_trip_retains_typed_runtime_assertion_payload -- --exact
-    @cargo test -p arcweft-save --test runtime_assertion_identity --all-features save_round_trip_retains_the_real_core_runtime_assertion_payload -- --exact
-    @cargo test -p arcweft-project-loader --lib --all-features cache::persistent_query::tests::persistent_query_verified_bytecode_unit_is_actual_hit -- --exact
-    @cargo test -p arcweft-core --lib --all-features awbc::tests::fiber_checkpoint_and_serde_preserve_cleanup_stacks -- --exact
-    @cargo test -p arcweft-runtime-plan --test api_compile --all-features removed_runtime_plan_apis_are_unavailable -- --exact
-    @cargo test -p arcweft-core --test api_compile --all-features runtime_assertion_identity_boundaries_are_compile_time_closed -- --exact
+    @cargo nextest run --locked --no-tests fail -p arcweft-core --lib --all-features -E 'test(=awbc::tests::canonical_awbc_assertion_payload_round_trips_as_typed_identity)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-bundle --lib --all-features -E 'test(=tests::awfb_round_trip_retains_typed_runtime_assertion_payload)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-save --test runtime_assertion_identity --all-features -E 'test(=save_round_trip_retains_the_real_core_runtime_assertion_payload)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-project-loader --lib --all-features -E 'test(=cache::persistent_query::tests::persistent_query_verified_bytecode_unit_is_actual_hit)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-core --lib --all-features -E 'test(=awbc::tests::fiber_checkpoint_and_serde_preserve_cleanup_stacks)'
 
-# Proof public-surface row: run the five existing owner trybuild suites directly.
+# Exercise checked constructors, type signatures and compile-fail examples.
 public_api_surface_contains_only_final_nodes:
-    @cargo test -p arcweft-lang-syntax --test public_api --all-features removed_public_api_contract -- --exact
-    @cargo test -p arcweft-lang-hir --test public_api --all-features removed_and_session_identity_public_api_contract -- --exact
-    @cargo test -p arcweft-compiler --test api_compile --all-features removed_compiler_apis_are_unavailable -- --exact
-    @cargo test -p arcweft-runtime-plan --test api_compile --all-features removed_runtime_plan_apis_are_unavailable -- --exact
-    @cargo test -p arcweft-core --test api_compile --all-features runtime_assertion_identity_boundaries_are_compile_time_closed -- --exact
+    @pwsh -NoProfile -File tools/test-workspace.ps1 -Group api
 
 # Proof recovered-module row: combine executable/cache rejection with tooling-only publication.
 recovered_module_is_excluded_from_executable_caches:
-    @cargo test -p arcweft-compiler --lib --all-features project::tests::recovered_module_never_enters_runtime_plan_or_compile_cache -- --exact
-    @cargo test -p arcweft-lsp --lib --all-features session::publication_gate_tests::recovered_module_is_excluded_from_executable_caches -- --exact
+    @cargo nextest run --locked --no-tests fail -p arcweft-compiler --lib --all-features -E 'test(=project::tests::recovered_module_never_enters_runtime_plan_or_compile_cache)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lsp --lib --all-features -E 'test(=session::publication_gate_tests::recovered_module_is_excluded_from_executable_caches)'
 
 proof-cross-boundary-acceptance: awbc_bundle_save_checkpoint_cache_round_trip_without_session_ids public_api_surface_contains_only_final_nodes recovered_module_is_excluded_from_executable_caches
 
 # Proof E13 Tier 2: execute each ignored production Select boundary independently.
 test-proof-select-production-boundaries:
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_total_slots_exact_uses_three_retired_production_batches -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_total_slots_one_over_rolls_back_the_direct_select -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_syntax_expression_limit_uses_a_shallow_select_matrix -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_hir_expression_limit_uses_a_shallow_select_matrix_and_scope_tail -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_hir_source_byte_preflight_retains_the_select_pipeline -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::expression_lowering::tests::select_limits::e13_tier2_syntax_diagnostic_limit_uses_real_parser_diagnostics -- --ignored --exact
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_total_slots_exact_uses_three_retired_production_batches)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_total_slots_one_over_rolls_back_the_direct_select)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_syntax_expression_limit_uses_a_shallow_select_matrix)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_hir_expression_limit_uses_a_shallow_select_matrix_and_scope_tail)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_hir_source_byte_preflight_retains_the_select_pipeline)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::expression_lowering::tests::select_limits::e13_tier2_syntax_diagnostic_limit_uses_real_parser_diagnostics)'
 
 # Proof Flow T-LIMIT-26 Tier 2: exercise the real attached 65,536/65,537-item boundary.
 test-proof-flow-production-boundary:
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::item_lowering::tests::flow_transaction::thread_flow_items_exact_and_one_over_are_atomic_for_attached_flow -- --ignored --exact
-    @cargo test -p arcweft-lang-hir --lib --all-features final_lowering::item_lowering::tests::flow_transaction::thread_flow_items_exact_and_one_over_are_atomic_for_attached_thread_expression -- --ignored --exact
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::item_lowering::tests::flow_transaction::thread_flow_items_exact_and_one_over_are_atomic_for_attached_flow)'
+    @cargo nextest run --locked --no-tests fail -p arcweft-lang-hir --lib --all-features --run-ignored only -E 'test(=final_lowering::item_lowering::tests::flow_transaction::thread_flow_items_exact_and_one_over_are_atomic_for_attached_thread_expression)'
 
 test-doc:
     @cargo test --workspace --doc --quiet

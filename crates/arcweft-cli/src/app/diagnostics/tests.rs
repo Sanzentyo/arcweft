@@ -1,16 +1,10 @@
-use annotate_snippets::Renderer;
 use arcweft_agent_repl::{AgentDiagnosticProjector, AgentSyntaxDiagnosticProjection};
 use arcweft_lang_syntax::{
     incremental::{ParsedSource, SyntaxDatabase, SyntaxDiagnostic},
     parser::ParseOptions,
 };
-use arcweft_lsp::{
-    diagnostics::DiagnosticProjector,
-    positions::{LineIndex, PositionEncoding},
-};
 use arcweft_source::{
-    Diagnostic, DiagnosticApplicability, DiagnosticLabel, DiagnosticSeverity, DiagnosticSuggestion,
-    SourceDocument, SourceDocumentId, SourceEdit, SourceName, SourceRange,
+    Diagnostic, DiagnosticSeverity, SourceDocument, SourceDocumentId, SourceName, SourceRange,
     SourceSpanValidationError, identity::SourceSnapshotId,
 };
 use serde_json::json;
@@ -18,325 +12,180 @@ use std::sync::Arc;
 
 use super::{DiagnosticSource, diagnostic_groups};
 
-const SOURCE: &str = "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
-const CORRECTED_SOURCE: &str =
-    "pub view Card() {\n    export part タイトル as heading\n    Panel()\n}\n";
+const PERCENT: &str = "fn value() -> i32 { /* 前 */ 10%3 }";
+const CORRECTED: &str = "fn value() -> i32 { /* 前 */ 10 % 3 }";
 
-struct LogicalFixture {
-    parsed: ParsedSource,
-    syntax: SyntaxDiagnostic,
-    diagnostic: Diagnostic,
-}
-
-struct TestOnlyEditFixture {
-    diagnostic: Diagnostic,
-    edit: SourceEdit,
-}
-
-fn logical_fixture() -> LogicalFixture {
+fn parse(text: &str) -> ParsedSource {
     let document = Arc::new(
         SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-test://cli/diagnostics/logical-fixture")
-                .expect("fixture document ID"),
-            SourceName::path("logical-fixture.arcw"),
-            SOURCE,
+            SourceDocumentId::try_new("arcweft-test://cli/diagnostics").unwrap(),
+            SourceName::path("example.arcw"),
+            text,
         )
-        .expect("fixture source document"),
+        .unwrap(),
     );
-    let mut syntax = SyntaxDatabase::try_new().expect("fixture syntax database");
-    let parsed = syntax
+    let mut syntax = SyntaxDatabase::try_new().unwrap();
+    syntax
         .parse_initial(
             SourceSnapshotId::initial(document.display_name().clone()),
             document,
             ParseOptions::default(),
         )
-        .expect("fixture source attaches");
-    let matching = parsed
+        .unwrap()
+}
+
+fn by_code<'a>(parsed: &'a ParsedSource, code: &str) -> &'a SyntaxDiagnostic {
+    let mut matching = parsed
         .diagnostics()
         .iter()
-        .filter(|error| error.message() == "View part export needs `as` before its public name")
-        .collect::<Vec<_>>();
+        .filter(|issue| issue.code() == code);
+    let issue = matching
+        .next()
+        .unwrap_or_else(|| panic!("missing {code}: {:?}", parsed.diagnostics()));
+    assert!(matching.next().is_none(), "duplicate {code}");
+    issue
+}
+
+fn assert_recovery(
+    document: &SourceDocument,
+    syntax: &SyntaxDiagnostic,
+    diagnostic: &Diagnostic,
+) -> serde_json::Value {
+    let shared = AgentDiagnosticProjector::new(document)
+        .project(diagnostic)
+        .unwrap()
+        .json();
+    let attached = AgentSyntaxDiagnosticProjection::source_local(syntax, document)
+        .unwrap()
+        .json();
+    assert_eq!(attached["code"], syntax.code());
+    assert_eq!(attached["range"], shared["range"]);
+    assert_eq!(attached["recovery"], shared["recovery"]);
+    assert_eq!(attached["range"]["coordinate_space"], "source_utf8_bytes");
+    attached
+}
+
+#[test]
+fn missing_alias_preserves_grammar_alternatives_without_inventing_an_edit() {
+    let parsed = parse("pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n");
+    let syntax = by_code(&parsed, "view::export_part_missing_as");
+    let diagnostic = syntax.diagnostic();
+    let document = parsed.document();
+    assert_eq!(diagnostic.severity(), DiagnosticSeverity::Error);
     assert_eq!(
-        matching.len(),
-        1,
-        "expected one missing-`as` diagnostic: {:?}",
-        parsed.diagnostics()
+        &document.text()[syntax.primary().range().as_range()],
+        "heading"
     );
-    let syntax = (*matching[0]).clone();
-    let diagnostic = Diagnostic::new(DiagnosticSeverity::Error, syntax.message())
-        .with_code(syntax.code())
-        .with_label(DiagnosticLabel::primary(syntax.primary().clone(), None));
-    LogicalFixture {
-        parsed,
-        syntax,
-        diagnostic,
-    }
-}
-
-fn test_only_edit_fixture(document: &SourceDocument) -> TestOnlyEditFixture {
-    let edit = SourceEdit::new(
-        document
-            .span(SourceRange::new(47, 47))
-            .expect("fixture insertion span"),
-        "as ",
-    );
-    let diagnostic = Diagnostic::new(
-        DiagnosticSeverity::Error,
-        "View part export needs `as` before its public name",
-    )
-    .with_code("view::export_part_missing_as")
-    .with_label(DiagnosticLabel::primary(
-        document
-            .span(SourceRange::new(47, 54))
-            .expect("fixture diagnostic span"),
-        None,
-    ))
-    .with_note("expected: as public_name")
-    .with_suggestion(
-        DiagnosticSuggestion::new(
-            "insert missing `as` keyword",
-            DiagnosticApplicability::MachineApplicable,
-        )
-        .with_edit(edit.clone()),
-    );
-    TestOnlyEditFixture { diagnostic, edit }
-}
-
-fn assert_syntax_payload(error: &SyntaxDiagnostic) {
-    assert_eq!(error.primary().range().start(), 47);
-    assert_eq!(error.primary().range().end(), 54);
-    assert_eq!(
-        error.message(),
-        "View part export needs `as` before its public name"
-    );
-    assert!(error.related().is_none());
-}
-
-fn assert_shared_payload(logical: &Diagnostic) {
-    assert_eq!(logical.severity(), DiagnosticSeverity::Error);
-    assert_eq!(
-        logical.code().map(arcweft_source::DiagnosticCode::as_str),
-        Some("view::export_part_missing_as")
-    );
-    assert_eq!(logical.labels().len(), 1);
-    assert_eq!(logical.labels()[0].span().range(), SourceRange::new(47, 54));
-    assert_eq!(logical.labels()[0].message(), None);
-    assert!(logical.notes().is_empty());
-    assert!(logical.suggestions().is_empty());
-}
-
-fn assert_cli_projection(fixture: &LogicalFixture) {
-    let logical = &fixture.diagnostic;
-    let cli_source = DiagnosticSource::new(fixture.parsed.document());
-    let cli_groups = diagnostic_groups(logical, &cli_source);
-    assert_eq!(cli_groups.len(), 1);
-    let cli_rendered = Renderer::plain().render(&cli_groups);
-    assert!(cli_rendered.contains(
-        "error[view::export_part_missing_as]: View part export needs `as` before its public name"
-    ));
+    let agent = assert_recovery(document, syntax, &diagnostic);
+    assert_eq!(agent["expected"], json!(["as public_name"]));
+    assert_eq!(agent["recovery"][0]["applicability"], "unspecified");
+    assert_eq!(agent["recovery"][0]["edits"], json!([]));
     assert!(
-        !cli_rendered
-            .lines()
-            .any(|line| line.trim_start().starts_with('+'))
+        diagnostic
+            .suggestions()
+            .iter()
+            .all(|item| item.edits().is_empty())
     );
 }
 
-fn assert_lsp_projections(fixture: &LogicalFixture) {
-    let logical = &fixture.diagnostic;
-    for (encoding, start, end) in [
-        (PositionEncoding::Utf16, 21, 28),
-        (PositionEncoding::Utf8, 29, 36),
-    ] {
-        let line_index = LineIndex::new(SOURCE, encoding);
-        let lsp = DiagnosticProjector::new(fixture.parsed.document(), &line_index)
-            .project(logical)
-            .expect("same logical diagnostic projects to LSP");
-        assert_eq!(lsp.source.as_deref(), Some("arcweft"));
+#[test]
+fn cli_and_agent_preserve_the_parser_edit_that_repairs_the_source() {
+    let parsed = parse(PERCENT);
+    let syntax = by_code(&parsed, "syntax.expression.percent_suffix");
+    let diagnostic = syntax.diagnostic();
+    let document = parsed.document();
+    let [suggestion] = diagnostic.suggestions() else {
+        panic!("one remainder suggestion")
+    };
+    let [edit] = suggestion.edits() else {
+        panic!("one replacement")
+    };
+    assert_eq!(edit.span(), syntax.primary());
+    let fixed = edit.apply(document).unwrap();
+    assert_eq!(fixed, CORRECTED);
+    assert!(parse(&fixed).diagnostics().is_empty());
+
+    let agent = assert_recovery(document, syntax, &diagnostic);
+    assert_eq!(agent["recovery"][0]["applicability"], "maybe_incorrect");
+    assert_eq!(
+        agent["recovery"][0]["edits"],
+        json!([{
+            "range": {"coordinate_space": "source_utf8_bytes", "start": edit.span().range().start(), "end": edit.span().range().end()},
+            "replacement": " % ",
+        }])
+    );
+    let source = DiagnosticSource::new(document);
+    assert!(source.patch(edit).is_some());
+}
+
+#[test]
+fn adapters_reject_stale_diagnostics_and_stale_edits_on_a_current_diagnostic() {
+    let original = parse(PERCENT);
+    let syntax = by_code(&original, "syntax.expression.percent_suffix");
+    let stale = syntax.diagnostic();
+    let fixed = parse(CORRECTED);
+    let current = fixed.document();
+    let start = CORRECTED.find('%').unwrap();
+    let stale_edit = Diagnostic::new(DiagnosticSeverity::Error, "current")
+        .with_span(current.span(SourceRange::new(start, start + 1)).unwrap())
+        .with_suggestion(stale.suggestions()[0].clone());
+    let source = DiagnosticSource::new(current);
+    for (diagnostic, show_source) in [(&stale, false), (&stale_edit, true)] {
+        assert!(matches!(
+            AgentDiagnosticProjector::new(current).project(diagnostic),
+            Err(SourceSpanValidationError::WrongRevision { expected, actual })
+                if expected == current.identity().revision()
+                    && actual == original.document().identity().revision()
+        ));
         assert_eq!(
-            serde_json::to_value(&lsp.code).expect("LSP code serializes"),
-            json!("view::export_part_missing_as")
+            super::snippet_for_span(&source, diagnostic.span().unwrap()).is_some(),
+            show_source
         );
-        assert_eq!(lsp.range.start.line, 1);
-        assert_eq!(lsp.range.start.character, start);
-        assert_eq!(lsp.range.end.line, 1);
-        assert_eq!(lsp.range.end.character, end);
-        assert_eq!(lsp.data, None);
+        let edit = &diagnostic.suggestions()[0].edits()[0];
+        assert!(source.patch(edit).is_none());
     }
 }
 
-fn assert_agent_projections(fixture: &LogicalFixture) {
-    let logical = &fixture.diagnostic;
-    let agent_shared = AgentDiagnosticProjector::new(fixture.parsed.document())
-        .project(logical)
-        .expect("same logical diagnostic projects to Agent");
-    assert_eq!(
-        agent_shared.json()["range"],
-        json!({
-            "coordinate_space": "source_utf8_bytes",
-            "start": 47,
-            "end": 54,
-        })
-    );
-    assert_eq!(agent_shared.json()["recovery"], json!([]));
-
-    let agent_parser =
-        AgentSyntaxDiagnosticProjection::source_local(&fixture.syntax, fixture.parsed.document())
-            .expect("attached syntax diagnostic projects to Agent");
-    assert_eq!(
-        agent_parser.json(),
-        json!({
-            "kind": "attached_source",
-            "code": "view::export_part_missing_as",
-            "message": "View part export needs `as` before its public name",
-            "range": {
-                "coordinate_space": "source_utf8_bytes",
-                "start": 47,
-                "end": 54,
-            },
-            "related": [],
-            "expected": [],
-            "found": null,
-            "recovery": [],
-        })
-    );
-    assert_eq!(
-        agent_parser.human(),
-        "error[view::export_part_missing_as] source_utf8_bytes 47..54: View part export needs `as` before its public name"
-    );
-}
-
 #[test]
-fn cli_diagnostics_render_exact_revision_spans() {
-    let fixture = logical_fixture();
-
-    assert_syntax_payload(&fixture.syntax);
-    assert_shared_payload(&fixture.diagnostic);
-    assert_cli_projection(&fixture);
-    assert_lsp_projections(&fixture);
-    assert_agent_projections(&fixture);
-    assert_stale_revision_behavior();
-}
-
-#[test]
-fn adapter_parity_keeps_the_concrete_edit_in_a_separate_typed_test_fixture() {
-    let source_derived = logical_fixture();
-    assert!(source_derived.diagnostic.suggestions().is_empty());
-
-    let document = source_derived.parsed.document();
-    let fixture = test_only_edit_fixture(document);
-    let suggestion = &fixture.diagnostic.suggestions()[0];
-    assert_eq!(
-        suggestion.applicability(),
-        DiagnosticApplicability::MachineApplicable
-    );
-    assert_eq!(suggestion.edits(), std::slice::from_ref(&fixture.edit));
-    assert_eq!(
-        fixture
-            .edit
-            .apply(document)
-            .expect("exact revision edit applies"),
-        CORRECTED_SOURCE
-    );
-
-    let cli_source = DiagnosticSource::new(document);
-    let cli_groups = diagnostic_groups(&fixture.diagnostic, &cli_source);
-    let cli_rendered = Renderer::plain().render(&cli_groups);
-    assert!(cli_rendered.contains("insert missing `as` keyword"));
-    assert_eq!(cli_rendered.matches("as heading").count(), 1);
-
-    for (encoding, character) in [(PositionEncoding::Utf16, 21), (PositionEncoding::Utf8, 29)] {
-        let line_index = LineIndex::new(SOURCE, encoding);
-        let lsp = DiagnosticProjector::new(document, &line_index)
-            .project(&fixture.diagnostic)
-            .expect("test-only edit projects to LSP");
-        let edit = &lsp.data.as_ref().expect("suggestion data")["suggestions"][0]["edits"][0];
-        assert_eq!(edit["range"]["start"]["line"], 1);
-        assert_eq!(edit["range"]["start"]["character"], character);
-        assert_eq!(edit["range"]["end"], edit["range"]["start"]);
-        assert_eq!(edit["replacement"], "as ");
-        assert_eq!(
-            lsp.data.as_ref().expect("suggestion data")["suggestions"][0]["applicability"],
-            "machine_applicable"
-        );
-    }
-
-    let agent = AgentDiagnosticProjector::new(document)
-        .project(&fixture.diagnostic)
-        .expect("test-only edit projects to Agent");
-    assert_eq!(
-        agent.json()["recovery"][0],
-        json!({
-            "message": "insert missing `as` keyword",
-            "applicability": "machine_applicable",
-            "edits": [{
-                "range": {
-                    "coordinate_space": "source_utf8_bytes",
-                    "start": 47,
-                    "end": 47,
-                },
-                "replacement": "as ",
-            }],
-        })
-    );
-}
-
-#[test]
-fn adapter_parity_omits_or_rejects_stale_diagnostic_and_edit_spans() {
-    assert_stale_revision_behavior();
-}
-
-fn assert_stale_revision_behavior() {
-    let source_derived = logical_fixture();
-    let document = source_derived.parsed.document();
-    let fixture = test_only_edit_fixture(document);
-    let current = SourceDocument::try_new(
-        document.identity().id().clone(),
-        SourceName::path("view.arcw"),
-        CORRECTED_SOURCE,
-    )
-    .expect("current source revision");
-    let line_index = LineIndex::new(CORRECTED_SOURCE, PositionEncoding::Utf16);
-
-    assert!(matches!(
-        DiagnosticProjector::new(&current, &line_index).project(&fixture.diagnostic),
-        Err(SourceSpanValidationError::WrongRevision { expected, actual })
-            if expected == current.identity().revision()
-                && actual == document.identity().revision()
-    ));
-    assert!(matches!(
-        AgentDiagnosticProjector::new(&current).project(&fixture.diagnostic),
-        Err(SourceSpanValidationError::WrongRevision { expected, actual })
-            if expected == current.identity().revision()
-                && actual == document.identity().revision()
-    ));
-
-    let cli_source = DiagnosticSource::new(&current);
-    let cli_groups = diagnostic_groups(&fixture.diagnostic, &cli_source);
-    let cli_rendered = Renderer::plain().render(&cli_groups);
-    assert!(cli_rendered.contains(
-        "diagnostic span belongs to a different source revision; source excerpt was omitted"
-    ));
-    assert!(!cli_rendered.contains("as heading"));
-
-    let current_diagnostic = Diagnostic::new(DiagnosticSeverity::Error, "current diagnostic")
+fn terminal_groups_bind_labels_and_edits_to_their_revision_and_keep_commands() {
+    use arcweft_source::{
+        DiagnosticApplicability, DiagnosticCommand, DiagnosticCommandKind, DiagnosticLabel,
+        DiagnosticSuggestion, SourceEdit,
+    };
+    let parsed = parse("flow opening {}");
+    let document = parsed.document();
+    let name = document.span(SourceRange::new(5, 12)).unwrap();
+    let diagnostic = Diagnostic::new(DiagnosticSeverity::Hint, "rename")
         .with_label(DiagnosticLabel::primary(
-            current
-                .span(SourceRange::new(50, 57))
-                .expect("current heading span"),
-            None,
+            name.clone(),
+            Some("name".to_owned()),
         ))
         .with_suggestion(
-            DiagnosticSuggestion::new("stale edit", DiagnosticApplicability::MachineApplicable)
-                .with_edit(fixture.edit),
+            DiagnosticSuggestion::new("replace", DiagnosticApplicability::MachineApplicable)
+                .with_edit(SourceEdit::new(name, "next")),
+        )
+        .with_command(
+            DiagnosticCommand::new(
+                DiagnosticCommandKind::Inspect,
+                "arcweft.verify.showObligation",
+                "open",
+            )
+            .with_argument("obligation.0001"),
         );
-    let current_groups = diagnostic_groups(&current_diagnostic, &cli_source);
-    let current_rendered = Renderer::plain().render(&current_groups);
-    assert!(current_rendered.contains(
-        "diagnostic span belongs to a different source revision; source excerpt was omitted"
-    ));
-    assert!(
-        !current_rendered
-            .lines()
-            .any(|line| line.trim_start().starts_with('+'))
+    let source = DiagnosticSource::new(document);
+    let stale = parse("flow changed {}");
+    let different = DiagnosticSource::new(stale.document());
+    let [label] = diagnostic.labels() else {
+        panic!("one label")
+    };
+    assert!(super::snippet_for_label(&source, label).is_some());
+    assert!(super::snippet_for_label(&different, label).is_none());
+    let groups = diagnostic_groups(&diagnostic, &source);
+    assert_eq!(
+        groups.len(),
+        1 + diagnostic.suggestions().len() + diagnostic.commands().len()
     );
+    let edit = &diagnostic.suggestions()[0].edits()[0];
+    assert!(source.patch(edit).is_some());
+    assert!(different.patch(edit).is_none());
 }

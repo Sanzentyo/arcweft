@@ -32,6 +32,13 @@ The four dialogue pages demonstrate:
    `jlreq=strict`, making the authored line-breaking policy visible in separate
    frames.
 
+At 42 pt the base glyphs occupy 56 px and a ruby track occupies 28 px.
+The first page leaves space for one such track with `column_gap=16px`.
+The second places two annotations between adjacent columns. Its
+`column_gap=44px` adds to the 75.6 px line height, leaving 63.6 px between
+the base glyphs. The two annotations fit without covering the neighboring
+column. The last two pages use the same spacing for both JLREQ modes.
+
 Run:
 
 ```bash

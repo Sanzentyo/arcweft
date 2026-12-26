@@ -8,12 +8,18 @@ pub(super) use assignment::AssignmentAdmission;
 mod callable_copy;
 mod copy_proof;
 mod format;
+mod register_proofs;
+mod resume;
 
-use super::AwbcVerifyError;
+use register_proofs::RegisterProofs;
+pub(super) use resume::FunctionResume;
+use resume::ResumeBudget;
+
 use super::structure::{
     Verifier, block_is_in_function, check_index, check_string, checked_range, effect_set_is_subset,
     types_compatible,
 };
+use super::{AwbcContextIntrinsicError, AwbcVerifyError};
 use crate::awbc::schema::{
     AwbcAgentTypeShape, AwbcBinaryOp, AwbcBindMode, AwbcBlockId, AwbcConstant, AwbcDeferOwner,
     AwbcDialogueValueRole, AwbcDropPolicy, AwbcEffectSetId, AwbcFrameLayout, AwbcFrameSlotRole,
@@ -27,9 +33,9 @@ use crate::awbc::schema::{
 use crate::pattern::RuntimeBuiltinVariantCaseIdentity;
 use crate::plan::{
     RuntimeAgentTypeProjection, RuntimeCallableAttachedContract, RuntimeCallableDefault,
-    RuntimeCallableInputSource, RuntimeCallableParameterKind, RuntimeCallablePosition,
-    RuntimeCallableRetainedRole, RuntimeCallableStateDefinition, RuntimeCallableTransition,
-    RuntimePlanSequenceKind, RuntimeSequenceMutation, RuntimeValueOwnershipRequirement,
+    RuntimeCallableParameterKind, RuntimeCallablePosition, RuntimeCallableRetainedRole,
+    RuntimeCallableStateDefinition, RuntimeCallableTransition, RuntimePlanSequenceKind,
+    RuntimeSequenceMutation, RuntimeValueOwnershipRequirement,
 };
 use crate::value::{
     RuntimeAgentField, RuntimeAgentFieldResult, RuntimeAgentFieldValue, RuntimeAgentSignatureError,
@@ -49,6 +55,8 @@ mod collection_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
+mod numeric_tests;
+#[cfg(test)]
 mod string_tests;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,36 +66,9 @@ struct FlowState {
         (AwbcRegisterId, Vec<crate::value::RuntimeRecordFieldId>),
         RuntimePlaceInitialization,
     >,
-    copy_proofs: Vec<CopyProof>,
+    copy_proofs: RegisterProofs,
     scopes: Vec<AwbcScopeId>,
     format_attempts: Vec<format::FormatAttemptFlowState>,
-}
-
-pub(super) struct ResumeRequirements {
-    pub(super) scopes: Vec<AwbcScopeId>,
-    pub(super) copy_proofs: Vec<(AwbcRegisterId, CopyProof)>,
-}
-
-impl FlowState {
-    fn resume_requirements(
-        &self,
-        program: &AwbcProgram,
-        layout: &AwbcFrameLayout,
-    ) -> ResumeRequirements {
-        ResumeRequirements {
-            scopes: self.scopes.clone(),
-            copy_proofs: self
-                .copy_proofs
-                .iter()
-                .enumerate()
-                .filter(|(index, proof)| {
-                    proof.requires_retained_check()
-                        && !runtime_type_permits_copy(program, layout.slots[*index].ty, 0)
-                })
-                .map(|(index, proof)| (AwbcRegisterId(block_index_to_u32(index)), proof.clone()))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -204,12 +185,33 @@ fn block_index_to_u32(index: usize) -> u32 {
 pub(super) fn verify_code(
     verifier: &Verifier<'_, '_>,
     admission: &mut AssignmentAdmission<'_>,
+    mut resumes: Option<&mut Vec<FunctionResume>>,
 ) -> Result<(), AwbcVerifyError> {
     let attempts = format::format_attempt_catalog(verifier.program)?;
+    let mut remaining = ResumeBudget(verifier.budget.resume_proof_nodes);
     for function in 0..verifier.program.functions.len() {
-        verify_function(verifier, function, None, &attempts, admission)?;
+        let resume = verify_function(verifier, function, &attempts, admission, &mut remaining)?;
+        if let Some(output) = &mut resumes {
+            output.push(resume);
+        }
     }
     Ok(())
+}
+
+/// Standalone frame checks have no immutable Product lease. They run the
+/// same transfer and projection once for the selected function.
+pub(super) fn standalone_resume_requirements(
+    verifier: &Verifier<'_, '_>,
+    function: usize,
+) -> Result<FunctionResume, AwbcVerifyError> {
+    let attempts = format::format_attempt_catalog(verifier.program)?;
+    verify_function(
+        verifier,
+        function,
+        &attempts,
+        &mut AssignmentAdmission::Sealed,
+        &mut ResumeBudget(verifier.budget.resume_proof_nodes),
+    )
 }
 
 fn verify_dialogue_effect_callable_state<'a>(
@@ -322,10 +324,10 @@ fn verify_dialogue_effect_callable_state<'a>(
 fn verify_function(
     verifier: &Verifier<'_, '_>,
     function_index: usize,
-    resume_query: Option<(usize, u32)>,
     attempts: &format::FormatAttemptCatalog<'_>,
     admission: &mut AssignmentAdmission<'_>,
-) -> Result<Option<ResumeRequirements>, AwbcVerifyError> {
+    remaining: &mut ResumeBudget,
+) -> Result<FunctionResume, AwbcVerifyError> {
     let program = verifier.program;
     let function = &program.functions[function_index];
     let layout = &program.frame_layouts[function.frame_layout.index()];
@@ -336,15 +338,20 @@ fn verify_function(
         "blocks",
         &format!("function {function_index}"),
     )?;
-    let mut states = vec![None::<FlowState>; program.blocks.len()];
+    let first = block_range.start;
+    let mut states = vec![None::<FlowState>; block_range.len()];
+    let static_copy = layout
+        .slots
+        .iter()
+        .map(|slot| runtime_type_permits_copy(program, slot.ty, 0))
+        .collect::<Vec<_>>();
     let mut initial = FlowState {
         initialized: vec![RuntimePlaceInitialization::Uninitialized; layout.slots.len()],
         moved_fields: BTreeMap::new(),
-        copy_proofs: layout
-            .slots
+        copy_proofs: static_copy
             .iter()
-            .map(|slot| {
-                if runtime_type_permits_copy(program, slot.ty, 0) {
+            .map(|&permits_copy| {
+                if permits_copy {
                     CopyProof::Copyable
                 } else {
                     CopyProof::Affine
@@ -373,11 +380,10 @@ fn verify_function(
             initial.copy_proofs[parameter.index()] = CopyProof::Copyable;
         }
     }
-    states[function.entry_block.index()] = Some(initial);
+    states[function.entry_block.index() - first] = Some(initial);
     let mut queue = VecDeque::from([function.entry_block.index()]);
     let mut steps = 0_usize;
     let mut edges = 0_usize;
-    let mut queried_requirements = None;
 
     while let Some(block_index) = queue.pop_front() {
         steps = steps.saturating_add(1);
@@ -386,7 +392,7 @@ fn verify_function(
                 budget: "dataflow_steps",
             });
         }
-        let mut state = states[block_index]
+        let mut state = states[block_index - first]
             .clone()
             .expect("queued AWBC block has an incoming state");
         verify_entry_safe_point(verifier, function_index, block_index)?;
@@ -397,10 +403,7 @@ fn verify_function(
             "instructions",
             &format!("block {block_index}"),
         )?;
-        for (offset, instruction_index) in instruction_range.enumerate() {
-            if resume_query == Some((block_index, block_index_to_u32(offset))) {
-                queried_requirements = Some(state.resume_requirements(program, layout));
-            }
+        for instruction_index in instruction_range {
             apply_instruction(
                 verifier,
                 function_index,
@@ -410,9 +413,6 @@ fn verify_function(
                 attempts,
                 &mut steps,
             )?;
-        }
-        if resume_query == Some((block_index, block.instructions.len)) {
-            queried_requirements = Some(state.resume_requirements(program, layout));
         }
         let successors = apply_terminator(
             verifier,
@@ -452,20 +452,20 @@ fn verify_function(
     // Cleanup annotations are checked only after the initialization lattice
     // reaches its fixed point. Early visits may still have a definite fact
     // that becomes conditional when another predecessor/backedge arrives.
-    for block_index in block_range {
-        if states[block_index].is_none() {
-            return Err(AwbcVerifyError::UnreachableBlock {
-                function: function_index,
-                block: block_index,
-            });
-        }
+    // Only this final walk may publish resume obligations. A loop or a
+    // later incoming edge can weaken an early Copy proof.
+    let mut resume = FunctionResume::default();
+    for (block_index, state) in block_range.zip(states) {
+        let mut state = state.ok_or(AwbcVerifyError::UnreachableBlock {
+            function: function_index,
+            block: block_index,
+        })?;
         steps = steps.saturating_add(1);
         if steps > verifier.budget.dataflow_steps {
             return Err(AwbcVerifyError::BudgetExceeded {
                 budget: "dataflow_steps",
             });
         }
-        let mut state = states[block_index].clone().expect("reachable block");
         let block = &program.blocks[block_index];
         let instruction_range = checked_range(
             block.instructions,
@@ -473,7 +473,8 @@ fn verify_function(
             "instructions",
             &format!("block {block_index}"),
         )?;
-        for instruction_index in instruction_range {
+        resume.observe(block_index, 0, &mut state, &static_copy, remaining)?;
+        for (offset, instruction_index) in instruction_range.enumerate() {
             if let AwbcInstruction::Assign {
                 place,
                 displacement,
@@ -500,9 +501,16 @@ fn verify_function(
                 attempts,
                 &mut steps,
             )?;
+            resume.observe(
+                block_index,
+                block_index_to_u32(offset + 1),
+                &mut state,
+                &static_copy,
+                remaining,
+            )?;
         }
     }
-    Ok(queried_requirements)
+    Ok(resume)
 }
 
 fn validate_function_input_ownership(
@@ -743,34 +751,6 @@ fn assign_input_pattern_copy_proofs(
     }
 }
 
-pub(super) fn resume_requirements_at(
-    verifier: &Verifier<'_, '_>,
-    function: usize,
-    block: usize,
-    offset: u32,
-) -> Result<ResumeRequirements, AwbcVerifyError> {
-    if verifier.program.functions.get(function).is_none()
-        || verifier.block_owner.get(block) != Some(&function)
-    {
-        return Err(AwbcVerifyError::InvalidInvariant {
-            at: "frame resume coordinate".to_owned(),
-            message: "frame resume coordinate has a foreign function or block".to_owned(),
-        });
-    }
-    let attempts = format::format_attempt_catalog(verifier.program)?;
-    verify_function(
-        verifier,
-        function,
-        Some((block, offset)),
-        &attempts,
-        &mut AssignmentAdmission::Sealed,
-    )?
-    .ok_or_else(|| AwbcVerifyError::InvalidInvariant {
-        at: "frame resume coordinate".to_owned(),
-        message: "frame resume offset is outside the selected block".to_owned(),
-    })
-}
-
 fn verify_entry_safe_point(
     verifier: &Verifier<'_, '_>,
     function_index: usize,
@@ -820,9 +800,10 @@ fn merge_state(
             target: target_id,
         });
     }
-    match &mut states[target] {
+    let local = target - verifier.program.functions[function_index].blocks.start as usize;
+    match &mut states[local] {
         None => {
-            states[target] = Some(incoming);
+            states[local] = Some(incoming);
             queue.push_back(target);
         }
         Some(current) => {
@@ -871,11 +852,7 @@ fn merge_state(
                 changed |= merged != *current;
                 *current = merged;
             }
-            for (current, incoming) in current.copy_proofs.iter_mut().zip(incoming.copy_proofs) {
-                let merged = current.merge(&incoming);
-                changed |= merged != *current;
-                *current = merged;
-            }
+            changed |= current.copy_proofs.merge(&incoming.copy_proofs);
             if changed {
                 queue.push_back(target);
             }
@@ -1000,7 +977,10 @@ fn apply_instruction(
             let src_ty = read_register(verifier, function, block, *src, state)?;
             let copy_proof = state.copy_proofs[src.index()].clone();
             if !copy_proof.permits_copy() {
-                return invalid_type(&at, "producer-proven unrestricted CopyValue source");
+                return Err(AwbcVerifyError::CopyWithoutProof {
+                    instruction: instruction_index,
+                    register: *src,
+                });
             }
             let dst_ty = register_type(verifier, function, block, *dst)?;
             require_compatible(program, dst_ty, src_ty, &at)?;
@@ -1562,7 +1542,12 @@ fn apply_instruction(
                             .unwrap_or_default();
                         let destination = runtime_shape(program, dst_ty);
                         let destination_matches = match label {
-                            "ratio" => matches!(destination, Some(AwbcRuntimeTypeShape::F32)),
+                            "ratio" => matches!(
+                                destination,
+                                Some(AwbcRuntimeTypeShape::Float(
+                                    arcweft_primitives::float::FloatFormat::F32
+                                ))
+                            ),
                             "label" => program
                                 .builtin_variant_payload_item(
                                     dst_ty,
@@ -1893,6 +1878,7 @@ fn apply_instruction(
                 verify_ownership_intrinsic_signature(program, *identity, intrinsic.signature, &at)?;
                 verify_capacity_intrinsic_signature(program, *identity, intrinsic.signature, &at)?;
                 verify_index_intrinsic_signature(program, *identity, intrinsic.signature, &at)?;
+                verify_numeric_intrinsic_signature(program, *identity, intrinsic.signature, &at)?;
                 verify_string_intrinsic_signature(program, *identity, intrinsic.signature, &at)?;
                 verify_collection_intrinsic_signature(
                     program,
@@ -1900,13 +1886,7 @@ fn apply_instruction(
                     intrinsic.signature,
                     &at,
                 )?;
-                if (identity.is_ownership_guard()
-                    || matches!(
-                        identity,
-                        RuntimeIntrinsic::CoreSeqLen
-                            | RuntimeIntrinsic::CoreSeqSum
-                            | RuntimeIntrinsic::CoreFanoutInputs
-                    ))
+                if (identity.is_ownership_guard() || identity.is_core_collection_intrinsic())
                     && dst.is_none()
                 {
                     return invalid_type(&at, "typed intrinsic requires a result destination");
@@ -1918,15 +1898,17 @@ fn apply_instruction(
                         | RuntimeIntrinsic::StdResultContext
                         | RuntimeIntrinsic::StdResultWithContext
                 ) {
-                    if dst.is_none() {
-                        return invalid_type(&at, "context intrinsic result destination");
-                    }
                     verify_context_intrinsic_signature(
                         program,
                         *identity,
                         intrinsic.signature,
-                        &at,
-                    )?;
+                        dst.is_some(),
+                    )
+                    .map_err(|source| AwbcVerifyError::ContextIntrinsic {
+                        instruction: instruction_index,
+                        signature: intrinsic.signature,
+                        source,
+                    })?;
                 }
             }
             verify_callable(
@@ -2750,8 +2732,10 @@ fn apply_instruction_copy_and_move_effects(
                 program,
                 register_type(verifier, function, block, *sequence)?,
             ) {
-                Some(AwbcRuntimeTypeShape::Sequence { item, .. })
-                | Some(AwbcRuntimeTypeShape::Array { item, .. }) => *item,
+                Some(
+                    AwbcRuntimeTypeShape::Sequence { item, .. }
+                    | AwbcRuntimeTypeShape::Array { item, .. },
+                ) => *item,
                 _ => register_type(verifier, function, block, *dst)?,
             };
             output_proof = Some(sequence_element_proof(
@@ -3967,6 +3951,19 @@ fn apply_terminator(
             resume,
         } => {
             check_index(program.choices.len(), choice.0, "choices", &at)?;
+            let range = checked_range(
+                program.choices[choice.index()].options,
+                program.choice_options.len(),
+                "choice_options",
+                &at,
+            )?;
+            for operand in program.choice_options[range]
+                .iter()
+                .flat_map(|option| option.conditions.operands())
+            {
+                read_register(verifier, function, block, *operand, state)?;
+                require_type_kind(verifier, function, block, *operand, is_bool, "bool", &at)?;
+            }
             require_type_kind(
                 verifier,
                 function,
@@ -4489,20 +4486,17 @@ fn apply_terminator_copy_and_move_effects(
             consumed.push(*source);
             if let crate::awbc::schema::AwbcTaskPlanExecution::Program(body) =
                 &verifier.program.task_plans[plan.index()].execution
-            {
-                if let crate::awbc::schema::AwbcProgramTaskKernel::Fanout { inputs, .. } =
+                && let crate::awbc::schema::AwbcProgramTaskKernel::Fanout { inputs, .. } =
                     &body.body
-                {
-                    let owner = &verifier.program.functions[function];
-                    let parameters = positional_parameter_registers(
-                        &verifier.program.frame_layouts[owner.frame_layout.index()],
-                    );
-                    for input in inputs {
-                        if let crate::awbc::schema::AwbcProgramFanoutInput::Capture { position } =
-                            input
-                        {
-                            consumed.push(parameters[*position as usize]);
-                        }
+            {
+                let owner = &verifier.program.functions[function];
+                let parameters = positional_parameter_registers(
+                    &verifier.program.frame_layouts[owner.frame_layout.index()],
+                );
+                for input in inputs {
+                    if let crate::awbc::schema::AwbcProgramFanoutInput::Capture { position } = input
+                    {
+                        consumed.push(parameters[*position as usize]);
                     }
                 }
             }
@@ -4863,8 +4857,9 @@ fn project_call_result_copy_proof(
         (_, Some(attached)) => attached
             .source_index
             .and_then(|index| call.operands.get(index as usize))
-            .map(|operand| state.copy_proofs[operand.value.index()].clone())
-            .unwrap_or(CopyProof::Affine),
+            .map_or(CopyProof::Affine, |operand| {
+                state.copy_proofs[operand.value.index()].clone()
+            }),
         _ => CopyProof::Affine,
     };
     callee.retaining(values, &arguments, &attached)
@@ -4880,8 +4875,9 @@ fn project_call_argument_copy_proofs(
             AwbcProjectCallOrdinaryMaterialization::Fixed { source_index, .. } => call
                 .operands
                 .get(*source_index as usize)
-                .map(|operand| state.copy_proofs[operand.value.index()].clone())
-                .unwrap_or(CopyProof::Affine),
+                .map_or(CopyProof::Affine, |operand| {
+                    state.copy_proofs[operand.value.index()].clone()
+                }),
             AwbcProjectCallOrdinaryMaterialization::Rest { source_indices, .. } => {
                 if source_indices.iter().all(|index| {
                     call.operands.get(*index as usize).is_some_and(|operand| {
@@ -4966,16 +4962,15 @@ fn verify_apply_group(
                 .and_then(|partial| program.callable_states.get(partial.state.index()))
                 .map(|target| target.function_type)
         };
-        if let Some(actual) = result_type {
-            if project_call_types_compatible(program, destination_type, actual)
-                || callable_type_admitted(program, owner, destination_type, actual, steps, budget)?
-            {
-                if complete {
-                    return Ok((callee_type, destination_type));
-                }
-                admitted_partial = true;
-                continue;
+        if let Some(actual) = result_type
+            && (project_call_types_compatible(program, destination_type, actual)
+                || callable_type_admitted(program, owner, destination_type, actual, steps, budget)?)
+        {
+            if complete {
+                return Ok((callee_type, destination_type));
             }
+            admitted_partial = true;
+            continue;
         }
         if !complete {
             return invalid_type(
@@ -5755,9 +5750,7 @@ fn assign_pattern_copy_proofs(
                     depth + 1,
                 )?;
                 if let Some(expected) = &mut shared {
-                    for (left, right) in expected.copy_proofs.iter_mut().zip(&current.copy_proofs) {
-                        *left = left.merge(right);
-                    }
+                    expected.copy_proofs.merge(&current.copy_proofs);
                 } else {
                     shared = Some(current);
                 }
@@ -5793,8 +5786,10 @@ fn assign_pattern_copy_proofs(
         }
         AwbcPattern::Sequence { items, rest } => {
             let item_ty = match runtime_shape(program, value_ty) {
-                Some(AwbcRuntimeTypeShape::Sequence { item, .. })
-                | Some(AwbcRuntimeTypeShape::Array { item, .. }) => *item,
+                Some(
+                    AwbcRuntimeTypeShape::Sequence { item, .. }
+                    | AwbcRuntimeTypeShape::Array { item, .. },
+                ) => *item,
                 Some(AwbcRuntimeTypeShape::Dynamic) => dynamic_type(program).unwrap_or(value_ty),
                 _ => value_ty,
             };
@@ -6529,8 +6524,26 @@ fn constant_matches_type(
     match (constant, ty_layout) {
         (AwbcConstant::Unit, AwbcRuntimeTypeShape::Unit)
         | (AwbcConstant::Bool(_), AwbcRuntimeTypeShape::Bool)
-        | (AwbcConstant::F32Bits(_), AwbcRuntimeTypeShape::F32)
-        | (AwbcConstant::F64Bits(_), AwbcRuntimeTypeShape::F64)
+        | (
+            AwbcConstant::F16Bits(_),
+            AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::F16),
+        )
+        | (
+            AwbcConstant::BF16Bits(_),
+            AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::BF16),
+        )
+        | (
+            AwbcConstant::F128Bits(_),
+            AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::F128),
+        )
+        | (
+            AwbcConstant::F32Bits(_),
+            AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::F32),
+        )
+        | (
+            AwbcConstant::F64Bits(_),
+            AwbcRuntimeTypeShape::Float(arcweft_primitives::float::FloatFormat::F64),
+        )
         | (AwbcConstant::String(_), AwbcRuntimeTypeShape::String)
         | (AwbcConstant::Color(_), AwbcRuntimeTypeShape::Color)
         | (AwbcConstant::Char(_), AwbcRuntimeTypeShape::Char)
@@ -6539,8 +6552,8 @@ fn constant_matches_type(
         (AwbcConstant::EntityRef(value), AwbcRuntimeTypeShape::EntityRef(expected)) => {
             expected.accepts(value)
         }
-        (AwbcConstant::DenseNumeric(dense), expected) => {
-            expected.dense_numeric_type() == Some(dense.ty())
+        (AwbcConstant::DenseNumeric(dense), AwbcRuntimeTypeShape::DenseNumeric(expected)) => {
+            *expected == dense.ty()
         }
         (AwbcConstant::Int { kind, .. }, AwbcRuntimeTypeShape::Int(expected)) => *kind == *expected,
         (AwbcConstant::UInt { kind, .. }, AwbcRuntimeTypeShape::UInt(expected)) => {
@@ -6748,6 +6761,34 @@ fn verify_ownership_intrinsic_signature(
     Ok(())
 }
 
+fn verify_numeric_intrinsic_signature(
+    program: &AwbcProgram,
+    intrinsic: RuntimeIntrinsic,
+    signature_id: AwbcSignatureId,
+    at: &str,
+) -> Result<(), AwbcVerifyError> {
+    let Some((arity, input, output)) = intrinsic.numeric_signature::<AwbcRuntimeTypeShape>() else {
+        return Ok(());
+    };
+    let Some(signature) = program.signatures.get(signature_id.index()) else {
+        return invalid_type(at, "numeric intrinsic has no signature");
+    };
+    if signature.params.len() != arity
+        || signature
+            .params
+            .iter()
+            .any(|&ty| runtime_shape(program, ty) != Some(&input))
+        || signature.result.and_then(|ty| runtime_shape(program, ty)) != Some(&output)
+        || program
+            .effect_sets
+            .get(signature.effects.index())
+            .is_none_or(|effects| !effects.effects.is_empty())
+    {
+        return invalid_type(at, "numeric intrinsic has an invalid typed signature");
+    }
+    Ok(())
+}
+
 fn verify_string_intrinsic_signature(
     program: &AwbcProgram,
     intrinsic: RuntimeIntrinsic,
@@ -6802,12 +6843,7 @@ fn verify_collection_intrinsic_signature(
     signature_id: AwbcSignatureId,
     at: &str,
 ) -> Result<(), AwbcVerifyError> {
-    if !matches!(
-        intrinsic,
-        RuntimeIntrinsic::CoreSeqLen
-            | RuntimeIntrinsic::CoreSeqSum
-            | RuntimeIntrinsic::CoreFanoutInputs
-    ) {
+    if !intrinsic.is_core_collection_intrinsic() {
         return Ok(());
     }
     let signature = program
@@ -6873,7 +6909,15 @@ fn verify_collection_intrinsic_signature(
             runtime_shape(program, result),
             Some(AwbcRuntimeTypeShape::UInt(AwbcUnsignedIntKind::USize))
         ),
-        RuntimeIntrinsic::CoreSeqSum => {
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::Float(format)) => {
+            [item, result].into_iter().all(|ty| {
+                matches!(
+                    runtime_shape(program, ty),
+                    Some(AwbcRuntimeTypeShape::Float(actual)) if *actual == format
+                )
+            })
+        }
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64) => {
             matches!(
                 runtime_shape(program, result),
                 Some(AwbcRuntimeTypeShape::Int(
@@ -6900,24 +6944,26 @@ fn verify_context_intrinsic_signature(
     program: &AwbcProgram,
     intrinsic: RuntimeIntrinsic,
     signature_id: AwbcSignatureId,
-    at: &str,
-) -> Result<(), AwbcVerifyError> {
+    has_destination: bool,
+) -> Result<(), AwbcContextIntrinsicError> {
+    if !has_destination {
+        return Err(AwbcContextIntrinsicError::MissingDestination);
+    }
     let signature = program
         .signatures
         .get(signature_id.index())
-        .ok_or_else(|| AwbcVerifyError::InvalidInvariant {
-            at: at.to_owned(),
-            message: "context intrinsic has no signature".to_owned(),
-        })?;
+        .ok_or(AwbcContextIntrinsicError::MissingSignature)?;
     let [receiver, message] = signature.params.as_slice() else {
-        return invalid_type(at, "context intrinsic requires receiver and message");
+        return Err(AwbcContextIntrinsicError::Arguments {
+            actual: signature.params.len(),
+        });
     };
     let intrinsic_pure = program
         .effect_sets
         .get(signature.effects.index())
         .is_some_and(|effects| effects.effects.is_empty());
     if !intrinsic_pure {
-        return invalid_type(at, "context intrinsic must be effect-free");
+        return Err(AwbcContextIntrinsicError::Effects);
     }
     let lazy = matches!(
         intrinsic,
@@ -6937,10 +6983,10 @@ fn verify_context_intrinsic_signature(
         is_context_message_type(program, *message, 0)
     };
     if !message_valid {
-        return invalid_type(at, "context message or pure zero-argument callback type");
+        return Err(AwbcContextIntrinsicError::Message { ty: *message });
     }
     if lazy {
-        verify_context_callback_bodies(program, *message, at)?;
+        verify_context_callback_bodies(program, *message)?;
     }
     let receiver_case = if matches!(
         intrinsic,
@@ -6951,26 +6997,34 @@ fn verify_context_intrinsic_signature(
         RuntimeBuiltinVariantCaseIdentity::ResultOk
     };
     let Some(item) = program.builtin_variant_payload_item(*receiver, receiver_case) else {
-        return invalid_type(at, "context receiver Option or Result type");
+        return Err(AwbcContextIntrinsicError::Receiver { ty: *receiver });
     };
     let Some(result) = signature.result else {
-        return invalid_type(at, "context intrinsic Result type");
+        return Err(AwbcContextIntrinsicError::Result {
+            ty: signature.result,
+        });
     };
     let Some(result_item) =
         program.builtin_variant_payload_item(result, RuntimeBuiltinVariantCaseIdentity::ResultOk)
     else {
-        return invalid_type(at, "context intrinsic Result type");
+        return Err(AwbcContextIntrinsicError::Result {
+            ty: signature.result,
+        });
     };
     let Some(error_item) =
         program.builtin_variant_payload_item(result, RuntimeBuiltinVariantCaseIdentity::ResultErr)
     else {
-        return invalid_type(at, "context intrinsic ArcError result type");
+        return Err(AwbcContextIntrinsicError::Result {
+            ty: signature.result,
+        });
     };
     let arc_error = crate::pattern::runtime_standard_opaque_type(&["ArcError"])
         .and_then(|spec| spec.monomorphic_owner())
         .expect("standard ArcError has a monomorphic owner");
     if result_item != item || program.opaque_owner(error_item).ok().flatten() != Some(arc_error) {
-        return invalid_type(at, "context intrinsic Result item and ArcError cause");
+        return Err(AwbcContextIntrinsicError::Result {
+            ty: signature.result,
+        });
     }
     Ok(())
 }
@@ -6978,8 +7032,7 @@ fn verify_context_intrinsic_signature(
 fn verify_context_callback_bodies(
     program: &AwbcProgram,
     callback_type: AwbcTypeId,
-    at: &str,
-) -> Result<(), AwbcVerifyError> {
+) -> Result<(), AwbcContextIntrinsicError> {
     for state in program
         .callable_states
         .iter()
@@ -6990,10 +7043,10 @@ fn verify_context_callback_bodies(
             ..
         } = &state.attached
         {
-            verify_context_callback_body(program, *function, at)?;
+            verify_context_callback_body(program, *function)?;
         }
         if let RuntimeCallableTransition::Invoke { function, .. } = &state.transition {
-            verify_context_callback_body(program, *function, at)?;
+            verify_context_callback_body(program, *function)?;
         }
     }
     Ok(())
@@ -7002,21 +7055,20 @@ fn verify_context_callback_bodies(
 fn verify_context_callback_body(
     program: &AwbcProgram,
     function: crate::awbc::schema::AwbcFunctionId,
-    at: &str,
-) -> Result<(), AwbcVerifyError> {
+) -> Result<(), AwbcContextIntrinsicError> {
     let Some(body) = program.functions.get(function.index()) else {
-        return invalid_type(at, "context callback body function");
+        return Err(AwbcContextIntrinsicError::MissingBody { function });
     };
     let pure = program
         .signatures
         .get(body.signature.index())
         .and_then(|signature| program.effect_sets.get(signature.effects.index()))
         .is_some_and(|effects| effects.effects.is_empty());
-    if !pure || body.flags.contains(AwbcFunctionFlag::MaySuspend) {
-        return invalid_type(
-            at,
-            "context callback body must be effect-free and non-suspending",
-        );
+    if !pure {
+        return Err(AwbcContextIntrinsicError::BodyEffects { function });
+    }
+    if body.flags.contains(AwbcFunctionFlag::MaySuspend) {
+        return Err(AwbcContextIntrinsicError::BodyMaySuspend { function });
     }
     Ok(())
 }
@@ -7109,8 +7161,7 @@ pub(super) fn runtime_type_permits_copy(
                 | AwbcRuntimeTypeShape::Bool
                 | AwbcRuntimeTypeShape::Int(_)
                 | AwbcRuntimeTypeShape::UInt(_)
-                | AwbcRuntimeTypeShape::F32
-                | AwbcRuntimeTypeShape::F64
+                | AwbcRuntimeTypeShape::Float(_)
                 | AwbcRuntimeTypeShape::String
                 | AwbcRuntimeTypeShape::Color
                 | AwbcRuntimeTypeShape::Char
@@ -7119,10 +7170,7 @@ pub(super) fn runtime_type_permits_copy(
                 | AwbcRuntimeTypeShape::EntityRef(_)
                 | AwbcRuntimeTypeShape::Bytes
                 | AwbcRuntimeTypeShape::Never
-                | AwbcRuntimeTypeShape::MatrixF32
-                | AwbcRuntimeTypeShape::MatrixF64
-                | AwbcRuntimeTypeShape::TensorF32
-                | AwbcRuntimeTypeShape::TensorF64,
+                | AwbcRuntimeTypeShape::DenseNumeric(_),
             ) => true,
             Some(AwbcRuntimeTypeShape::Tuple(items) | AwbcRuntimeTypeShape::Choice(items)) => {
                 items.iter().copied().all(&mut visit_child)
@@ -7287,8 +7335,7 @@ fn is_numeric(ty: Option<&AwbcRuntimeTypeShape>) -> bool {
         Some(
             AwbcRuntimeTypeShape::Int(_)
                 | AwbcRuntimeTypeShape::UInt(_)
-                | AwbcRuntimeTypeShape::F32
-                | AwbcRuntimeTypeShape::F64
+                | AwbcRuntimeTypeShape::Float(_)
                 | AwbcRuntimeTypeShape::Dynamic
         )
     )
@@ -7316,23 +7363,12 @@ fn is_await_handle(ty: Option<&AwbcRuntimeTypeShape>) -> bool {
     )
 }
 
-fn is_task_handle(ty: Option<&AwbcRuntimeTypeShape>) -> bool {
-    matches!(ty, Some(AwbcRuntimeTypeShape::Task(_)))
-}
-
 fn is_progress(ty: Option<&AwbcRuntimeTypeShape>) -> bool {
     matches!(ty, Some(AwbcRuntimeTypeShape::Progress))
 }
 
 fn is_choice_value(ty: Option<&AwbcRuntimeTypeShape>) -> bool {
-    matches!(
-        ty,
-        Some(
-            AwbcRuntimeTypeShape::String
-                | AwbcRuntimeTypeShape::UInt(_)
-                | AwbcRuntimeTypeShape::Dynamic
-        )
-    )
+    matches!(ty, Some(AwbcRuntimeTypeShape::String))
 }
 
 impl AwbcProgram {

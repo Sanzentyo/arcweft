@@ -4,7 +4,7 @@ use arcweft_source::{DiagnosticApplicability, SourceRange};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::kinds::{SyntaxKind, SyntaxRole};
+use super::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use super::source_projection::{
     PendingPathProjection, PendingUseProjection, PendingVisibilityKind,
 };
@@ -12,7 +12,7 @@ use crate::expressions::PendingExpressionProjection;
 use crate::grammar::assertion_projection::PendingAssertionProjection;
 use crate::grammar::attribute_projection::PendingOuterAttributeProjection;
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::contract_projection::PendingFlowContractClauseProjection;
+use crate::grammar::contract_projection::PendingContractClauseProjection;
 use crate::grammar::declaration_projection::{
     PendingCharacterDeclarationProjection, PendingDeclarationHeaderProjection,
     PendingLayerDeclarationProjection,
@@ -177,6 +177,15 @@ pub(crate) struct ExpectedToken {
     spelling: Option<&'static str>,
 }
 
+impl FixedPunctuation {
+    pub(crate) const fn expected(self) -> ExpectedToken {
+        ExpectedToken {
+            kind: SyntaxKind::PunctuationToken,
+            spelling: Some(self.spelling()),
+        }
+    }
+}
+
 impl ExpectedToken {
     /// Creates an expected-token value from a real token kind.
     pub(crate) fn try_new(kind: SyntaxKind) -> Option<Self> {
@@ -206,7 +215,7 @@ impl ExpectedToken {
 
 /// Diagnostic staged by the event parser before snapshot attachment.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PendingSyntaxDiagnostic {
+pub struct PendingSyntaxDiagnostic {
     code: &'static str,
     range: SourceRange,
     related_range: Option<SourceRange>,
@@ -226,14 +235,14 @@ pub(crate) struct SyntaxDiagnosticIdentity {
 
 /// Recovery edit staged before the grammar snapshot is source-bound.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PendingSyntaxEdit {
+pub struct PendingSyntaxEdit {
     range: SourceRange,
     replacement: String,
 }
 
 /// Generic recovery suggestion retained by the attached syntax authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PendingSyntaxSuggestion {
+pub struct PendingSyntaxSuggestion {
     message: String,
     applicability: DiagnosticApplicability,
     edits: Box<[PendingSyntaxEdit]>,
@@ -293,31 +302,31 @@ impl PendingSyntaxDiagnostic {
         self
     }
 
-    pub(crate) const fn code(&self) -> &'static str {
+    pub const fn code(&self) -> &'static str {
         self.code
     }
 
-    pub(crate) const fn range(&self) -> SourceRange {
+    pub const fn range(&self) -> SourceRange {
         self.range
     }
 
-    pub(crate) const fn related_range(&self) -> Option<SourceRange> {
+    pub const fn related_range(&self) -> Option<SourceRange> {
         self.related_range
     }
 
-    pub(crate) fn related_message(&self) -> Option<&str> {
+    pub fn related_message(&self) -> Option<&str> {
         self.related_message.as_deref()
     }
 
-    pub(crate) fn expected(&self) -> &[String] {
+    pub fn expected(&self) -> &[String] {
         &self.expected
     }
 
-    pub(crate) fn suggestions(&self) -> &[PendingSyntaxSuggestion] {
+    pub fn suggestions(&self) -> &[PendingSyntaxSuggestion] {
         &self.suggestions
     }
 
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         &self.message
     }
 
@@ -350,11 +359,11 @@ impl PendingSyntaxEdit {
         }
     }
 
-    pub(crate) const fn range(&self) -> SourceRange {
+    pub const fn range(&self) -> SourceRange {
         self.range
     }
 
-    pub(crate) fn replacement(&self) -> &str {
+    pub fn replacement(&self) -> &str {
         &self.replacement
     }
 
@@ -367,6 +376,18 @@ impl PendingSyntaxEdit {
 }
 
 impl PendingSyntaxSuggestion {
+    pub(crate) fn replacement(
+        message: impl Into<String>,
+        range: SourceRange,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            applicability: DiagnosticApplicability::MaybeIncorrect,
+            edits: Box::new([PendingSyntaxEdit::new(range, replacement)]),
+        }
+    }
+
     pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -375,15 +396,15 @@ impl PendingSyntaxSuggestion {
         }
     }
 
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         &self.message
     }
 
-    pub(crate) const fn applicability(&self) -> DiagnosticApplicability {
+    pub const fn applicability(&self) -> DiagnosticApplicability {
         self.applicability
     }
 
-    pub(crate) fn edits(&self) -> &[PendingSyntaxEdit] {
+    pub fn edits(&self) -> &[PendingSyntaxEdit] {
         &self.edits
     }
 
@@ -426,7 +447,7 @@ pub(crate) enum PendingStartProjection {
     Entry(Box<PendingEntryDeclarationProjection>),
     Style(Box<PendingStyleDeclarationProjection>),
     MethodReceiver(Box<PendingMethodReceiverProjection>),
-    ContractClause(Box<PendingFlowContractClauseProjection>),
+    ContractClause(Box<PendingContractClauseProjection>),
     FlowDeclaration(Box<PendingFlowDeclarationProjection>),
     ViewExport(Box<PendingViewExportProjection>),
     ViewFragment(Box<PendingViewFragmentProjection>),

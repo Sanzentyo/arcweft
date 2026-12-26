@@ -605,7 +605,7 @@ fn content_declaration_sources_reject_every_truncation_and_invalid_scalar_metada
     }
     let first = DOMAIN.len() + 1 + 4 + 4;
     let (effects, last_end) = {
-        let mut cursor = Cursor::new(&bytes, limits(&plan));
+        let mut cursor = Cursor::with_limits(&bytes, limits(&plan));
         cursor.header().unwrap();
         let first = cursor.template(0).unwrap();
         let second = cursor.template(1).unwrap();
@@ -647,7 +647,7 @@ fn content_source_late_duplicate_formatter_parameter_cannot_publish_earlier_rows
     let plan = fixture();
     let mut bytes = encode(&plan);
     let second_operand = {
-        let mut cursor = Cursor::new(&bytes, limits(&plan));
+        let mut cursor = Cursor::with_limits(&bytes, limits(&plan));
         let (n, _) = cursor.header().unwrap();
         for index in 0..n {
             cursor.template(index).unwrap();
@@ -753,7 +753,10 @@ fn content_source_preflight_keeps_the_finite_original_bank_after_declaration_and
     let prelude = measured.meter.totals().0;
     let (mut source, _) = source(
         &plan,
-        TaskSemanticMeter::new(prelude + bytes.len() as u64 * 3 - 1, 100_000_000),
+        TaskSemanticMeter::new(
+            prelude + 3 * (bytes.len() as u64).div_ceil(32) - 1,
+            100_000_000,
+        ),
     );
     assert_eq!(source.meter.totals().0, prelude);
     assert!(matches!(

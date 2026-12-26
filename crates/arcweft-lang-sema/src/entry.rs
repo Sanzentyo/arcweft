@@ -782,12 +782,12 @@ impl AgentBudget {
             .iter()
             .filter(|attribute| simple_attribute_name(attribute) == Some("budget"))
         {
-            if attribute.arguments().is_empty() {
+            if attribute.value_arguments().is_empty() {
                 return Err(AgentBudgetError {
                     message: "budget attribute requires named arguments".to_owned(),
                 });
             }
-            for argument in attribute.arguments() {
+            for argument in attribute.value_arguments() {
                 let Some(name) = argument.resolved_name() else {
                     return Err(AgentBudgetError {
                         message: "budget arguments must use `key = value`".to_owned(),

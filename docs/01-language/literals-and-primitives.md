@@ -25,7 +25,7 @@ Target-sized integers:
   isize usize
 
 Floats:
-  f32 f64
+  f16 bf16 f32 f64 f128
 
 Engine primitives:
   String
@@ -49,51 +49,119 @@ use fixed-width integer types instead.
 
 Integer literals preserve their raw spelling, radix, and optional suffix.
 
-```arcw
-0
-1_000
-0xffu8
-0xff_u8
-0b1010_0101u8
-0o755u32
-42usize
-10i32
+```arcw fragment flow
+let x1 = 0
+let x2 = 1_000
+let x3 = 0xffu8
+let x4 = 0xff_u8
+let x5 = 0b1010_0101u8
+let x6 = 0o755u32
+let x7 = 42usize
+let x8 = 10i32
 ```
 
-Float literals preserve their raw spelling and optional suffix.
+A valid radix digit after a prefix takes priority over a suffix.
+For example, `0xbf16` and `0xf128` are hexadecimal integers. Their decimal
+values are 48918 and 61736.
 
-```arcw
-1.0
-0.5
-1e-3
-2.0f32
-0.5f64
-6.283_185f64
+In `0bf16`, the letter `f` cannot start a binary number. The complete suffix
+`bf16` applies to the decimal zero. The same rule recognizes the units in
+`0bpm` and `0bars`. An incomplete prefix such as `0b` and a malformed binary
+integer such as `0b2` remain invalid.
+
+Float literals preserve their raw spelling and optional suffix.
+A float suffix also selects the format on a decimal integer spelling. For example,
+`1f16` and `1.0f16` denote the same binary16 value.
+
+```arcw fragment flow
+let x1 = 1.0
+let x2 = 0.5
+let x3 = 1e-3
+let x4 = 2.0f32
+let x5 = 0.5f64
+let x6 = 6.283_185f64
+let x7 = 1f16
+let x8 = 1bf16
+let x9 = 1.0e4000f128
+let positive_zero = std.bf16.to_bits(0bf16) == 0u16
+let negative_zero = std.bf16.to_bits(-0bf16) == 0x8000u16
 ```
 
 `-1i32` is unary `-` applied to the positive literal `1i32`; negative numbers
 are not separate literal tokens.
 
-Arcweft `f32` and `f64` values use Rust-like native float semantics. Ordinary
-equality is `PartialEq`: `0.0f32 == -0.0f32` is true, and NaN is not equal to
-itself. Exact bit identity is an explicit operation through the standard float
-module.
+Arcweft supports IEEE 754 binary16, binary32, binary64 and binary128,
+plus bfloat16. The two 16-bit types have different layouts. `bf16` has the
+exponent range of `f32` for normal numbers, while `f16` retains three
+more significant bits. A suffix selects exactly one type.
 
-NaN and infinity are not float literal spellings. Use standard constants:
+| Type | Stored bits | Exponent bits | Significant bits for normal numbers | Bit conversion |
+|---|---:|---:|---:|---|
+| `f16` | 16 | 5 | 11 | `std.f16.to_bits` and `std.f16.from_bits` use `u16` |
+| `bf16` | 16 | 8 | 8 | `std.bf16.to_bits` and `std.bf16.from_bits` use `u16` |
+| `f32` | 32 | 8 | 24 | `std.f32.to_bits` and `std.f32.from_bits` use `u32` |
+| `f64` | 64 | 11 | 53 | `std.f64.to_bits` and `std.f64.from_bits` use `u64` |
+| `f128` | 128 | 15 | 113 | `std.f128.to_bits` and `std.f128.from_bits` use `u128` |
 
-```arcw
-std.f32.nan
-std.f32.infinity
-std.f32.neg_infinity
-std.f64.nan
-std.f64.infinity
-std.f64.neg_infinity
+A decimal literal rounds directly to its selected format, to nearest with
+ties to even. For `f16`, the largest finite value is 65504. Values at or
+above the overflow midpoint 65520 produce `sema.float.out_of_range`. The
+smallest positive subnormal is 2⁻²⁴. Values at or below the midpoint 2⁻²⁵
+round to zero. A unary minus preserves the sign of that zero.
+
+```arcw fragment flow
+let sample: f16 = 0.1
+let bits = std.f16.to_bits(sample)
+let restored: f16 = std.f16.from_bits(bits)
+let precise: f32 = std.f16.to_f32(restored)
+let rounded = std.f64.to_f16(1.0004882812500002f64)
 ```
 
-The standard float module provides Rust-like math, predicate, bit conversion,
-and explicit cast helpers:
+The spacing just above 1 is 2⁻⁷ for `bf16` and 2⁻¹¹² for `f128`.
+The following example selects adjacent binary128 numbers even though
+both round to 1 when explicitly converted to `f64`.
 
-```arcw
+```arcw fragment flow
+let weight: bf16 = 1.5bf16
+let wide = std.bf16.to_f128(weight)
+let next: f128 = 1.0000000000000000000000000000000002
+let delta: f128 = next - 1f128
+let adjacent = delta == std.f128.epsilon && std.f128.to_f64(next) == 1f64
+let sign: u128 = std.f128.to_bits(-0.0f128)
+```
+
+```arcw error module sema.float.out_of_range
+fn bfloat_overflow() -> bf16 { 4.0e38bf16 }
+```
+
+```arcw error module sema.float.out_of_range
+fn quad_overflow() -> f128 { 2.0e4932f128 }
+```
+
+```arcw error module sema.float.out_of_range
+fn overflow() -> f16 { 65520.0f16 }
+```
+
+Ordinary equality treats positive and negative zero as equal. A NaN
+compares unequal to itself. Bit casts and saved executable values retain
+the sign bit and NaN payload. Ordinary decimal literals must be finite.
+The standard modules supply infinity and NaN.
+For file and wire representations see [floating-point data](../schemas/floating-point-data.md).
+
+```arcw fragment flow
+let half_nan = std.f16.nan
+let half_negative = std.f16.neg_infinity
+let x1 = std.f32.nan
+let x2 = std.f32.infinity
+let x3 = std.f32.neg_infinity
+let x4 = std.f64.nan
+let x5 = std.f64.infinity
+let x6 = std.f64.neg_infinity
+```
+
+The same operations work in each declared format.
+
+```arcw fragment flow
 let x: f32 = std.f32.sqrt(4.0f32)
 let exact: u32 = std.f32.to_bits(-0.0f32)
 let restored: f32 = std.f32.from_bits(exact)
@@ -102,15 +170,24 @@ let widened: f64 = std.f32.to_f64(x)
 let narrowed: f32 = std.f64.to_f32(widened)
 ```
 
-`a * b + c` is not implicitly rewritten to fused multiply-add. Use
-`std.f32.mul_add(a, b, c)` or `std.f64.mul_add(a, b, c)` when one-rounding FMA
-semantics are intended.
+`a * b + c` rounds after each operation. The explicit `mul_add` rounds the
+fused result once. Reference elementary functions use binary64 working
+precision for `f16` and `bf16`. The `f128` implementation uses software
+arithmetic and higher precision for elementary functions. Transcendental
+functions do not guarantee a correctly rounded last bit.
 
-Unsuffixed numeric literals use expected types when one is available. Without
-an expected type, integer literals default to `i32` and float literals default
-to `f64`.
+Arithmetic and comparisons require matching types, including the distinction
+between `f16` and `bf16`. Use the source module's `to_f16`, `to_bf16`,
+`to_f32`, `to_f64` or `to_f128` to convert directly to a different format.
+A finite value too large for a narrower format may convert to infinity.
 
-```arcw
+An unsuffixed integer literal can use an expected integer type, and an
+unsuffixed floating-point literal can use an expected floating-point type.
+For a whole number in `f16`, write `1f16` or supply an expected `f16` type
+for `1.0`. Without an expected type, integer literals default to `i32` and
+floating-point literals default to `f64`.
+
+```arcw fragment flow
 let a: i32 = 10       // OK
 let b: f32 = 2.0      // OK
 let c = 10            // OK: defaults to i32
@@ -119,13 +196,36 @@ let e = 10i32         // OK
 let f = 2.0f32        // OK
 ```
 
+Arithmetic passes a numeric result expectation to its operands. A comparison
+returns `bool`, so it takes its operand type from the two inputs. When one
+side contains only unsuffixed numbers, negation and arithmetic, a typed
+operand on the other side supplies the numeric context. Type checking
+preserves the left-to-right execution order. A suffix fixes a literal's
+type, even when a different type is expected.
+
+```arcw fragment flow
+let fraction: f16 = 1.5 - 1.25
+let weight = 1bf16
+let equal = (1.0 + 0.00390625) == weight
+let total: u64 = 1 + 2
+```
+
+Here the addition in the comparison rounds to `1bf16`. The expression
+evaluates to `true`.
+
+```arcw error module sema.type.mismatch
+fn compare_formats() -> bool { 1f16 == 2bf16 }
+```
+
+```arcw error module sema.type.mismatch
+fn mixed_sum() -> bf16 { 1bf16 + 2f16 }
+```
+
 Function signatures also provide expected types.
 
-```arcw
-fn add_affection(delta: i32) -> Unit { ... }
-
-add_affection(3)      // OK: expected i32
-add_affection(3u32)   // error: no implicit numeric conversion
+```arcw error call-arg sema.call.no_viable_signature
+add_affection(3)
+add_affection(3u32)
 ```
 
 Arcweft does not perform implicit widening, narrowing, or integer-to-float
@@ -156,7 +256,7 @@ TextCluster:
 Single-character literals use a Rust-like string body with a `c` suffix. The
 body must decode to exactly one Unicode scalar value.
 
-```arcw
+```arcw fragment flow
 let a: char = "a"c
 let newline: char = "\n"c
 let light: char = "💡"c
@@ -165,7 +265,7 @@ let hiragana: char = "\u{3042}"c
 
 Rejected forms:
 
-```arcw
+```arcw error flow hir.project.analysis
 let empty: char = ""c
 let two_scalars: char = "ab"c
 let combining_sequence: char = "e\u{301}"c
@@ -206,7 +306,7 @@ Audio / music:
 
 Examples:
 
-```arcw
+```arcw fragment flow
 let fade: Duration = 300ms
 let frame: Duration = 16_666us
 let hold: Duration = 1.5s
@@ -225,15 +325,15 @@ let tempo = 92bpm
 `%` is a unit suffix only when it is adjacent to the number. With whitespace it
 is the remainder operator.
 
-```arcw
-50%       // unit-number literal
-a % b     // remainder
+```arcw fragment integer-ops
+let half = 50%       // unit-number literal
+let rest = a % b    // remainder
 ```
 
 Integer remainder retains the operand width and uses truncating division. A
 negative dividend can yield a negative remainder. `MIN % -1` yields zero,
 and a zero integer divisor produces the same typed failure as division by
-zero. `f32` and `f64` remainder use their floating-point arithmetic.
+zero. Remainder on all five floating-point types preserves the operand format.
 
 Formatters should normalize uppercase audio units such as `LUFS` to lowercase
 `lufs`.
@@ -249,10 +349,15 @@ angle range are rejected.
 Color is not a bare `#fff` token. It is a normal string literal interpreted as
 `Color` only when the expected type is `Color`.
 
-```arcw
+```arcw fragment flow
 let s: String = "#fff"
 let c: Color = "#fff"
 
+```
+
+The following View design supplies the expected property types through its schema.
+
+```arcw design
 Text("Settings")
     .color("#fff")
     .background("#101018cc")
@@ -272,7 +377,7 @@ Short channels expand by repeating the hexadecimal digit, and omitted alpha is
 `rgb("#f08c")` is materialized as that typed runtime value when it enters a
 runtime expression, so ordinary functions can accept and return `Color`:
 
-```arcw
+```arcw module
 fn echo_color(color: Color) -> Color { color }
 ```
 
@@ -281,7 +386,7 @@ the four canonical channel bytes, not a string to parse again. Future
 color-space-specific values should use constructors rather than prefix
 literals.
 
-```arcw
+```arcw design
 let c1: Color = "#7aa2ff"
 let c2 = try Color.srgb("#7aa2ff")
 let c3 = Color.linear_srgb(r = 0.2f32, g = 0.4f32, b = 0.8f32, a = 1.0f32)
@@ -291,24 +396,24 @@ let c3 = Color.linear_srgb(r = 0.2f32, g = 0.4f32, b = 0.8f32, a = 1.0f32)
 
 Normal strings use Rust-like escapes.
 
-```arcw
-"hello"
-"line\nbreak"
-"quote: \""
+```arcw fragment flow
+let x1 = "hello"
+let x2 = "line\nbreak"
+let x3 = "quote: \""
 ```
 
 Raw strings use Rust-like raw string syntax.
 
-```arcw
-r"raw string"
-r#"raw string with " quotes"#
-r##"raw string with "# inside"##
+```arcw fragment flow
+let x1 = r"raw string"
+let x2 = r#"raw string with " quotes"#
+let x3 = r##"raw string with "# inside"##
 ```
 
 MVP does not include JavaScript-style template literals. Use formatting
 functions for interpolation:
 
-```arcw
+```arcw design
 format("score={score}", score = score)
 ```
 
@@ -380,3 +485,21 @@ minimum, but the same positive literal is out of range outside that negation.
 Contract SMT lowering uses arbitrary-precision decimal integer terms, so an
 exact `u128` literal is not narrowed through a host `i64` on its way to QF_LIA.
 
+## Integer range and arithmetic
+
+Literal admission happens before evaluation. The sign of an immediate
+negation and the unsigned magnitude jointly determine one checked value.
+Neither the interpreter nor the proof encoder needs to manufacture positive
+`128i8` to read `-128i8`. An out-of-range positive or negative literal
+is rejected even in an uncalled function.
+
+| Operation | Runtime | Constant evaluation | Proof obligation |
+|---|---|---|---|
+| `+`, `-`, `*`, signed negation | Wrap at the declared width | Same width and result | Integer arithmetic must stay within the typed range on reachable paths |
+| Integer `/`, `%` | Truncate the quotient toward zero. Zero divisor fails. `MIN / -1` wraps to `MIN` and `MIN % -1` yields zero | Same arithmetic. A taken failure prevents publication | Require defined operands and representable results for supported operations |
+| `&&`, `\|\|`, `=>` | Evaluate the right operand only when needed | Same branch selection | Check the right operand under its path condition |
+
+For example, `127i8 + 1i8` evaluates to `-128i8`. A proof of
+`x + 1i8 > x` needs a bound such as `x < 127i8`.
+A solver backend reports an unsupported operation when it cannot encode the
+required arithmetic. It cannot discharge a mandatory claim by skipping it.

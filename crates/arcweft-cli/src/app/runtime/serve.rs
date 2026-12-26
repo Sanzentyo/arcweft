@@ -90,8 +90,8 @@ pub(in crate::app) fn runtime_serve_selection(
         ProjectDiagnosticOutput::for_json(config.json),
     )?;
     let host_policy = native_host_policy_for_selection_with_adapter(selection, adapter_override)?;
-    let plan = checked.runtime_plan().plan.clone();
-    let entry = select_server_entry(&plan, selection.command_entry(entry_override)?)?;
+    let plan = &checked.runtime_plan().plan;
+    let entry = select_server_entry(plan, selection.command_entry(entry_override)?)?;
     let Some(routes) = server_routes(entry) else {
         eprintln!(
             "error: server entry `{}` has no runnable routes",
@@ -136,7 +136,7 @@ pub(in crate::app) fn runtime_serve_selection(
     };
     if let Some(listen) = listen {
         let server_report = serve_native_http(
-            &plan,
+            &checked,
             routes,
             &NativeHttpServerConfig {
                 listen,
@@ -145,7 +145,6 @@ pub(in crate::app) fn runtime_serve_selection(
                 pure_config: config.pure_config,
                 host_policy,
             },
-            &checked.execution_diagnostics,
         )
         .map_err(|error| {
             eprintln!("error: {error}");
@@ -188,4 +187,84 @@ fn serve_profile_listen_addr(selection: &SourceSelection) -> Option<SocketAddr> 
         .profile()
         .and_then(ResolvedLaunchProfile::listen)
         .map(LaunchListenAddress::socket_addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_adapter::{ServerAdapterError, handle_http_request};
+    use arcweft_host_adapter::HostCallPolicy;
+    use arcweft_runtime_plan::assertion_identity::RuntimeAssertionMode;
+    use arcweft_tooling::runtime_diagnostic::RuntimeAssertionDiagnosticIdentity;
+
+    #[test]
+    fn native_http_routes_keep_the_checked_assertion_identity_and_response() {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join("server.arcw");
+        let source = r#"
+entry server @entry.http {
+    route GET "/health" -> @flow.health
+    route GET "/check" -> @flow.check
+}
+
+flow health() -> String { return "healthy" }
+flow check() -> String {
+    assert.check(false)
+    return "completed"
+}
+"#;
+        std::fs::write(&path, source).unwrap();
+        let selection = SourceSelection::Direct { path };
+        let adapter = Some("native-http");
+        let checked = load_and_check_selection(
+            &selection,
+            adapter,
+            ProjectDiagnosticOutput::for_json(false),
+        )
+        .unwrap();
+        let plan = &checked.runtime_plan().plan;
+        let routes = server_routes(select_server_entry(plan, "entry.http").unwrap()).unwrap();
+        let policy = native_host_policy_for_selection_with_adapter(&selection, adapter).unwrap();
+        let get = |path: &str, policy: &HostCallPolicy| {
+            handle_http_request(
+                &checked,
+                routes,
+                &format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n"),
+                64,
+                RuntimePureAcceleratorConfig::default(),
+                policy,
+            )
+        };
+        let health = get("/health", &policy).unwrap();
+        assert_eq!(health.status, 200);
+        assert_eq!(health.body, "healthy");
+        assert!(health.assertion_diagnostics.is_empty());
+
+        let response = get("/check", &policy).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, "completed");
+        let [diagnostic] = response.assertion_diagnostics.as_slice() else {
+            panic!("{response:?}")
+        };
+        assert_eq!(
+            diagnostic.identity(),
+            &RuntimeAssertionDiagnosticIdentity::Session {
+                mode: RuntimeAssertionMode::Check,
+                condition_index: 0,
+            }
+        );
+        let site = checked
+            .execution_diagnostics
+            .assertions()
+            .site(diagnostic.guard())
+            .unwrap();
+        let condition = diagnostic.primary().unwrap().span();
+        assert_eq!(condition, site.condition_span());
+        condition.validate_for(&checked.source_document).unwrap();
+        assert_eq!(&source[condition.range().as_range()], "false");
+
+        assert!(matches!(get("/health", &HostCallPolicy::default()),
+            Err(ServerAdapterError::MissingHostCall(id)) if id == "http.respond"));
+        assert_eq!(get("/missing", &policy).unwrap().status, 404);
+    }
 }

@@ -143,10 +143,9 @@ pub(super) fn seal(
         };
         if let PreparedExpressionFact::OwnerBound(body) = callable.body().expression()
             && let PreparedOwnerBoundResolution::Pipe(pipe) = body.resolution()
+            && pipe_rows.insert(*owner, pipe.clone()).is_some()
         {
-            if pipe_rows.insert(*owner, pipe.clone()).is_some() {
-                return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-            }
+            return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
         }
     }
     let (pipes, pipe_replacements) = seal_pipe_rows(expressions, &pipe_rows, coordinates, types)?;
@@ -933,11 +932,7 @@ fn prepare_callable_seed(
                 expression,
                 fact,
                 |local| local_types.get(&local),
-                |child| {
-                    expressions
-                        .get(&child)
-                        .and_then(PreparedExpressionFact::local_place_source)
-                },
+                |child| expressions.get(&child),
                 access,
             )
         },

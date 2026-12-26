@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use arcweft_data::{
     BytesFormat, Codec, DataError, DataErrorKind, DecodeBudget, DecodeOptions, EncodeOptions,
@@ -22,11 +21,11 @@ pub struct YamlCodec;
 
 impl Codec for YamlCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("yaml")
+        FormatId::new(arcweft_data::DataFormat::Yaml.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/yaml", "application/x-yaml", "text/yaml"]
+        arcweft_data::DataFormat::Yaml.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -210,8 +209,9 @@ fn raw_to_yaml(raw: &RawValue, shape_ref: ShapeRef<'_>, access: &dyn ShapeAccess
             | TypeShape::Usize,
             RawValue::Unsigned(value),
         ) => unsigned_to_yaml(*value),
-        (TypeShape::F32, RawValue::F32(value)) => Ok(Yaml::Real(value.to_string())),
-        (TypeShape::F64, RawValue::F64(value)) => Ok(Yaml::Real(value.to_string())),
+        (TypeShape::Float(format), value) => {
+            value.finite_float_bits(Some(*format)).map(float_to_yaml)
+        }
         (TypeShape::String | TypeShape::Char, RawValue::String(value)) => {
             Ok(Yaml::String(value.clone()))
         }
@@ -351,8 +351,7 @@ fn raw_enum_to_yaml(
                     if object.insert(key.clone(), value).is_some() {
                         let key_name = key
                             .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("{key:?}"));
+                            .map_or_else(|| format!("{key:?}"), str::to_owned);
                         return Err(DataError::new(
                             DataErrorKind::DuplicateField,
                             format!("internal enum payload duplicates tag field `{key_name}`"),
@@ -590,6 +589,13 @@ fn unsigned_to_yaml(value: u128) -> Result<Yaml> {
         .map_err(|_| yaml_integer_range_error())
 }
 
+fn float_to_yaml(bits: arcweft_data::FloatBits) -> Yaml {
+    match bits {
+        arcweft_data::FloatBits::F128(_) => Yaml::String(bits.to_string()),
+        _ => yaml_real(bits.to_string()),
+    }
+}
+
 fn raw_seq_to_yaml(
     values: &[RawValue],
     shape: ShapeRef<'_>,
@@ -786,7 +792,7 @@ fn yaml_to_raw(
             repr,
             ..
         } => yaml_enum_to_raw(value, variants, tag, *repr, access),
-        TypeShape::F32 | TypeShape::F64 => yaml_float_to_raw(value, shape.as_ref()),
+        TypeShape::Float(_) => yaml_float_to_raw(value, shape.as_ref()),
         TypeShape::I8
         | TypeShape::I16
         | TypeShape::I32
@@ -904,46 +910,43 @@ fn yaml_integer_to_raw(value: &Yaml, _shape: &TypeShape) -> Result<RawValue> {
     Ok(RawValue::Signed(i128::from(*value)))
 }
 
-fn yaml_float_to_raw(value: &Yaml, shape: &TypeShape) -> Result<RawValue> {
-    let text = match value {
-        Yaml::Real(value) => value.as_str(),
-        Yaml::Integer(value) => return integer_to_float_raw(*value, shape),
-        other => return Err(DataError::invalid_type("float", yaml_type_name(other))),
-    };
-    match shape {
-        TypeShape::F32 => text
-            .parse::<f32>()
-            .map(RawValue::F32)
-            .map_err(|error| DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())),
-        TypeShape::F64 => text
-            .parse::<f64>()
-            .map(RawValue::F64)
-            .map_err(|error| DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())),
-        _ => unreachable!("caller passes float shape"),
+// Preserve a float token even when its shortest representation is integral.
+// YAML would otherwise decode -0 as integer zero before shape projection.
+fn yaml_real(mut text: String) -> Yaml {
+    if !text.contains(['.', 'e', 'E']) {
+        text.push_str(".0");
     }
+    Yaml::Real(text)
 }
 
-fn integer_to_float_raw(value: i64, shape: &TypeShape) -> Result<RawValue> {
-    let text = value.to_string();
-    match shape {
-        TypeShape::F32 => text
-            .parse::<f32>()
-            .map(RawValue::F32)
-            .map_err(|error| DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())),
-        TypeShape::F64 => text
-            .parse::<f64>()
-            .map(RawValue::F64)
-            .map_err(|error| DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())),
-        _ => unreachable!("caller passes float shape"),
-    }
+fn yaml_float_to_raw(value: &Yaml, shape: &TypeShape) -> Result<RawValue> {
+    let text = match value {
+        Yaml::String(text)
+            if matches!(shape, TypeShape::Float(arcweft_data::FloatFormat::F128)) =>
+        {
+            text.as_str()
+        }
+        Yaml::Real(value) => value.as_str(),
+        Yaml::Integer(value) => return RawValue::parse_float(&value.to_string(), shape),
+        other => return Err(DataError::invalid_type("float", yaml_type_name(other))),
+    };
+    RawValue::parse_float(text, shape)
+}
+
+fn parse_dynamic_float(text: &str) -> Result<arcweft_data::FloatBits> {
+    arcweft_data::FloatFormat::F64
+        .parse_finite(text)
+        .ok_or_else(|| {
+            DataError::new(
+                DataErrorKind::InvalidEncoding,
+                "expected a finite YAML number",
+            )
+        })
 }
 
 fn yaml_dynamic_to_raw(value: &Yaml) -> Result<RawValue> {
     match value {
-        Yaml::Real(value) => value
-            .parse::<f64>()
-            .map(RawValue::F64)
-            .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string())),
+        Yaml::Real(value) => parse_dynamic_float(value).map(RawValue::from),
         Yaml::Integer(value) => Ok(RawValue::Signed(i128::from(*value))),
         Yaml::String(value) => Ok(RawValue::String(value.clone())),
         Yaml::Boolean(value) => Ok(RawValue::Bool(*value)),
@@ -981,8 +984,11 @@ fn raw_dynamic_to_yaml(raw: &RawValue) -> Result<Yaml> {
         RawValue::Bool(value) => Ok(Yaml::Boolean(*value)),
         RawValue::Signed(value) => signed_to_yaml(*value),
         RawValue::Unsigned(value) => unsigned_to_yaml(*value),
-        RawValue::F32(value) => Ok(Yaml::Real(value.to_string())),
-        RawValue::F64(value) => Ok(Yaml::Real(value.to_string())),
+        RawValue::F16(_)
+        | RawValue::BF16(_)
+        | RawValue::F32(_)
+        | RawValue::F64(_)
+        | RawValue::F128(_) => raw.finite_float_bits(None).map(float_to_yaml),
         RawValue::String(value) => Ok(Yaml::String(value.clone())),
         RawValue::Bytes(value) => bytes_to_yaml(value, BytesFormat::Base64),
         RawValue::Seq(values) => values
@@ -1002,20 +1008,9 @@ pub fn to_yaml(value: &Value, bytes_format: BytesFormat) -> Result<Yaml> {
     match value {
         Value::Unit => Ok(Yaml::Null),
         Value::Bool(value) => Ok(Yaml::Boolean(*value)),
-        Value::Number(Number::I(value)) => i64::try_from(*value).map(Yaml::Integer).map_err(|_| {
-            DataError::new(
-                DataErrorKind::NumberOutOfRange,
-                "YAML integer is i64-limited",
-            )
-        }),
-        Value::Number(Number::U(value)) => i64::try_from(*value).map(Yaml::Integer).map_err(|_| {
-            DataError::new(
-                DataErrorKind::NumberOutOfRange,
-                "YAML integer is i64-limited",
-            )
-        }),
-        Value::Number(Number::F32(value)) => Ok(Yaml::Real(value.to_string())),
-        Value::Number(Number::F64(value)) => Ok(Yaml::Real(value.to_string())),
+        Value::Number(Number::I(value)) => signed_to_yaml(*value),
+        Value::Number(Number::U(value)) => unsigned_to_yaml(*value),
+        Value::Number(number) => number.finite_float_bits(None).map(float_to_yaml),
         Value::String(value) => Ok(Yaml::String(value.clone())),
         Value::Char(value) => Ok(Yaml::String(value.to_string())),
         Value::Bytes(bytes) => bytes_to_yaml(bytes.as_slice(), bytes_format),
@@ -1107,15 +1102,7 @@ fn bytes_to_yaml(bytes: &[u8], bytes_format: BytesFormat) -> Result<Yaml> {
         BytesFormat::Binary | BytesFormat::Base64 => {
             Ok(Yaml::String(BASE64_STANDARD.encode(bytes)))
         }
-        BytesFormat::Hex => {
-            let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
-            bytes.iter().try_for_each(|byte| {
-                write!(&mut encoded, "{byte:02x}").map_err(|error| {
-                    DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-                })
-            })?;
-            Ok(Yaml::String(encoded))
-        }
+        BytesFormat::Hex => arcweft_data::codec::hex::encode(bytes).map(Yaml::String),
         BytesFormat::Array => Ok(Yaml::Array(
             bytes
                 .iter()
@@ -1142,7 +1129,7 @@ fn yaml_to_bytes(value: &Yaml, bytes_format: BytesFormat) -> Result<Vec<u8>> {
             let Yaml::String(value) = value else {
                 return Err(DataError::invalid_type("hex string", yaml_type_name(value)));
             };
-            decode_hex(value)
+            arcweft_data::codec::hex::decode(value)
         }
         BytesFormat::Array => {
             let Yaml::Array(values) = value else {
@@ -1171,25 +1158,6 @@ fn yaml_to_bytes(value: &Yaml, bytes_format: BytesFormat) -> Result<Vec<u8>> {
     }
 }
 
-fn decode_hex(value: &str) -> Result<Vec<u8>> {
-    let chunks = value.as_bytes().chunks_exact(2);
-    if !chunks.remainder().is_empty() {
-        return Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "hex byte string has odd length",
-        ));
-    }
-    chunks
-        .map(|chunk| {
-            let text = std::str::from_utf8(chunk).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            u8::from_str_radix(text, 16)
-                .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))
-        })
-        .collect()
-}
-
 fn yaml_integer_range_error() -> DataError {
     DataError::new(
         DataErrorKind::NumberOutOfRange,
@@ -1213,10 +1181,7 @@ const fn yaml_type_name(value: &Yaml) -> &'static str {
 
 pub fn from_yaml(value: &Yaml) -> Result<Value> {
     match value {
-        Yaml::Real(value) => value
-            .parse::<f64>()
-            .map(|value| Value::Number(Number::F64(value)))
-            .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string())),
+        Yaml::Real(value) => parse_dynamic_float(value).map(|bits| Value::Number(bits.into())),
         Yaml::Integer(value) => Ok(Value::Number(Number::I(i128::from(*value)))),
         Yaml::String(value) => Ok(Value::String(value.clone())),
         Yaml::Boolean(value) => Ok(Value::Bool(*value)),
@@ -1241,7 +1206,11 @@ pub fn from_yaml(value: &Yaml) -> Result<Value> {
             })
             .collect::<Result<BTreeMap<_, _>>>()
             .map(Value::Record),
-        Yaml::Null | Yaml::BadValue => Ok(Value::Unit),
+        Yaml::Null => Ok(Value::Unit),
+        Yaml::BadValue => Err(DataError::new(
+            DataErrorKind::InvalidEncoding,
+            "invalid YAML value",
+        )),
         Yaml::Alias(_) => Err(DataError::unsupported(
             "YAML aliases are not supported by Arcweft data",
         )),

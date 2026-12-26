@@ -8,7 +8,7 @@ use arcweft_character::{
 };
 use arcweft_lang_hir::symbol::{
     ExternalDeclarationId, ProjectSymbolDiagnosticCode, ProjectSymbolLinkError,
-    ProjectSymbolRevision, ProjectSymbolTargetId, ProjectSymbolWorldId,
+    ProjectSymbolLinkReport, ProjectSymbolRevision, ProjectSymbolTargetId, ProjectSymbolWorldId,
 };
 use arcweft_lang_syntax::ast::symbol_path::SymbolPath;
 use arcweft_source::{
@@ -460,9 +460,17 @@ impl CharacterRegistrationDiagnostic {
 
     pub fn diagnostic(&self) -> Diagnostic {
         self.secondary.iter().fold(
-            Diagnostic::new(DiagnosticSeverity::Error, format!("{:?}", self.kind))
-                .with_code(self.code().as_str())
-                .with_label(DiagnosticLabel::primary(self.primary.clone(), None)),
+            Diagnostic::new(
+                DiagnosticSeverity::Error,
+                match &self.kind {
+                    CharacterRegistrationDiagnosticKind::ProjectSymbol { error } => {
+                        error.to_string()
+                    }
+                    other => format!("{other:?}"),
+                },
+            )
+            .with_code(self.code().as_str())
+            .with_label(DiagnosticLabel::primary(self.primary.clone(), None)),
             |diagnostic, span| {
                 diagnostic.with_label(DiagnosticLabel::secondary(span.clone(), None))
             },
@@ -471,6 +479,26 @@ impl CharacterRegistrationDiagnostic {
 }
 
 impl CharacterRegistrationReport {
+    pub(super) fn from_symbol_link(
+        report: &ProjectSymbolLinkReport,
+        fallback: &SourceSpan,
+    ) -> Self {
+        let diagnostics = report
+            .diagnostics()
+            .iter()
+            .map(|error| {
+                CharacterRegistrationDiagnostic::new(
+                    CharacterRegistrationDiagnosticKind::ProjectSymbol {
+                        error: error.clone(),
+                    },
+                    error.primary_source().unwrap_or(fallback).clone(),
+                    error.related_sources().iter().cloned(),
+                )
+            })
+            .collect();
+        Self::from_diagnostics(diagnostics).with_omitted(report.omitted_diagnostics())
+    }
+
     pub(crate) fn from_diagnostics(mut diagnostics: Vec<CharacterRegistrationDiagnostic>) -> Self {
         diagnostics.sort_by(|left, right| {
             span_key(left.primary())

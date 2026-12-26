@@ -187,83 +187,64 @@ pub fn emit_cargo_rerun_hints(options: &MetadataBuildOptions) {
 mod tests {
     use super::*;
     use arcweft_rust_abi::{
-        ArcweftRustFunction, ArcweftRustPackage, ArcweftRustPackageId, ArcweftRustParam,
-        ArcweftRustPurity, ArcweftRustStructShape, ArcweftRustTypeDecl, ArcweftRustTypeKind,
-        ArcweftRustTypePath, ArcweftRustTypePathSegment, ArcweftRustTypeRef,
+        ArcweftRustPackage, ArcweftRustPackageId, ArcweftRustStructShape, ArcweftRustTypeDecl,
+        ArcweftRustTypeKind, ArcweftRustTypePath, ArcweftRustTypePathSegment, ArcweftRustTypeRef,
     };
 
-    #[test]
-    fn writes_manifest_without_absolute_paths_in_json() {
-        let dir =
-            std::env::temp_dir().join(format!("arcweft-rust-abi-build-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let manifest = ArcweftRustManifest::new(ArcweftRustPackage {
-            id: ArcweftRustPackageId::try_new("truck_game").expect("valid package ID"),
+    fn manifest(shape: ArcweftRustStructShape) -> ArcweftRustManifest {
+        ArcweftRustManifest::new(ArcweftRustPackage {
+            id: ArcweftRustPackageId::try_new("truck_game").unwrap(),
             version: "0.1.0".to_owned(),
             metadata_hash: None,
         })
-        .with_function(ArcweftRustFunction {
-            role: Default::default(),
-            name: "mini_games.truck.score_to_rank".to_owned(),
-            rust_path: "truck_game::score_to_rank".to_owned(),
-            params: vec![ArcweftRustParam {
-                name: "score".to_owned(),
-                ty: ArcweftRustTypeRef::I32,
-            }],
-            return_type: ArcweftRustTypeRef::I64,
-            purity: ArcweftRustPurity::Pure,
-            effects: Vec::new(),
-        });
-        let options = MetadataBuildOptions::new(&dir, "truck_game")
-            .with_rerun_if_changed("src/lib.rs")
-            .with_rerun_if_env_changed("CARGO_PKG_VERSION");
-
-        let first = write_manifest(&manifest, &options).expect("metadata writes");
-        let second = write_manifest(&manifest, &options).expect("unchanged metadata is detected");
-        let json = fs::read_to_string(first.path()).expect("metadata is readable");
-
-        assert!(first.changed());
-        assert!(!second.changed());
-        assert_eq!(first.content_hash(), second.content_hash());
-        assert!(!json.contains(&dir.display().to_string()));
-        assert!(options.output_path().ends_with("arcweft/truck_game.json"));
-        let _ = fs::remove_dir_all(&dir);
+        .with_type(ArcweftRustTypeDecl {
+            data_policy: None,
+            path: ArcweftRustTypePath::try_new([
+                ArcweftRustTypePathSegment::try_new("Model").unwrap()
+            ])
+            .unwrap(),
+            rust_path: "truck_game::Model".to_owned(),
+            parameters: Vec::new(),
+            kind: ArcweftRustTypeKind::Struct { shape },
+        })
     }
 
     #[test]
-    fn structural_shape_changes_deterministic_json_and_hash() {
-        let package = ArcweftRustPackage {
-            id: ArcweftRustPackageId::try_new("truck_game").expect("valid package ID"),
-            version: "0.1.0".to_owned(),
-            metadata_hash: None,
-        };
-        let type_path =
-            ArcweftRustTypePath::try_new([
-                ArcweftRustTypePathSegment::try_new("Model").expect("valid path segment")
-            ])
-            .expect("non-empty path");
-        let manifest = |shape| {
-            ArcweftRustManifest::new(package.clone()).with_type(ArcweftRustTypeDecl {
-                data_policy: None,
-                path: type_path.clone(),
-                rust_path: "truck_game::Model".to_owned(),
-                parameters: Vec::new(),
-                kind: ArcweftRustTypeKind::Struct { shape },
-            })
-        };
-        let left = manifest(ArcweftRustStructShape::Unit)
-            .to_json_pretty()
-            .expect("valid JSON");
-        let right = manifest(ArcweftRustStructShape::Tuple {
-            fields: vec![ArcweftRustTypeRef::I32],
-        })
-        .to_json_pretty()
-        .expect("valid JSON");
-
-        assert_ne!(left, right);
-        assert_ne!(
-            blake3::hash(left.as_bytes()),
-            blake3::hash(right.as_bytes())
+    fn metadata_depends_on_the_declared_shape_and_is_portable_across_build_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let options = MetadataBuildOptions::new(root.path().join("first"), "truck_game")
+            .with_rerun_if_changed("src/lib.rs")
+            .with_rerun_if_env_changed("CARGO_PKG_VERSION");
+        let relocated = MetadataBuildOptions::new(root.path().join("second"), "truck_game");
+        let original = manifest(ArcweftRustStructShape::Unit);
+        let first = write_manifest(&original, &options).unwrap();
+        let repeated = write_manifest(&original, &options).unwrap();
+        let copied = write_manifest(&original, &relocated).unwrap();
+        assert!(first.changed() && copied.changed());
+        assert!(!repeated.changed());
+        assert_eq!(
+            first.path(),
+            root.path().join("first/arcweft/truck_game.json")
         );
+        assert_ne!(first.path(), copied.path());
+        let bytes = fs::read(first.path()).unwrap();
+        assert_eq!(bytes, fs::read(copied.path()).unwrap());
+        assert_eq!(first.content_hash(), repeated.content_hash());
+        assert_eq!(first.content_hash(), copied.content_hash());
+        assert_eq!(first.content_hash(), blake3::hash(&bytes).to_hex().as_str());
+        assert_eq!(
+            ArcweftRustManifest::from_json(std::str::from_utf8(&bytes).unwrap()).unwrap(),
+            original
+        );
+
+        let updated = manifest(ArcweftRustStructShape::Tuple {
+            fields: vec![ArcweftRustTypeRef::I32],
+        });
+        let replaced = write_manifest(&updated, &options).unwrap();
+        assert!(replaced.changed());
+        assert_ne!(first.content_hash(), replaced.content_hash());
+        let json = fs::read_to_string(first.path()).unwrap();
+        assert_eq!(ArcweftRustManifest::from_json(&json).unwrap(), updated);
+        assert_eq!(fs::read(copied.path()).unwrap(), bytes);
     }
 }

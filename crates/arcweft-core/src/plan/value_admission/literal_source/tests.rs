@@ -33,8 +33,14 @@ fn materialization_inventory() -> RuntimePlanInventory {
     builder
         .admit_type_batch(
             [
-                RuntimePlanTypeSeed::new(semantic(4), P::F32),
-                RuntimePlanTypeSeed::new(semantic(5), P::F64),
+                RuntimePlanTypeSeed::new(
+                    semantic(4),
+                    P::Float(arcweft_primitives::float::FloatFormat::F32),
+                ),
+                RuntimePlanTypeSeed::new(
+                    semantic(5),
+                    P::Float(arcweft_primitives::float::FloatFormat::F64),
+                ),
                 RuntimePlanTypeSeed::new(
                     semantic(6),
                     P::Tuple(Box::new([semantic(1), semantic(2)])),

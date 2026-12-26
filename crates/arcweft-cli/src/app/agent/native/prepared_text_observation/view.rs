@@ -91,17 +91,7 @@ fn view_text_root(
         viewport,
     )?;
     let parent_id = owner.parent_id.as_ref().map(ToString::to_string);
-    let source = AgentCaptureSourceIdentity::Object {
-        id: root_id.clone(),
-        parent_id: parent_id.clone(),
-        entity: Some(owner.semantic_id.to_string()),
-        layer: "view.text".to_owned(),
-        role: "text".to_owned(),
-        object_layer: None,
-        object_depth: None,
-        rich_text: None,
-    };
-    Some(AgentObservedObject {
+    let object = AgentObservedObject {
         id: root_id.clone(),
         parent_id,
         entity: Some(owner.semantic_id.to_string()),
@@ -111,7 +101,7 @@ fn view_text_root(
         enabled: true,
         bbox: bbox.clone(),
         polygon: bbox.polygon(),
-        capture_refs: agent_text_object_capture_refs(step, &root_id, &bbox, source, entry),
+        capture_refs: agent_object_capture_refs(&root_id),
         object_layer: None,
         object_depth: None,
         text: Some(item.interaction.text.clone()),
@@ -120,7 +110,12 @@ fn view_text_root(
         content: AgentObservedObjectContent::ViewText(
             arcweft_agent_protocol::object::AgentTextObjectContent::default(),
         ),
-    })
+    };
+    Some(with_object_captures(
+        object,
+        step,
+        agent_text_capture_page(entry),
+    ))
 }
 
 struct ViewProjection<'a> {
@@ -483,17 +478,7 @@ fn view_child_object(
     let parent_id = entry
         .element_parent_id(Some(&spec.reference))
         .expect("admitted document element parent");
-    let source = AgentCaptureSourceIdentity::Object {
-        id: id.clone(),
-        parent_id: parent_id.clone(),
-        entity: root.entity.clone(),
-        layer: "view.rich_text".to_owned(),
-        role: spec.role.to_owned(),
-        object_layer: spec.reference.object_layer.clone(),
-        object_depth: spec.reference.object_depth,
-        rich_text: Some((&spec.reference).into()),
-    };
-    AgentObservedObject {
+    let object = AgentObservedObject {
         id: id.clone(),
         parent_id,
         entity: root.entity.clone(),
@@ -503,7 +488,7 @@ fn view_child_object(
         enabled: root.enabled,
         bbox: spec.bbox.clone(),
         polygon: spec.bbox.polygon(),
-        capture_refs: agent_text_object_capture_refs(step, &id, &spec.bbox, source, entry),
+        capture_refs: agent_object_capture_refs(&id),
         object_layer: spec.reference.object_layer.clone(),
         object_depth: spec.reference.object_depth,
         text: Some(spec.text),
@@ -512,12 +497,14 @@ fn view_child_object(
         content: AgentObservedObjectContent::ViewText(
             arcweft_agent_protocol::object::AgentTextObjectContent::default(),
         ),
-    }
+    };
+    with_object_captures(object, step, agent_text_capture_page(entry))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arcweft_presentation::hit::HitRect;
 
     fn owner(semantic_id: &str, mount: u64) -> PreparedTextOwner {
         PreparedTextOwner::new(

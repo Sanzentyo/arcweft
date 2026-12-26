@@ -361,6 +361,28 @@ impl Engine {
                     .map(|value| value.map(RuntimeExactInteger::into_runtime_value))
             }};
         }
+        macro_rules! float {
+            ($ty:ty, $kind:ident) => {{
+                if !function.inputs.iter().all(|input| {
+                    input.abi()
+                        == RuntimePureInputType::Float(
+                            arcweft_primitives::float::FloatFormat::$kind,
+                        )
+                }) {
+                    return Ok(None);
+                }
+                let mut pack = [<$ty>::default(); 4];
+                for (index, slot) in pack.iter_mut().take(arity).enumerate() {
+                    let RuntimeValue::$kind(supplied) = value(index)? else {
+                        return Ok(None);
+                    };
+                    *slot = *supplied;
+                }
+                backend
+                    .call_float_slice(function, &pack[..arity])
+                    .map(|value| value.map(RuntimeValue::$kind))
+            }};
+        }
         match function.output_type {
             RuntimePureOutputType::I8 => exact!(i8, I8),
             RuntimePureOutputType::I16 => exact!(i16, I16),
@@ -411,43 +433,20 @@ impl Engine {
                     .call_i64_slice(function, &pack[..arity])
                     .map(|value| value.map(RuntimeValue::i64))
             }
-            RuntimePureOutputType::F32 => {
-                if !function
-                    .inputs
-                    .iter()
-                    .all(|input| input.abi() == RuntimePureInputType::F32)
-                {
-                    return Ok(None);
-                }
-                let mut pack = [0f32; 4];
-                for (index, slot) in pack.iter_mut().take(arity).enumerate() {
-                    let RuntimeValue::F32(supplied) = value(index)? else {
-                        return Ok(None);
-                    };
-                    *slot = *supplied;
-                }
-                backend
-                    .call_f32_slice(function, &pack[..arity])
-                    .map(|value| value.map(RuntimeValue::F32))
+            RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::F16) => {
+                float!(crate::value::F16, F16)
             }
-            RuntimePureOutputType::F64 => {
-                if !function
-                    .inputs
-                    .iter()
-                    .all(|input| input.abi() == RuntimePureInputType::F64)
-                {
-                    return Ok(None);
-                }
-                let mut pack = [0f64; 4];
-                for (index, slot) in pack.iter_mut().take(arity).enumerate() {
-                    let RuntimeValue::F64(supplied) = value(index)? else {
-                        return Ok(None);
-                    };
-                    *slot = *supplied;
-                }
-                backend
-                    .call_f64_slice(function, &pack[..arity])
-                    .map(|value| value.map(RuntimeValue::F64))
+            RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::BF16) => {
+                float!(crate::value::BF16, BF16)
+            }
+            RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::F128) => {
+                float!(crate::value::F128, F128)
+            }
+            RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::F32) => {
+                float!(f32, F32)
+            }
+            RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::F64) => {
+                float!(f64, F64)
             }
             RuntimePureOutputType::Bool | RuntimePureOutputType::Value => Ok(None),
         }

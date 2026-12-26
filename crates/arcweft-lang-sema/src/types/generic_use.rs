@@ -978,8 +978,8 @@ mod tests {
             &incoming,
         )
         .expect("scoped occurrence inventory");
-        assert_eq!(uses.types(), &[type_key.clone()]);
-        assert_eq!(uses.consts(), &[const_key.clone()]);
+        assert_eq!(uses.types(), std::slice::from_ref(&type_key));
+        assert_eq!(uses.consts(), std::slice::from_ref(&const_key));
         assert_eq!(uses.first_type_use(&type_key), Some(1));
         assert_eq!(uses.first_const_use(&const_key), Some(1));
     }

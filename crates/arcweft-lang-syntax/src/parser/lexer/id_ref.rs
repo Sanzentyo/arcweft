@@ -5,7 +5,7 @@ use arcweft_source::SourceRange;
 use crate::grammar::kinds::SyntaxKind;
 use crate::id_ref::{
     AuthoredIdRef, AuthoredIdRoot, AuthoredIdSegment, SyntaxIdRefComponent, SyntaxIdRefIssue,
-    SyntaxIdRefPart, SyntaxIdRefShape, SyntaxIdRefSyntax,
+    SyntaxIdRefPart, SyntaxIdRefPrefix, SyntaxIdRefShape, SyntaxIdRefSyntax,
 };
 use crate::name::{SyntaxName, is_identifier_continue};
 
@@ -114,10 +114,7 @@ pub(in crate::parser) fn typed_entity_reference_source(
     source: SourceRange,
     spelling: &str,
 ) -> EntityReferenceLexemeProjection {
-    let components = entity_reference_components(source, spelling);
-    let absolute = components
-        .iter()
-        .any(|component| component.part() == SyntaxIdRefPart::AbsoluteMarker);
+    let (prefix, components) = entity_reference_components(source, spelling);
     let family_component = components
         .iter()
         .find(|component| component.part() == SyntaxIdRefPart::Family)
@@ -133,17 +130,10 @@ pub(in crate::parser) fn typed_entity_reference_source(
         .collect::<Vec<_>>();
     let segment_count = u32::try_from(segment_components.len())
         .expect("entity token length bounds semantic segment ordinals");
-    let shape = SyntaxIdRefShape::new(
-        absolute,
-        family_component.is_some(),
-        parent_count,
-        segment_count,
-    );
+    let shape = SyntaxIdRefShape::new(prefix, parent_count, segment_count);
     let value = (|| {
-        let root = if absolute {
-            Ok(AuthoredIdRoot::Absolute {
-                delimited: spelling.starts_with("@<"),
-            })
+        let root = if let SyntaxIdRefPrefix::Absolute { delimited } = prefix {
+            Ok(AuthoredIdRoot::Absolute { delimited })
         } else if let Some(family) = family_component {
             SyntaxName::try_new(family.spelling(spelling))
                 .map(|family| AuthoredIdRoot::FamilyRelative {
@@ -177,7 +167,7 @@ pub(in crate::parser) fn typed_entity_reference_source(
         Ok(AuthoredIdRef::new(root, segments))
     })();
     let empty_marker_family = if matches!(value, Err(SyntaxIdRefIssue::MissingSuffix))
-        && !absolute
+        && !shape.has_absolute_marker()
         && parent_count == 0
     {
         match family_component {
@@ -196,16 +186,19 @@ pub(in crate::parser) fn typed_entity_reference_source(
             .map(|component| SyntaxIdRefComponent::new(component.part(), component.range()))
             .collect(),
         empty_marker_family,
-        unclosed_delimited_absolute: spelling.starts_with("@<") && !spelling.ends_with('>'),
+        unclosed_delimited_absolute: matches!(
+            prefix,
+            SyntaxIdRefPrefix::Absolute { delimited: true }
+        ) && !spelling.ends_with('>'),
     }
 }
 
 fn entity_reference_components(
     source: SourceRange,
     spelling: &str,
-) -> Vec<EntityReferenceLexemeComponent> {
+) -> (SyntaxIdRefPrefix, Vec<EntityReferenceLexemeComponent>) {
     if !spelling.starts_with('@') {
-        return Vec::new();
+        return (SyntaxIdRefPrefix::Implicit, Vec::new());
     }
 
     let mut output = Vec::new();
@@ -224,7 +217,7 @@ fn entity_reference_components(
             spelling.len()
         };
         push_suffix_segments(&mut output, source, spelling, 2, body_end);
-        return output;
+        return (SyntaxIdRefPrefix::Absolute { delimited: true }, output);
     }
 
     let after_at = &spelling['@'.len_utf8()..];
@@ -254,7 +247,7 @@ fn entity_reference_components(
         let dots_end = dots_start + take_while(&spelling[dots_start..], |ch| ch == '.');
         push_dot_parent_markers(&mut output, source, dots_start, dots_end);
         push_suffix_segments(&mut output, source, spelling, dots_end, spelling.len());
-        return output;
+        return (SyntaxIdRefPrefix::FamilyDotRun, output);
     }
 
     if after_at.starts_with('.') {
@@ -262,7 +255,7 @@ fn entity_reference_components(
         let dots_end = dots_start + take_while(after_at, |ch| ch == '.');
         push_dot_parent_markers(&mut output, source, dots_start, dots_end);
         push_suffix_segments(&mut output, source, spelling, dots_end, spelling.len());
-        return output;
+        return (SyntaxIdRefPrefix::DotRun, output);
     }
 
     if after_at.starts_with("super.") {
@@ -288,7 +281,7 @@ fn entity_reference_components(
             cursor = marker_end + '.'.len_utf8();
         }
         push_suffix_segments(&mut output, source, spelling, cursor, spelling.len());
-        return output;
+        return (SyntaxIdRefPrefix::Super, output);
     }
 
     push_component(
@@ -305,7 +298,7 @@ fn entity_reference_components(
         '@'.len_utf8(),
         spelling.len(),
     );
-    output
+    (SyntaxIdRefPrefix::Absolute { delimited: false }, output)
 }
 
 fn push_component(

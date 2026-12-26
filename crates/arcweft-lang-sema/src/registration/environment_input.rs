@@ -157,8 +157,7 @@ pub enum EnvironmentTypeProjectionKind {
     U64,
     U128,
     USize,
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
     DenseNumeric(arcweft_manifest_model::RuntimeDenseNumericType),
     String,
     Char,
@@ -994,8 +993,7 @@ fn append_type_spans<'a>(root: &'a EnvironmentTypeProjectionNode, spans: &mut Ve
             | EnvironmentTypeProjectionKind::U64
             | EnvironmentTypeProjectionKind::U128
             | EnvironmentTypeProjectionKind::USize
-            | EnvironmentTypeProjectionKind::F32
-            | EnvironmentTypeProjectionKind::F64
+            | EnvironmentTypeProjectionKind::Float(_)
             | EnvironmentTypeProjectionKind::DenseNumeric(_)
             | EnvironmentTypeProjectionKind::String
             | EnvironmentTypeProjectionKind::Char

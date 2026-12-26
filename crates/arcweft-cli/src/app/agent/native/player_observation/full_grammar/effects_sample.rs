@@ -109,10 +109,22 @@ fn authored_animation_effects_follow_the_active_dialogue_and_capture_time() {
     }
     let (hidden_mask, hidden_bytes) = hidden.capture(text, "mask");
     assert_eq!(hidden_mask.content_pixels, Some(0));
-    assert!(hidden_bytes.chunks_exact(4).all(|pixel| pixel[3] == 0));
+    assert!(
+        hidden_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 0)
+    );
     let (revealed_mask, revealed_bytes) = reveal.capture(text, "mask");
     assert!(revealed_mask.content_pixels.unwrap() > 0);
-    assert!(revealed_bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    assert!(
+        revealed_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] > 0)
+    );
     assert_animated(&reveal, &later_reveal, text);
 
     for text in ["回転して膨らむ文字", "縦回転"] {
@@ -262,7 +274,9 @@ fn assert_channels(frame: &EffectsSampleFrame, text: &str, tint: impl Fn(&[u8]) 
     let (metadata, bytes) = frame.capture(text, "color");
     assert!(
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[3] > 0 && tint(pixel)),
         "{text}: {metadata:?}"
     );

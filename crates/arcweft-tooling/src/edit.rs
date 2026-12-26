@@ -50,6 +50,8 @@ pub(crate) fn report_from_edits(
 }
 
 pub(crate) fn dedupe_edits(edits: &mut Vec<TextEdit>) {
-    edits.sort_by_key(|edit| (edit.start, edit.end, edit.replacement.clone()));
+    edits.sort_unstable_by(|a, b| {
+        (a.start, a.end, &a.replacement).cmp(&(b.start, b.end, &b.replacement))
+    });
     edits.dedup();
 }

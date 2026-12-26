@@ -1,3 +1,4 @@
+use crate::value::{FloatFormat, StdFloatCallableId, StdFloatOperation};
 use crate::{
     entry::{RuntimeNominalTypeId, TypeLayoutHash},
     pattern::{RuntimeBuiltinVariantCaseIdentity, RuntimeCheckedType, RuntimeSemanticTypeId},
@@ -9,8 +10,8 @@ use crate::{
         RuntimeCallTarget, RuntimeEntityReference, RuntimeEnv, RuntimeEvalError,
         RuntimeExpressionFailure, RuntimeFmtParameterId, RuntimeIntrinsic, RuntimeIterator,
         RuntimeLocalBinding, RuntimeNominalRecordValue, RuntimeRange, RuntimeSeq,
-        RuntimeStringOperation, RuntimeUnaryOp, RuntimeValue, RuntimeValueNestingError,
-        evaluate_binary, evaluate_capacity_intrinsic, evaluate_core_iter_collect_intrinsic,
+        RuntimeStringOperation, RuntimeValue, RuntimeValueNestingError, evaluate_binary,
+        evaluate_capacity_intrinsic, evaluate_core_iter_collect_intrinsic,
         evaluate_index_intrinsic, evaluate_std_float_intrinsic, evaluate_string_intrinsic,
         runtime_sequence_dense_bool, runtime_sequence_dense_bytes, runtime_sequence_dense_chars,
         runtime_sequence_dense_durations, runtime_sequence_dense_entity_refs,
@@ -503,14 +504,6 @@ fn spare_scopes_do_not_affect_runtime_env_semantics() {
 
     env.push_scope_with_capacity(1);
     assert!(env.get(scoped).is_none());
-}
-
-#[test]
-fn runtime_operator_display_uses_surface_labels() {
-    assert_eq!(RuntimeUnaryOp::Neg.to_string(), "-");
-    assert_eq!(RuntimeUnaryOp::Not.to_string(), "!");
-    assert_eq!(RuntimeBinaryOp::Add.to_string(), "+");
-    assert_eq!(RuntimeBinaryOp::And.to_string(), "&&");
 }
 
 #[test]
@@ -1095,6 +1088,80 @@ fn literal_and_repeat_sequences_choose_dense_scalar_storage() {
 }
 
 #[test]
+fn dense_literals_and_repetition_preserve_width_and_mixed_suffixes() {
+    use arcweft_primitives::float::{BF16, F16, F128};
+
+    let half = RuntimeValue::F16(F16::from_bits(0x3c01));
+    let weight = RuntimeValue::BF16(BF16::from_bits(0x3c01));
+    let precise = RuntimeValue::F128(F128::ONE + F128::EPSILON);
+    for (value, kind, other) in [
+        (half.clone(), DenseSeqKind::F16, weight.clone()),
+        (weight.clone(), DenseSeqKind::BF16, half),
+        (precise, DenseSeqKind::F128, RuntimeValue::F64(1.0)),
+        (
+            RuntimeValue::i64(7),
+            DenseSeqKind::I64,
+            RuntimeValue::isize(7),
+        ),
+        (
+            RuntimeValue::usize(7),
+            DenseSeqKind::USize,
+            RuntimeValue::u64(7),
+        ),
+        (
+            RuntimeValue::String("移動".into()),
+            DenseSeqKind::Strings,
+            weight,
+        ),
+    ] {
+        let literal = vec![value.clone(); 3];
+        let packed = runtime_sequence_from_literal_values(literal.clone());
+        assert_eq!(packed, runtime_sequence_repeat_value(&value, 3));
+        let RuntimeValue::Seq(seq) = packed else {
+            panic!("literal must be a sequence");
+        };
+        assert_eq!(seq.dense_kind(), Some(kind));
+        assert_eq!(seq.into_values(), literal);
+
+        let mut mixed = literal;
+        mixed.extend([other, RuntimeValue::Unit, value]);
+        assert_eq!(
+            runtime_sequence_from_literal_values(mixed.clone()),
+            RuntimeValue::Seq(RuntimeSeq::Values(mixed)),
+        );
+    }
+}
+
+#[test]
+fn empty_and_nested_columns_retain_shape_without_a_scalar_guess() {
+    let empty = RuntimeValue::Tuple(Vec::new());
+    let rows = vec![
+        RuntimeValue::Tuple(vec![empty.clone(), RuntimeValue::u8(7)]),
+        RuntimeValue::Tuple(vec![empty, RuntimeValue::u8(9)]),
+    ];
+    let RuntimeValue::Seq(seq) = runtime_sequence_from_literal_values(rows.clone()) else {
+        panic!("tuple rows must be a sequence");
+    };
+    let RuntimeSeq::TupleColumns(columns) = &seq else {
+        panic!("equal tuple widths must use columns");
+    };
+    let Some(RuntimeSeq::TupleColumns(empty)) = columns.column(0) else {
+        panic!("empty tuple column lost its shape");
+    };
+    assert_eq!(empty.len(), 2);
+    assert_eq!(empty.columns(), []);
+    assert_eq!(
+        columns.column(1).unwrap().dense_kind(),
+        Some(DenseSeqKind::U8)
+    );
+    assert_eq!(seq.into_values(), rows);
+    assert_eq!(
+        runtime_sequence_from_literal_values(Vec::new()),
+        RuntimeValue::Seq(RuntimeSeq::Values(Vec::new())),
+    );
+}
+
+#[test]
 fn compound_literal_sequences_use_columnar_storage_when_shape_is_stable() {
     let RuntimeValue::Seq(tuple_seq) = runtime_sequence_from_literal_values(vec![
         RuntimeValue::Tuple(vec![RuntimeValue::i64(1), RuntimeValue::Bool(true)]),
@@ -1213,13 +1280,20 @@ fn dense_sequence_tail_preserves_storage_strategy() {
 #[test]
 fn std_float_intrinsics_use_native_semantics_and_explicit_bit_conversion() {
     assert_eq!(
-        evaluate_std_float_intrinsic(RuntimeIntrinsic::StdF32Sqrt, &[RuntimeValue::F32(4.0)])
-            .expect("sqrt evaluates"),
+        evaluate_std_float_intrinsic(
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::Sqrt).unwrap()
+            ),
+            &[RuntimeValue::F32(4.0)]
+        )
+        .expect("sqrt evaluates"),
         Some(RuntimeValue::F32(2.0))
     );
     assert_eq!(
         evaluate_std_float_intrinsic(
-            RuntimeIntrinsic::StdF32MulAdd,
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::MulAdd).unwrap()
+            ),
             &[
                 RuntimeValue::F32(2.0),
                 RuntimeValue::F32(3.0),
@@ -1230,13 +1304,20 @@ fn std_float_intrinsics_use_native_semantics_and_explicit_bit_conversion() {
         Some(RuntimeValue::F32(10.0))
     );
     assert_eq!(
-        evaluate_std_float_intrinsic(RuntimeIntrinsic::StdF32ToBits, &[RuntimeValue::F32(-0.0)])
-            .expect("to_bits evaluates"),
+        evaluate_std_float_intrinsic(
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::ToBits).unwrap()
+            ),
+            &[RuntimeValue::F32(-0.0)]
+        )
+        .expect("to_bits evaluates"),
         Some(RuntimeValue::u32((-0.0f32).to_bits()))
     );
     assert_eq!(
         evaluate_std_float_intrinsic(
-            RuntimeIntrinsic::StdF32FromBits,
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::FromBits).unwrap()
+            ),
             &[RuntimeValue::u32(f32::NAN.to_bits())]
         )
         .expect("from_bits evaluates")
@@ -1247,8 +1328,13 @@ fn std_float_intrinsics_use_native_semantics_and_explicit_bit_conversion() {
         Some(f32::NAN.to_bits())
     );
     assert_eq!(
-        evaluate_std_float_intrinsic(RuntimeIntrinsic::StdF64ToF32, &[RuntimeValue::F64(1.5)])
-            .expect("to_f32 evaluates"),
+        evaluate_std_float_intrinsic(
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F64, StdFloatOperation::ToF32).unwrap()
+            ),
+            &[RuntimeValue::F64(1.5)]
+        )
+        .expect("to_f32 evaluates"),
         Some(RuntimeValue::F32(1.5))
     );
 }

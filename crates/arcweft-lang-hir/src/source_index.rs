@@ -10,6 +10,7 @@ mod flow_role;
 mod item_projection;
 mod item_role;
 mod match_projection;
+mod owner_rows;
 mod pattern_projection;
 mod stmt_projection;
 mod style_role;
@@ -240,9 +241,9 @@ pub enum HirMatchArmSourcePart {
     Value,
 }
 
-/// Exact source components of one root compact Choice arm.
+/// Exact source components of a Choice option in lexical preorder.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum HirChoiceCompactArmSourcePart {
+pub enum HirChoiceOptionSourcePart {
     Whole,
     Identity,
     GotoTarget,
@@ -377,9 +378,10 @@ pub enum HirExprSourceRole {
         part: HirMatchArmSourcePart,
     },
     ChoiceIdentity,
-    ChoiceCompactArm {
+    ChoiceFallbackTarget,
+    ChoiceOption {
         arm: u32,
-        part: HirChoiceCompactArmSourcePart,
+        part: HirChoiceOptionSourcePart,
     },
     ThreadModifier,
     ThreadName,

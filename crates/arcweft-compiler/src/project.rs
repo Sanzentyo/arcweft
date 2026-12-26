@@ -12,6 +12,7 @@ mod dialogue_profile;
 mod entry_runtime;
 #[cfg(test)]
 mod entry_tests;
+mod failure;
 mod registration;
 
 pub use analysis::{ProjectAnalysisLease, ProjectCompilationLease};
@@ -26,6 +27,7 @@ pub use dialogue_profile::{
 };
 pub(crate) use entry_runtime::EntryRuntimeProjection;
 use entry_runtime::runtime_entry_lowering_input;
+pub use failure::ProjectCompileFailureReport;
 pub use registration::{
     AcceptedLaunchProfileInput, ProjectCompilationContext, ProjectEntrySelection,
     ProjectEntrySelectionKind,
@@ -58,7 +60,7 @@ use arcweft_lang_sema::{
 use arcweft_lang_syntax::{
     ast::module_path::CanonicalModulePath,
     incremental::{ParsedSource, SyntaxDiagnostic, SyntaxParseStats},
-    lint::{SyntaxLint, SyntaxLintSeverity, lint_id_policy},
+    lint::{SyntaxLint, lint_id_policy},
 };
 use arcweft_manifest_model::ProjectLocaleSpec;
 use arcweft_presentation::fx::FxDefinition;
@@ -115,7 +117,7 @@ pub enum ProjectCompileCacheStatus {
 pub struct ProjectCompileDiagnostic {
     module: Option<CanonicalModulePath>,
     stage: ProjectCompileStage,
-    source: Option<ProjectDiagnosticSource>,
+    sources: Vec<ProjectDiagnosticSource>,
     syntax_diagnostic: Option<SyntaxDiagnostic>,
     diagnostic: Diagnostic,
 }
@@ -139,6 +141,7 @@ pub struct CompiledProjectModule {
 
 /// Compiler-owned final-HIR session reused only within one process build session.
 pub struct ProjectCompilationSession {
+    constants: arcweft_runtime_plan::flow::ConstValues,
     hir: HirDatabase,
     accepted_hir_project: Option<(HirProjectCacheKey, Arc<HirProject>)>,
 }
@@ -165,6 +168,7 @@ pub struct ProjectCompileUnitSummary {
 
 /// Fully compiled project bound to one exact module-preserving HIR generation.
 pub struct CompiledProject {
+    constants: arcweft_runtime_plan::flow::ConstValues,
     analysis: Arc<ProjectAnalysisLease>,
     verification: Arc<VerificationReport>,
     style: style::CompiledViewStyleArtifact,
@@ -235,15 +239,26 @@ impl std::fmt::Debug for CompiledProject {
     }
 }
 
+/// Original cause when a phase rejects a typed semantic or lowering operation.
+#[derive(Debug, Error)]
+pub enum ProjectCompileCause {
+    #[error(transparent)]
+    Semantic(Box<FinalSemanticAnalysisError>),
+    #[error(transparent)]
+    Reachability(Box<lower::RuntimeReachabilityProjectionError>),
+    #[error(transparent)]
+    Projection(Box<lower::RuntimeSemanticProjectionError>),
+}
+
 /// Project compilation failure.
 #[derive(Debug, Error)]
 #[error("Arcweft project compilation failed during {stage}")]
 pub struct ProjectCompileError {
-    stage: &'static str,
+    stage: ProjectCompileStage,
     diagnostics: Vec<ProjectCompileDiagnostic>,
     lease: Option<ProjectCompilationLease>,
     #[source]
-    semantic_error: Option<Box<FinalSemanticAnalysisError>>,
+    cause: Option<ProjectCompileCause>,
 }
 
 impl ProjectCompileStage {
@@ -264,6 +279,12 @@ impl ProjectCompileStage {
             Self::DialogueProfileAdmission => "dialogue-profile-admission",
             Self::RuntimePlanLower => "runtime-plan-lower",
         }
+    }
+}
+
+impl std::fmt::Display for ProjectCompileStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -290,8 +311,25 @@ impl ProjectCompileDiagnostic {
         self.stage
     }
 
-    pub const fn source(&self) -> Option<&ProjectDiagnosticSource> {
-        self.source.as_ref()
+    /// The snapshot identified by the primary span, or the reporting module
+    /// for a diagnostic without a primary span.
+    pub fn source(&self) -> Option<&ProjectDiagnosticSource> {
+        match self.diagnostic.span() {
+            Some(span) => self.source_for(span.source()),
+            None => self.sources.first(),
+        }
+    }
+
+    /// Only documents used by the primary span, related labels and edits
+    /// are retained on linked diagnostics. Paths alone never select a revision.
+    pub fn source_for(&self, id: &SourceDocumentIdentity) -> Option<&ProjectDiagnosticSource> {
+        self.sources
+            .iter()
+            .find(|source| source.document().identity() == id)
+    }
+
+    pub fn sources(&self) -> &[ProjectDiagnosticSource] {
+        &self.sources
     }
 
     /// Original revision-bound grammar diagnostic, when syntax recovery produced it.
@@ -402,6 +440,7 @@ impl ProjectCompilationSession {
         Ok(Self {
             hir: HirDatabase::try_new()?,
             accepted_hir_project: None,
+            constants: arcweft_runtime_plan::flow::ConstValues::default(),
         })
     }
 
@@ -431,6 +470,13 @@ impl HirProjectCacheKey {
 }
 
 impl CompiledProject {
+    /// Evidence for every evaluated const in this generation.
+    pub fn const_queries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &arcweft_runtime_plan::flow::ConstQuery> {
+        self.constants.queries()
+    }
+
     /// Exact semantic ancestor of this verified and lowered project.
     pub const fn analysis_lease(&self) -> &Arc<ProjectAnalysisLease> {
         &self.analysis
@@ -600,7 +646,8 @@ fn compile_project_with_optional_profile<C: ProjectCompileCache>(
     cache: &mut C,
     profile: Option<&mut arcweft_profile::Recorder<'_>>,
 ) -> Result<CompiledProject, ProjectCompileError> {
-    assemble_project_with_cache(
+    let previous = session.constants.clone();
+    let product = assemble_project_with_cache(
         session,
         project,
         parsed_sources,
@@ -608,9 +655,11 @@ fn compile_project_with_optional_profile<C: ProjectCompileCache>(
         cache,
         profile,
         |analysis, executable, profile| {
-            compile_analyzed_project(analysis, executable, project, context, profile)
+            compile_analyzed_project(analysis, executable, project, context, &previous, profile)
         },
-    )
+    )?;
+    session.constants = product.constants.clone();
+    Ok(product)
 }
 
 /// Admits the project through final semantic analysis for verification and tooling.
@@ -644,6 +693,7 @@ fn compile_analyzed_project(
     executable: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
     project: &ProjectSources,
     context: &ProjectCompilationContext,
+    previous: &arcweft_runtime_plan::flow::ConstValues,
     mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
 ) -> Result<CompiledProject, ProjectCompileError> {
     use arcweft_profile::{Phase, Recorder, measure};
@@ -711,13 +761,7 @@ fn compile_analyzed_project(
         )?;
         Ok(reachability)
     })
-    .map_err(|error| {
-        let code = error.diagnostic_code();
-        linked_error(
-            ProjectCompileStage::RuntimePlanLower,
-            [Diagnostic::new(DiagnosticSeverity::Error, error.to_string()).with_code(code)],
-        )
-    })?;
+    .map_err(runtime_reachability_error)?;
     if let Some((profile, start)) = profile.as_deref_mut().zip(plan_start) {
         profile.record_since(Phase::RuntimePlan, start);
     }
@@ -761,19 +805,22 @@ fn compile_analyzed_project(
         profile.record_since(Phase::ViewLowering, start);
     }
     let plan_start = profile.as_deref().map(Recorder::now_millis);
-    let pure_programs = view_product.runtime_programs().iter().map(|program| {
-        let fact = lower::programs::project_view(program,
-            registered_world.symbols(), registered_world, final_analysis)?;
-        if fact.result().identity().as_bytes() != program.result().as_bytes() {
-            return Err(lower::RuntimeSemanticProjectionError::Facts(Box::new(
-                arcweft_runtime_plan::semantic_facts::RuntimeSemanticFactsError::InvalidPureProgram { program: program.id() },
-            )));
-        }
-        Ok(fact)
-    }).collect::<Result<Vec<_>, lower::RuntimeSemanticProjectionError>>().map_err(|error| {
-        linked_error(ProjectCompileStage::RuntimePlanLower,
-            [Diagnostic::new(DiagnosticSeverity::Error, error.to_string()).with_code(error.diagnostic_code())])
-    })?;
+    let pure_programs = view_product.runtime_programs().iter()
+        .map(|program| {
+            let fact = lower::programs::project_view(
+                program,registered_world.symbols(),registered_world,final_analysis,
+            )?;
+            if fact.result().identity().as_bytes() != program.result().as_bytes() {
+                return Err(lower::RuntimeSemanticProjectionError::Facts(Box::new(
+                    arcweft_runtime_plan::semantic_facts::RuntimeSemanticFactsError::InvalidPureProgram {
+                        program: program.id(),
+                    },
+                )));
+            }
+            Ok(fact)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| runtime_projection_error(executable,context,error))?;
     let program_reachability = lower::project_program_reachability(
         executable,
         registered_world.symbols(),
@@ -788,13 +835,7 @@ fn compile_analyzed_project(
         )?;
         Ok(reachability)
     })
-    .map_err(|error| {
-        let code = error.diagnostic_code();
-        linked_error(
-            ProjectCompileStage::RuntimePlanLower,
-            [Diagnostic::new(DiagnosticSeverity::Error, error.to_string()).with_code(code)],
-        )
-    })?;
+    .map_err(runtime_reachability_error)?;
     let dialogue_profile_input = if let Some(input) = context.accepted_launch_profile() {
         dialogue_profile::DialogueProfileAdmissionInput::Launch(input)
     } else {
@@ -836,28 +877,23 @@ fn compile_analyzed_project(
             [error.diagnostic()],
         )
     })?;
-    let runtime_facts = lower::project_runtime_semantic_facts_with_programs_and_fx(
-        executable,
-        registered_world.symbols(),
-        registered_world,
-        final_analysis,
-        &verification,
+    let runtime_facts = lower::RuntimeProjection {
+        project: executable,
+        symbols: registered_world.symbols(),
+        world: registered_world,
+        analysis: final_analysis,
+        verification: &verification,
+        dialogue_profile: Some(&dialogue_profile),
+        fx_catalog: &fx_catalog,
+        instantiation_control: context.instantiation_control(),
+    }
+    .project_products(
         &runtime_reachability,
-        &program_reachability,
+        Some(&program_reachability),
         &pure_programs,
-        Some(&dialogue_profile),
-        &fx_catalog,
-        context.instantiation_control(),
+        Some(previous),
     )
-    .map_err(|error| {
-        linked_error(
-            ProjectCompileStage::RuntimePlanLower,
-            [
-                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                    .with_code(error.diagnostic_code()),
-            ],
-        )
-    })?;
+    .map_err(|error| runtime_projection_error(executable, context, error))?;
     let entry_runtime_input = runtime_entry_lowering_input(
         executable,
         registered_world,
@@ -867,15 +903,7 @@ fn compile_analyzed_project(
         &runtime_facts,
         context.command_policy(),
     )
-    .map_err(|error| {
-        linked_error(
-            ProjectCompileStage::RuntimePlanLower,
-            [
-                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                    .with_code("compiler.entry_runtime_projection"),
-            ],
-        )
-    })?;
+    .map_err(|error| linked_error(ProjectCompileStage::RuntimePlanLower, [error.diagnostic()]))?;
     let prepared = arcweft_runtime_plan::flow::prepare_runtime_plan_with_stats(
         executable,
         &runtime_facts,
@@ -884,10 +912,7 @@ fn compile_analyzed_project(
     .map_err(|errors| {
         linked_error(
             ProjectCompileStage::RuntimePlanLower,
-            errors.into_iter().map(|error| {
-                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                    .with_code("compiler.runtime_plan_lower")
-            }),
+            errors.into_iter().map(|error| error.diagnostic()),
         )
     })?;
     view_product
@@ -910,10 +935,7 @@ fn compile_analyzed_project(
         .map_err(|errors| {
             linked_error(
                 ProjectCompileStage::RuntimePlanLower,
-                errors.into_iter().map(|error| {
-                    Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                        .with_code("compiler.runtime_plan_lower")
-                }),
+                errors.into_iter().map(|error| error.diagnostic()),
             )
         })?;
     runtime_plan.plan.verify().map_err(|error| {
@@ -936,6 +958,7 @@ fn compile_analyzed_project(
         profile.record_since(Phase::RuntimePlan, start);
     }
     Ok(CompiledProject {
+        constants: runtime_facts.const_values().clone(),
         analysis: Arc::clone(analysis),
         verification: Arc::new(verification.into_report()),
         style,
@@ -1067,7 +1090,7 @@ where
                 ProjectCompileDiagnostic {
                     module: Some(module.module().clone()),
                     stage: ProjectCompileStage::TypeCheck,
-                    source: Some(source.clone()),
+                    sources: vec![source.clone()],
                     syntax_diagnostic: None,
                     diagnostic: projected.into_diagnostic(),
                 }
@@ -1085,6 +1108,16 @@ where
 
         let (analysis, executable) =
             measure(profile.as_deref_mut(), Phase::SemanticAnalysis, || {
+                if tooling
+                    .diagnostics()
+                    .iter()
+                    .any(|issue| issue.stage() == ProjectCompileStage::Lint)
+                {
+                    return Err(linked_error(
+                        ProjectCompileStage::Lint,
+                        std::iter::empty::<Diagnostic>(),
+                    ));
+                }
                 if has_semantic_tail_diagnostics {
                     return Err(linked_error(
                         ProjectCompileStage::TypeCheck,
@@ -1097,14 +1130,34 @@ where
                     context,
                 )?;
                 let executable = hir_project.analysis_view().map_err(|error| {
+                    let arcweft_lang_hir::project::HirProjectAnalysisError::RecoveredModule {
+                        module,
+                        ..
+                    } = error;
                     linked_error(
                         ProjectCompileStage::Readiness,
-                        [
-                            Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                                .with_code("hir.project.analysis"),
-                        ],
+                        [Diagnostic::new(
+                            DiagnosticSeverity::Error,
+                            format!(
+                                "fix the syntax errors in module `{module}` before compiling it"
+                            ),
+                        )
+                        .with_code("hir.project.analysis")],
                     )
                 })?;
+                // A complete HIR can still carry a blocking declaration lint.
+                // Preserve the tooling lease and its original diagnostics, but
+                // never publish an executable or cache entry in that case.
+                if let Some(blocking) = tooling
+                    .diagnostics()
+                    .iter()
+                    .find(|issue| issue.diagnostic().severity() == DiagnosticSeverity::Error)
+                {
+                    return Err(linked_error(
+                        blocking.stage(),
+                        std::iter::empty::<Diagnostic>(),
+                    ));
+                }
                 let semantic_cancellation = AtomicBool::new(false);
                 let final_analysis = Arc::new(
                     analyze_final_project(
@@ -1115,14 +1168,11 @@ where
                             .with_assertion_build_profile(context.assertion_build_profile()),
                     )
                     .map_err(|error| match error {
-                        FinalSemanticProjectError::Semantic(error) => {
-                            let diagnostic = error.source_diagnostic().unwrap_or_else(|| {
-                                Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                                    .with_code(error.diagnostic_code())
-                            });
-                            linked_error(ProjectCompileStage::TypeCheck, [diagnostic])
-                                .with_semantic_error(error)
-                        }
+                        FinalSemanticProjectError::Semantic(error) => linked_error(
+                            ProjectCompileStage::TypeCheck,
+                            error.diagnostics_for(executable),
+                        )
+                        .with_cause(ProjectCompileCause::Semantic(error)),
                         FinalSemanticProjectError::Entry(diagnostics) => {
                             linked_error_with_registration_sources(
                                 ProjectCompileStage::EntryBinding,
@@ -1335,8 +1385,9 @@ where
                         ProjectCompileStage::Lint,
                         lints
                             .iter()
-                            .filter(|lint| lint.severity() == SyntaxLintSeverity::Error)
-                            .map(|lint| lint.diagnostic(parsed.document())),
+                            .filter(|lint| lint.severity() == DiagnosticSeverity::Error)
+                            .map(SyntaxLint::diagnostic)
+                            .cloned(),
                     )
                     .diagnostics,
                 );
@@ -1380,15 +1431,7 @@ where
                 .map(|document| document.identity()),
             hir_lowering_control,
         )
-        .map_err(|error| {
-            linked_error(
-                ProjectCompileStage::HirLower,
-                [
-                    Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                        .with_code("hir.lower.project_transaction"),
-                ],
-            )
-        })?;
+        .map_err(|error| hir_project_lower_error(&error, "hir.lower.project_transaction"))?;
     let headers = transaction.headers().cloned().collect::<Vec<_>>();
     let generation = Arc::clone(transaction.generation());
     let header_view = transaction.header_view();
@@ -1415,15 +1458,7 @@ where
     })?;
     let outputs = transaction
         .publish_modules_with_semantic_facts(hir_database, classification.into_facts())
-        .map_err(|error| {
-            linked_error(
-                ProjectCompileStage::HirLower,
-                [
-                    Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
-                        .with_code("hir.lower.project_publish"),
-                ],
-            )
-        })?;
+        .map_err(|error| hir_project_lower_error(&error, "hir.lower.project_publish"))?;
     let mut modules = Vec::with_capacity(outputs.len());
     for hir in outputs {
         let module = hir.key().path().clone();
@@ -1587,20 +1622,40 @@ fn module_error(
     let module = module_source.module().clone();
     let source = ProjectDiagnosticSource::new(document.clone());
     ProjectCompileError {
-        stage: stage.as_str(),
+        stage,
         diagnostics: diagnostics
             .into_iter()
             .map(|diagnostic| ProjectCompileDiagnostic {
                 module: Some(module.clone()),
                 stage,
-                source: Some(source.clone()),
+                sources: vec![source.clone()],
                 syntax_diagnostic: None,
                 diagnostic,
             })
             .collect(),
         lease: None,
-        semantic_error: None,
+        cause: None,
     }
+}
+
+fn hir_project_lower_error(
+    error: &arcweft_lang_hir::lowering::HirLowerFailure,
+    phase: &'static str,
+) -> ProjectCompileError {
+    use arcweft_lang_hir::lowering::HirLowerFailure;
+    use arcweft_lang_syntax::patterns::PatternOrBindingIssue;
+
+    let code = match error {
+        HirLowerFailure::OrAlternativeBindingsMismatch { issue, .. } => match issue {
+            PatternOrBindingIssue::CountMismatch { .. } => "hir.pattern.or_binding_count",
+            PatternOrBindingIssue::PositionMismatch { .. } => "hir.pattern.or_binding_position",
+        },
+        _ => phase,
+    };
+    linked_error(
+        ProjectCompileStage::HirLower,
+        [Diagnostic::new(DiagnosticSeverity::Error, error.to_string()).with_code(code)],
+    )
 }
 
 fn module_parse_diagnostics(
@@ -1613,27 +1668,12 @@ fn module_parse_diagnostics(
     diagnostics
         .iter()
         .cloned()
-        .map(|syntax_diagnostic| {
-            let mut diagnostic =
-                Diagnostic::new(DiagnosticSeverity::Error, syntax_diagnostic.message())
-                    .with_code(syntax_diagnostic.code())
-                    .with_label(DiagnosticLabel::primary(
-                        syntax_diagnostic.primary().clone(),
-                        None,
-                    ));
-            if let Some(related) = syntax_diagnostic.related() {
-                diagnostic = diagnostic.with_label(DiagnosticLabel::secondary(
-                    related.clone(),
-                    Some("related syntax recovery".to_owned()),
-                ));
-            }
-            ProjectCompileDiagnostic {
-                module: Some(module.clone()),
-                stage: ProjectCompileStage::Parse,
-                source: Some(source.clone()),
-                diagnostic,
-                syntax_diagnostic: Some(syntax_diagnostic),
-            }
+        .map(|syntax_diagnostic| ProjectCompileDiagnostic {
+            module: Some(module.clone()),
+            stage: ProjectCompileStage::Parse,
+            sources: vec![source.clone()],
+            diagnostic: syntax_diagnostic.diagnostic(),
+            syntax_diagnostic: Some(syntax_diagnostic),
         })
         .collect()
 }
@@ -1713,19 +1753,19 @@ fn linked_error(
     diagnostics: impl IntoIterator<Item = Diagnostic>,
 ) -> ProjectCompileError {
     ProjectCompileError {
-        stage: stage.as_str(),
+        stage,
         diagnostics: diagnostics
             .into_iter()
             .map(|diagnostic| ProjectCompileDiagnostic {
                 module: None,
                 stage,
-                source: None,
+                sources: Vec::new(),
                 syntax_diagnostic: None,
                 diagnostic,
             })
             .collect(),
         lease: None,
-        semantic_error: None,
+        cause: None,
     }
 }
 
@@ -1740,7 +1780,7 @@ fn project_verification_diagnostic(
             context
                 .facts()
                 .documents()
-                .find(|document| document.identity() == &source.source)
+                .find(|document| document.identity() == source.source())
         })
         .map_or_else(
             || {
@@ -1756,29 +1796,63 @@ fn linked_error_with_registration_sources(
     facts: &ProjectRegistrationFacts,
     diagnostics: impl IntoIterator<Item = Diagnostic>,
 ) -> ProjectCompileError {
-    ProjectCompileError {
-        stage: stage.as_str(),
-        diagnostics: diagnostics
-            .into_iter()
-            .map(|diagnostic| {
-                let source = diagnostic.span().and_then(|span| {
-                    facts
-                        .documents()
-                        .find(|document| document.identity() == span.source())
-                        .map(|document| ProjectDiagnosticSource::new(document.as_ref().clone()))
-                });
-                ProjectCompileDiagnostic {
-                    module: None,
-                    stage,
-                    source,
-                    syntax_diagnostic: None,
-                    diagnostic,
+    linked_error(stage, diagnostics).with_sources(facts.documents().map(|doc| (None, doc.as_ref())))
+}
+
+fn runtime_reachability_error(
+    error: lower::RuntimeReachabilityProjectionError,
+) -> ProjectCompileError {
+    let diagnostic = Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+        .with_code(error.diagnostic_code());
+    linked_error(ProjectCompileStage::RuntimePlanLower, [diagnostic])
+        .with_cause(ProjectCompileCause::Reachability(Box::new(error)))
+}
+
+fn runtime_projection_error(
+    project: arcweft_lang_hir::project::HirAnalysisProjectView<'_>,
+    context: &ProjectCompilationContext,
+    error: lower::RuntimeSemanticProjectionError,
+) -> ProjectCompileError {
+    use arcweft_lang_hir::source_index::{HirExprSourceRole, HirSourceQuery};
+    use lower::RuntimeSemanticProjectionError as Error;
+    let mut diagnostic = Diagnostic::new(DiagnosticSeverity::Error, error.to_string())
+        .with_code(error.diagnostic_code());
+    let label = match &error {
+        Error::ConstEval { span, .. } => Some((span.clone(), "const block")),
+        Error::CharacterDisplayName { owner, .. }
+        | Error::MissingInterpolationWitness { owner }
+        | Error::Dialogue {
+            owner: Some(owner), ..
+        } => project
+            .modules()
+            .find(|(_, module)| module.module_id() == owner.module())
+            .and_then(|(_, module)| {
+                // A postfix selector can allocate a semantic expression at an
+                // insertion point. Its line site owns the authored application.
+                if let Some(site) = module.dialogue_line_sites().for_semantic_expr(*owner) {
+                    return Some(site.application_span().clone());
                 }
+                module
+                    .source_anchor(HirSourceQuery::Expr {
+                        owner: *owner,
+                        role: HirExprSourceRole::Whole,
+                    })
+                    .ok()
+                    .flatten()
             })
-            .collect(),
-        lease: None,
-        semantic_error: None,
+            .map(|span| (span, "dialogue expression")),
+        _ => None,
+    };
+    if let Some((span, description)) = label {
+        diagnostic =
+            diagnostic.with_label(DiagnosticLabel::primary(span, Some(description.to_owned())));
     }
+    linked_error_with_compilation_sources(
+        ProjectCompileStage::RuntimePlanLower,
+        context,
+        [diagnostic],
+    )
+    .with_cause(ProjectCompileCause::Projection(Box::new(error)))
 }
 
 fn linked_error_with_compilation_sources(
@@ -1786,54 +1860,87 @@ fn linked_error_with_compilation_sources(
     context: &ProjectCompilationContext,
     diagnostics: impl IntoIterator<Item = Diagnostic>,
 ) -> ProjectCompileError {
-    ProjectCompileError {
-        stage: stage.as_str(),
-        diagnostics: diagnostics
-            .into_iter()
-            .map(|diagnostic| {
-                let source = diagnostic.span().and_then(|span| {
-                    context
-                        .facts()
-                        .documents()
-                        .find(|document| document.identity() == span.source())
-                        .cloned()
-                        .or_else(|| {
-                            context.accepted_launch_profile().and_then(|input| {
-                                let document = input.manifest().document();
-                                (document.identity() == span.source()).then(|| Arc::clone(document))
-                            })
-                        })
-                        .map(|document| ProjectDiagnosticSource::new(document.as_ref().clone()))
-                });
-                ProjectCompileDiagnostic {
-                    module: None,
-                    stage,
-                    source,
-                    syntax_diagnostic: None,
-                    diagnostic,
-                }
-            })
-            .collect(),
-        lease: None,
-        semantic_error: None,
-    }
+    let manifest = context
+        .accepted_launch_profile()
+        .map(|input| input.manifest().document());
+    let documents = context.facts().documents().chain(manifest);
+    linked_error(stage, diagnostics).with_sources(documents.map(|doc| (None, doc.as_ref())))
 }
 
 impl ProjectCompileError {
-    fn with_semantic_error(mut self, error: Box<FinalSemanticAnalysisError>) -> Self {
-        debug_assert!(self.semantic_error.is_none());
-        self.semantic_error = Some(error);
+    /// Select only snapshots referenced by this error from already accepted
+    /// inputs. Never reopen a path, including when the project has changed.
+    fn with_sources<'a>(
+        mut self,
+        documents: impl IntoIterator<Item = (Option<&'a CanonicalModulePath>, &'a SourceDocument)>,
+    ) -> Self {
+        if self.diagnostics.is_empty() {
+            return self;
+        }
+        let documents: BTreeMap<_, _> = documents
+            .into_iter()
+            .map(|(module, document)| (document.identity(), (module, document)))
+            .collect();
+        for issue in &mut self.diagnostics {
+            let diagnostic = &issue.diagnostic;
+            let primary = diagnostic.span().map(arcweft_source::SourceSpan::source);
+            let labels = diagnostic
+                .labels()
+                .iter()
+                .map(|label| label.span().source());
+            let edits = diagnostic
+                .suggestions()
+                .iter()
+                .flat_map(arcweft_source::DiagnosticSuggestion::edits)
+                .map(|edit| edit.span().source());
+            for id in primary.into_iter().chain(labels).chain(edits) {
+                let Some(&(module, document)) = documents.get(id) else {
+                    continue;
+                };
+                if primary == Some(id) && issue.module.is_none() {
+                    issue.module = module.cloned();
+                }
+                if !issue
+                    .sources
+                    .iter()
+                    .any(|source| source.document().identity() == id)
+                {
+                    issue
+                        .sources
+                        .push(ProjectDiagnosticSource::new(document.clone()));
+                }
+            }
+        }
         self
     }
 
-    /// Original final-semantic rejection, retained without reconstructing it
-    /// from a diagnostic code, source spelling, or rendered message.
-    pub fn semantic_error(&self) -> Option<&FinalSemanticAnalysisError> {
-        self.semantic_error.as_deref()
+    fn with_cause(mut self, cause: ProjectCompileCause) -> Self {
+        debug_assert!(self.cause.is_none());
+        self.cause = Some(cause);
+        self
     }
+
+    pub const fn cause(&self) -> Option<&ProjectCompileCause> {
+        self.cause.as_ref()
+    }
+
+    /// Original final-semantic rejection from the type-check phase.
+    pub fn semantic_error(&self) -> Option<&FinalSemanticAnalysisError> {
+        match self.cause() {
+            Some(ProjectCompileCause::Semantic(error)) => Some(error),
+            _ => None,
+        }
+    }
+
     fn with_compilation_lease(mut self, lease: ProjectCompilationLease) -> Self {
         debug_assert!(self.lease.is_none());
         let tooling = lease.tooling_lease();
+        self = self.with_sources(
+            tooling
+                .modules()
+                .iter()
+                .map(|module| (Some(module.module()), module.parsed().document())),
+        );
         if !tooling.diagnostics().is_empty() {
             let mut diagnostics = tooling.diagnostics().to_vec();
             diagnostics.append(&mut self.diagnostics);
@@ -1843,7 +1950,7 @@ impl ProjectCompileError {
         self
     }
 
-    pub const fn stage(&self) -> &'static str {
+    pub const fn stage(&self) -> ProjectCompileStage {
         self.stage
     }
 

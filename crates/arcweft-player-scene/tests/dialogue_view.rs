@@ -65,8 +65,7 @@ fn dialogue_activation() -> DialogueActivationId {
 #[test]
 fn backlog_modal_owns_input_and_republishes_dialogue_after_close() {
     let presentation = vertical_ruby_dialogue_view();
-    let mut input = InputController::default();
-    input.enable_dialogue_backlog();
+    let mut input = InputController::for_player();
     let game = prepare_with_input(&presentation, PlayerFrameTime::runtime(0), &mut input);
     let launcher = game
         .scene
@@ -444,6 +443,7 @@ fn vertical_ruby_frame(line: &RuntimeLineId, view: arcweft_id::view::ViewId) -> 
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         line.clone(),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.vertical_ruby").expect("text key"),
         &template,
         support::character_plan(),

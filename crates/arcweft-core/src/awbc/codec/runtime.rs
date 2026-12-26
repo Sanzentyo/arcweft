@@ -1241,7 +1241,9 @@ impl Wire for AwbcChoiceOption {
     fn write_wire(&self, writer: &mut Writer) -> Result<(), AwbcCodecError> {
         self.public_id.write_wire(writer)?;
         self.label.write_wire(writer)?;
-        self.condition.write_wire(writer)?;
+        for slot in self.conditions.slots() {
+            slot.write_wire(writer)?;
+        }
         self.target.write_wire(writer)?;
         self.out_effect.write_wire(writer)?;
         self.effects.write_wire(writer)
@@ -1249,9 +1251,11 @@ impl Wire for AwbcChoiceOption {
 
     fn read_wire(reader: &mut Reader<'_>) -> Result<Self, AwbcCodecError> {
         Ok(Self {
-            public_id: Option::<AwbcStringId>::read_wire(reader)?,
+            public_id: AwbcStringId::read_wire(reader)?,
             label: AwbcStringId::read_wire(reader)?,
-            condition: Option::<AwbcFunctionId>::read_wire(reader)?,
+            conditions: crate::plan::ChoiceConditions::try_read(|| {
+                Option::<AwbcRegisterId>::read_wire(reader)
+            })?,
             target: Option::<AwbcFunctionId>::read_wire(reader)?,
             out_effect: Option::<AwbcEffectPlanId>::read_wire(reader)?,
             effects: Vec::<AwbcEffectPlanId>::read_wire(reader)?,

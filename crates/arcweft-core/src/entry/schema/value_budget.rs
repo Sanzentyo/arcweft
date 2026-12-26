@@ -68,12 +68,14 @@ impl super::CanonicalSink for ValidationByteSink<'_> {
 impl ValidationWork {
     /// Transfers the one counter only after all temporary validator borrows end.
     /// Failure returns the unchanged handle, so aliases cannot fork an allowance.
+    #[cfg(test)]
     pub(crate) fn try_into_state(self) -> Result<ValidationWorkState, Self> {
         Rc::try_unwrap(self.0)
             .map(RefCell::into_inner)
             .map_err(Self)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_state(state: ValidationWorkState) -> Self {
         Self(Rc::new(RefCell::new(state)))
     }
@@ -488,7 +490,7 @@ mod source_metadata_tests {
         };
         for label in ["text", "texts"] {
             let reference = RuntimeEntityReference::StructuralFlow(
-                FlowRuntimeId::from_runtime_contract("main", label).unwrap(),
+                FlowRuntimeId::fixture_with_label("main", label).unwrap(),
             );
             let live = RuntimeValue::EntityRef(reference.clone());
             let inert = AwbcRuntimeValueSnapshot::EntityRef(reference);

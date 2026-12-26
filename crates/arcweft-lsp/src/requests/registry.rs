@@ -492,15 +492,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "request guards must be dropped before registry shutdown")]
     fn shutdown_panics_when_an_active_guard_remains() {
         let registry = RequestRegistry::try_new_with_deadline(Duration::from_mins(1))
             .expect("request registry");
         let state = Arc::new(LspProfileState::new());
-        let _active = registry
+        let active = registry
             .admit(RequestId::from(99), binding(&state, 99))
             .expect("admitted request");
-
+        assert_eq!(registry.test_snapshot().active, 1);
+        assert!(std::panic::catch_unwind(|| registry.shutdown()).is_err());
+        assert_eq!(registry.test_snapshot().active, 1);
+        drop(active);
+        assert_eq!(registry.test_snapshot().active, 0);
         registry.shutdown();
     }
 

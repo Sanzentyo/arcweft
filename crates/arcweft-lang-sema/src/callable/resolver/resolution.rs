@@ -869,8 +869,9 @@ fn resolve_free_call(
         let instantiation = request
             .presentation_character_owner
             .cloned()
-            .map(|owner| CallableInstantiation::Character { owner })
-            .unwrap_or(CallableInstantiation::None);
+            .map_or(CallableInstantiation::None, |owner| {
+                CallableInstantiation::Character { owner }
+            });
         check_query_step(request)?;
         let callable = PreparedResolvedCallable::try_from_intrinsic(
             CallableCandidateId::Presentation(id),
@@ -909,41 +910,14 @@ fn resolve_free_call(
         .validated_free(path)
         .map_err(|reason| corrupt(CallableLookupKey::Free(path.clone()), reason))?
     {
-        let implicit_extensions = request
-            .implicit_extension_receiver
-            .as_ref()
-            .map(|_| {
-                candidates
-                    .as_slice()
-                    .iter()
-                    .filter(|entry| entry.primary().schema().extension_receiver().is_some())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let selected_entries = if implicit_extensions.is_empty() {
-            candidates.as_slice().iter().collect::<Vec<_>>()
-        } else {
-            implicit_extensions
-        };
-        let mut resolved = Vec::with_capacity(selected_entries.len());
-        for entry in selected_entries {
+        let mut resolved = Vec::with_capacity(candidates.as_slice().len());
+        for entry in candidates.as_slice() {
             check_query_step(request)?;
-            let instantiation = match (
-                request.implicit_extension_receiver.as_ref(),
-                entry.primary().schema().extension_receiver(),
-            ) {
-                (Some(receiver), Some(extension)) => CallableInstantiation::Extension {
-                    receiver: receiver.observed().clone(),
-                    group: extension.group(),
-                    parameter: extension.parameter(),
-                },
-                _ => CallableInstantiation::None,
-            };
             resolved.push(resolve_catalog_record(
                 entry.primary(),
                 entry.equivalent_sources(),
                 None,
-                instantiation,
+                CallableInstantiation::None,
                 request,
             )?);
         }

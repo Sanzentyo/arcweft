@@ -8,7 +8,7 @@ use super::expression::emit_expression;
 use super::lexer::LexToken;
 use super::path::emit_path;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter, expected,
     find_matching_close, find_top_level_boundary, first_significant, token_count, token_text,
     trimmed_end,
 };
@@ -21,7 +21,7 @@ use crate::grammar::entry_projection::{
     PendingEntryRouteBinding, PendingEntryRouteBindings, PendingEntryValueState,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::id_ref::AuthoredIdRoot;
 use crate::name::SyntaxName;
 
@@ -180,7 +180,7 @@ fn emit_entry_body(
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -193,7 +193,7 @@ fn emit_entry_body(
     }
 
     parser.start(SyntaxKind::EntryBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     parser.start(SyntaxKind::ItemList, SyntaxRole::Element(0));
@@ -204,15 +204,14 @@ fn emit_entry_body(
     if closed {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.entry.missing_body_close",
         );
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -383,7 +382,7 @@ fn emit_role_binding(
         PendingEntryPunctuation::Authored(range)
     } else {
         let at = parser.current_offset();
-        emit_missing_punctuation(parser, SyntaxRole::Recovery(0));
+        emit_missing_punctuation(parser, SyntaxRole::Recovery(0), FixedPunctuation::EQUALS);
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
             "syntax.entry.role_binding",
             SourceRange::new(parser.current_offset(), parser.current_offset()),
@@ -653,7 +652,11 @@ fn emit_route_arrow(parser: &mut DocumentParser<'_, '_>) -> PendingEntryPunctuat
     }
 
     let at = parser.current_offset();
-    emit_missing_punctuation(parser, SyntaxRole::Recovery(0));
+    emit_missing_punctuation(
+        parser,
+        SyntaxRole::Recovery(0),
+        FixedPunctuation::THIN_ARROW,
+    );
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
         "syntax.entry.route_arrow",
         SourceRange::new(at, at),
@@ -680,7 +683,7 @@ fn emit_route_bindings(
     end: usize,
 ) -> PendingEntryRouteBindings {
     parser.start(SyntaxKind::DelimitedGroup, SyntaxRole::Argument(0));
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     let close = find_matching_close(parser, parser.cursor(), "(")
         .unwrap_or(end)
         .min(end);
@@ -692,7 +695,12 @@ fn emit_route_bindings(
         if parser.cursor() >= close {
             break;
         }
-        let binding_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", ")"]);
+        let binding_end = super::expression::find_expression_boundary(
+            parser,
+            parser.cursor(),
+            close,
+            &[",", ")"],
+        );
         bindings.push(emit_route_binding(parser, binding_end, ordinal));
         bump_until(parser, binding_end);
         ordinal = ordinal.saturating_add(1);
@@ -707,15 +715,14 @@ fn emit_route_bindings(
     if closed {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseParenNode,
-            ")",
+            FixedPunctuation::CLOSE_PAREN,
             "syntax.entry.route_binding_close",
         );
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseParenNode,
+            FixedPunctuation::CLOSE_PAREN,
             SyntaxRole::CloseDelimiter,
         );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -756,7 +763,7 @@ fn emit_route_binding(
         PendingEntryPunctuation::Authored(range)
     } else {
         let at = parser.current_offset();
-        emit_missing_punctuation(parser, SyntaxRole::Recovery(0));
+        emit_missing_punctuation(parser, SyntaxRole::Recovery(0), FixedPunctuation::EQUALS);
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
             "syntax.entry.route_binding",
             SourceRange::new(parser.current_offset(), parser.current_offset()),
@@ -774,7 +781,7 @@ fn emit_route_binding(
         PendingEntryPunctuation::Authored(range)
     } else {
         let at = parser.current_offset();
-        emit_missing_punctuation(parser, SyntaxRole::Recovery(1));
+        emit_missing_punctuation(parser, SyntaxRole::Recovery(1), FixedPunctuation::COLON);
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
             "syntax.entry.route_binding",
             SourceRange::new(parser.current_offset(), parser.current_offset()),
@@ -963,10 +970,14 @@ fn emit_missing_entity_reference(
     )));
 }
 
-fn emit_missing_punctuation(parser: &mut DocumentParser<'_, '_>, role: SyntaxRole) {
+fn emit_missing_punctuation(
+    parser: &mut DocumentParser<'_, '_>,
+    role: SyntaxRole,
+    punctuation: FixedPunctuation,
+) {
     parser.start(SyntaxKind::MissingTokenNode, role);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: punctuation.expected(),
         at: parser.current_offset(),
     });
     parser.finish();

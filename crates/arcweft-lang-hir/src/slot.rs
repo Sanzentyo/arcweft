@@ -470,6 +470,7 @@ impl SlotSnapshot {
         self.synthetic.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn contains_key_only_synthetic(&self, key: SyntheticKey) -> bool {
         self.key_only_synthetic.contains(&key)
     }

@@ -37,7 +37,7 @@ fn choice_index_source_rejects_a_private_foreign_flow_target() {
 
 #[test]
 fn checked_choice_index_retains_symbols_relations_and_exact_source_provenance() {
-    use arcweft_lang_hir::source_index::HirChoiceCompactArmSourcePart as Part;
+    use arcweft_lang_hir::source_index::HirChoiceOptionSourcePart as Part;
     let world = fixture(SOURCE, Some(CHILD));
     let analysis = analyze(&world).unwrap();
     let project = world.project.analysis_view().unwrap();
@@ -90,8 +90,11 @@ fn checked_choice_index_retains_symbols_relations_and_exact_source_provenance() 
             id.clone(),
             ProjectGraphRelationKind::ContainsChoiceOption,
         )));
-        let (CallableDeclarationKey::Flow(flow), _) =
-            choice.gotos()[ordinal].target().flow_owner().unwrap()
+        let (CallableDeclarationKey::Flow(flow), _) = choice.routes().options()[ordinal]
+            .target()
+            .unwrap()
+            .flow_owner()
+            .unwrap()
         else {
             panic!("exact structural Flow owner");
         };
@@ -105,7 +108,7 @@ fn checked_choice_index_retains_symbols_relations_and_exact_source_provenance() 
                 module.provenance().source_identity(),
                 HirSourceQuery::Expr {
                     owner,
-                    role: HirExprSourceRole::ChoiceCompactArm {
+                    role: HirExprSourceRole::ChoiceOption {
                         arm: u32::try_from(ordinal).unwrap(),
                         part: Part::Whole,
                     },
@@ -121,7 +124,7 @@ fn checked_choice_index_retains_symbols_relations_and_exact_source_provenance() 
                 module.provenance().source_identity(),
                 HirSourceQuery::Expr {
                     owner,
-                    role: HirExprSourceRole::ChoiceCompactArm {
+                    role: HirExprSourceRole::ChoiceOption {
                         arm: u32::try_from(ordinal).unwrap(),
                         part: Part::GotoTarget,
                     },
@@ -141,8 +144,18 @@ fn checked_choice_index_retains_symbols_relations_and_exact_source_provenance() 
         );
     }
     assert_ne!(
-        choice.gotos()[0].target().flow_owner().unwrap().0,
-        choice.gotos()[1].target().flow_owner().unwrap().0
+        choice.routes().options()[0]
+            .target()
+            .unwrap()
+            .flow_owner()
+            .unwrap()
+            .0,
+        choice.routes().options()[1]
+            .target()
+            .unwrap()
+            .flow_owner()
+            .unwrap()
+            .0
     );
     let site = module
         .source_site(
@@ -229,9 +242,9 @@ flow done() -> String { return "done" }
         })
         .unwrap();
     assert_eq!(choice.0.value_type(), Some(&TypeKind::I64));
-    assert_eq!(choice.1.option_ids().len(), 2);
-    assert_eq!(choice.1.gotos().len(), 1);
-    assert_eq!(choice.1.gotos()[0].arm(), 1);
+    assert_eq!(choice.1.routes().options().len(), 2);
+    assert!(choice.1.routes().options()[0].target().is_none());
+    assert!(choice.1.routes().options()[1].target().is_some());
     assert_eq!(index.entities().len(), 5);
     assert_eq!(index.relations().len(), 4);
     for id in [public("choice.answer"), public("choice.next")] {
@@ -254,8 +267,11 @@ flow done() -> String { return "done" }
         panic!("one exact static target relation")
     };
     assert_eq!(goto.from(), &public("choice.next"));
-    let (CallableDeclarationKey::Flow(flow), _) =
-        choice.1.gotos()[0].target().flow_owner().unwrap()
+    let (CallableDeclarationKey::Flow(flow), _) = choice.1.routes().options()[1]
+        .target()
+        .unwrap()
+        .flow_owner()
+        .unwrap()
     else {
         panic!("original Flow owner")
     };

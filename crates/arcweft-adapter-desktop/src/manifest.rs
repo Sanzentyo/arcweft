@@ -7,6 +7,7 @@ use arcweft_adapter_context::manifest::{
     AdapterNominalVisibility, AdapterOpaqueTypeProducerId, AdapterParameterGroup,
     AdapterParameterPassing, AdapterParameterPresence, AdapterTypeKind,
 };
+use arcweft_desktop_contract::{CursorIcon, WindowMode};
 use arcweft_rust_abi::{
     ArcweftRustManifest, ArcweftRustPackage, ArcweftRustPackageId, ArcweftRustTypeDecl,
     ArcweftRustTypeKind, ArcweftRustTypePath, ArcweftRustTypePathSegment, ArcweftRustVariant,
@@ -36,6 +37,7 @@ pub const DESKTOP_OWNED_CURSOR_SET_POSITION_CALL: &str = "desktop.cursor.owned.s
 pub const DESKTOP_WINDOW_MODE_TYPE: &str = "WindowMode";
 pub const DESKTOP_CURSOR_ICON_TYPE: &str = "CursorIcon";
 const DESKTOP_ERROR_TYPE: &str = "DesktopError";
+const PLATFORM_ERROR_TYPE: &str = "DesktopPlatformError";
 const DESKTOP_RUST_PACKAGE_ID: &str = "arcweft-adapter-desktop";
 pub const DESKTOP_FILES_READ_CALL: &str = "desktop.files.user.read";
 pub const DESKTOP_FILES_WRITE_CALL: &str = "desktop.files.user.write";
@@ -47,11 +49,19 @@ pub const DESKTOP_EXTERNAL_OBSERVE_CALL: &str = "desktop.window.external.observe
 pub const DESKTOP_EXTERNAL_CONTROL_CALL: &str = "desktop.window.external.control";
 
 pub fn desktop_platform_manifest() -> AdapterManifest {
-    manifest(
+    let effect = AdapterEffectCapability::new("desktop.platform.read");
+    let manifest = fallible_manifest(
         DESKTOP_PLATFORM_ADAPTER_ID,
         "Desktop Platform Capabilities",
-        "desktop.platform.read",
-        [DESKTOP_CAPABILITIES_CALL],
+        PLATFORM_ERROR_TYPE,
+        &effect,
+    );
+    declare_desktop_call(
+        manifest,
+        &effect,
+        PLATFORM_ERROR_TYPE,
+        DESKTOP_CAPABILITIES_CALL,
+        signature([], AdapterTypeKind::String),
     )
 }
 
@@ -64,109 +74,156 @@ pub fn desktop_platform_manifest() -> AdapterManifest {
 /// crate rather than an error caused by project input.
 pub fn desktop_owned_window_manifest() -> AdapterManifest {
     let effect = AdapterEffectCapability::new("desktop.window.owned.control");
-    [
-        owned_call(
-            DESKTOP_OWNED_WINDOW_SET_TITLE_CALL,
-            ["desktop", "window", "owned", "set_title"],
-            [param("title", AdapterTypeKind::String)],
-        ),
-        owned_call(
-            DESKTOP_OWNED_WINDOW_SET_BOUNDS_CALL,
-            ["desktop", "window", "owned", "set_bounds"],
-            [
-                param("x", AdapterTypeKind::I32),
-                param("y", AdapterTypeKind::I32),
-                param("width", AdapterTypeKind::U32),
-                param("height", AdapterTypeKind::U32),
-            ],
-        ),
-        owned_call(
-            DESKTOP_OWNED_WINDOW_SET_MODE_CALL,
-            ["desktop", "window", "owned", "set_mode"],
-            [window_mode_param()],
-        ),
-        owned_call(
-            DESKTOP_OWNED_WINDOW_REQUEST_FOCUS_CALL,
-            ["desktop", "window", "owned", "request_focus"],
-            [],
-        ),
-        owned_call(
-            DESKTOP_OWNED_WINDOW_REQUEST_CLOSE_CALL,
-            ["desktop", "window", "owned", "request_close"],
-            [],
-        ),
-        owned_call(
-            DESKTOP_OWNED_CURSOR_SET_ICON_CALL,
-            ["desktop", "cursor", "owned", "set_icon"],
-            [cursor_icon_param()],
-        ),
-        owned_call(
-            DESKTOP_OWNED_CURSOR_SET_VISIBLE_CALL,
-            ["desktop", "cursor", "owned", "set_visible"],
-            [param("visible", AdapterTypeKind::Bool)],
-        ),
-        owned_call(
-            DESKTOP_OWNED_CURSOR_SET_POSITION_CALL,
-            ["desktop", "cursor", "owned", "set_position"],
-            [
-                param("x", AdapterTypeKind::I32),
-                param("y", AdapterTypeKind::I32),
-            ],
-        ),
-    ]
-    .into_iter()
-    .fold(
-        AdapterManifest::new(DESKTOP_OWNED_WINDOW_ADAPTER_ID, "Owned Desktop Window")
-            .try_with_nominal_declaration(
-                AdapterNominalDeclaration::try_new(
-                    adapter_nominal_path(DESKTOP_ERROR_TYPE),
-                    0,
-                    AdapterOpaqueTypeProducerId::try_new("arcweft.desktop.runtime")
-                        .expect("desktop runtime producer is valid"),
-                    AdapterNominalVisibility::Public,
-                    DESKTOP_ERROR_TYPE,
-                )
-                .expect("DesktopError is a valid adapter-native nominal declaration"),
+    OWNED_CALLS.iter().copied().fold(
+        fallible_manifest(
+            DESKTOP_OWNED_WINDOW_ADAPTER_ID,
+            "Owned Desktop Window",
+            DESKTOP_ERROR_TYPE,
+            &effect,
+        )
+        .try_with_rust_package_mount(desktop_rust_package_id(), empty_rust_mount())
+        .expect("desktop Rust package mount is unique")
+        .try_with_rust_manifest(&owned_window_rust_manifest())
+        .expect("owned-window Rust metadata has typed callable names"),
+        |manifest, (id, operation)| {
+            declare_desktop_call(
+                manifest,
+                &effect,
+                DESKTOP_ERROR_TYPE,
+                id,
+                operation.signature(),
             )
-            .expect("DesktopError is the sole declaration at its path")
-            .with_effect(effect.clone())
-            .try_with_rust_package_mount(desktop_rust_package_id(), empty_rust_mount())
-            .expect("desktop Rust package mount is unique")
-            .try_with_rust_manifest(&owned_window_rust_manifest())
-            .expect("owned-window Rust metadata has typed callable names"),
-        |manifest, (call, path, signature)| {
-            manifest
-                .with_function_signature(
-                    path,
-                    overload_zero(),
-                    AdapterFunctionSignature::try_new(
-                        signature.groups().to_vec(),
-                        need_string_desktop_error(),
-                    )
-                    .expect("owned-window callable signature stays structurally valid"),
-                    [effect.clone()],
-                )
-                .with_host_call(AdapterHostCall::with_signature(
-                    call,
-                    signature,
-                    [effect.clone()],
-                ))
         },
     )
 }
 
+fn fallible_manifest(
+    id: &str,
+    display: &str,
+    domain: &str,
+    effect: &AdapterEffectCapability,
+) -> AdapterManifest {
+    AdapterManifest::new(id, display)
+        .try_with_nominal_declaration(
+            AdapterNominalDeclaration::try_new(
+                adapter_nominal_path(domain),
+                0,
+                AdapterOpaqueTypeProducerId::try_new("arcweft.desktop.runtime")
+                    .expect("desktop runtime producer is valid"),
+                AdapterNominalVisibility::Public,
+                domain,
+            )
+            .expect("the desktop error is a valid adapter-native declaration"),
+        )
+        .expect("each desktop adapter declares its own error type")
+        .with_effect(effect.clone())
+}
+
+/// The host returns one successful payload. Source callers await a fallible
+/// operation with the error owned by this exact adapter.
+fn declare_desktop_call(
+    manifest: AdapterManifest,
+    effect: &AdapterEffectCapability,
+    domain: &str,
+    call: &'static str,
+    signature: AdapterFunctionSignature,
+) -> AdapterManifest {
+    // Desktop host IDs use the same segments as their source callables.
+    let path = callable_path(call.split('.'));
+    let result = need_string_desktop_error(manifest.id(), domain);
+    manifest
+        .with_function_signature(
+            path,
+            overload_zero(),
+            AdapterFunctionSignature::try_new(signature.groups().to_vec(), result)
+                .expect("desktop call has one valid parameter group"),
+            [effect.clone()],
+        )
+        .with_host_call(AdapterHostCall::with_signature(
+            call,
+            signature,
+            [effect.clone()],
+        ))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OwnedOperation {
+    SetTitle,
+    SetBounds,
+    SetMode,
+    RequestFocus,
+    RequestClose,
+    SetIcon,
+    SetVisible,
+    SetPosition,
+}
+
+pub(crate) const OWNED_CALLS: &[(&str, OwnedOperation)] = &[
+    (
+        DESKTOP_OWNED_WINDOW_SET_TITLE_CALL,
+        OwnedOperation::SetTitle,
+    ),
+    (
+        DESKTOP_OWNED_WINDOW_SET_BOUNDS_CALL,
+        OwnedOperation::SetBounds,
+    ),
+    (DESKTOP_OWNED_WINDOW_SET_MODE_CALL, OwnedOperation::SetMode),
+    (
+        DESKTOP_OWNED_WINDOW_REQUEST_FOCUS_CALL,
+        OwnedOperation::RequestFocus,
+    ),
+    (
+        DESKTOP_OWNED_WINDOW_REQUEST_CLOSE_CALL,
+        OwnedOperation::RequestClose,
+    ),
+    (DESKTOP_OWNED_CURSOR_SET_ICON_CALL, OwnedOperation::SetIcon),
+    (
+        DESKTOP_OWNED_CURSOR_SET_VISIBLE_CALL,
+        OwnedOperation::SetVisible,
+    ),
+    (
+        DESKTOP_OWNED_CURSOR_SET_POSITION_CALL,
+        OwnedOperation::SetPosition,
+    ),
+];
+
+impl OwnedOperation {
+    pub(crate) fn lookup(id: &str) -> Option<Self> {
+        OWNED_CALLS
+            .iter()
+            .find_map(|&(name, op)| (id == name).then_some(op))
+    }
+
+    fn signature(self) -> AdapterFunctionSignature {
+        let result = AdapterTypeKind::String;
+        match self {
+            Self::SetTitle => signature([param("title", AdapterTypeKind::String)], result),
+            Self::SetBounds => signature(
+                [
+                    param("x", AdapterTypeKind::I32),
+                    param("y", AdapterTypeKind::I32),
+                    param("width", AdapterTypeKind::U32),
+                    param("height", AdapterTypeKind::U32),
+                ],
+                result,
+            ),
+            Self::SetMode => signature([window_mode_param()], result),
+            Self::RequestFocus | Self::RequestClose => signature([], result),
+            Self::SetIcon => signature([cursor_icon_param()], result),
+            Self::SetVisible => signature([param("visible", AdapterTypeKind::Bool)], result),
+            Self::SetPosition => signature(
+                [
+                    param("x", AdapterTypeKind::I32),
+                    param("y", AdapterTypeKind::I32),
+                ],
+                result,
+            ),
+        }
+    }
+}
+
 pub fn is_desktop_owned_window_host_call(host_call: &str) -> bool {
-    matches!(
-        host_call,
-        DESKTOP_OWNED_WINDOW_SET_TITLE_CALL
-            | DESKTOP_OWNED_WINDOW_SET_BOUNDS_CALL
-            | DESKTOP_OWNED_WINDOW_SET_MODE_CALL
-            | DESKTOP_OWNED_WINDOW_REQUEST_FOCUS_CALL
-            | DESKTOP_OWNED_WINDOW_REQUEST_CLOSE_CALL
-            | DESKTOP_OWNED_CURSOR_SET_ICON_CALL
-            | DESKTOP_OWNED_CURSOR_SET_VISIBLE_CALL
-            | DESKTOP_OWNED_CURSOR_SET_POSITION_CALL
-    )
+    OwnedOperation::lookup(host_call).is_some()
 }
 
 pub fn desktop_files_read_manifest() -> AdapterManifest {
@@ -279,18 +336,6 @@ fn manifest<const N: usize>(
     )
 }
 
-fn owned_call<const N: usize, const M: usize>(
-    call: &'static str,
-    path: [&'static str; M],
-    params: [(&'static str, AdapterTypeKind); N],
-) -> (&'static str, AdapterCallablePath, AdapterFunctionSignature) {
-    (
-        call,
-        callable_path(path),
-        signature(params, AdapterTypeKind::String),
-    )
-}
-
 fn param(name: &'static str, ty: AdapterTypeKind) -> (&'static str, AdapterTypeKind) {
     (name, ty)
 }
@@ -303,7 +348,7 @@ fn cursor_icon_param() -> (&'static str, AdapterTypeKind) {
     param("icon", desktop_rust_nominal(DESKTOP_CURSOR_ICON_TYPE))
 }
 
-fn callable_path<const N: usize>(segments: [&str; N]) -> AdapterCallablePath {
+fn callable_path<'a>(segments: impl IntoIterator<Item = &'a str>) -> AdapterCallablePath {
     AdapterCallablePath::try_new(
         segments
             .into_iter()
@@ -354,72 +399,95 @@ fn owned_window_rust_manifest() -> ArcweftRustManifest {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         metadata_hash: None,
     })
-    .with_type(unit_enum_type(
-        DESKTOP_WINDOW_MODE_TYPE,
-        "arcweft_desktop_contract::WindowMode",
-        [
-            "Normal",
-            "Minimized",
-            "Maximized",
-            "BorderlessFullscreen",
-            "Fullscreen",
-        ],
-    ))
-    .with_type(unit_enum_type(
-        DESKTOP_CURSOR_ICON_TYPE,
-        "arcweft_desktop_contract::CursorIcon",
-        [
-            "Default",
-            "Pointer",
-            "Text",
-            "Crosshair",
-            "Move",
-            "NotAllowed",
-            "Wait",
-            "Progress",
-            "Help",
-            "ZoomIn",
-            "ZoomOut",
-            "Grab",
-            "Grabbing",
-            "ResizeHorizontal",
-            "ResizeVertical",
-            "ResizeDiagonalNorthEastSouthWest",
-            "ResizeDiagonalNorthWestSouthEast",
-            "Hidden",
-        ],
-    ))
+    .with_type(WINDOW_MODE.declaration())
+    .with_type(CURSOR_ICON.declaration())
 }
 
-fn unit_enum_type<const N: usize>(
-    name: &str,
-    rust_path: &str,
-    variants: [&str; N],
-) -> ArcweftRustTypeDecl {
-    ArcweftRustTypeDecl {
-        data_policy: None,
-        path: rust_type_path(name),
-        rust_path: rust_path.to_owned(),
-        parameters: Vec::new(),
-        kind: ArcweftRustTypeKind::Enum {
-            variants: variants
-                .into_iter()
-                .map(|name| ArcweftRustVariant {
-                    wire_name: None,
-                    discriminant: None,
-                    name: name.to_owned(),
-                    payload: ArcweftRustVariantPayload::Unit,
-                })
-                .collect(),
-        },
+/// Source order is the wire ordinal. The manifest and the decoder borrow the
+/// same names, values, package identity and path.
+pub(crate) struct DesktopEnum<T: 'static> {
+    pub(crate) name: &'static str,
+    rust_path: &'static str,
+    pub(crate) cases: &'static [(&'static str, T)],
+}
+
+impl<T> DesktopEnum<T> {
+    pub(crate) fn semantic_type(&self) -> arcweft_core::pattern::RuntimeSemanticTypeId {
+        let mut encoder = arcweft_core::pattern::RuntimeSemanticTypeIdentityEncoder::new();
+        encoder.write_rust_nominal(DESKTOP_RUST_PACKAGE_ID, [self.name].into_iter(), 0);
+        encoder.finish()
+    }
+
+    fn declaration(&self) -> ArcweftRustTypeDecl {
+        ArcweftRustTypeDecl {
+            data_policy: None,
+            path: rust_type_path(self.name),
+            rust_path: self.rust_path.to_owned(),
+            parameters: Vec::new(),
+            kind: ArcweftRustTypeKind::Enum {
+                variants: self
+                    .cases
+                    .iter()
+                    .map(|(name, _)| ArcweftRustVariant {
+                        wire_name: None,
+                        discriminant: None,
+                        name: (*name).to_owned(),
+                        payload: ArcweftRustVariantPayload::Unit,
+                    })
+                    .collect(),
+            },
+        }
     }
 }
 
-fn need_string_desktop_error() -> AdapterTypeKind {
+pub(crate) const WINDOW_MODE: DesktopEnum<WindowMode> = DesktopEnum {
+    name: DESKTOP_WINDOW_MODE_TYPE,
+    rust_path: "arcweft_desktop_contract::WindowMode",
+    cases: &[
+        ("Normal", WindowMode::Normal),
+        ("Minimized", WindowMode::Minimized),
+        ("Maximized", WindowMode::Maximized),
+        ("BorderlessFullscreen", WindowMode::BorderlessFullscreen),
+        ("Fullscreen", WindowMode::Fullscreen),
+    ],
+};
+
+pub(crate) const CURSOR_ICON: DesktopEnum<CursorIcon> = DesktopEnum {
+    name: DESKTOP_CURSOR_ICON_TYPE,
+    rust_path: "arcweft_desktop_contract::CursorIcon",
+    cases: &[
+        ("Default", CursorIcon::Default),
+        ("Pointer", CursorIcon::Pointer),
+        ("Text", CursorIcon::Text),
+        ("Crosshair", CursorIcon::Crosshair),
+        ("Move", CursorIcon::Move),
+        ("NotAllowed", CursorIcon::NotAllowed),
+        ("Wait", CursorIcon::Wait),
+        ("Progress", CursorIcon::Progress),
+        ("Help", CursorIcon::Help),
+        ("ZoomIn", CursorIcon::ZoomIn),
+        ("ZoomOut", CursorIcon::ZoomOut),
+        ("Grab", CursorIcon::Grab),
+        ("Grabbing", CursorIcon::Grabbing),
+        ("ResizeHorizontal", CursorIcon::ResizeHorizontal),
+        ("ResizeVertical", CursorIcon::ResizeVertical),
+        (
+            "ResizeDiagonalNorthEastSouthWest",
+            CursorIcon::ResizeDiagonalNorthEastSouthWest,
+        ),
+        (
+            "ResizeDiagonalNorthWestSouthEast",
+            CursorIcon::ResizeDiagonalNorthWestSouthEast,
+        ),
+        ("Hidden", CursorIcon::Hidden),
+    ],
+};
+
+fn need_string_desktop_error(adapter: &AdapterId, domain: &str) -> AdapterTypeKind {
     AdapterTypeKind::Need {
         item: Box::new(AdapterTypeKind::Result {
             ok: Box::new(AdapterTypeKind::String),
-            error: Box::new(desktop_environment_nominal(DESKTOP_ERROR_TYPE)),
+            error: Box::new(desktop_environment_nominal(adapter, domain)),
         }),
     }
 }
@@ -429,7 +497,7 @@ fn desktop_rust_package_id() -> ArcweftRustPackageId {
         .expect("desktop Rust package ID is valid")
 }
 
-fn rust_type_path(name: &str) -> ArcweftRustTypePath {
+pub(crate) fn rust_type_path(name: &str) -> ArcweftRustTypePath {
     ArcweftRustTypePath::try_new([ArcweftRustTypePathSegment::try_new(name)
         .expect("desktop Rust type names are valid identifiers")])
     .expect("one segment forms a desktop Rust type path")
@@ -461,12 +529,11 @@ fn desktop_rust_nominal(name: &str) -> AdapterTypeKind {
     }
 }
 
-fn desktop_environment_nominal(name: &str) -> AdapterTypeKind {
-    let adapter = AdapterId::new(DESKTOP_OWNED_WINDOW_ADAPTER_ID);
+fn desktop_environment_nominal(adapter: &AdapterId, name: &str) -> AdapterTypeKind {
     AdapterTypeKind::Nominal {
         nominal: AdapterNominalTypeRef::try_new(
             AdapterNominalOwner::Environment {
-                owner: AdapterEnvironmentOwnerId::for_adapter(&adapter),
+                owner: AdapterEnvironmentOwnerId::for_adapter(adapter),
             },
             adapter_nominal_path(name),
             [],
@@ -521,6 +588,28 @@ mod tests {
     }
 
     #[test]
+    fn platform_capabilities_have_the_same_fallible_boundary_as_owned_window_calls() {
+        let platform = desktop_platform_manifest();
+        let [function] = platform.functions() else {
+            panic!("one platform function")
+        };
+        let [host] = platform.host_calls() else {
+            panic!("one platform host binding")
+        };
+        assert_eq!(
+            function.path(),
+            &callable_path(["desktop", "platform", "capabilities"])
+        );
+        assert_eq!(
+            function.signature().return_type(),
+            &need_string_desktop_error(platform.id(), PLATFORM_ERROR_TYPE)
+        );
+        assert_eq!(host.id(), DESKTOP_CAPABILITIES_CALL);
+        assert_eq!(host.signature().return_type(), &AdapterTypeKind::String);
+        assert_eq!(host.signature().groups(), function.signature().groups());
+    }
+
+    #[test]
     fn owned_window_manifest_exports_typed_source_functions_and_host_calls() {
         let manifest = desktop_owned_window_manifest();
         let set_bounds = manifest
@@ -536,7 +625,10 @@ mod tests {
             &AdapterTypeKind::Need {
                 item: Box::new(AdapterTypeKind::Result {
                     ok: Box::new(AdapterTypeKind::String),
-                    error: Box::new(desktop_environment_nominal(DESKTOP_ERROR_TYPE)),
+                    error: Box::new(desktop_environment_nominal(
+                        manifest.id(),
+                        DESKTOP_ERROR_TYPE
+                    )),
                 }),
             }
         );

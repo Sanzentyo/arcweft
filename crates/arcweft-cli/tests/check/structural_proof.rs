@@ -106,7 +106,6 @@ ensures repeat(xs) == repeat(xs)
 ";
     let path = temp_arcw("structural-proof-unsound-conclusions", source);
     let (success, report) = verify(&path);
-    fs::remove_file(path).expect("remove temporary source");
     assert!(!success, "{report:#}");
     let proofs = report["proofs"].as_array().expect("proofs");
     assert_eq!(proofs.len(), 2);
@@ -124,7 +123,6 @@ fn structural_proof_checks_the_compiler_against_its_actual_instruction_semantics
     assert_ne!(original, corrupted);
     let path = temp_arcw("structural-proof-subtracts-instead-of-adds", &corrupted);
     let (success, report) = verify(&path);
-    fs::remove_file(path).expect("remove temporary source");
     assert!(!success, "{report:#}");
     let proofs = report["proofs"].as_array().expect("proofs");
     for name in ["compile_correct_suffix", "compile_correct"] {

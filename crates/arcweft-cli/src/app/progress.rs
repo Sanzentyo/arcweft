@@ -109,9 +109,7 @@ pub(in crate::app) fn format_elapsed(elapsed: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CARGO_FAILURE_STATUS_STYLE, CARGO_STATUS_STYLE, ProgressStatusLabel, format_elapsed,
-    };
+    use super::format_elapsed;
     use std::time::Duration;
 
     #[test]
@@ -119,26 +117,5 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_nanos(1)), "<1ms");
         assert_eq!(format_elapsed(Duration::from_millis(42)), "42ms");
         assert_eq!(format_elapsed(Duration::from_millis(1_250)), "1.25s");
-    }
-
-    #[test]
-    fn progress_status_label_uses_cargo_style() {
-        let compiling = ProgressStatusLabel {
-            status: "Compiling",
-            style: CARGO_STATUS_STYLE,
-        };
-        let failed = ProgressStatusLabel {
-            status: "Failed",
-            style: CARGO_FAILURE_STATUS_STYLE,
-        };
-
-        assert_eq!(
-            compiling.to_string(),
-            "\u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m"
-        );
-        assert_eq!(
-            failed.to_string(),
-            "\u{1b}[1m\u{1b}[31m      Failed\u{1b}[0m"
-        );
     }
 }

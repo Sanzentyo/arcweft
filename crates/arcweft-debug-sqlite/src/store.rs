@@ -1,7 +1,7 @@
 use crate::encoding::VectorBlobError;
 use arcweft_agent_protocol::ids::{AgentRunId, IdentifierError, SessionId};
 use arcweft_debug_model::{
-    chunk::{DebugChunk, PrivacyClass},
+    chunk::{ChunkSourceKind, DebugChunk, PrivacyClass},
     rag::{RagContextPack, SearchHit},
 };
 use arcweft_rag::vector::VectorSearchError;
@@ -47,8 +47,8 @@ pub enum DebugStoreError {
     InvalidPrivacyClass(String),
     #[error("invalid chunk source kind stored in debug database: {0}")]
     InvalidChunkSourceKind(String),
-    #[error("invalid RAG search channel stored in debug database: {0}")]
-    InvalidSearchChannel(String),
+    #[error("unsupported RAG context schema version {0}")]
+    InvalidRagSchemaVersion(u32),
     #[error("invalid debug session status stored in debug database: {0}")]
     InvalidSessionStatus(String),
     #[error("invalid script run outcome stored in debug database: {0}")]
@@ -65,13 +65,51 @@ pub enum DebugStoreError {
     Identifier(#[from] IdentifierError),
 }
 
+/// Endpoints and minimum traversal depth for a matched graph edge.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct GraphEdgeMatch {
+    pub from_symbol_id: String,
+    pub to_symbol_id: String,
+    pub edge_kind: String,
+    pub distance: u32,
+}
+
+/// Stored chunks and synthetic graph hits retain their distinct search origins.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SearchSource {
+    Diagnostic { code: Option<String> },
+    Chunk(ChunkSourceKind),
+    GraphEdge(GraphEdgeMatch),
+    GraphSymbol,
+}
+
+impl SearchSource {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Diagnostic { .. } => "diagnostic",
+            Self::Chunk(kind) => kind.as_str(),
+            Self::GraphEdge(_) => "graph_edge",
+            Self::GraphSymbol => "graph_symbol",
+        }
+    }
+
+    /// Both graph hit types materialize as graph summary chunks.
+    pub const fn chunk_kind(&self) -> ChunkSourceKind {
+        match self {
+            Self::Diagnostic { .. } => ChunkSourceKind::Diagnostic,
+            Self::Chunk(kind) => *kind,
+            Self::GraphEdge(_) | Self::GraphSymbol => ChunkSourceKind::GraphSummary,
+        }
+    }
+}
+
 /// One chunk search result returned from a debug-store search channel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkSearchResult {
     pub hit: SearchHit,
     pub title: String,
     pub body: String,
-    pub source_kind: String,
+    pub source_kind: SearchSource,
     pub source_key: String,
     pub privacy: PrivacyClass,
 }
@@ -81,6 +119,19 @@ pub struct ChunkSearchResult {
 pub struct DebugChunkSearchResult {
     pub hit: SearchHit,
     pub chunk: DebugChunk,
+}
+
+impl From<DebugChunkSearchResult> for ChunkSearchResult {
+    fn from(result: DebugChunkSearchResult) -> Self {
+        Self {
+            hit: result.hit,
+            title: result.chunk.title,
+            body: result.chunk.body,
+            source_kind: SearchSource::Chunk(result.chunk.source_kind),
+            source_key: result.chunk.source_key,
+            privacy: result.chunk.privacy,
+        }
+    }
 }
 
 /// One event row returned from the debug-store session timeline.

@@ -71,37 +71,11 @@ pub(in crate::awbc::fiber) struct FormatAttempt<V> {
 pub(in crate::awbc::fiber) enum FormatOperandProgress {
     Idle,
     Evaluating {
-        #[serde(with = "parameter_id")]
+        #[serde(with = "crate::awbc::schema::runtime_fmt_parameter_id")]
         parameter: RuntimeFmtParameterId,
         scope_depth: usize,
         failure: Option<String>,
     },
-}
-
-mod parameter_id {
-    use super::{Deserialize, Deserializer, RuntimeFmtParameterId, Serialize, Serializer};
-
-    #[allow(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde field adapters are called with a borrowed field; this codec signature is fixed by derive"
-    )]
-    pub(super) fn serialize<S: Serializer>(
-        parameter: &RuntimeFmtParameterId,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        u8::try_from(parameter.index())
-            .map_err(serde::ser::Error::custom)?
-            .serialize(serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<RuntimeFmtParameterId, D::Error> {
-        let parameter = u8::deserialize(deserializer)?;
-        RuntimeFmtParameterId::from_index(usize::from(parameter)).ok_or_else(|| {
-            serde::de::Error::custom(format_args!("unknown fmt parameter {parameter}"))
-        })
-    }
 }
 
 impl<V> FiberFormatState<V> {
@@ -188,7 +162,7 @@ impl<V> FormatStaging<V> {
         if !self.format_context.has_current_data() || self.site.function != frame.function {
             return Err(FiberStateError::InvalidFrame);
         }
-        let count = super::super::format_operand_count_at_site(frame.program, self.site)?;
+        let count = super::super::format_operand_count_at_site(frame.program(), self.site)?;
         if self.values.len() != count || self.next_operand > count {
             return Err(FiberStateError::InvalidFrame);
         }
@@ -212,9 +186,9 @@ impl<V> FormatStaging<V> {
                 }
             } else if let Some(value) = value {
                 let ty =
-                    super::super::format_operand_type_at_site(frame.program, self.site, ordinal)?;
+                    super::super::format_operand_type_at_site(frame.program(), self.site, ordinal)?;
                 crate::program_types::RuntimeProgramValueType::Awbc {
-                    program: frame.program,
+                    program: frame.program(),
                     ty,
                 }
                 .validate_view(view(value), frame.binding, resources)
@@ -264,7 +238,7 @@ impl<V> FiberFormatState<V> {
             .validate_inputs(frame, resources, view, false)?;
         let staging = &self.storage;
         if let Some((method, result, result_type)) =
-            super::super::format_project_method_at_site(frame.program, staging.site)?
+            super::super::format_project_method_at_site(frame.program(), staging.site)?
         {
             if method.receiver != crate::awbc::schema::AwbcTraitReceiverMode::Owned
                 || method.receiver_state_slot.is_some()
@@ -283,7 +257,7 @@ impl<V> FiberFormatState<V> {
                 return Err(FiberStateError::InvalidFrame);
             }
         } else if matches!(
-            super::super::instruction_at_site(frame.program, staging.site)?,
+            super::super::instruction_at_site(frame.program(), staging.site)?,
             crate::awbc::schema::AwbcInstruction::FormatContent {
                 project_option: true,
                 ..
@@ -307,7 +281,7 @@ impl<V> FiberFormatAttemptState<V> {
             .charge(0)
             .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         let Some((attempt, manifest)) =
-            super::format_attempt_operands_at_site(frame.program, self.storage.staging.site)?
+            super::format_attempt_operands_at_site(frame.program(), self.storage.staging.site)?
         else {
             return Err(FiberStateError::InvalidFrame);
         };
@@ -333,7 +307,7 @@ impl<V> FiberFormatAttemptState<V> {
                     return Err(FiberStateError::InvalidFrame);
                 }
                 let _ = super::format_attempt_completion_cursor(
-                    frame.program,
+                    frame.program(),
                     frame.function,
                     attempt,
                     *parameter,

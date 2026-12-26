@@ -509,7 +509,7 @@ fn accepted_standard_product(source_map: SourceMapSection) -> ValidatedViewProdu
 fn try_test_bundle(
     source_map: SourceMapSection,
 ) -> Result<arcweft_bundle::ArcweftBundle, BundleConstructionError> {
-    use arcweft_bundle::{BundleManifest, BundleRuntimeSummary};
+    use arcweft_bundle::{BundleManifest, BundleRuntimeBinding};
     use arcweft_core::awbc::schema::AwbcProgram;
     use arcweft_text_model::DialogueContentCatalog;
 
@@ -522,14 +522,10 @@ fn try_test_bundle(
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
                     .expect("non-zero runtime artifact fingerprint"),
                 entry_flow: None,
-                flows: 0,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map,

@@ -1141,7 +1141,7 @@ fn record_item_symbol(
     put_len(symbols, "item attributes", attributes.len())?;
     for attribute in attributes {
         record_hir_path(attribute.path(), symbols)?;
-        put_len(symbols, "attribute arguments", attribute.arguments().len())?;
+        put_len(symbols, "attribute arguments", attribute.argument_count())?;
     }
     match kind {
         HirItemKind::Flow(flow) => {

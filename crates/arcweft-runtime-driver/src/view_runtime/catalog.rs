@@ -578,7 +578,6 @@ fn build_definition(
 }
 
 #[expect(
-    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "this exhaustive adapter keeps every product instruction variant visibly mapped to its semantic View instruction; Increment 6 splits fingerprint and replacement responsibilities into sibling modules"
 )]

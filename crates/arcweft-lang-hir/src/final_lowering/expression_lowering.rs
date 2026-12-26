@@ -23,10 +23,10 @@ use arcweft_lang_syntax::expressions::{
     SyntaxCallArgumentListTerminator, SyntaxCallArgumentPart, SyntaxCallArgumentProjection,
     SyntaxCallCalleeProjection, SyntaxCallProjection, SyntaxCallTypeApplicationSpelling,
     SyntaxCallTypeApplicationTerminator, SyntaxCallTypeArgumentProjection, SyntaxCallTypeChildRole,
-    SyntaxComputationBlockKind, SyntaxExpressionSlot, SyntaxLifetimeRegistryPath,
-    SyntaxMatchArmPart, SyntaxMatchBodyTerminator, SyntaxMatchProjection, SyntaxNumericSequence,
+    SyntaxExpressionSlot, SyntaxLifetimeRegistryPath, SyntaxMatchArmPart,
+    SyntaxMatchBodyTerminator, SyntaxMatchProjection, SyntaxNumericSequence,
     SyntaxNumericSequenceRecovery, SyntaxPlaceholderKind, SyntaxPostfixBracketProjection,
-    SyntaxRecordField, SyntaxRequiredTokenState, SyntaxSelectedMember, SyntaxUnaryOperator,
+    SyntaxRecordField, SyntaxRequiredTokenState, SyntaxSelectedMember,
 };
 use arcweft_lang_syntax::grammar::SyntaxAwaitBranchKind;
 use arcweft_lang_syntax::name::SyntaxNameIssue;
@@ -632,7 +632,7 @@ impl StagedHirModuleTransaction<'_> {
                 let [left, right] = children.as_ref() else {
                     return Err(HirInvariantFailure::InvalidArenaCommit.into());
                 };
-                (HirExprKind::Pipe(HirPipeExpr::new(*left, *right)), recovery)
+                self.lower_pipe(owner, scope, *left, *right, recovery)?
             }
             ExpressionProjection::Try { .. } => {
                 let (children, recovery) = self.lower_composite_children(attached, owner, scope)?;
@@ -720,7 +720,7 @@ impl StagedHirModuleTransaction<'_> {
                     return Err(HirInvariantFailure::InvalidArenaCommit.into());
                 };
                 (
-                    HirExprKind::Unary(HirUnaryExpr::new(unary_operator(*operator), *operand)),
+                    HirExprKind::Unary(HirUnaryExpr::new(HirUnaryOp::from(*operator), *operand)),
                     recovery,
                 )
             }
@@ -809,22 +809,11 @@ impl StagedHirModuleTransaction<'_> {
                 (HirExprKind::Block(block), recovery)
             }
             ExpressionProjection::ComputationBlock(kind) => {
-                let (kind, omitted_tail) = match kind {
-                    SyntaxComputationBlockKind::Result => (
-                        HirComputationBlockKind::Result,
-                        OmittedValueTail::MissingRequired,
-                    ),
-                    SyntaxComputationBlockKind::Option => (
-                        HirComputationBlockKind::Option,
-                        OmittedValueTail::MissingRequired,
-                    ),
-                    SyntaxComputationBlockKind::Seq => {
-                        (HirComputationBlockKind::Seq, OmittedValueTail::ImplicitUnit)
-                    }
-                    SyntaxComputationBlockKind::Stream => (
-                        HirComputationBlockKind::Stream,
-                        OmittedValueTail::ImplicitUnit,
-                    ),
+                let kind = HirComputationBlockKind::from(*kind);
+                let omitted_tail = if kind.is_carrier() {
+                    OmittedValueTail::MissingRequired
+                } else {
+                    OmittedValueTail::ImplicitUnit
                 };
                 let block =
                     self.lower_attached_value_block_parts(attached, owner, scope, omitted_tail)?;
@@ -1402,6 +1391,67 @@ impl StagedHirModuleTransaction<'_> {
         } else {
             HirAssociatedReceiver::resolved(receiver)
         })
+    }
+
+    fn lower_pipe(
+        &mut self,
+        owner: ExprId,
+        scope: ScopeId,
+        left: ExprId,
+        right: ExprId,
+        recovery: Option<HirRecoveryIssue>,
+    ) -> Result<(HirExprKind, Option<HirRecoveryIssue>), HirLowerFailure> {
+        let pipe = HirPipeExpr::new(left, right);
+        if recovery.is_some()
+            || pipe
+                .has_explicit_input(
+                    |id| self.arenas.expressions.resolve_staged(&self.slots, id).ok(),
+                    |id| self.arenas.statements.resolve_staged(&self.slots, id).ok(),
+                )
+                .ok_or(HirInvariantFailure::InvalidArenaCommit)?
+        {
+            return Ok((HirExprKind::Pipe(pipe), recovery));
+        }
+        let site = self.slots.resolve_staged(right)?.source_site().clone();
+        let [_, application] =
+            self.stage_desugared_expressions(site, HirPipeExpr::application_keys(owner)?, |ids| {
+                pipe.application_payloads(scope, ids)
+            })?;
+        Ok((HirExprKind::Pipe(pipe.apply(application)), None))
+    }
+
+    fn stage_desugared_expressions<const N: usize>(
+        &mut self,
+        source_site: HirSourceSite,
+        keys: [SyntheticKey; N],
+        make_payloads: impl FnOnce([ExprId; N]) -> Result<[HirExpr; N], HirInvariantFailure>,
+    ) -> Result<[ExprId; N], HirLowerFailure> {
+        let reservations = keys
+            .into_iter()
+            .zip(std::iter::repeat_n(source_site, N))
+            .map(|(key, site)| {
+                self.arenas
+                    .expressions()
+                    .reserve_synthetic(&mut self.slots, key, site)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids = std::array::from_fn(|index| reservations[index].id());
+        let payloads = make_payloads(ids)?;
+        for (reservation, payload) in reservations.into_iter().zip(payloads) {
+            if reservation.is_first_touch() {
+                self.arenas
+                    .expressions()
+                    .finalize(&mut self.slots, reservation, payload)?;
+            } else if self
+                .arenas
+                .expressions()
+                .resolve_staged(&self.slots, reservation.id())?
+                != &payload
+            {
+                return Err(HirInvariantFailure::InvalidArenaCommit.into());
+            }
+        }
+        Ok(ids)
     }
 
     fn lower_composite_children(
@@ -2440,13 +2490,6 @@ const fn borrow_kind(kind: SyntaxBorrowKind) -> HirBorrowKind {
     match kind {
         SyntaxBorrowKind::Shared => HirBorrowKind::Shared,
         SyntaxBorrowKind::Mutable => HirBorrowKind::Mutable,
-    }
-}
-
-const fn unary_operator(operator: SyntaxUnaryOperator) -> HirUnaryOp {
-    match operator {
-        SyntaxUnaryOperator::Not => HirUnaryOp::Not,
-        SyntaxUnaryOperator::Negate => HirUnaryOp::Negate,
     }
 }
 

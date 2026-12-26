@@ -116,9 +116,8 @@ impl<'a> AttachedCandidatePatternProjection<'a> {
         self.projection
             .authored()
             .source()
-            .components()
+            .components_at(self.projection.path())
             .iter()
-            .filter(|component| component.owner() == self.projection.path())
             .map(|component| {
                 crate::attachment::AttachedPatternComponent::new(
                     component.role(),

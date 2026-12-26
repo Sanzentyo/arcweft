@@ -28,3 +28,6 @@ pub mod source_index;
 pub mod stmt;
 pub mod symbol;
 pub mod type_ref;
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

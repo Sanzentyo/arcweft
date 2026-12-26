@@ -94,7 +94,9 @@ impl RuntimeExpr {
                 match callee {
                     RuntimeCallTarget::Intrinsic(intrinsic) => {
                         encoder.tag(0);
-                        encoder.tag(intrinsic.semantic_tag());
+                        for byte in intrinsic.semantic_tag() {
+                            encoder.tag(byte);
+                        }
                     }
                     RuntimeCallTarget::Callable(callable) => {
                         encoder.tag(1);

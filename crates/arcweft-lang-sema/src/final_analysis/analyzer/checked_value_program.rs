@@ -73,6 +73,7 @@ where
             instructions.push(match unary.operator() {
                 HirUnaryOp::Negate => ValueInstruction::Neg,
                 HirUnaryOp::Not => ValueInstruction::Not,
+                HirUnaryOp::Old => return Err(context.invalid(owner)),
             });
             Ok((instructions, operand_type))
         }

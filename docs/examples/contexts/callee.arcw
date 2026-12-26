@@ -1,0 +1,5 @@
+fn compute_result() -> Result<i32,String> { .Ok(42i32) }
+flow example() -> Result<i32,String> {
+    // @example
+    return .Ok(0i32)
+}

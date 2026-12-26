@@ -5,7 +5,7 @@ use super::super::{
 };
 
 use arcweft_bundle::{
-    ArcweftBundle, BundleManifest, BundleRuntimeSummary,
+    ArcweftBundle, BundleManifest, BundleRuntimeBinding,
     resource_codec::{
         SourceMapSection, SourceRangeRef,
         view::{ViewStyleResource, ViewThemeResource},
@@ -217,14 +217,10 @@ fn bundle_with_source_note(red: u8, scheme: ColorScheme, note: &str) -> ArcweftB
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x54; 32])
                     .unwrap(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: 1,
-                bytecode_instructions: awbc.instructions.len(),
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         sources,
@@ -420,7 +416,9 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
     let mut second = first.clone();
     second.manifest.profile_id = Some("profile.next_content".to_owned());
     let mut session = BundleSession::new(&first, BundleSessionOptions::default()).unwrap();
+    let original = session.executor.program_owner();
     let report = session.hot_swap_bundle(&second).unwrap();
+    assert!(session.executor.program_owner().same_program(&original));
     assert_eq!(report.compatibility, SwapCompatibility::ContentOnly);
     assert_eq!(session.presentation_generation.id, GenerationId::new(1));
     assert_eq!(
@@ -428,7 +426,7 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
         Some(GenerationId::new(0))
     );
     let active = session.snapshot_session().unwrap();
-    assert_eq!(active.executor.generation, GenerationId::new(1));
+    assert_eq!(active.executor.generation, GenerationId::new(0));
     assert_eq!(
         active.runtime.runtime_generation_pin,
         Some(GenerationId::new(0))
@@ -441,7 +439,7 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
     );
     assert!(step.finished, "{:?}", step.diagnostics);
     let snapshot = session.snapshot_session().unwrap();
-    assert_eq!(snapshot.executor.generation, GenerationId::new(1));
+    assert_eq!(snapshot.executor.generation, GenerationId::new(0));
     assert_eq!(
         snapshot.executor.state.runtime_generation,
         GenerationId::new(0)
@@ -468,7 +466,8 @@ fn content_only_replacement_switches_presentation_owner_without_relabeling_the_f
     let candidate = session.snapshot_session().unwrap();
     session.restore_session_snapshot(candidate).unwrap();
     assert_eq!(session.snapshot_session().unwrap(), snapshot);
-    assert!(!session.has_runtime_image(GenerationId::new(0)));
+    assert!(session.has_runtime_image(GenerationId::new(0)));
+    assert!(session.executor.program_owner().same_program(&original));
 }
 
 #[test]

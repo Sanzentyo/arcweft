@@ -156,17 +156,26 @@ impl AdapterNominalPath {
     pub fn segments(&self) -> &[AdapterNominalPathSegment] {
         &self.segments
     }
-}
 
-impl fmt::Display for AdapterNominalPath {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Path spelling accepted in Arcweft source, including the package mount.
+    pub fn source_label(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(move |formatter| self.write_path(formatter, "."))
+    }
+
+    fn write_path(&self, formatter: &mut fmt::Formatter<'_>, separator: &str) -> fmt::Result {
         for (index, segment) in self.segments.iter().enumerate() {
-            if index > 0 {
-                formatter.write_str("::")?;
+            if index != 0 {
+                formatter.write_str(separator)?;
             }
             formatter.write_str(segment.as_str())?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for AdapterNominalPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_path(formatter, "::")
     }
 }
 

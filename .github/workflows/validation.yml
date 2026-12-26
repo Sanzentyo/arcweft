@@ -1,0 +1,53 @@
+name: Arcweft validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  workspace:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - name: Install Cargo script toolchain
+        run: rustup toolchain install nightly --profile minimal
+      - run: node --test tools/profile-intervals.test.mjs
+      - run: cargo fmt --all --check
+      - run: cargo check --locked --workspace --all-targets --all-features
+      - run: cargo clippy --locked --workspace --all-targets --all-features
+      - run: cargo +nightly -Zscript test --manifest-path tools/structure-audit.rs
+      - run: cargo +nightly -Zscript tools/structure-audit.rs --root . --fail-on-blocking
+
+  tests:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [workspace, cli, integration, api, minimal-cli]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.146
+      - name: Install Cargo script toolchain for the IME fixture generator
+        if: matrix.group == 'workspace'
+        run: rustup toolchain install nightly --profile minimal
+      - name: Run selected tests
+        run: ./tools/test-workspace.ps1 -Group ${{ matrix.group }}
+
+      - name: Compile language reference examples and check expected diagnostics
+        if: matrix.group == 'minimal-cli'
+        run: node tools/check-language-examples.mjs

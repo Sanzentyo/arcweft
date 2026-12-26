@@ -274,13 +274,31 @@ pub enum TextFitDiagnosticCode {
 }
 
 /// Capture scope used by selected object/layer capture metadata.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CaptureScope {
+    #[default]
     Viewport,
-    View { id: String },
-    Layer { id: String },
-    Object { id: String },
+    View {
+        id: String,
+    },
+    Layer {
+        id: String,
+    },
+    Object {
+        id: String,
+    },
+}
+
+impl std::fmt::Display for CaptureScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Viewport => f.write_str("viewport"),
+            Self::View { id } => write!(f, "view:{id}"),
+            Self::Layer { id } => write!(f, "layer:{id}"),
+            Self::Object { id } => write!(f, "object:{id}"),
+        }
+    }
 }
 
 /// Capture composition policy that is shared; resource I/O remains adapter-specific.
@@ -296,6 +314,36 @@ pub enum CaptureComposition {
     MaskedFramebufferCrop,
     IsolatedRegions,
     DebugGeometry,
+}
+
+impl CaptureComposition {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Framebuffer => "framebuffer",
+            Self::OverlayVector => "overlay_vector",
+            Self::FramebufferCrop => "framebuffer_crop",
+            Self::ObjectIdAttachment => "object_id_attachment",
+            Self::MaskAttachment => "mask_attachment",
+            Self::MaskedFramebufferCrop => "masked_framebuffer_crop",
+            Self::IsolatedRegions => "isolated_regions",
+            Self::DebugGeometry => "debug_geometry",
+        }
+    }
+
+    /// Composition recorded after a content-policy mask has been applied.
+    #[must_use]
+    pub const fn after_policy_mask(self) -> Self {
+        match self {
+            Self::OverlayVector => Self::IsolatedRegions,
+            Self::Framebuffer
+            | Self::FramebufferCrop
+            | Self::ObjectIdAttachment
+            | Self::MaskAttachment
+            | Self::MaskedFramebufferCrop
+            | Self::IsolatedRegions
+            | Self::DebugGeometry => Self::MaskedFramebufferCrop,
+        }
+    }
 }
 
 /// Renderer label for capture metadata. This is identity only, not a backend dependency.
@@ -459,7 +507,7 @@ impl ContentRect {
     /// Uniform metric scale for content that keeps its aspect ratio under stretch.
     #[must_use]
     pub fn mean_axis_scale(self) -> f32 {
-        ((self.scale_x.abs() + self.scale_y.abs()) * 0.5).max(f32::EPSILON)
+        f32::midpoint(self.scale_x.abs(), self.scale_y.abs()).max(f32::EPSILON)
     }
 
     pub fn calculate(

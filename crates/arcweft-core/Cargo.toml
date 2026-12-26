@@ -11,7 +11,7 @@ default = []
 
 [dependencies]
 arcweft-profile.workspace = true
-arcweft-primitives.workspace = true
+arcweft-primitives = { workspace = true, features = ["quad-math"] }
 arcweft-character.workspace = true
 arcweft-data.workspace = true
 arcweft-manifest-model.workspace = true
@@ -34,7 +34,7 @@ arcweft-codec-cbor = { workspace = true }
 arcweft-codec-json = { workspace = true }
 arcweft-codec-msgpack = { workspace = true }
 arcweft-serde-bridge = { workspace = true }
-trybuild.workspace = true
+static_assertions.workspace = true
 
 [lib]
 path = "src/lib.rs"

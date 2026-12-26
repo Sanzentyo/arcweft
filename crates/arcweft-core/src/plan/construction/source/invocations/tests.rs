@@ -426,7 +426,9 @@ fn invocation_sources_reject_truncation_domain_version_flags_refs_and_trailing_d
     bad.push(0);
     assert!(matches!(
         PreparedRuntimeInvocationSources::preflight(&bad, limits(&plan), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     for (offset, value) in [(0, 0), (DOMAIN.len(), 2), (bytes.len() - 1, 255)] {
         let mut bad = bytes.clone();

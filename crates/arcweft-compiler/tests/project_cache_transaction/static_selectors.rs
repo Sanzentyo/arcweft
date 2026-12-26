@@ -140,10 +140,11 @@ flow main() {
     .unwrap();
     assert_eq!(decoded, report.program);
     let mut malformed = decoded.clone();
-    let external = malformed
+    let (intrinsic, external) = malformed
         .intrinsics
         .iter_mut()
-        .find(|row| matches!(&row.identity, RuntimeCallTarget::External(_)))
+        .enumerate()
+        .find(|(_, row)| matches!(&row.identity, RuntimeCallTarget::External(_)))
         .expect("source fixture invokes its registered external declaration");
     let RuntimeCallTarget::External(call) = &external.identity else {
         unreachable!()
@@ -172,14 +173,23 @@ flow main() {
             .with_operands(operands.into())
             .unwrap(),
     );
+    let signature = external.signature;
+    let expected = malformed.signatures[signature.index()].params.len();
+    assert_ne!(position as usize, expected);
+    ArcweftRuntimeExecutor::from_awbc_product(decoded.clone(), AwbcEntryId(0)).unwrap();
     let Err(error) = ArcweftRuntimeExecutor::from_awbc_product(malformed, AwbcEntryId(0)) else {
         panic!("external layout and signature disagreement must reject before execution");
     };
-    assert!(
-        error
-            .to_string()
-            .contains("external operand layout differs from its signature"),
-        "{error:?}"
+    assert_eq!(
+        error,
+        arcweft_core::awbc::product_step::AwbcProductStepBuildError::Verification(Box::new(
+            arcweft_core::awbc::verify::AwbcVerifyError::ExternalOperandLayout {
+                intrinsic,
+                signature,
+                expected,
+                width: Some(position as usize),
+            }
+        ))
     );
     let [flow] = runtime.plan.flows() else {
         panic!("one flow")

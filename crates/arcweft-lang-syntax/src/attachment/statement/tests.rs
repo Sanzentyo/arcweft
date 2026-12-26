@@ -321,7 +321,7 @@ fn dialogue_line_plan_cancel_attaches_indented_thread_body_and_recovers_missing_
         "        Long line.[p]\n",
         "    with:\n",
         "        cancel on input(.SkipLine):\n",
-        "            out .Skipped\n",
+        "            let skipped = .Skipped; out skipped;\n",
         "    return \"done\"\n",
         "}\n",
     );
@@ -333,10 +333,14 @@ fn dialogue_line_plan_cancel_attaches_indented_thread_body_and_recovers_missing_
     let crate::attachment::AttachedDialogueCancelRuleBody::Indented(body) = attached.body() else {
         panic!("colon cancel body must retain an indentation-owned Thread body");
     };
-    assert_eq!(body.items().len(), 1);
-    let AttachedThreadFlowItem::Statement(out_statement) = &body.items()[0] else {
-        panic!("indented cancellation body keeps `out` as a Thread statement");
+    let [
+        AttachedThreadFlowItem::Statement(binding),
+        AttachedThreadFlowItem::Statement(out_statement),
+    ] = body.items()
+    else {
+        panic!("indented cancellation keeps both statements in the handler");
     };
+    assert_eq!(binding.kind(), SyntaxKind::LetStatement);
     assert_eq!(out_statement.kind(), SyntaxKind::OutStatement);
     assert_eq!(body.colon().source_text(), ":");
 

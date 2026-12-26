@@ -83,6 +83,7 @@ fn placeholder_and_label_round_trip_in_authored_order_without_becoming_retained_
 
 #[test]
 fn text_argument_errors_observe_authored_evaluation_order() {
+    use arcweft_core::awbc::schema::AwbcTrapCode;
     let functions = r#"
 fn fail_zero(value: String) -> String {
     let divisor = match value == "first" { true => 0i64, false => 1i64 }
@@ -99,11 +100,11 @@ fn fail_index(value: String) -> String {
     for (arguments, expected) in [
         (
             "placeholder = fail_zero(caption), label = fail_index(caption)",
-            "division by zero",
+            AwbcTrapCode::DivisionByZero,
         ),
         (
             "label = fail_index(caption), placeholder = fail_zero(caption)",
-            "outside length",
+            AwbcTrapCode::InvalidIndex,
         ),
     ] {
         let source = format!(
@@ -112,10 +113,15 @@ fn fail_index(value: String) -> String {
         );
         let (mut runtime, handle) = runtime(&source);
         let failed = runtime.evaluate(std::slice::from_ref(&handle), &[], false);
-        assert_eq!(failed.diagnostics.len(), 1, "{failed:#?}");
+        assert!(failed.mounts.is_empty());
+        let [diagnostic] = failed.diagnostics.as_slice() else {
+            panic!("one failed input: {failed:#?}")
+        };
         assert!(
-            failed.diagnostics[0].message.contains(expected),
-            "{failed:#?}"
+            matches!(diagnostic.cause, Some(arcweft_runtime_driver::view_runtime::BundleViewDiagnosticCause::Expression {
+            trap: Some(code), ..
+        }) if code == expected),
+            "{arguments}: {diagnostic:?}"
         );
     }
 }

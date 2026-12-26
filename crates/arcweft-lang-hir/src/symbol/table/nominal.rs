@@ -305,14 +305,26 @@ pub(super) fn build_nominal_declaration(
         &whole,
     )?;
 
-    let type_parameters = build_type_parameters(hir, module, &whole)?;
+    let type_parameters = build_type_parameters(hir, module, owner)?;
+    let generics = item_component_span(
+        module,
+        owner,
+        HirItemSourceRole::Declaration(HirDeclarationSourceRole::GenericGroup),
+    );
     let where_predicates = hir
         .where_predicates()
         .iter()
-        .map(|predicate| ProjectNominalWherePredicate {
+        .enumerate()
+        .map(|(ordinal, predicate)| ProjectNominalWherePredicate {
             subject: predicate.subject(),
             bounds: predicate.bounds().into(),
-            whole: type_span(module, predicate.subject()),
+            whole: nominal_member_span(
+                module,
+                owner,
+                HirDeclarationSourceRole::WherePredicate {
+                    ordinal: u32::try_from(ordinal).expect("where predicate limit fits u32"),
+                },
+            ),
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
@@ -476,7 +488,7 @@ pub(super) fn build_nominal_declaration(
         source: ProjectNominalDeclarationSource {
             whole,
             name: name_source,
-            generics: None,
+            generics,
         },
     })
 }
@@ -544,37 +556,46 @@ fn build_action_fields(
 fn build_type_parameters(
     hir: NominalHir<'_>,
     module: NominalModuleView<'_, '_>,
-    declaration_source: &SourceSpan,
+    owner: ItemId,
 ) -> Result<Box<[ProjectNominalTypeParameter]>, ProjectNominalDeclarationError> {
     let mut parameters = Vec::with_capacity(hir.generic_parameters().len());
     let mut names = BTreeMap::<ModuleSegment, SourceSpan>::new();
     for (ordinal, parameter) in hir.generic_parameters().iter().enumerate() {
+        let ordinal = u16::try_from(ordinal).expect("nominal generic limit fits u16");
+        let whole = nominal_member_span(
+            module,
+            owner,
+            HirDeclarationSourceRole::GenericParameter {
+                ordinal: ordinal.into(),
+            },
+        );
         let HirGenericParameter::Type { name, bounds } = parameter else {
             return Err(
-                ProjectNominalDeclarationError::UnsupportedLifetimeParameter {
-                    source: declaration_source.clone(),
-                },
+                ProjectNominalDeclarationError::UnsupportedLifetimeParameter { source: whole },
             );
         };
-        let source = bounds.first().map_or_else(
-            || declaration_source.clone(),
-            |bound| type_span(module, *bound),
+        let name_source = nominal_member_span(
+            module,
+            owner,
+            HirDeclarationSourceRole::GenericParameterName {
+                ordinal: ordinal.into(),
+            },
         );
-        let name = required_name(name, &source)?;
-        if let Some(first) = names.insert(name.clone(), source.clone()) {
+        let name = required_name(name, &name_source)?;
+        if let Some(first) = names.insert(name.clone(), name_source.clone()) {
             return Err(ProjectNominalDeclarationError::DuplicateTypeParameter {
                 name,
                 first,
-                duplicate: source,
+                duplicate: name_source,
             });
         }
         parameters.push(ProjectNominalTypeParameter {
-            ordinal: u16::try_from(ordinal).expect("nominal generic limit fits u16"),
+            ordinal,
             name,
             bounds: bounds.clone(),
             source: ProjectNominalTypeParameterSource {
-                whole: source.clone(),
-                name: source,
+                whole,
+                name: name_source,
             },
         });
     }

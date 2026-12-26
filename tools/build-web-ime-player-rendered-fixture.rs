@@ -28,7 +28,7 @@ use arcweft_bundle::resource_codec::view::{
 use arcweft_bundle::resource_codec::view::{
     ViewDefinitionRef, ViewDefinitionResource, ViewHandlerRef, ViewInstructionSpan, ViewProgramId,
 };
-use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding};
 use arcweft_core::awbc::schema::AwbcProgram;
 use arcweft_core::effect::RuntimeEffectExpr;
 use arcweft_core::entry::{
@@ -138,7 +138,6 @@ fn minimal_bundle(construction: RuntimePresentationViewIdentity) -> ArcweftBundl
     let source_map = SourceMapSection::try_from_documents(&[&source]).expect("source map");
 
     let program = minimal_awbc_program(construction);
-    let instruction_count = program.instructions.len();
     ArcweftBundle::try_new(
         BundleManifest {
             profile_id: Some("sample.web_ime_player_rendered".to_owned()),
@@ -148,13 +147,9 @@ fn minimal_bundle(construction: RuntimePresentationViewIdentity) -> ArcweftBundl
             locale: Default::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.web_ime_player_rendered".to_owned()),
-                flows: 1,
-                bytecode_instructions: instruction_count,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map,

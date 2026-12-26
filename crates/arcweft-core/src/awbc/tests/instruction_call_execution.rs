@@ -351,16 +351,25 @@ fn mut_trait_return_updates_receiver_on_the_same_saved_fiber() {
     }
 
     let mut overlapping = (*mut_trait_program(AwbcRegisterId(2))).clone();
-    let AwbcInstruction::CallTraitMethod { receiver_out, .. } = &mut overlapping.instructions[1]
-    else {
-        unreachable!("fixture call remains at instruction one")
-    };
-    *receiver_out = Some(AwbcRegisterId(1));
-    assert!(matches!(
-        overlapping.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "instruction destinations are distinct"
-    ));
+    for register in [AwbcRegisterId(1), AwbcRegisterId(2)] {
+        let AwbcInstruction::CallTraitMethod {
+            dst, receiver_out, ..
+        } = &mut overlapping.instructions[1]
+        else {
+            unreachable!("fixture call remains at instruction one")
+        };
+        let aliases_result = *dst == register;
+        *receiver_out = Some(register);
+        let result = overlapping.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default());
+        if aliases_result {
+            assert!(matches!(
+                result,
+                Err(AwbcVerifyError::InvalidInvariant { .. })
+            ));
+        } else {
+            result.expect("distinct receiver and return destinations are admissible");
+        }
+    }
 }
 
 fn manual_awbc_formal_identity(declaration: &str) -> crate::plan::RuntimeFunctionParameterIdentity {

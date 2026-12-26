@@ -15,6 +15,7 @@ use crate::{
     entry::schema::{RuntimeCodecUse, RuntimeCodecUseError, RuntimeFieldCodecUse},
     pattern::{
         RuntimeBuiltinVariantIdentity, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
+        RuntimeSemanticTypeTag,
     },
     plan::RuntimePlanTypeProjection as PlanType,
     runtime_id::RuntimePlanTypeId,
@@ -50,13 +51,13 @@ impl RuntimeStandardDataType {
 
     pub fn write_identity(self, encoder: &mut RuntimeSemanticTypeIdentityEncoder) {
         encoder.write_tag(match self {
-            Self::Format => 36,
-            Self::Value => 95,
-            Self::Error => 96,
-            Self::ErrorKind => 97,
-            Self::Path => 98,
-            Self::PathSegment => 99,
-            Self::MapKind => 100,
+            Self::Format => RuntimeSemanticTypeTag::DataFormat,
+            Self::Value => RuntimeSemanticTypeTag::DataValue,
+            Self::Error => RuntimeSemanticTypeTag::DataError,
+            Self::ErrorKind => RuntimeSemanticTypeTag::DataErrorKind,
+            Self::Path => RuntimeSemanticTypeTag::DataPath,
+            Self::PathSegment => RuntimeSemanticTypeTag::DataPathSegment,
+            Self::MapKind => RuntimeSemanticTypeTag::DataMapKind,
         });
     }
 
@@ -680,8 +681,7 @@ impl<'a> RuntimeProgramDataShapes<'a> {
                             | PlanType::Bool
                             | PlanType::Signed(_)
                             | PlanType::Unsigned(_)
-                            | PlanType::F32
-                            | PlanType::F64
+                            | PlanType::Float(_)
                             | PlanType::String
                             | PlanType::Char
                             | PlanType::Never
@@ -754,8 +754,7 @@ impl<'a> RuntimeProgramDataShapes<'a> {
                         | AwbcType::Bool
                         | AwbcType::Int(_)
                         | AwbcType::UInt(_)
-                        | AwbcType::F32
-                        | AwbcType::F64
+                        | AwbcType::Float(_)
                         | AwbcType::String
                         | AwbcType::Char
                         | AwbcType::Never
@@ -927,8 +926,7 @@ impl<'a> RuntimeProgramDataShapes<'a> {
                     PlanType::Bool => TypeShape::Bool,
                     PlanType::Signed(width) => TypeShape::from(*width),
                     PlanType::Unsigned(width) => TypeShape::from(*width),
-                    PlanType::F32 => TypeShape::F32,
-                    PlanType::F64 => TypeShape::F64,
+                    PlanType::Float(format) => TypeShape::Float(*format),
                     PlanType::String => TypeShape::String,
                     PlanType::Char => TypeShape::Char,
                     PlanType::Bytes => match policy {
@@ -974,8 +972,7 @@ impl<'a> RuntimeProgramDataShapes<'a> {
                 AwbcType::UInt(width) => {
                     TypeShape::from(crate::value::RuntimeUnsignedIntWidth::from(*width))
                 }
-                AwbcType::F32 => TypeShape::F32,
-                AwbcType::F64 => TypeShape::F64,
+                AwbcType::Float(format) => TypeShape::Float(*format),
                 AwbcType::String => TypeShape::String,
                 AwbcType::Char => TypeShape::Char,
                 AwbcType::Bytes => match policy {

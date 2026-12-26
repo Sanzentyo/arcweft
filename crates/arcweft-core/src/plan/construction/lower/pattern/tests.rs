@@ -1,4 +1,4 @@
-use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId, match_runtime_pattern};
+use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId, match_runtime_pattern_owned};
 use crate::plan::{
     RuntimeLocalBindingDeclaration, RuntimeLocalBindingKind, RuntimeLocalBindingStorage,
     RuntimeLocalDeclarationSeed, RuntimeLocalDeclarationSource, RuntimeLocalSeedId,
@@ -246,7 +246,7 @@ fn matched_values(
         RuntimeValue::Bool(false),
         RuntimeValue::Bool(false),
     ]));
-    match_runtime_pattern(&plan, pattern, &RuntimeValue::Tuple(fields))
+    match_runtime_pattern_owned(&plan, pattern, RuntimeValue::Tuple(fields), None)
         .unwrap()
         .unwrap()
 }

@@ -19,6 +19,7 @@ use arcweft_lang_hir::project::{
     HirSelectedCallExpressionDisposition, HirSelectedExpressionInventoryError,
     HirSemanticBodyOwner,
 };
+use arcweft_lang_hir::source_index::{HirExprSourceRole, HirSourceQuery, HirStmtSourceRole};
 use arcweft_lang_hir::stmt::{
     HirConditionalElseBranch, HirContextualStmtBody, HirStatementBodyRole, HirStmtEvaluationPlan,
     HirStmtMatchArmBody, HirStmtSelectEvaluationPlan, HirStmtValuePlanKind,
@@ -29,7 +30,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+#[derive(Clone, Copy)]
+enum NormalExit {
+    UnmatchedCondition(ExprId),
+    Break(StmtId),
+}
+
 pub(in crate::final_analysis::analyzer) struct BodyCompletion {
+    witness: Option<NormalExit>,
     normal: NormalContinuation,
     returns: BTreeSet<StmtId>,
     // Exact source rows, not copied targets. Only a matching receiving boundary
@@ -48,6 +56,7 @@ pub(in crate::final_analysis::analyzer) struct CarrierValueSources {
 impl BodyCompletion {
     fn unit() -> Self {
         Self {
+            witness: None,
             normal: NormalContinuation::Unit,
             returns: BTreeSet::new(),
             escaping: BTreeSet::new(),
@@ -56,6 +65,7 @@ impl BodyCompletion {
     }
     fn never() -> Self {
         Self {
+            witness: None,
             normal: NormalContinuation::Never,
             returns: BTreeSet::new(),
             escaping: BTreeSet::new(),
@@ -65,6 +75,30 @@ impl BodyCompletion {
     pub(in crate::final_analysis::analyzer) const fn continues(&self) -> bool {
         self.normal.is_unit()
     }
+    /// One reachable edge that explains how control reached this endpoint.
+    pub(in crate::final_analysis::analyzer) fn witness(
+        &self,
+    ) -> Option<(HirSourceQuery, &'static str)> {
+        if !self.continues() {
+            return None;
+        }
+        self.witness.map(|site| match site {
+            NormalExit::UnmatchedCondition(owner) => (
+                HirSourceQuery::Expr {
+                    owner,
+                    role: HirExprSourceRole::Whole,
+                },
+                "when this condition does not match, execution can reach the end",
+            ),
+            NormalExit::Break(owner) => (
+                HirSourceQuery::Stmt {
+                    owner,
+                    role: HirStmtSourceRole::Whole,
+                },
+                "this break exits the loop and can reach the end",
+            ),
+        })
+    }
     pub(super) const fn normal(&self) -> NormalContinuation {
         self.normal
     }
@@ -73,6 +107,7 @@ impl BodyCompletion {
     }
     fn sequence(&mut self, child: Self) {
         if self.continues() {
+            self.witness = child.witness.or(self.witness);
             self.escaping.extend(child.escaping);
             self.extend_try_residuals(child.try_residuals);
         }
@@ -80,6 +115,12 @@ impl BodyCompletion {
         self.returns.extend(child.returns);
     }
     fn branch(&mut self, child: Self) {
+        if !self.continues() {
+            self.witness = None;
+        }
+        if child.continues() {
+            self.witness = self.witness.or(child.witness);
+        }
         self.normal = self.normal.join(child.normal);
         self.returns.extend(child.returns);
         self.escaping.extend(child.escaping);
@@ -126,7 +167,7 @@ impl BodyCompletion {
 #[derive(Clone, Copy)]
 enum CompletionQueryPurpose<'a> {
     CheckedResults,
-    FunctionResultTyping(&'a AnalyzerExpressionContext<'a>),
+    DeclarationResultTyping(&'a AnalyzerExpressionContext<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -166,14 +207,44 @@ impl Analyzer<'_, '_, '_> {
         body: &arcweft_lang_hir::expr::HirThreadBody,
         callable: ExprId,
     ) -> Result<BodyCompletion, AnalyzerExpressionError> {
+        self.execution_body_completion(
+            module,
+            body,
+            CompletionQuery {
+                purpose: CompletionQueryPurpose::CheckedResults,
+                callable: Some(callable),
+                current_expression: None,
+            },
+        )
+    }
+
+    pub(in crate::final_analysis::analyzer) fn flow_body_completion(
+        &self,
+        module: &HirModule,
+        body: &arcweft_lang_hir::expr::HirThreadBody,
+    ) -> Result<BodyCompletion, AnalyzerExpressionError> {
+        self.execution_body_completion(
+            module,
+            body,
+            CompletionQuery {
+                purpose: CompletionQueryPurpose::DeclarationResultTyping(
+                    &self.published_expression_context(),
+                ),
+                callable: None,
+                current_expression: None,
+            },
+        )
+    }
+
+    fn execution_body_completion(
+        &self,
+        module: &HirModule,
+        body: &arcweft_lang_hir::expr::HirThreadBody,
+        query: CompletionQuery<'_>,
+    ) -> Result<BodyCompletion, AnalyzerExpressionError> {
         let projection = body.try_body_projection().map_err(|_| {
             AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::RecoveredOwner)
         })?;
-        let query = CompletionQuery {
-            purpose: CompletionQueryPurpose::CheckedResults,
-            callable: Some(callable),
-            current_expression: None,
-        };
         let mut result = BodyCompletion::unit();
         for edge in projection.children() {
             result.sequence(match edge.child() {
@@ -432,7 +503,7 @@ impl Analyzer<'_, '_, '_> {
             module,
             statements,
             CompletionQuery {
-                purpose: CompletionQueryPurpose::FunctionResultTyping(context),
+                purpose: CompletionQueryPurpose::DeclarationResultTyping(context),
                 callable: None,
                 current_expression: None,
             },
@@ -642,6 +713,15 @@ impl Analyzer<'_, '_, '_> {
             }
             if receives(self.completion_transfer_target(*statement)?) {
                 received.push(*statement);
+                if matches!(
+                    kind,
+                    HirStmtEvaluationPlan::Value {
+                        kind: HirStmtValuePlanKind::Break,
+                        ..
+                    }
+                ) {
+                    completion.witness = Some(NormalExit::Break(*statement));
+                }
                 resumes |= !matches!(kind, HirStmtEvaluationPlan::Continue { .. });
             }
         }
@@ -700,6 +780,7 @@ impl Analyzer<'_, '_, '_> {
     fn else_body_completion(
         &self,
         module: &HirModule,
+        conditional: ExprId,
         branch: Option<&HirConditionalElseBranch>,
         query: CompletionQuery<'_>,
     ) -> Result<BodyCompletion, AnalyzerExpressionError> {
@@ -710,7 +791,10 @@ impl Analyzer<'_, '_, '_> {
             Some(HirConditionalElseBranch::ElseIf(statement)) => {
                 self.statement_body_completion(module, *statement, query)
             }
-            None => Ok(BodyCompletion::unit()),
+            None => Ok(BodyCompletion {
+                witness: Some(NormalExit::UnmatchedCondition(conditional)),
+                ..BodyCompletion::unit()
+            }),
         }
     }
     fn block_body_completion(
@@ -781,14 +865,7 @@ impl Analyzer<'_, '_, '_> {
                 }
                 operand
             }
-            HirExprKind::Binary(binary)
-                if matches!(
-                    binary.operator(),
-                    arcweft_lang_hir::expr::HirBinaryOp::And
-                        | arcweft_lang_hir::expr::HirBinaryOp::Or
-                        | arcweft_lang_hir::expr::HirBinaryOp::Implies
-                ) =>
-            {
+            HirExprKind::Binary(binary) if binary.operator().short_circuit().is_some() => {
                 let mut left = self.expression_body_completion_in(module, binary.left(), query)?;
                 let mut after_left = BodyCompletion::unit();
                 after_left.branch(self.expression_body_completion_in(
@@ -967,7 +1044,7 @@ impl Analyzer<'_, '_, '_> {
         } else {
             let retained_diagnostic = match query.purpose {
                 CompletionQueryPurpose::CheckedResults => false,
-                CompletionQueryPurpose::FunctionResultTyping(context) => self
+                CompletionQueryPurpose::DeclarationResultTyping(context) => self
                     .has_unselected_call_diagnostic(context, owner)
                     .map_err(AnalyzerExpressionError::fact)?,
             };
@@ -1011,38 +1088,36 @@ impl Analyzer<'_, '_, '_> {
                     }
                     None => BodyCompletion::unit(),
                 };
-                if kind == HirStmtValuePlanKind::Return {
-                    if let Some(callable) = query.callable {
-                        let target = self.completion_transfer_target(owner)?;
-                        let receives = match target {
-                            HirControlTransferTarget::Return {
-                                context: HirReturnContext::FunctionSite(site),
-                            }
-                            | HirControlTransferTarget::Return {
-                                context: HirReturnContext::Thread(site),
-                            } => *site == callable,
-                            HirControlTransferTarget::Return {
-                                context: HirReturnContext::Item(_),
-                            } => {
-                                // An implicit callable retains the typed lexical
-                                // Item return context until its sema boundary is
-                                // selected. Nested callable bodies were excluded
-                                // above; no source parent/name resolver is used.
-                                !matches!(
-                                    module
-                                        .resolve_expr(callable)
-                                        .map_err(|_| AnalyzerExpressionError::fatal(
-                                            FinalSemanticAnalysisError::InvalidOwner
-                                        ))?
-                                        .kind(),
-                                    HirExprKind::Closure(_)
-                                )
-                            }
-                            _ => false,
-                        };
-                        if receives {
-                            result.returns.insert(owner);
+                if kind == HirStmtValuePlanKind::Return
+                    && let Some(callable) = query.callable
+                {
+                    let target = self.completion_transfer_target(owner)?;
+                    let receives = match target {
+                        HirControlTransferTarget::Return {
+                            context:
+                                HirReturnContext::FunctionSite(site) | HirReturnContext::Thread(site),
+                        } => *site == callable,
+                        HirControlTransferTarget::Return {
+                            context: HirReturnContext::Item(_),
+                        } => {
+                            // An implicit callable retains the typed lexical
+                            // Item return context until its sema boundary is
+                            // selected. Nested callable bodies were excluded
+                            // above; no source parent/name resolver is used.
+                            !matches!(
+                                module
+                                    .resolve_expr(callable)
+                                    .map_err(|_| AnalyzerExpressionError::fatal(
+                                        FinalSemanticAnalysisError::InvalidOwner
+                                    ))?
+                                    .kind(),
+                                HirExprKind::Closure(_)
+                            )
                         }
+                        _ => false,
+                    };
+                    if receives {
+                        result.returns.insert(owner);
                     }
                 }
                 if matches!(
@@ -1089,7 +1164,12 @@ impl Analyzer<'_, '_, '_> {
             } => {
                 let mut result = self.expression_body_completion_in(module, condition, query)?;
                 let mut branches = self.contextual_body_completion(module, then_body, query)?;
-                branches.branch(self.else_body_completion(module, else_branch, query)?);
+                branches.branch(self.else_body_completion(
+                    module,
+                    condition,
+                    else_branch,
+                    query,
+                )?);
                 result.sequence(branches);
                 result
             }
@@ -1106,7 +1186,12 @@ impl Analyzer<'_, '_, '_> {
                     .transpose()?
                     .unwrap_or_else(BodyCompletion::unit);
                 branches.sequence(self.contextual_body_completion(module, then_body, query)?);
-                branches.branch(self.else_body_completion(module, else_branch, query)?);
+                branches.branch(self.else_body_completion(
+                    module,
+                    scrutinee,
+                    else_branch,
+                    query,
+                )?);
                 result.sequence(branches);
                 result
             }

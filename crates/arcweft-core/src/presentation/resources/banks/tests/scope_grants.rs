@@ -191,7 +191,7 @@ fn scope_capacity_refusal_preflights_every_bank_and_keeps_both_grants_for_retry(
 }
 
 #[test]
-fn scope_grant_wire_rejects_duplicate_bank_before_its_second_grant_and_rejects_empty_admission() {
+fn scope_grants_reject_duplicate_banks_at_decode_and_empty_sets_at_admission() {
     let (program, artifact, _, dialogue) = fixture();
     let mut banks: PresentationBanks<PresentationBody<RuntimePayload>> = PresentationBanks::new(
         program.clone(),
@@ -207,16 +207,25 @@ fn scope_grant_wire_rejects_duplicate_bank_before_its_second_grant_and_rejects_e
         .unwrap()
         .snapshot_admitted(&program)
         .unwrap();
-    let mut value = serde_json::to_value(&wire).unwrap();
-    let rows = value["grants"].as_array_mut().unwrap();
-    let bank = rows[0][0].clone();
-    rows.push(serde_json::json!([bank, {"unread_invalid_grant": true}]));
-    let error = serde_json::from_value::<RuntimePresentationScopeSnapshot>(value).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("duplicate presentation bank identity")
+    let value = serde_json::to_value(&wire).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RuntimePresentationScopeSnapshot>(value.clone()).unwrap(),
+        wire
     );
+    for duplicate in [false, true] {
+        let mut malformed = value.clone();
+        let rows = malformed["grants"].as_array_mut().unwrap();
+        if duplicate {
+            rows.insert(0, rows[0].clone());
+        } else {
+            rows.reverse();
+        }
+        assert!(
+            serde_json::from_value::<RuntimePresentationScopeSnapshot>(malformed)
+                .unwrap_err()
+                .is_data()
+        );
+    }
     let empty: RuntimePresentationScopeSnapshot =
         serde_json::from_value(serde_json::json!({"grants": []})).unwrap();
     let mut admission = RuntimeRetainedValueAdmission::for_program(

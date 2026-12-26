@@ -1,9 +1,7 @@
 //! The original nominal declaration tables, using the same type references,
 //! policy grammar and shared resource bank as their owning type source frame.
 
-use super::{
-    Reader, RuntimeTypeSourceError as Error, RuntimeTypeSourceLimits, Writer, charge_source, limit,
-};
+use super::{Reader, RuntimeTypeSourceError as Error, RuntimeTypeSourceLimits, Writer, limit};
 use crate::entry::schema::{RuntimeCodecUse, RuntimeNominalCodecUses};
 use crate::entry::{
     RuntimeLengthComparison, RuntimeNominalRecordShape, RuntimeRecordLengthInvariant,
@@ -153,7 +151,7 @@ impl RuntimePlanInventory {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_source(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut reader = Reader::new(bytes, limits, meter);
             reader.type_count = type_count;
             let counts = reader.nominal_tables(false, None)?;

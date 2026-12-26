@@ -25,6 +25,7 @@ pub enum QueryKind {
     Interface,
     HirBody,
     TypeCheck,
+    ConstEval,
     RuntimePlan,
     BytecodeUnit,
     AssetMetadata,
@@ -147,6 +148,7 @@ impl QueryKind {
             Self::Interface => "interface",
             Self::HirBody => "hir-body",
             Self::TypeCheck => "type-check",
+            Self::ConstEval => "const-eval",
             Self::RuntimePlan => "runtime-plan",
             Self::BytecodeUnit => "bytecode-unit",
             Self::AssetMetadata => "asset-metadata",
@@ -164,6 +166,7 @@ impl QueryKind {
             "interface" => Some(Self::Interface),
             "hir-body" => Some(Self::HirBody),
             "type-check" => Some(Self::TypeCheck),
+            "const-eval" => Some(Self::ConstEval),
             "runtime-plan" => Some(Self::RuntimePlan),
             "bytecode-unit" => Some(Self::BytecodeUnit),
             "asset-metadata" => Some(Self::AssetMetadata),
@@ -182,6 +185,7 @@ impl QueryKind {
             Self::Interface => ArtifactKind::InterfaceSummary,
             Self::HirBody => ArtifactKind::HirBody,
             Self::TypeCheck => ArtifactKind::TypeCheckReport,
+            Self::ConstEval => ArtifactKind::ConstValue,
             Self::RuntimePlan => ArtifactKind::RuntimePlan,
             Self::BytecodeUnit => ArtifactKind::BytecodeUnit,
             Self::AssetMetadata => ArtifactKind::AssetMetadata,
@@ -202,7 +206,7 @@ impl QueryKind {
             | Self::AssetMetadata
             | Self::BundleSection
             | Self::BundleIndex => QueryDependencyScope::DependencyInterfaces,
-            Self::RuntimePlan | Self::BytecodeUnit | Self::LinkPlan => {
+            Self::ConstEval | Self::RuntimePlan | Self::BytecodeUnit | Self::LinkPlan => {
                 QueryDependencyScope::DependencyBodies
             }
         }
@@ -611,6 +615,15 @@ mod tests {
     #[test]
     fn query_kind_owns_namespace_artifact_and_dependency_scope() {
         assert_eq!(QueryKind::Parse.cache_namespace(), "parse");
+        assert_eq!(
+            QueryKind::from_cache_namespace(QueryKind::ConstEval.cache_namespace()),
+            Some(QueryKind::ConstEval)
+        );
+        assert!(
+            QueryKind::ConstEval
+                .dependency_scope()
+                .requires_body_digests()
+        );
         assert!(
             !QueryKind::Interface
                 .dependency_scope()

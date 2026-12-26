@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use arcweft_core::effect::RuntimeAssertionFailure;
+use arcweft_core::effect::{RuntimeAssertionFailure, RuntimeAssertionGuardId};
 use arcweft_runtime_plan::assertion_identity::{RuntimeAssertionFault, RuntimeAssertionMode};
 use arcweft_source::{Diagnostic, DiagnosticLabel, DiagnosticSeverity, SourceSpan};
+use serde::{Serialize, Serializer, ser::SerializeMap};
 
 /// Stable diagnostic code for every runtime assertion failure.
 pub const RUNTIME_ASSERTION_FAILED_CODE: &str = "runtime.assertion_failed";
@@ -48,6 +49,7 @@ impl RuntimeDiagnosticLabel {
 /// Adapter-neutral runtime assertion diagnostic.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeAssertionDiagnostic {
+    guard: RuntimeAssertionGuardId,
     message: String,
     primary: Option<RuntimeDiagnosticLabel>,
     secondary: Box<[RuntimeDiagnosticLabel]>,
@@ -56,17 +58,23 @@ pub struct RuntimeAssertionDiagnostic {
 
 impl RuntimeAssertionDiagnostic {
     fn new(
+        guard: RuntimeAssertionGuardId,
         message: String,
         primary: Option<RuntimeDiagnosticLabel>,
         secondary: impl Into<Box<[RuntimeDiagnosticLabel]>>,
         identity: RuntimeAssertionDiagnosticIdentity,
     ) -> Self {
         Self {
+            guard,
             message,
             primary,
             secondary: secondary.into(),
             identity,
         }
+    }
+
+    pub const fn guard(&self) -> RuntimeAssertionGuardId {
+        self.guard
     }
 
     pub const fn code(&self) -> &'static str {
@@ -87,6 +95,18 @@ impl RuntimeAssertionDiagnostic {
 
     pub const fn identity(&self) -> &RuntimeAssertionDiagnosticIdentity {
         &self.identity
+    }
+
+    /// Moves all labels to another validated source coordinate space.
+    /// A rejected span discards the partial projection.
+    pub fn try_map_spans<E>(
+        mut self,
+        mut project: impl FnMut(&SourceSpan) -> Result<SourceSpan, E>,
+    ) -> Result<Self, E> {
+        for label in self.primary.iter_mut().chain(&mut self.secondary) {
+            label.span = project(&label.span)?;
+        }
+        Ok(self)
     }
 
     /// Projects the shared runtime model into the existing source-diagnostic
@@ -114,6 +134,45 @@ impl RuntimeAssertionDiagnostic {
     }
 }
 
+// Protocol-facing spans identify the exact revision without publishing a
+// local path. The diagnostic's source and debug projections retain their own
+// labels and document identities.
+impl Serialize for RuntimeDiagnosticLabel {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("source_revision", &self.span.source().revision().to_hex())?;
+        map.serialize_entry("coordinate_space", "source_utf8_bytes")?;
+        map.serialize_entry("start", &self.span.range().start())?;
+        map.serialize_entry("end", &self.span.range().end())?;
+        map.end()
+    }
+}
+
+impl Serialize for RuntimeAssertionDiagnostic {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("guard", &self.guard)?;
+        map.serialize_entry("code", self.code())?;
+        map.serialize_entry("message", self.message())?;
+        match self.identity {
+            RuntimeAssertionDiagnosticIdentity::Session {
+                mode,
+                condition_index,
+            } => {
+                map.serialize_entry("identity", "session")?;
+                map.serialize_entry("mode", mode.as_str())?;
+                map.serialize_entry("condition_index", &condition_index)?;
+            }
+            RuntimeAssertionDiagnosticIdentity::PersistedOnly => {
+                map.serialize_entry("identity", "persisted_only")?;
+            }
+        }
+        map.serialize_entry("primary", &self.primary)?;
+        map.serialize_entry("secondary", &self.secondary)?;
+        map.end()
+    }
+}
+
 /// Projects an exact fresh-session fault without parsing runtime strings.
 pub fn project_runtime_assertion_fault(
     fault: &RuntimeAssertionFault,
@@ -129,6 +188,7 @@ pub fn project_runtime_assertion_fault(
         Arc::<str>::from("assertion statement"),
     );
     RuntimeAssertionDiagnostic::new(
+        fault.guard(),
         message,
         Some(primary),
         vec![secondary],
@@ -162,6 +222,7 @@ pub fn project_persisted_assertion_failure(
         RuntimeDiagnosticLabel::new(span, label)
     });
     RuntimeAssertionDiagnostic::new(
+        assertion.guard(),
         message,
         primary,
         Vec::new(),

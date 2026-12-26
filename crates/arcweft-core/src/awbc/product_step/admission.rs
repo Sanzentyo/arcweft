@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::awbc::schema::AwbcProgram;
-use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext};
+use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext, VerifiedResumption};
 use crate::effect::RuntimeArtifactFingerprint;
 use crate::plan::task_source::RuntimeTaskSourceProgram;
 use crate::plan::{RuntimeTaskSourceArtifactLimits, ViewTaskPlanAuthority};
@@ -16,6 +16,7 @@ use super::AwbcProductStepBuildError;
 #[derive(Clone, Debug, PartialEq)]
 pub struct AwbcProductProgram {
     pub(super) program: Arc<AwbcProgram>,
+    resumption: Arc<VerifiedResumption>,
     fingerprint: RuntimeArtifactFingerprint,
     pub(super) task_source: Option<RuntimeTaskSourceProgram>,
     plain_text_context_template_proof:
@@ -30,16 +31,8 @@ impl AwbcProductProgram {
         source: RuntimeTaskSourceArtifactLimits,
         authority: Option<&dyn ViewTaskPlanAuthority>,
     ) -> Result<Self, AwbcProductStepBuildError> {
-        let task_source = RuntimeTaskSourceProgram::prepare_awbc(
-            Arc::clone(&program),
-            verify,
-            context,
-            source,
-            authority,
-        )
-        .map_err(|error| AwbcProductStepBuildError::InvalidProgram {
-            message: error.to_string(),
-        })?;
+        let resumption = VerifiedResumption::admit(Arc::clone(&program), verify, context)?;
+        let task_source = RuntimeTaskSourceProgram::prepare_awbc(&resumption, source, authority)?;
         program
             .validated_plain_text_context_template()
             .map_err(|error| AwbcProductStepBuildError::InvalidProgram {
@@ -48,6 +41,7 @@ impl AwbcProductProgram {
         let fingerprint = Self::fingerprint_for(&program)?;
         Ok(Self {
             program,
+            resumption: Arc::new(resumption),
             fingerprint,
             task_source,
             plain_text_context_template_proof: None,
@@ -110,8 +104,12 @@ impl AwbcProductProgram {
         )
     }
 
-    pub(in crate::awbc) fn original_task_source(&self) -> Option<&RuntimeTaskSourceProgram> {
+    pub(crate) fn original_task_source(&self) -> Option<&RuntimeTaskSourceProgram> {
         self.task_source.as_ref()
+    }
+
+    pub(crate) fn resumption(&self) -> &Arc<VerifiedResumption> {
+        &self.resumption
     }
 
     /// A complete retained group keeps the actual admitted Source alongside
@@ -120,15 +118,7 @@ impl AwbcProductProgram {
         &self,
         limits: crate::entry::RuntimeSchemaLimits,
     ) -> crate::value::RuntimeRetainedValueAdmission {
-        match &self.task_source {
-            Some(source) => {
-                crate::value::RuntimeRetainedValueAdmission::for_task_source(source, limits)
-            }
-            None => crate::value::RuntimeRetainedValueAdmission::for_program(
-                crate::task::RuntimeProgramOwner::Awbc(self.program_arc()),
-                limits,
-            ),
-        }
+        crate::value::RuntimeRetainedValueAdmission::for_awbc_product(self, limits)
     }
 
     /// Checks retained roots belonging to this admitted Product while sharing
@@ -144,11 +134,7 @@ impl AwbcProductProgram {
             &mut crate::value::RuntimeRetainedValueAdmission,
         ) -> Result<T, crate::value::AwbcRuntimeValueSnapshotError>,
     ) -> Result<T, crate::value::AwbcRuntimeValueSnapshotError> {
-        admission.with_program_context(
-            crate::task::RuntimeProgramOwner::Awbc(self.program_arc()),
-            self.task_source.clone(),
-            admit,
-        )
+        admission.with_awbc_product(self, admit)
     }
 
     /// One private fiber rollback group uses the actual enclosing Source and

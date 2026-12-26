@@ -21,7 +21,7 @@ impl Bounds {
     pub fn new(limits: RuntimeProgramSourceLimits, namespace: Namespaces) -> Result<Self, Error> {
         let elements = namespace.validate(limits)?;
         let storage = size_of::<super::PreparedRuntimeProgramSource<'_>>()
-            .checked_add(size_of::<super::OriginalRuntimeProgramSource>())
+            .checked_add(size_of::<(super::OriginalRuntimeProgramSource, Footprint)>())
             .and_then(|size| {
                 namespace
                     .tasks

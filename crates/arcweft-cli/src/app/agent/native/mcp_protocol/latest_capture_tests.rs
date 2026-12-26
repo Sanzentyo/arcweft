@@ -37,10 +37,7 @@ fn session_info_reuses_the_published_latest_capture() {
         .expect("published capture keeps selected-capture metadata")
         .scope;
 
-    assert_eq!(
-        selected_scope,
-        &arcweft_agent_protocol::image::AgentSelectedCaptureScope::from(&expected_image.scope)
-    );
+    assert_eq!(selected_scope, &expected_image.scope);
     assert_eq!(expected_image, &source_image);
 
     assert_eq!(
@@ -81,7 +78,6 @@ fn session_info_reuses_the_published_latest_capture() {
 }
 
 fn test_latest_capture_resource() -> AgentResource {
-    let source_scope = AgentCaptureScope::Layer("dialogue".to_owned());
     let bbox = AgentBBox {
         space: AgentCoordinateSpace::Viewport,
         x: 0,
@@ -91,7 +87,6 @@ fn test_latest_capture_resource() -> AgentResource {
     };
     let selected_capture =
         agent_selected_capture_metadata_for_ref(AgentSelectedCaptureMetadataSpec {
-            scope: &source_scope,
             kind: AgentImageKind::Color,
             composition: AgentImageKind::Color.default_capture_composition(),
             unclipped: &bbox,

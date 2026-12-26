@@ -447,7 +447,7 @@ fn runtime_project_graph_edge_payload(edge: &AgentProjectGraphEdge) -> RuntimeVa
         ),
     ])
 }
-pub(crate) fn runtime_rag_context_payload(
+fn runtime_rag_context_payload(
     value: &serde_json::Value,
 ) -> Result<RuntimeValue, AgentHostResponseAdmissionError> {
     let context: RagContextPack =
@@ -687,6 +687,13 @@ fn runtime_agent_value_payload(
         AgentValue::U64(value) => Ok(RuntimeValue::u64(*value)),
         AgentValue::F64(value) if value.is_finite() => Ok(RuntimeValue::F64(*value)),
         AgentValue::F64(value) => Err(AgentHostResponseAdmissionError::InvalidValue {
+            response: AgentHostResponseKind::Observation,
+            path: path.to_owned(),
+            value: value.to_string(),
+            expected: "a finite Agent numeric value",
+        }),
+        AgentValue::F128(value) if value.is_finite() => Ok(RuntimeValue::F128(*value)),
+        AgentValue::F128(value) => Err(AgentHostResponseAdmissionError::InvalidValue {
             response: AgentHostResponseKind::Observation,
             path: path.to_owned(),
             value: value.to_string(),

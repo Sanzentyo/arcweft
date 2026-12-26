@@ -40,16 +40,15 @@ use super::{
     CallableSignatureSchemaDigest, CallableValidator, CapabilityCallableId,
     CatalogCallableDispatch, CheckedCallArgumentSlotSource, CheckedCallableDigest,
     CheckedCallableId, CheckedSemanticValueEvidence, CollectionMethodId, ContentCallableIdentity,
-    DialogueCallableId, DropCallableId, EquivalentCallableSource, FloatWidth, FmtParameterId,
+    DialogueCallableId, DropCallableId, EquivalentCallableSource, FmtParameterId,
     FunctionValueOrdinal, FxSourceConstructor, IntegerMethodId, LanguageCallableFamily,
-    LineContextMethodId, LineScheduleCallableId, MathCallableId, OpenArgumentId,
-    OptionConstructorKind, PreparedCallResult, PreparedCaptureIdentityRow,
-    PreparedDialogueCalleeIdentity, PreparedFunctionValueOriginIdentity,
-    PreparedResolvedCallableDefinitionSealInput, PreparedResolvedCallableIdentity,
-    PresentationCallableId, PresentationHandleMethodId, ProbeComparisonOperator,
-    PromotionCallableId, ResolvedCharacterOwner, ResultConstructorKind, SignatureOrigin,
-    StageMethodId, StdFloatCallableId, StdFloatOperation, TypeReceiverInstantiation,
-    VariantPayloadRequirement, VectorDimensions, schema::CallableGroupTransition,
+    LineContextMethodId, LineScheduleCallableId, OpenArgumentId, OptionConstructorKind,
+    PreparedCallResult, PreparedCaptureIdentityRow, PreparedDialogueCalleeIdentity,
+    PreparedFunctionValueOriginIdentity, PreparedResolvedCallableDefinitionSealInput,
+    PreparedResolvedCallableIdentity, PresentationCallableId, PresentationHandleMethodId,
+    ProbeComparisonOperator, PromotionCallableId, ResolvedCharacterOwner, ResultConstructorKind,
+    SignatureOrigin, StageMethodId, TypeReceiverInstantiation, VariantPayloadRequirement,
+    VectorDimensions, schema::CallableGroupTransition,
 };
 
 const RESOLVED_CALLABLE_DOMAIN: &[u8] = b"arcweft.lang.resolved-callable.v1\0";
@@ -1984,6 +1983,19 @@ pub struct CheckedCallExecutionArgument {
 }
 
 impl CheckedCallExecutionArgument {
+    /// A literal spread can supply several different parameters. In that
+    /// case there is no single parameter to highlight for this argument.
+    pub(crate) fn unique_parameter(&self) -> Option<CallableParameterCoordinate> {
+        let mut targets = self
+            .slots()
+            .iter()
+            .map(CheckedCallExecutionSlot::destination);
+        let CheckedCallOperandDestination::Parameter(first) = targets.next()? else {
+            return None;
+        };
+        targets.all(|target|matches!(target,CheckedCallOperandDestination::Parameter(other) if other==first)).then_some(*first)
+    }
+
     pub const fn argument(&self) -> HirCallArgumentOrdinal {
         self.argument
     }
@@ -2394,7 +2406,7 @@ pub(crate) fn checked_view_fx_runtime_parameter(
         TypeKind::Bool => FxRuntimeType::Bool,
         TypeKind::I32 => FxRuntimeType::I32,
         TypeKind::U32 => FxRuntimeType::U32,
-        TypeKind::F32 => FxRuntimeType::F32,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F32) => FxRuntimeType::F32,
         TypeKind::Duration => FxRuntimeType::Seconds,
         TypeKind::CompileTimeScalar(value) => match value.kind() {
             crate::types::CompileTimeScalarKind::Milli
@@ -2407,7 +2419,10 @@ pub(crate) fn checked_view_fx_runtime_parameter(
         },
         TypeKind::FixedVector(vector)
             if vector.dimensions() == super::VectorDimensions::Two
-                && matches!(vector.component(), TypeKind::F32) =>
+                && matches!(
+                    vector.component(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+                ) =>
         {
             FxRuntimeType::Vec2
         }
@@ -2421,7 +2436,7 @@ pub(crate) fn checked_view_fx_runtime_parameter(
                     | crate::types::CompileTimeScalarKind::Ratio
             ) =>
         {
-            TypeKind::F32
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
         }
         _ => declared.clone(),
     };
@@ -2452,7 +2467,7 @@ impl CheckedCallConsumerAdmission {
                     return Err(CallConstraintInvariant::MalformedMapperSeal);
                 }
                 let mut previous = None;
-                for (coordinate, expected) in runtime_parameters.iter() {
+                for (coordinate, expected) in &runtime_parameters {
                     let parameter = selected
                         .schema()
                         .group(coordinate.group())
@@ -2515,7 +2530,7 @@ impl CheckedCallConsumerAdmission {
         visitor: &mut impl FnMut(crate::types::ScopedTypeView<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         if let Self::ViewFxProducer { runtime_parameters } = self {
-            for (_, ty) in runtime_parameters.iter() {
+            for (_, ty) in runtime_parameters {
                 visitor(crate::types::ScopedTypeView::at_root(ty))?;
             }
         }
@@ -2600,10 +2615,10 @@ impl CheckedCallApplicationCore {
             CheckedCallConsumerAdmission::ViewFxProducer { runtime_parameters } => {
                 encoder.tag(1);
                 encoder.count(runtime_parameters.len())?;
-                for (coordinate, ty) in runtime_parameters.iter() {
+                for (coordinate, ty) in runtime_parameters {
                     encoder.index(coordinate.group().get())?;
                     encoder.index(coordinate.parameter().get())?;
-                    encoder.type_kind(&ty)?;
+                    encoder.type_kind(ty)?;
                 }
             }
         }
@@ -2914,7 +2929,7 @@ impl CheckedFmtCall {
             .execution()
             .arguments()
             .iter()
-            .flat_map(|argument| argument.slots())
+            .flat_map(CheckedCallExecutionArgument::slots)
             .filter(|slot| slot.destination() == &destination);
         let Some(slot) = slots.next() else {
             return Err(CallConstraintInvariant::MalformedMapperSeal);
@@ -2962,7 +2977,7 @@ impl CheckedFmtCall {
                 .execution()
                 .arguments()
                 .iter()
-                .flat_map(|argument| argument.slots())
+                .flat_map(CheckedCallExecutionArgument::slots)
                 .filter(|slot| {
                     slot.destination() == &CheckedCallOperandDestination::Parameter(coordinate)
                 });
@@ -3136,7 +3151,7 @@ impl CheckedCallApplication {
         match &result {
             CheckedCallResult::Value(value) => {
                 encoder.tag(0);
-                encoder.type_kind(&value)?;
+                encoder.type_kind(value)?;
             }
             CheckedCallResult::ContentEmission(operation) => {
                 encoder.tag(2);
@@ -3635,9 +3650,7 @@ fn validate_execution_slot(
                 solution,
                 current_group,
             );
-            if let Err(error) = result {
-                return Err(error);
-            }
+            result?;
         }
     }
     Ok(())
@@ -4230,7 +4243,7 @@ impl CheckedCallCanonicalEncoder {
             }
             CheckedLanguageCallableIdentity::Builtin(id) => {
                 self.tag(4);
-                self.builtin(id)?;
+                self.builtin(id);
             }
             CheckedLanguageCallableIdentity::Agent(id) => {
                 self.tag(5);
@@ -4271,8 +4284,10 @@ impl CheckedCallCanonicalEncoder {
                 self.tag(8);
                 match id {
                     CollectionMethodId::Len => self.tag(0),
-                    CollectionMethodId::Filter => self.tag(2),
-                    CollectionMethodId::Sum => self.tag(3),
+                    CollectionMethodId::Sum(accumulator) => {
+                        self.tag(3);
+                        self.tag(accumulator.semantic_tag());
+                    }
                     CollectionMethodId::Contains => self.tag(4),
                     CollectionMethodId::Collect { item } => {
                         self.tag(5);
@@ -4334,7 +4349,7 @@ impl CheckedCallCanonicalEncoder {
         Ok(())
     }
 
-    fn builtin(&mut self, id: &BuiltinCallableId) -> Result<(), CallConstraintInvariant> {
+    fn builtin(&mut self, id: &BuiltinCallableId) {
         match id {
             BuiltinCallableId::InlineFailureFallback => self.tag(0),
             BuiltinCallableId::Panic => self.tag(1),
@@ -4354,18 +4369,12 @@ impl CheckedCallCanonicalEncoder {
             }
             BuiltinCallableId::Math(id) => {
                 self.tag(9);
-                self.tag(match id {
-                    MathCallableId::MatMulF32 => 0,
-                    MathCallableId::MatrixAddF32 => 1,
-                    MathCallableId::MatMulF64 => 2,
-                    MathCallableId::MatrixAddF64 => 3,
-                    MathCallableId::TensorAddF32 => 4,
-                    MathCallableId::TensorAddF64 => 5,
-                });
+                self.tag(id.semantic_tag());
             }
             BuiltinCallableId::StdFloat(id) => {
                 self.tag(10);
-                self.std_float(*id)?;
+                self.tag(id.format().semantic_tag());
+                self.tag(id.operation().semantic_tag());
             }
             BuiltinCallableId::Capability(CapabilityCallableId::EventEmit) => {
                 self.tag(11);
@@ -4381,25 +4390,6 @@ impl CheckedCallCanonicalEncoder {
             }
             BuiltinCallableId::NeedTimeout => self.tag(14),
         }
-        Ok(())
-    }
-
-    fn std_float(&mut self, id: StdFloatCallableId) -> Result<(), CallConstraintInvariant> {
-        let width = id.width();
-        let operation = id.operation();
-        if matches!(
-            (width, operation),
-            (FloatWidth::F32, StdFloatOperation::ToF32)
-                | (FloatWidth::F64, StdFloatOperation::ToF64)
-        ) {
-            return Err(CallConstraintInvariant::PreparedBaseMismatch);
-        }
-        self.tag(match width {
-            FloatWidth::F32 => 0,
-            FloatWidth::F64 => 1,
-        });
-        self.tag(std_float_operation_tag(operation));
-        Ok(())
     }
 
     fn domain(&mut self, id: &CheckedDomainMethodIdentity) {
@@ -4462,11 +4452,11 @@ impl CheckedCallCanonicalEncoder {
             }
             ResolvedCallableBaseInstantiation::Receiver { receiver } => {
                 self.tag(5);
-                self.type_kind(&receiver)?;
+                self.type_kind(receiver)?;
             }
             ResolvedCallableBaseInstantiation::TypeReceiver { receiver } => {
                 self.tag(6);
-                self.type_kind(&receiver.receiver())?;
+                self.type_kind(receiver.receiver())?;
             }
             ResolvedCallableBaseInstantiation::Extension {
                 receiver,
@@ -4474,7 +4464,7 @@ impl CheckedCallCanonicalEncoder {
                 parameter,
             } => {
                 self.tag(7);
-                self.type_kind(&receiver)?;
+                self.type_kind(receiver)?;
                 self.index(group.get())?;
                 self.index(parameter.get())?;
             }
@@ -4498,7 +4488,7 @@ impl CheckedCallCanonicalEncoder {
             CheckedCallReceiverProjection::SemanticOnly { mode, ty } => {
                 self.tag(1);
                 self.receiver_mode(mode);
-                self.type_kind(&ty)?;
+                self.type_kind(ty)?;
             }
             CheckedCallReceiverProjection::Contextual { kind, source, ty } => {
                 self.tag(3);
@@ -4512,7 +4502,7 @@ impl CheckedCallCanonicalEncoder {
                         .canonical_bytes()
                         .map_err(|_| CallConstraintInvariant::InvalidPreparedNodeState)?,
                 )?;
-                self.type_kind(&ty)?;
+                self.type_kind(ty)?;
             }
             CheckedCallReceiverProjection::Operand {
                 mode,
@@ -4522,7 +4512,7 @@ impl CheckedCallCanonicalEncoder {
             } => {
                 self.tag(2);
                 self.receiver_mode(mode);
-                self.type_kind(&ty)?;
+                self.type_kind(ty)?;
                 self.u32(*abi_position);
             }
         }
@@ -4688,7 +4678,7 @@ impl CheckedCallCanonicalEncoder {
             ) => {
                 self.tag(2);
                 self.u32(*abi_position);
-                self.type_kind(&ty)?;
+                self.type_kind(ty)?;
             }
             (
                 Some(CheckedCallAttachedContentOperand::RuntimePresent {
@@ -4705,7 +4695,7 @@ impl CheckedCallCanonicalEncoder {
                         .map_err(|_| CallConstraintInvariant::InvalidPreparedNodeState)?,
                 )?;
                 self.u32(*abi_position);
-                self.type_kind(&ty)?;
+                self.type_kind(ty)?;
             }
             _ => return Err(CallConstraintInvariant::MalformedMapperSeal),
         }
@@ -4764,12 +4754,12 @@ impl CheckedCallCanonicalEncoder {
                 }
             }
         }
-        self.type_kind(&inferred)?;
+        self.type_kind(inferred)?;
         match expected {
             None => self.tag(0),
             Some(expected) => {
                 self.tag(1);
-                self.type_kind(&expected)?;
+                self.type_kind(expected)?;
             }
         }
         Ok(())
@@ -4794,7 +4784,7 @@ impl CheckedCallCanonicalEncoder {
                     MapKind::Sorted => 1,
                     MapKind::BTree => 2,
                 });
-                self.type_kind(&key)?;
+                self.type_kind(key)?;
             }
         }
         Ok(())
@@ -4915,36 +4905,5 @@ const fn probe_comparison_tag(id: ProbeComparisonOperator) -> u8 {
         ProbeComparisonOperator::GreaterOrEqual => 3,
         ProbeComparisonOperator::Less => 4,
         ProbeComparisonOperator::LessOrEqual => 5,
-    }
-}
-const fn std_float_operation_tag(id: StdFloatOperation) -> u8 {
-    match id {
-        StdFloatOperation::Abs => 0,
-        StdFloatOperation::Floor => 1,
-        StdFloatOperation::Ceil => 2,
-        StdFloatOperation::Round => 3,
-        StdFloatOperation::Trunc => 4,
-        StdFloatOperation::Fract => 5,
-        StdFloatOperation::Sqrt => 6,
-        StdFloatOperation::Sin => 7,
-        StdFloatOperation::Cos => 8,
-        StdFloatOperation::Tan => 9,
-        StdFloatOperation::Exp => 10,
-        StdFloatOperation::Exp2 => 11,
-        StdFloatOperation::Ln => 12,
-        StdFloatOperation::Log2 => 13,
-        StdFloatOperation::Log10 => 14,
-        StdFloatOperation::Powf => 15,
-        StdFloatOperation::Atan2 => 16,
-        StdFloatOperation::MulAdd => 17,
-        StdFloatOperation::IsNan => 18,
-        StdFloatOperation::IsInfinite => 19,
-        StdFloatOperation::IsFinite => 20,
-        StdFloatOperation::IsSignPositive => 21,
-        StdFloatOperation::IsSignNegative => 22,
-        StdFloatOperation::ToBits => 23,
-        StdFloatOperation::FromBits => 24,
-        StdFloatOperation::ToF32 => 25,
-        StdFloatOperation::ToF64 => 26,
     }
 }

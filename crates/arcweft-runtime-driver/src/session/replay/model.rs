@@ -50,6 +50,7 @@ pub struct RootReplayTraceV1 {
 
 /// One expected root transition. The sequence is asserted, never injected.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedRootTransitionV1 {
     pub sequence: TransitionSequence,
     pub event: AwbcRuntimeValueSnapshot,
@@ -58,6 +59,7 @@ pub struct RecordedRootTransitionV1 {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub enum RecordedRootOutcomeV1<Digests = Vec<RuntimeValueDigest>> {
     Committed {
         state_digest: RuntimeValueDigest,
@@ -80,6 +82,7 @@ pub enum RecordedExternalOutcomePositionV1 {
 
 /// One external result injected through the existing deterministic result path.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedExternalOutcome {
     pub position: RecordedExternalOutcomePositionV1,
     pub request: RuntimeHostCallId,
@@ -88,6 +91,7 @@ pub struct RecordedExternalOutcome {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub enum RecordedExternalOutcomeResultV1 {
     Success(AwbcRuntimeValueSnapshot),
     Failure {

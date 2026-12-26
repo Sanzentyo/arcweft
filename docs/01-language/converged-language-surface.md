@@ -35,7 +35,7 @@ syntax is projected into the legitimate checked owner for its context.
 
 Declaration names are ordinary lexical symbols:
 
-```arcw
+```arcw design
 SettingsPanel()
 feedback.submit(value = message)
 opening()
@@ -44,7 +44,7 @@ opening()
 Persistent references are distinct typed values. Family-relative references
 remain the canonical hand-authored form when a family default prefix exists:
 
-```arcw
+```arcw design
 @view:.settings_panel
 @action:.feedback.submit
 @flow:.next
@@ -73,7 +73,7 @@ Fallible asynchronous work returns `Need<Result<T, E>>`; optional work returns
 `Need<Option<T>>`. `try` is an ordinary prefix expression over the Result or
 Option payload:
 
-```arcw
+```arcw design
 let config = try load_config()
 let image = try await load_avatar(user) with:
     pending progress:
@@ -111,24 +111,27 @@ carrier boundary and Try residuals cannot cross it into runtime phase.
 
 ## Calls, methods, and pipelines
 
-`receiver.method(args)` resolves only a real inherent or visible trait method.
-It never falls back to a same-named free callable. Data-last application uses
-the pipe explicitly:
+The candidates for `receiver.method(args)` are inherent methods, visible trait
+methods, and visible functions with an [explicit receiver](functions-and-pipeline.md#explicit-extension-receiver).
+An ordinary parameter with a matching type cannot opt a free function into this
+lookup. Distinct viable candidates are ambiguous.
 
-```arcw
+A pipeline evaluates its left operand once before the right. Without `^`, the
+right side must produce a function value that accepts the left value in a new
+one-argument group. With `^`, each placeholder reads that binding under the
+ordinary move and copy rules. Closures start their own scope. A nested pipe
+takes ownership of placeholders on its right. `_` creates an implicit callable.
+
+```arcw fragment number
 value |> transform(options)
 raw_score |> clamp(0, ^, 100)
 ```
-
-`^` denotes the current pipe-left value. `_` remains the ordinary
-partial-abstraction or element placeholder. API additions must not silently
-change an old free-call fallback into a method call.
 
 ## Dialogue content code boundaries
 
 Dialogue/RichText mode uses these code escapes:
 
-```arcw
+```arcw design
 #name
 #profile.display_name
 #[arbitrary_expression]
@@ -136,6 +139,11 @@ Dialogue/RichText mode uses these code escapes:
 #strong()[important]
 #fuga()[#qux()[text]]
 ```
+
+The shorthand reads each identifier in full, without consulting the visible
+bindings. A personal name followed by a suffix is written `#[名前]さん`.
+Both `#名前。[p]` and `#名前 [p]` keep the text after the identifier.
+See [pure interpolation](dialogue-content-actions-ruby-and-interpolation.md#pure-interpolation-with-displaytext).
 
 `#call(args)` evaluates during content construction or reactive evaluation and
 inserts its accepted content result. It is not required to be pure merely
@@ -189,7 +197,7 @@ Project/user callables declare `DeclaredRole` with one dedicated trailing
 attached-content parameter after all ordinary `()` parameter groups and before
 the result:
 
-```arcw
+```arcw design
 fn surround(color: Color)[body: RichContent] -> DialogueContent {
     compose(color, body)
 }
@@ -248,7 +256,7 @@ does not execute the same rich-text effect in parallel.
 
 Consequently this is valid in Dialogue content:
 
-```arcw
+```arcw fragment content
 #strong()[text[p]]
 ```
 
@@ -257,14 +265,14 @@ their order and identity, are not styled, and do not end the lexical modifier
 scope. Thus both `A` and `B` are strong below, while Page remains an unstyled
 control between them:
 
-```arcw
+```arcw fragment content
 #strong()[A[p]B]
 ```
 
 Ruby's base is `InlineContent`, so the corresponding page control is rejected
 by the ordinary role check:
 
-```arcw
+```arcw design
 #ruby("きょう")[#strong()[今日[p]]]
 ```
 
@@ -275,7 +283,7 @@ neither closes an enclosing lexical content modifier.
 
 Content construction and reveal-time execution are different operations:
 
-```arcw
+```arcw design
 #fuga(args)
     evaluate now and insert the checked content result
 
@@ -303,7 +311,7 @@ bundles, saves, renderers, or Agent values.
 
 The retained forms are:
 
-```arcw
+```arcw fragment content
 #ruby("へんなゆめ")[変な夢]
 ｜変な夢《へんなゆめ》
 |[変な夢](へんなゆめ)
@@ -334,7 +342,7 @@ execution.
 View context. Domain Result is nested inside Ready rather than duplicated as a
 Need error state:
 
-```arcw
+```arcw design
 match load_avatar(user) {
     .pending(progress) => SkeletonCircle(progress = progress)
     .ready(.Ok(image)) => Image(image)
@@ -351,7 +359,7 @@ changed by expected type.
 
 Construction and mounting are separate:
 
-```arcw
+```arcw design
 let value = SettingsPanel()
 let panel = mount(value)
 panel.release()
@@ -363,7 +371,7 @@ returned handle does not immediately unmount the value.
 
 Action declarations own typed channel identity and payload schema:
 
-```arcw
+```arcw design
 pub action feedback.submit(value: String)
 
 emit(feedback.submit(value = message))

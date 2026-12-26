@@ -17,6 +17,7 @@ use crate::runtime_id::{
 };
 use crate::step::{RuntimeDialogueContentEvent, RuntimeDialogueContentEventKind};
 use crate::time::LogicalDuration;
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::ownership::RuntimeOwnedSlotId;
 use crate::value::{RuntimeLocalBinding, RuntimeValue, RuntimeValueView};
 use arcweft_character::id::CharacterId;
@@ -55,7 +56,7 @@ impl DialogueIngressError {
 
     fn for_activation(activation: &DialogueActivationId, source: LineRuntimeError) -> Self {
         Self {
-            activation: Some(activation.clone()),
+            activation: Some(*activation),
             source,
         }
     }
@@ -110,7 +111,7 @@ pub(crate) struct DialogueActivationFrame<
         Option<super::scope::PendingActivationScopeResult<V>>,
     pub(in crate::engine) pending_line_operation: Option<PendingLineOperation<V>>,
     pub(in crate::engine) pending_host_call: Option<NativeHostCallContinuation>,
-    pub(in crate::engine) failure: Option<String>,
+    pub(in crate::engine) failure: Option<crate::step::RuntimeDiagnostic>,
 }
 
 /// The reached Dialogue operation owns the result binder for the life of the
@@ -269,24 +270,33 @@ impl<V, O, C, E, R> DialogueActivationFrame<V, O, C, E, R> {
         &self,
         line: &RuntimeDialogueActivationState<RuntimePlanTypeId, L>,
     ) -> Result<(), LineRuntimeError> {
-        let ids = self.scopes.iter().flat_map(|scope| scope.ids());
+        let ids = self.scopes.iter().flat_map(DialogueActivationScope::ids);
         line.admit_restored_scoped_defer_registrations(ids)
     }
 
     fn validate_parent(
         &self,
         activation: &DialogueActivationId,
+        bank: crate::runtime_id::RuntimePresentationBankId,
         next_fiber_id: u64,
-    ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        if bank
+            != (crate::runtime_id::RuntimePresentationBankId::Dialogue {
+                activation: *activation,
+            })
+        {
+            return Err(crate::engine::NativeSnapshotError::DialogueBank {
+                activation: *activation,
+            }
+            .into());
+        }
         if self.parent.0 >= next_fiber_id
             || !self.parent.matches_persistent(activation.owner_fiber())
         {
-            return Err(
-                crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                    message: "dialogue parent fiber differs from its allocated activation owner"
-                        .into(),
-                },
-            );
+            return Err(crate::engine::NativeSnapshotError::DialogueParent {
+                activation: *activation,
+            }
+            .into());
         }
         Ok(())
     }
@@ -336,10 +346,13 @@ impl<V, O, C, E, R> DialogueActivationFrame<V, O, C, E, R> {
                 "native reducer frame content differs from its activation",
             ));
         }
-        let content = plan
-            .dialogue_content()
-            .get(self.content)
-            .ok_or_else(|| invalid("native reducer content is absent from its original program"))?;
+        let content = plan.dialogue_content().get(self.content).ok_or_else(|| {
+            AwbcRuntimeValueSnapshotError::from(
+                crate::engine::NativeSnapshotError::MissingReducerContent {
+                    content: self.content,
+                },
+            )
+        })?;
         if content.line_task_group() != Some(self.task_group) {
             return Err(invalid(
                 "native reducer group differs from its original content",
@@ -446,24 +459,25 @@ impl DialogueActivationStoreRollbackImage {
         fiber: crate::runtime_id::RuntimePersistentFiberId,
         limits: crate::entry::RuntimeSchemaLimits,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         let order = &self.inline_order;
         if !order.is_empty() && !limits.permits_depth(order.len()) {
-            return Err("native inline dialogue stack exceeds the retained depth limit".into());
+            return Err(
+                crate::engine::NativeSnapshotError::InlineDepth { depth: order.len() }.into(),
+            );
         }
-        admission
-            .validate_metadata_collection(order.len())
-            .map_err(|error| error.to_string())?;
+        admission.validate_metadata_collection(order.len())?;
         let mut seen = std::collections::BTreeSet::new();
         for activation in order {
-            admission
-                .validate_metadata(activation)
-                .map_err(|error| error.to_string())?;
+            admission.validate_metadata(activation)?;
             if activation.owner_fiber() != fiber
                 || self.registry.active_line(activation).is_none()
                 || !seen.insert(*activation)
             {
-                return Err("native inline dialogue stack differs from its active owners".into());
+                return Err(crate::engine::NativeSnapshotError::InlineOwner {
+                    activation: *activation,
+                }
+                .into());
             }
         }
         Ok(())
@@ -595,24 +609,14 @@ impl DialogueActivationStoreRollbackImage {
     pub(in crate::engine) fn validate_parent_allocations(
         &self,
         next_fiber_id: u64,
-    ) -> Result<(), String> {
-        self.registry
-            .try_visit_active(|activation, active, _| {
-                if active.frame.execution.presentation_bank
-                    != (crate::runtime_id::RuntimePresentationBankId::Dialogue {
-                        activation: *activation,
-                    })
-                {
-                    return Err(
-                        crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                            message: "dialogue presentation bank differs from its activation"
-                                .into(),
-                        },
-                    );
-                }
-                active.frame.validate_parent(activation, next_fiber_id)
-            })
-            .map_err(|error| error.to_string())
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.registry.try_visit_active(|activation, active, _| {
+            active.frame.validate_parent(
+                activation,
+                active.frame.execution.presentation_bank,
+                next_fiber_id,
+            )
+        })
     }
 
     pub(crate) fn active_line(
@@ -653,41 +657,27 @@ impl DialogueActivationStoreRollbackImage {
     }
 }
 
-fn inert_dialogue_value(
-    value: &RuntimeValue,
-    owner: &crate::task::RuntimeProgramOwner,
-) -> Result<crate::value::AwbcRuntimeValueSnapshot, String> {
-    crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner)
-        .map_err(|error| error.to_string())
-}
-
-fn live_dialogue_value(
-    image: crate::value::AwbcRuntimeValueSnapshot,
-    owner: &crate::task::RuntimeProgramOwner,
-) -> Result<RuntimeValue, String> {
-    image
-        .into_admitted_runtime_value(owner)
-        .map_err(|error| error.to_string())
-}
-
 impl NativeDialogueBindingRollbackImage {
     fn from_live(
         binding: &RuntimeLocalBinding,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             local: binding.local,
-            value: inert_dialogue_value(&binding.value, owner)?,
+            value: crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                &binding.value,
+                owner,
+            )?,
         })
     }
 
     fn into_live(
         self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<RuntimeLocalBinding, String> {
+    ) -> Result<RuntimeLocalBinding, AwbcRuntimeValueSnapshotError> {
         Ok(RuntimeLocalBinding {
             local: self.local,
-            value: live_dialogue_value(self.value, owner)?,
+            value: self.value.into_admitted_runtime_value(owner)?,
         })
     }
 }
@@ -696,7 +686,7 @@ impl NativePendingLineOperationRollbackImage {
     pub(in crate::engine) fn from_live(
         pending: &PendingLineOperation,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(match pending {
             PendingLineOperation::AcquireActor {
                 command,
@@ -704,7 +694,9 @@ impl NativePendingLineOperationRollbackImage {
                 token,
             } => Self::AcquireActor {
                 command: command.clone(),
-                value: inert_dialogue_value(value, owner)?,
+                value: crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                    value, owner,
+                )?,
                 token: token.clone(),
             },
             PendingLineOperation::ActorLook {
@@ -713,7 +705,9 @@ impl NativePendingLineOperationRollbackImage {
                 token,
             } => Self::ActorLook {
                 command: command.clone(),
-                value: inert_dialogue_value(value, owner)?,
+                value: crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                    value, owner,
+                )?,
                 token: token.clone(),
             },
             PendingLineOperation::StartVoice { command } => Self::StartVoice {
@@ -725,7 +719,7 @@ impl NativePendingLineOperationRollbackImage {
     pub(in crate::engine) fn into_live(
         self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<PendingLineOperation, String> {
+    ) -> Result<PendingLineOperation, AwbcRuntimeValueSnapshotError> {
         Ok(match self {
             Self::AcquireActor {
                 command,
@@ -733,7 +727,7 @@ impl NativePendingLineOperationRollbackImage {
                 token,
             } => PendingLineOperation::AcquireActor {
                 command,
-                value: live_dialogue_value(value, owner)?,
+                value: value.into_admitted_runtime_value(owner)?,
                 token,
             },
             Self::ActorLook {
@@ -742,7 +736,7 @@ impl NativePendingLineOperationRollbackImage {
                 token,
             } => PendingLineOperation::ActorLook {
                 command,
-                value: live_dialogue_value(value, owner)?,
+                value: value.into_admitted_runtime_value(owner)?,
                 token,
             },
             Self::StartVoice { command } => PendingLineOperation::StartVoice { command },
@@ -755,7 +749,7 @@ impl DialogueActivationFrame {
         &self,
         execution: &super::super::NativeFlowExecutionFrame,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativeDialogueActivationFrameRollbackImage, String> {
+    ) -> Result<NativeDialogueActivationFrameRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(NativeDialogueActivationFrameRollbackImage {
             parent: self.parent,
             line: self.line.clone(),
@@ -765,7 +759,6 @@ impl DialogueActivationFrame {
                 .as_ref()
                 .map(|target| {
                     crate::value::AwbcRuntimeValueSnapshot::from_admitted_opaque(target, owner)
-                        .map_err(|error| error.to_string())
                 })
                 .transpose()?,
             task_group: self.task_group,
@@ -773,7 +766,7 @@ impl DialogueActivationFrame {
                 .task_inputs
                 .iter()
                 .map(|binding| NativeDialogueBindingRollbackImage::from_live(binding, owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             execution: execution.snapshot_detached_with_admitted_values(owner)?,
             line_task: match &self.line_task {
                 DialogueLineTaskState::NotStarted => DialogueLineTaskState::NotStarted,
@@ -791,10 +784,13 @@ impl DialogueActivationFrame {
                     Ok(NativeDialogueValueRollbackImage {
                         slot: binding.slot,
                         role: binding.role,
-                        value: inert_dialogue_value(&binding.value, owner)?,
+                        value: crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                            &binding.value,
+                            owner,
+                        )?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             effect_callbacks: self
                 .effect_callbacks
                 .iter()
@@ -804,27 +800,32 @@ impl DialogueActivationFrame {
                         crate::value::AwbcRuntimeValueSnapshot::from_admitted_callable(
                             binding.callback(),
                             owner,
-                        )
-                        .map_err(|error| error.to_string())?,
+                        )?,
                     ))
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             activation_pc: self.activation_pc,
             exiting_for_result: self.exiting_for_result,
             scopes: self
                 .scopes
                 .iter()
                 .map(|scope| NativeDialogueScopeRollbackImage::from_live(scope, owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             pending_scope_result: self
                 .pending_scope_result
                 .as_ref()
                 .map(|pending| {
-                    Ok::<_, String>(super::scope::PendingActivationScopeResult {
-                        operation: pending.operation,
-                        scope_depth: pending.scope_depth,
-                        value: inert_dialogue_value(&pending.value, owner)?,
-                    })
+                    Ok::<_, AwbcRuntimeValueSnapshotError>(
+                        super::scope::PendingActivationScopeResult {
+                            operation: pending.operation,
+                            scope_depth: pending.scope_depth,
+                            value:
+                                crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
+                                    &pending.value,
+                                    owner,
+                                )?,
+                        },
+                    )
                 })
                 .transpose()?,
             pending_line_operation: self
@@ -840,12 +841,14 @@ impl DialogueActivationFrame {
     fn from_admitted_rollback_image(
         image: NativeDialogueActivationFrameRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let target = image
             .target
             .map(|saved| {
-                let RuntimeValue::Opaque(value) = live_dialogue_value(saved, owner)? else {
-                    return Err("dialogue rollback target is not opaque".to_owned());
+                let RuntimeValue::Opaque(value) = saved.into_admitted_runtime_value(owner)? else {
+                    return Err(AwbcRuntimeValueSnapshotError::from(
+                        crate::engine::NativeSnapshotError::DialogueTarget,
+                    ));
                 };
                 Ok(value)
             })
@@ -860,7 +863,7 @@ impl DialogueActivationFrame {
                 .task_inputs
                 .into_iter()
                 .map(|binding| binding.into_live(owner))
-                .collect::<Result<Vec<_>, String>>()?
+                .collect::<Result<Vec<_>, AwbcRuntimeValueSnapshotError>>()?
                 .into_boxed_slice(),
             execution: super::super::NativeFlowExecutionFrame::from_image_with_admitted_values(
                 image.execution.bind_program(owner.clone()),
@@ -884,25 +887,28 @@ impl DialogueActivationFrame {
                     Ok(crate::plan::RuntimeDialogueValueBinding {
                         slot: binding.slot,
                         role: binding.role,
-                        value: live_dialogue_value(binding.value, owner)?,
+                        value: binding.value.into_admitted_runtime_value(owner)?,
                     })
                 })
-                .collect::<Result<Vec<_>, String>>()?
+                .collect::<Result<Vec<_>, AwbcRuntimeValueSnapshotError>>()?
                 .into_boxed_slice(),
             effect_callbacks: image
                 .effect_callbacks
                 .into_iter()
                 .map(|binding| {
                     let (site, saved) = binding.into_parts();
-                    let RuntimeValue::Callable(callback) = live_dialogue_value(saved, owner)?
+                    let RuntimeValue::Callable(callback) =
+                        saved.into_admitted_runtime_value(owner)?
                     else {
-                        return Err("dialogue rollback callback is not callable".to_owned());
+                        return Err(AwbcRuntimeValueSnapshotError::from(
+                            crate::engine::NativeSnapshotError::DialogueCallback,
+                        ));
                     };
                     Ok(crate::value::RuntimeDialogueContentEffectBinding::new(
                         site, callback,
                     ))
                 })
-                .collect::<Result<Vec<_>, String>>()?
+                .collect::<Result<Vec<_>, AwbcRuntimeValueSnapshotError>>()?
                 .into_boxed_slice(),
             activation_pc: image.activation_pc,
             exiting_for_result: image.exiting_for_result,
@@ -910,15 +916,17 @@ impl DialogueActivationFrame {
                 .scopes
                 .into_iter()
                 .map(|scope| scope.into_live(owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             pending_scope_result: image
                 .pending_scope_result
                 .map(|pending| {
-                    Ok::<_, String>(super::scope::PendingActivationScopeResult {
-                        operation: pending.operation,
-                        scope_depth: pending.scope_depth,
-                        value: live_dialogue_value(pending.value, owner)?,
-                    })
+                    Ok::<_, AwbcRuntimeValueSnapshotError>(
+                        super::scope::PendingActivationScopeResult {
+                            operation: pending.operation,
+                            scope_depth: pending.scope_depth,
+                            value: pending.value.into_admitted_runtime_value(owner)?,
+                        },
+                    )
                 })
                 .transpose()?,
             pending_line_operation: image
@@ -1269,24 +1277,14 @@ impl DialogueActivationStore {
     pub(in crate::engine) fn validate_parent_allocations(
         &self,
         next_fiber_id: u64,
-    ) -> Result<(), String> {
-        self.registry
-            .try_visit_active(|activation, active, _| {
-                if active.frame.execution.presentation_bank
-                    != (crate::runtime_id::RuntimePresentationBankId::Dialogue {
-                        activation: *activation,
-                    })
-                {
-                    return Err(
-                        crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                            message: "dialogue presentation bank differs from its activation"
-                                .into(),
-                        },
-                    );
-                }
-                active.frame.validate_parent(activation, next_fiber_id)
-            })
-            .map_err(|error| error.to_string())
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.registry.try_visit_active(|activation, active, _| {
+            active.frame.validate_parent(
+                activation,
+                active.frame.execution.presentation_bank,
+                next_fiber_id,
+            )
+        })
     }
 
     pub(crate) fn into_published(
@@ -1359,7 +1357,7 @@ impl DialogueActivationStore {
     ) -> Result<RuntimeDialogueAbandonedCommitProof, LineRuntimeError> {
         if !matches!(
             transaction.disposition.as_ref(),
-            Some(DialogueCommitDisposition::Failed { .. } | DialogueCommitDisposition::Cancelled)
+            Some(DialogueCommitDisposition::Failed(_) | DialogueCommitDisposition::Cancelled)
         ) {
             return Err(LineRuntimeError::TerminalDispositionMismatch);
         }
@@ -1576,18 +1574,15 @@ impl DialogueActivationStore {
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         inline: Option<super::InlineDialogueExecution<'_>>,
         transaction: Option<&DialogueActivationTransaction>,
-    ) -> Result<DialogueActivationStoreRollbackImage, String> {
+    ) -> Result<DialogueActivationStoreRollbackImage, crate::value::AwbcRuntimeValueSnapshotError>
+    {
         let stack = inline.map_or(&[][..], |inline| inline.stack);
         let execution_for = |activation: &DialogueActivationId| {
             inline.and_then(|inline| inline.frame_for(activation))
         };
-        admission
-            .validate_metadata_collection(stack.len())
-            .map_err(|error| error.to_string())?;
+        admission.validate_metadata_collection(stack.len())?;
         for row in stack {
-            admission
-                .validate_metadata(row.activation())
-                .map_err(|error| error.to_string())?;
+            admission.validate_metadata(row.activation())?;
         }
         let transactions = (0..stack.len() + usize::from(transaction.is_some())).map(|index| {
             stack
@@ -1595,28 +1590,15 @@ impl DialogueActivationStore {
                 .or(transaction)
                 .expect("existing dialogue transaction")
         });
-        let contour = self
-            .admit_contour(admission, transactions, execution_for)
-            .map_err(|error| error.to_string())?;
-        admission
-            .finish_presentation_custody()
-            .map_err(|error| error.to_string())?;
-        let registry = contour
-            .snapshot_admitted(Some(owner), |activation, active| {
-                let execution = execution_for(activation).unwrap_or(&active.frame.execution);
-                Ok(NativeEngineDialogueFrameRollbackImage {
-                    frame: active
-                        .frame
-                        .snapshot_admitted(execution, owner)
-                        .map_err(|message| {
-                            crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                                message,
-                            }
-                        })?,
-                    inbox: active.inbox.clone(),
-                })
+        let contour = self.admit_contour(admission, transactions, execution_for)?;
+        admission.finish_presentation_custody()?;
+        let registry = contour.snapshot_admitted(Some(owner), |activation, active| {
+            let execution = execution_for(activation).unwrap_or(&active.frame.execution);
+            Ok(NativeEngineDialogueFrameRollbackImage {
+                frame: active.frame.snapshot_admitted(execution, owner)?,
+                inbox: active.inbox.clone(),
             })
-            .map_err(|error| error.to_string())?;
+        })?;
         Ok(DialogueActivationStoreRollbackImage {
             registry,
             inline_order: stack.iter().map(|row| *row.activation()).collect(),
@@ -1626,7 +1608,7 @@ impl DialogueActivationStore {
     pub(in crate::engine) fn from_admitted_rollback_image(
         image: DialogueActivationStoreRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<(Self, Box<[DialogueActivationId]>), String> {
+    ) -> Result<(Self, Box<[DialogueActivationId]>), AwbcRuntimeValueSnapshotError> {
         let registry = RuntimeDialogueActivationRegistry::from_admitted_save_snapshot(
             image.registry,
             owner,
@@ -1635,15 +1617,11 @@ impl DialogueActivationStore {
                     frame: DialogueActivationFrame::from_admitted_rollback_image(
                         active.frame,
                         owner,
-                    )
-                    .map_err(|message| {
-                        crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { message }
-                    })?,
+                    )?,
                     inbox: active.inbox,
                 })
             },
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok((
             Self {
                 registry,
@@ -1682,9 +1660,7 @@ pub(crate) enum DialogueCommitDisposition {
             crate::value::ownership::RuntimeOwnedSlotId,
         >,
     },
-    Failed {
-        message: String,
-    },
+    Failed(crate::step::RuntimeDiagnostic),
     Cancelled,
 }
 
@@ -1703,7 +1679,7 @@ impl DialogueActivationTransaction {
     pub(in crate::engine) fn validate_parent_allocation(
         &self,
         next_fiber_id: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         self.validate_execution_parent(&self.frame().execution, next_fiber_id)
     }
 
@@ -1711,16 +1687,12 @@ impl DialogueActivationTransaction {
         &self,
         execution: &super::super::NativeFlowExecutionFrame,
         next_fiber_id: u64,
-    ) -> Result<(), String> {
-        let activation = *self.activation();
-        if execution.presentation_bank
-            != (crate::runtime_id::RuntimePresentationBankId::Dialogue { activation })
-        {
-            return Err("dialogue presentation bank differs from its activation".into());
-        }
-        self.frame()
-            .validate_parent(&activation, next_fiber_id)
-            .map_err(|error| error.to_string())
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.frame().validate_parent(
+            self.activation(),
+            execution.presentation_bank,
+            next_fiber_id,
+        )
     }
 
     #[must_use]
@@ -1925,7 +1897,7 @@ impl DialogueActivationStore {
                 DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DialogueIngressNotReady {
-                        activation: activation.clone(),
+                        activation: *activation,
                     },
                 )
             })?;
@@ -1933,21 +1905,21 @@ impl DialogueActivationStore {
                 return Err(DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DialogueIngressNotReady {
-                        activation: activation.clone(),
+                        activation: *activation,
                     },
                 ));
             }
             let kind = event.kind();
             if frame.inbox.content_events.contains(&kind)
-                || seen_events.contains(&(activation.clone(), kind))
+                || seen_events.contains(&(*activation, kind))
             {
                 return Err(DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DuplicateContentEvent { event: kind },
                 ));
             }
-            seen_events.push((activation.clone(), kind));
-            *revision_steps.entry(activation.clone()).or_default() += 1;
+            seen_events.push((*activation, kind));
+            *revision_steps.entry(*activation).or_default() += 1;
         }
         let mut seen_advances = Vec::new();
         for activation in advances {
@@ -1955,7 +1927,7 @@ impl DialogueActivationStore {
                 DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DialogueIngressNotReady {
-                        activation: activation.clone(),
+                        activation: *activation,
                     },
                 )
             })?;
@@ -1963,7 +1935,7 @@ impl DialogueActivationStore {
                 return Err(DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DialogueIngressNotReady {
-                        activation: activation.clone(),
+                        activation: *activation,
                     },
                 ));
             }
@@ -1971,12 +1943,12 @@ impl DialogueActivationStore {
                 return Err(DialogueIngressError::for_activation(
                     activation,
                     LineRuntimeError::DuplicateDialogueAdvance {
-                        activation: activation.clone(),
+                        activation: *activation,
                     },
                 ));
             }
-            seen_advances.push(activation.clone());
-            *revision_steps.entry(activation.clone()).or_default() += 1;
+            seen_advances.push(*activation);
+            *revision_steps.entry(*activation).or_default() += 1;
         }
         if !crate::entry::RuntimeSchemaLimits::engine_default()
             .permits_sequence_items(input_actions.len())
@@ -2040,9 +2012,7 @@ impl DialogueActivationStore {
                 .map_err(|source| {
                     DialogueIngressError::for_activation(command.activation(), source)
                 })?;
-            *revision_steps
-                .entry(command.activation().clone())
-                .or_default() += 1;
+            *revision_steps.entry(*command.activation()).or_default() += 1;
         }
         for (activation, steps) in revision_steps {
             let revision = self
@@ -2116,7 +2086,7 @@ impl DialogueActivationStore {
                 return Err(DialogueIngressError::for_activation(
                     advance,
                     LineRuntimeError::DuplicateDialogueAdvance {
-                        activation: advance.clone(),
+                        activation: *advance,
                     },
                 ));
             }
@@ -2332,7 +2302,7 @@ impl DialogueActivationStore {
             .is_none_or(|frame| frame.frame.phase != DialogueRuntimePhase::Ready)
         {
             Err(LineRuntimeError::DialogueIngressNotReady {
-                activation: activation.clone(),
+                activation: *activation,
             })
         } else {
             self.begin_transaction(activation)
@@ -2559,7 +2529,7 @@ pub(super) mod tests {
         // capture projects any value from this earlier frame.
         let mut first = frame(owner.clone(), DialogueRuntimePhase::Ready);
         let mut deep = RuntimeValue::Unit;
-        for _ in 0..=crate::entry::RuntimeSchemaLimits::engine_default().max_depth {
+        for _ in 0..=crate::value::MAX_RUNTIME_VALUE_NESTING_DEPTH {
             deep = RuntimeValue::Tuple(vec![deep]);
         }
         first.task_inputs = vec![RuntimeLocalBinding {
@@ -2577,8 +2547,15 @@ pub(super) mod tests {
                 first.execution.env.function_instantiation(),
                 |frame, admission| frame.admit_owned_values(admission, None),
             )
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        assert_eq!(
+            first_value_error,
+            AwbcRuntimeValueSnapshotError::Nesting(
+                crate::value::RuntimeValueNestingError::Exceeded {
+                    maximum: crate::value::MAX_RUNTIME_VALUE_NESTING_DEPTH
+                }
+            )
+        );
         let mut second = frame(owner.clone(), DialogueRuntimePhase::Ready);
         let group = crate::line_task::LineTaskGroup::new(
             crate::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity([73; 32]),
@@ -2602,9 +2579,12 @@ pub(super) mod tests {
             crate::entry::RuntimeSchemaLimits::engine_default(),
         );
         assert!(matches!(
-            second.admit_line_state(&activation(2), &RuntimeDialogueActivationState::new(), &mut admission),
-            Err(crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { message })
-                if message == "native reducer frame content differs from its activation"
+            second.admit_line_state(
+                &activation(2),
+                &RuntimeDialogueActivationState::new(),
+                &mut admission
+            ),
+            Err(crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame { .. })
         ));
         second.content = activation(2).content();
         let mut store = DialogueActivationStore::default();
@@ -2630,12 +2610,11 @@ pub(super) mod tests {
             .unwrap_err();
         assert_eq!(
             error,
-            crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                message: "native reducer content is absent from its original program".to_owned(),
+            crate::engine::NativeSnapshotError::MissingReducerContent {
+                content: activation(2).content()
             }
-            .to_string(),
+            .into()
         );
-        assert_ne!(error, first_value_error);
         assert_eq!(store.registry.active_ids(), before);
         assert!(store.registry.active_frame(&activation(1)).is_some());
         assert!(store.registry.active_frame(&activation(2)).is_some());
@@ -2701,10 +2680,7 @@ pub(super) mod tests {
         )
         .expect("stage actor site");
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Publishing),
-            )
+            .begin(*id, frame(test_program(), DialogueRuntimePhase::Publishing))
             .expect("activation");
         let mut transaction = store.begin_transaction(id).expect("transaction");
         let mut ledger = crate::line_task::RuntimeLineHandleLedger::default();
@@ -2788,18 +2764,12 @@ pub(super) mod tests {
         let id = activation(0);
         let mut store = DialogueActivationStore::default();
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Activating),
-            )
+            .begin(id, frame(test_program(), DialogueRuntimePhase::Activating))
             .expect("first activation");
         let before = store.begin_transaction(&id).expect("live transaction");
 
         assert_eq!(
-            store.begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Ready)
-            ),
+            store.begin(id, frame(test_program(), DialogueRuntimePhase::Ready)),
             Err(LineRuntimeError::DuplicateActivationLedger)
         );
         assert_eq!(
@@ -2824,10 +2794,7 @@ pub(super) mod tests {
         let id = activation(1);
         let mut store = DialogueActivationStore::default();
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Activating),
-            )
+            .begin(id, frame(test_program(), DialogueRuntimePhase::Activating))
             .expect("activation");
         let first = store.begin_transaction(&id).expect("first");
         assert_eq!(
@@ -2986,16 +2953,11 @@ pub(super) mod tests {
     fn ingress_is_atomic_durable_and_step_scoped() {
         let id = activation(2);
         let site = RuntimeDialogueEffectSiteId::from_zero_based(0).expect("effect site");
-        let event = RuntimeDialogueContentEvent::new(
-            id.clone(),
-            RuntimeDialogueContentEventKind::Effect(site),
-        );
+        let event =
+            RuntimeDialogueContentEvent::new(id, RuntimeDialogueContentEventKind::Effect(site));
         let mut store = DialogueActivationStore::default();
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Ready),
-            )
+            .begin(id, frame(test_program(), DialogueRuntimePhase::Ready))
             .expect("activation");
         store
             .latch_step_input(
@@ -3040,10 +3002,7 @@ pub(super) mod tests {
             .latch_step_input(LogicalDuration::from_nanos(11), &[], &[], &[], &[])
             .expect("empty ingress");
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Ready),
-            )
+            .begin(id, frame(test_program(), DialogueRuntimePhase::Ready))
             .expect("activation");
         assert_eq!(
             store
@@ -3060,10 +3019,7 @@ pub(super) mod tests {
         let id = activation(4);
         let mut store = DialogueActivationStore::default();
         store
-            .begin(
-                id.clone(),
-                frame(test_program(), DialogueRuntimePhase::Closing),
-            )
+            .begin(id, frame(test_program(), DialogueRuntimePhase::Closing))
             .expect("activation");
         let mut mismatch = store.begin_transaction(&id).expect("mismatch");
         mismatch.line_mut().abandon().expect("abandon");
@@ -3081,10 +3037,10 @@ pub(super) mod tests {
         let failure = super::super::DialogueExecutionError::Line(
             LineRuntimeError::InvalidActivationOperation,
         );
-        let message = failure.to_string();
-        mismatch.frame_mut().failure = Some(message.clone());
+        let diagnostic = crate::step::RuntimeDiagnostic::from(failure);
+        mismatch.frame_mut().failure = Some(diagnostic.clone());
         mismatch
-            .stage_disposition(DialogueCommitDisposition::Failed { message })
+            .stage_disposition(DialogueCommitDisposition::Failed(diagnostic))
             .expect("stage failure");
         let proof = store
             .inspect_terminal_transaction(&mismatch)

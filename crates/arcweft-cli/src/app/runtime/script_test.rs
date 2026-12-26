@@ -1,5 +1,6 @@
 use super::expectations::{
-    script_command_diagnostics, script_commands, test_expectation_failures, test_goto_flow,
+    RuntimeExpectationView, ScriptContext, script_command_diagnostics, test_expectation_failures,
+    test_goto_flow,
 };
 use super::options::ScriptTestOptions;
 use super::source::compile_source_runtime_program;
@@ -9,14 +10,15 @@ use crate::app::project::{
     runtime_pure_config_for_selection,
 };
 use crate::app::shared::print_json;
+use crate::output::script_diagnostic::ScriptIssue;
 use crate::output::{
     ScriptTestFinalStatus, ScriptTestRunReport, ScriptTestRunSummary, ScriptTestStatus,
 };
 use arcweft_core::engine::{FlowFiberStatus, FlowStatusLabelStyle};
-use arcweft_core::plan::{RuntimeEntryKind, RuntimeEntryTarget, RuntimePlan};
+use arcweft_core::plan::RuntimePlan;
 use arcweft_launch::LaunchKind;
 use arcweft_runtime_host::NativeAdapterRegistrar;
-use arcweft_test::{ScriptCommand, ScriptTest, collect_script_tests};
+use arcweft_test::{ScriptTest, collect_script_tests};
 use std::process::ExitCode;
 
 pub(in crate::app) fn script_test_command(
@@ -100,7 +102,8 @@ pub(in crate::app) fn script_test_selection(
             }
         }
         println!(
-            "ok: {} ({} script test(s))",
+            "{}: {} ({} script test(s))",
+            if failed { "failed" } else { "ok" },
             selection.path().display(),
             output.tests.len()
         );
@@ -112,10 +115,6 @@ pub(in crate::app) fn script_test_selection(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario test must retain its setup, execution, and final-status evidence together"
-)]
 fn run_script_test(
     test: &ScriptTest,
     plan: &RuntimePlan,
@@ -132,125 +131,94 @@ fn run_script_test(
             ),
         );
     }
-    let mut script_diagnostics = test
+    let reject = |diagnostics| {
+        ScriptTestRunSummary::completed(
+            test,
+            ScriptTestFinalStatus::NotStarted,
+            diagnostics,
+            Vec::new(),
+        )
+    };
+    let script_diagnostics = test
         .steps
         .iter()
-        .flat_map(|step| script_command_diagnostics(std::slice::from_ref(&step.command)))
-        .collect::<Vec<_>>();
-    script_diagnostics.extend(test.steps.iter().flat_map(|step| {
-        script_commands(std::slice::from_ref(&step.command))
-            .into_iter()
-            .filter_map(|command| match command {
-                ScriptCommand::Pure { helper } => Some(format!(
-                    "scenario pure helper `{helper}` has no runtime execution"
-                )),
-                _ => None,
-            })
-    }));
-    if !script_diagnostics.is_empty() {
-        return ScriptTestRunSummary::completed(
-            test,
-            false,
-            ScriptTestFinalStatus::NotStarted,
-            script_diagnostics,
-            Vec::new(),
-        );
-    }
-    let Some(start) = test_goto_flow(test) else {
-        return ScriptTestRunSummary::completed(
-            test,
-            false,
-            ScriptTestFinalStatus::NotStarted,
-            vec!["scenario test requires `goto @flow.id`".to_owned()],
-            Vec::new(),
-        );
-    };
-    let start = match plan.resolve_flow_target_value(&start) {
-        Ok(start) => start,
-        Err(error) => {
-            return ScriptTestRunSummary::completed(
-                test,
-                false,
-                ScriptTestFinalStatus::NotStarted,
-                vec![format!(
-                    "scenario test `goto` target `{start}` cannot be resolved: {error}"
-                )],
-                Vec::new(),
-            );
-        }
-    };
-    let matching_entries = plan
-        .entries()
-        .iter()
-        .filter(|entry| {
-            entry.kind == RuntimeEntryKind::Test
-                && matches!(
-                    &entry.target,
-                    RuntimeEntryTarget::Flow(flow) | RuntimeEntryTarget::Controller(flow)
-                        if flow == &start
-                )
+        .flat_map(|step| {
+            script_command_diagnostics(std::slice::from_ref(&step.command), ScriptContext::Scenario)
         })
         .collect::<Vec<_>>();
-    let [entry] = matching_entries.as_slice() else {
-        return ScriptTestRunSummary::completed(
-            test,
-            false,
-            ScriptTestFinalStatus::NotStarted,
-            vec![format!(
-                "scenario target `{}` must be bound by exactly one `entry test` declaration",
-                start.public_label()
-            )],
-            Vec::new(),
-        );
+    if !script_diagnostics.is_empty() {
+        return reject(script_diagnostics);
+    }
+    let Some(start) = test_goto_flow(test) else {
+        return reject(vec![
+            ScriptIssue::MissingGoto.report("scenario test requires `goto @flow.id`"),
+        ]);
+    };
+    let entry = match ScriptContext::Scenario.resolve(plan, &start) {
+        Ok((_, entry)) => entry,
+        Err(error) => return reject(vec![error]),
     };
     let Ok(trace) = run_runtime_steps(
         plan.clone(),
-        &entry.id,
+        entry,
         host_config,
         config,
         execution_diagnostics,
     ) else {
         return ScriptTestRunSummary::completed(
             test,
-            false,
             ScriptTestFinalStatus::AdapterError,
-            vec!["native adapter registration failed".to_owned()],
+            vec![ScriptIssue::EntryStart.report("scenario execution failed to produce a trace")],
             Vec::new(),
         );
     };
     let final_status = trace.final_status.status_label(FlowStatusLabelStyle::Debug);
-    let mut diagnostics = trace
-        .steps
-        .iter()
-        .flat_map(|step| step.diagnostics.iter().cloned())
-        .collect::<Vec<_>>();
-    diagnostics.extend(trace.steps.iter().flat_map(|step| {
-        step.assertion_diagnostics
-            .iter()
-            .map(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))
-    }));
-    diagnostics.extend(test_expectation_failures(test, &trace.steps));
-    match trace.final_status {
-        FlowFiberStatus::Done(_) => {}
-        FlowFiberStatus::Failed(ref message) => {
-            diagnostics.push(format!("runtime failed: {message}"));
+    let runtime_issue = |diagnostic: &arcweft_core::step::RuntimeDiagnostic| {
+        ScriptIssue::Runtime {
+            diagnostic: Box::new(diagnostic.clone()),
         }
-        FlowFiberStatus::Running
-        | FlowFiberStatus::DurationWaiting(_)
-        | FlowFiberStatus::Dialogue(_)
-        | FlowFiberStatus::NeedWaiting(_)
-        | FlowFiberStatus::ActionWaiting(_)
-        | FlowFiberStatus::WaitingMany(_)
-        | FlowFiberStatus::HostCall(_)
-        | FlowFiberStatus::Choice(_) => diagnostics.push(format!(
-            "scenario did not finish within {} step(s): {final_status}",
-            config.steps
-        )),
+        .report(&diagnostic.message)
+    };
+    // A terminal failure is already published by the owning fiber. Its full
+    // step history remains available without repeating the failure in the summary.
+    let mut diagnostics = if let FlowFiberStatus::Failed(failure) = &trace.final_status {
+        vec![runtime_issue(failure)]
+    } else {
+        trace
+            .steps
+            .iter()
+            .flat_map(|step| step.diagnostics.iter().map(runtime_issue))
+            .collect()
+    };
+    diagnostics.extend(trace.steps.iter().flat_map(|step| {
+        step.assertion_diagnostics.iter().map(|diagnostic| {
+            ScriptIssue::Assertion {
+                assertion_code: diagnostic.code().to_owned(),
+            }
+            .report(format!("{}: {}", diagnostic.code(), diagnostic.message()))
+        })
+    }));
+    let observations = RuntimeExpectationView::new(
+        &trace.steps,
+        host_config.source.map(NativeRunSource::file_roots),
+    );
+    diagnostics.extend(test_expectation_failures(test, &observations));
+    if !matches!(
+        trace.final_status,
+        FlowFiberStatus::Done(_) | FlowFiberStatus::Failed(_)
+    ) {
+        diagnostics.push(
+            ScriptIssue::StepLimit {
+                step_limit: config.steps,
+            }
+            .report(format!(
+                "scenario did not finish within {} step(s): {final_status}",
+                config.steps
+            )),
+        );
     }
-    let passed = diagnostics.is_empty();
     ScriptTestRunSummary::completed(
         test,
-        passed,
         ScriptTestFinalStatus::Flow(final_status),
         diagnostics,
         trace.steps,

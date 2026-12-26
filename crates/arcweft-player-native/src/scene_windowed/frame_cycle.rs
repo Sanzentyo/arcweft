@@ -297,10 +297,7 @@ impl NativeSceneState {
             },
         )?;
         if let Some((profile, start)) = self.frame_profile.as_mut().zip(start_publish) {
-            profile
-                .pipeline
-                .phases
-                .record(Phase::PublishFrame, elapsed_cpu_millis(start));
+            profile.record_publication(&prepared.frame, elapsed_cpu_millis(start));
         }
         let patch_outcomes = self.drain_patch_events_after_render_submitted()?;
         let environment_invalidated = self.drain_environment_boundary();
@@ -466,7 +463,8 @@ impl NativeSceneState {
                     .accepted_by_event_loop(envelope.sequence, source);
                 self.runtime.push_patch_event(envelope.event);
             }
-            WindowedPatchIngressMessage::RetainRejected { source, message } => {
+            WindowedPatchIngressMessage::RetainRejected(error) => {
+                let (source, message) = error.rejection();
                 self.runtime.retain_patch_ingress_rejection(source, message);
             }
         }
@@ -482,7 +480,13 @@ impl NativeSceneState {
         let presentation = session.presentation();
         let fx_definitions = session.fx_definitions();
         let style_environment = session.presentation_environment();
-        Ok(self.frame_planner.prepare_candidate(
+        let origin = self.frame_profile.as_ref().map(|_| Instant::now());
+        let clock = || origin.map_or(0.0, elapsed_cpu_millis);
+        let mut recorder = self
+            .frame_profile
+            .as_mut()
+            .map(|profile| Recorder::new(&clock, &mut profile.pipeline));
+        Ok(self.frame_planner.prepare_candidate_recording_profile(
             &self.input,
             PlayerFrameRequest {
                 presentation,
@@ -496,6 +500,7 @@ impl NativeSceneState {
                 time: arcweft_player_scene::frame::PlayerFrameTime::runtime(elapsed),
                 preferences: RenderPreferences::default(),
             },
+            recorder.as_mut(),
         )?)
     }
 

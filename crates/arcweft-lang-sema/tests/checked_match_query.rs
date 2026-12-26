@@ -15,7 +15,8 @@ use arcweft_lang_sema::{
         CheckedGuardSemantic, CheckedMatchLimitKind, CheckedMatchLimits, CheckedMatchWitnessKind,
         CheckedMatchWitnessView, CheckedPatternCoordinateStep, CheckedSemanticTranscriptError,
         CheckedUnreachableReason, FinalSemanticAnalysis, FinalSemanticAnalysisControl,
-        FinalSemanticAnalysisError, FinalSemanticCatalogs, analyze_final_project,
+        FinalSemanticAnalysisError, FinalSemanticCatalogs, FinalSemanticProjectError,
+        analyze_final_project,
     },
     registration::{
         CharacterRegistrar, CharacterRegistrationRequest, ProjectRegistrationFacts,
@@ -118,6 +119,20 @@ fn fixture(source: &str) -> Fixture {
 }
 
 fn analyze(fixture: &Fixture) -> FinalSemanticAnalysis {
+    try_analyze(fixture).expect("checked final analysis")
+}
+
+fn rejected_match(fixture: &Fixture) -> CheckedSemanticTranscriptError {
+    let Err(FinalSemanticProjectError::Semantic(error)) = try_analyze(fixture) else {
+        panic!("the public analysis must reject incomplete coverage");
+    };
+    let FinalSemanticAnalysisError::MatchCoverage { source, .. } = *error else {
+        panic!("the rejected source must carry its coverage witness: {error:?}");
+    };
+    *source
+}
+
+fn try_analyze(fixture: &Fixture) -> Result<FinalSemanticAnalysis, FinalSemanticProjectError> {
     let cancelled = AtomicBool::new(false);
     analyze_final_project(
         fixture.project.analysis_view().expect("executable HIR"),
@@ -125,7 +140,6 @@ fn analyze(fixture: &Fixture) -> FinalSemanticAnalysis {
         FinalSemanticCatalogs::production(&fixture.registered),
         FinalSemanticAnalysisControl::new(&cancelled),
     )
-    .expect("checked final analysis")
 }
 
 fn match_owner(fixture: &Fixture) -> ExprId {
@@ -203,16 +217,10 @@ fn public_checked_match_query_rejects_stale_project_generation() {
 #[test]
 fn public_checked_match_query_returns_typed_nonexhaustive_witness() {
     let fixture = fixture("fn root(flag: bool) -> i64 { match flag { true => 1i64 } }\n");
-    let report = analyze(&fixture);
-    let result = report.checked_match(
-        fixture.project.analysis_view().expect("executable HIR"),
-        fixture.registered.symbols(),
-        match_owner(&fixture),
-        CheckedMatchLimits::PRODUCTION,
-    );
+    let result = rejected_match(&fixture);
     assert!(matches!(
         result,
-        Err(CheckedSemanticTranscriptError::NonExhaustive { witness })
+        CheckedSemanticTranscriptError::NonExhaustive { witness }
             if witness.kind() == CheckedMatchWitnessKind::Bool && witness.boolean() == Some(false)
     ));
 }
@@ -222,14 +230,8 @@ fn public_checked_match_witness_exposes_nested_record_children() {
     let fixture = fixture(
         "struct Pair { first: bool, second: bool }\nfn root(value: Pair) -> i64 { match value {} }\n",
     );
-    let report = analyze(&fixture);
-    let result = report.checked_match(
-        fixture.project.analysis_view().expect("executable HIR"),
-        fixture.registered.symbols(),
-        match_owner(&fixture),
-        CheckedMatchLimits::PRODUCTION,
-    );
-    let Err(CheckedSemanticTranscriptError::NonExhaustive { witness }) = result else {
+    let result = rejected_match(&fixture);
+    let CheckedSemanticTranscriptError::NonExhaustive { witness } = result else {
         panic!("record domain must have a structured witness: {result:?}");
     };
     let CheckedMatchWitnessView::Record { owner, fields } = witness.view() else {

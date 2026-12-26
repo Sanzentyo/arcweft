@@ -4,20 +4,19 @@
 //! converts verifier reports into `lsp-types` values that a future server,
 //! editor plugin, or tests can reuse.
 
+use arcweft_adapter_context::capabilities::{
+    RuntimeHostCapabilities, RuntimeHostConformanceDiagnosticKind, RuntimeHostConformanceReport,
+    RuntimeHostRunnerKind,
+};
 use arcweft_adapter_context::manifest::{
     AdapterCallablePath, AdapterEffectCapability, AdapterFreeCallableKind,
     AdapterFunctionSignature, AdapterHostCallId, AdapterManifest, AdapterToolingSubject,
     AdapterTypeKind,
 };
-use arcweft_runtime_host::{
-    RuntimeHostCapabilities, RuntimeHostConformanceDiagnosticKind, RuntimeHostConformanceReport,
-    RuntimeHostRunnerKind,
-};
 use arcweft_rust_abi::{ArcweftRustTypeDecl, ArcweftRustTypeKind};
-use arcweft_source::{SourceDocument, SourceDocumentId, SourceRevision};
+use arcweft_source::{DiagnosticCommandKind, SourceCoordinateResolveError, SourceDocument};
 use arcweft_verify::{
-    Severity as VerifySeverity, SourceSpan as VerifySourceSpan, ToolAction, ToolActionKind,
-    ToolActionSourceEdit, VerificationDiagnostic, VerificationReport,
+    Severity as VerifySeverity, ToolActionSourceEdit, VerificationDiagnostic, VerificationReport,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity,
@@ -25,7 +24,7 @@ use lsp_types::{
     WorkspaceEdit,
 };
 use std::collections::HashMap;
-use thiserror::Error;
+use std::fmt::Write as _;
 
 /// Sans I/O LSP context supplied by the caller after resolving profiles.
 pub struct ArcweftLspContext<'a> {
@@ -55,22 +54,6 @@ pub enum AdapterManifestRequirement {
 pub trait LspPositionMapper {
     /// Converts a UTF-8 byte span in the current source document into an LSP range.
     fn range_from_byte_span(&self, start: usize, end: usize) -> Range;
-}
-
-/// A revision-bound edit does not belong to the document currently being
-/// published.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum RevisionBoundWorkspaceEditError {
-    #[error("workspace edit belongs to `{actual}`, not current document `{expected}`")]
-    WrongDocument {
-        expected: SourceDocumentId,
-        actual: SourceDocumentId,
-    },
-    #[error("workspace edit belongs to a stale source revision")]
-    WrongRevision {
-        expected: SourceRevision,
-        actual: SourceRevision,
-    },
 }
 
 impl<'a> ArcweftLspContext<'a> {
@@ -171,21 +154,8 @@ impl AdapterManifestRequirement {
     }
 }
 
-/// Converts a verifier report into LSP diagnostics for a document.
+/// Maps diagnostics only after resolving their coordinates against the current document.
 pub fn diagnostics_from_report(
-    report: &VerificationReport,
-    document: &SourceDocument,
-) -> Vec<Diagnostic> {
-    report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic_belongs_to_document(diagnostic, document))
-        .map(diagnostic_from_verify)
-        .collect()
-}
-
-/// Converts a verifier report into LSP diagnostics using source-aware positions.
-pub fn diagnostics_from_report_with_mapper(
     report: &VerificationReport,
     document: &SourceDocument,
     mapper: &impl LspPositionMapper,
@@ -193,8 +163,7 @@ pub fn diagnostics_from_report_with_mapper(
     report
         .diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic_belongs_to_document(diagnostic, document))
-        .map(|diagnostic| diagnostic_from_verify_with_mapper(diagnostic, mapper))
+        .filter_map(|diagnostic| diagnostic_from_verify(diagnostic, document, mapper))
         .collect()
 }
 
@@ -266,7 +235,7 @@ pub fn runtime_host_conformance_diagnostics(
                     diagnostic.host_call().as_str()
                 ),
             };
-            runtime_host_diagnostic("runtime_host.host_call.missing", message)
+            runtime_host_diagnostic(diagnostic.host_call(), message)
         })
         .collect()
 }
@@ -331,7 +300,7 @@ pub fn rust_adapter_completions(context: &ArcweftLspContext<'_>) -> Vec<Completi
         .rust_types()
         .iter()
         .map(|ty| CompletionItem {
-            label: ty.accepted_path().to_string(),
+            label: ty.accepted_path().source_label().to_string(),
             kind: Some(rust_type_completion_kind(ty.decl())),
             detail: Some(ty.decl().to_string()),
             documentation: Some(lsp_types::Documentation::String(format!(
@@ -350,7 +319,7 @@ pub fn adapter_manifest_completions(context: &ArcweftLspContext<'_>) -> Vec<Comp
     let symbols = adapter.symbols().iter().map(|symbol| CompletionItem {
         label: symbol.path().to_string(),
         kind: Some(CompletionItemKind::VARIABLE),
-        detail: Some(type_kind_label(symbol.ty())),
+        detail: Some(symbol.ty().to_string()),
         documentation: None,
         ..CompletionItem::default()
     });
@@ -434,7 +403,13 @@ pub fn rust_adapter_hover(context: &ArcweftLspContext<'_>, name: &str) -> Option
         .adapter()
         .rust_types()
         .iter()
-        .find(|ty| ty.accepted_path().to_string() == name)
+        .find(|ty| {
+            ty.accepted_path()
+                .segments()
+                .iter()
+                .map(arcweft_adapter_context::manifest::AdapterNominalPathSegment::as_str)
+                .eq(name.split('.'))
+        })
         .map(|ty| Hover {
             contents: HoverContents::Scalar(MarkedString::String(format!(
                 "{}\nRust: {}\nPackage: {}",
@@ -454,11 +429,7 @@ pub fn adapter_manifest_hover(context: &ArcweftLspContext<'_>, name: &str) -> Op
         .iter()
         .find(|symbol| symbol.path().to_string() == name)
     {
-        return Some(string_hover(format!(
-            "{}: {}",
-            symbol.path(),
-            type_kind_label(symbol.ty())
-        )));
+        return Some(string_hover(format!("{}: {}", symbol.path(), symbol.ty())));
     }
     if let Some(method) = adapter
         .methods()
@@ -509,119 +480,56 @@ pub fn adapter_manifest_hover(context: &ArcweftLspContext<'_>, name: &str) -> Op
     rust_adapter_hover(context, name)
 }
 
-/// Converts verifier tool actions into LSP code actions.
+/// Maps verifier actions and their diagnostics against the same document.
+/// A rejected edit is never retried as a host command.
 pub fn code_actions_from_report(
     uri: &Uri,
     document: &SourceDocument,
     report: &VerificationReport,
-) -> Vec<CodeAction> {
-    report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic_belongs_to_document(diagnostic, document))
-        .flat_map(|diagnostic| {
-            diagnostic
-                .actions
-                .iter()
-                .map(|action| {
-                    verifier_command_code_action(uri, diagnostic, action, diagnostic_from_verify)
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// Converts verifier tool actions into LSP code actions using source-aware diagnostics.
-pub fn code_actions_from_report_with_mapper(
-    uri: &Uri,
-    document: &SourceDocument,
-    report: &VerificationReport,
     mapper: &impl LspPositionMapper,
 ) -> Vec<CodeAction> {
-    report
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic_belongs_to_document(diagnostic, document))
-        .flat_map(|diagnostic| {
-            diagnostic.actions.iter().filter_map(|action| {
-                if let Some(source_edit) = action.source_edit() {
-                    verifier_edit_code_action(
-                        uri,
-                        document,
-                        diagnostic,
-                        action,
-                        source_edit,
-                        mapper,
-                    )
-                    .ok()
-                } else {
-                    Some(verifier_command_code_action(
-                        uri,
-                        diagnostic,
-                        action,
-                        |diagnostic| diagnostic_from_verify_with_mapper(diagnostic, mapper),
-                    ))
-                }
-            })
-        })
-        .collect()
-}
-
-fn verifier_edit_code_action(
-    uri: &Uri,
-    document: &SourceDocument,
-    diagnostic: &VerificationDiagnostic,
-    action: &ToolAction,
-    source_edit: &ToolActionSourceEdit,
-    mapper: &impl LspPositionMapper,
-) -> Result<CodeAction, RevisionBoundWorkspaceEditError> {
-    Ok(CodeAction {
-        title: action.label.clone(),
-        kind: Some(verifier_code_action_kind(action.kind)),
-        diagnostics: Some(vec![diagnostic_from_verify_with_mapper(diagnostic, mapper)]),
-        edit: Some(workspace_edit_from_tool_action_edit(
-            uri,
-            document,
-            source_edit,
-            mapper,
-        )?),
-        command: None,
-        ..CodeAction::default()
-    })
-}
-
-fn verifier_command_code_action(
-    uri: &Uri,
-    diagnostic: &VerificationDiagnostic,
-    action: &ToolAction,
-    diagnostic_mapper: impl FnOnce(&VerificationDiagnostic) -> Diagnostic,
-) -> CodeAction {
-    let command = action.host_command();
-    CodeAction {
-        title: action.label.clone(),
-        kind: Some(verifier_code_action_kind(action.kind)),
-        diagnostics: Some(vec![diagnostic_mapper(diagnostic)]),
-        command: Some(lsp_types::Command {
-            title: command.title().to_owned(),
-            command: command.id().to_owned(),
-            arguments: Some(vec![
-                serde_json::json!(uri.to_string()),
-                serde_json::json!(diagnostic.obligation),
-                serde_json::json!(action.id),
-            ]),
-        }),
-        ..CodeAction::default()
-    }
-}
-
-fn verifier_code_action_kind(kind: ToolActionKind) -> CodeActionKind {
-    match kind {
-        ToolActionKind::GenerateProofStub | ToolActionKind::GenerateUnsafeAudit => {
-            CodeActionKind::QUICKFIX
+    let mut actions = Vec::new();
+    for diagnostic in &report.diagnostics {
+        let Some(lsp_diagnostic) = diagnostic_from_verify(diagnostic, document, mapper) else {
+            continue;
+        };
+        for action in &diagnostic.actions {
+            let mut code_action = CodeAction {
+                title: action.label.clone(),
+                kind: Some(diagnostic_action_kind(action.kind.into())),
+                diagnostics: Some(vec![lsp_diagnostic.clone()]),
+                ..CodeAction::default()
+            };
+            if let Some(source_edit) = action.source_edit() {
+                let Ok(edit) =
+                    workspace_edit_from_tool_action_edit(uri, document, source_edit, mapper)
+                else {
+                    continue;
+                };
+                code_action.edit = Some(edit);
+            } else {
+                let command = action.host_command();
+                code_action.command = Some(lsp_types::Command {
+                    title: command.title().to_owned(),
+                    command: command.id().to_owned(),
+                    arguments: Some(vec![
+                        serde_json::json!(uri.to_string()),
+                        serde_json::json!(diagnostic.obligation),
+                        serde_json::json!(action.id),
+                    ]),
+                });
+            }
+            actions.push(code_action);
         }
-        ToolActionKind::ShowObligation
-        | ToolActionKind::NavigateToProof
-        | ToolActionKind::NavigateToUnsafeAudit => CodeActionKind::REFACTOR,
+    }
+    actions
+}
+
+/// Maps the same action intent for a verifier report and a rejected project.
+pub const fn diagnostic_action_kind(kind: DiagnosticCommandKind) -> CodeActionKind {
+    match kind {
+        DiagnosticCommandKind::Fix => CodeActionKind::QUICKFIX,
+        DiagnosticCommandKind::Inspect => CodeActionKind::REFACTOR,
     }
 }
 
@@ -631,11 +539,10 @@ pub fn workspace_edit_from_tool_action_edit(
     current: &SourceDocument,
     edit: &ToolActionSourceEdit,
     mapper: &impl LspPositionMapper,
-) -> Result<WorkspaceEdit, RevisionBoundWorkspaceEditError> {
-    let span = edit.span();
-    validate_verify_span(span, current)?;
+) -> Result<WorkspaceEdit, SourceCoordinateResolveError> {
+    let range = edit.span().resolve(current)?.range();
     let text_edit = TextEdit::new(
-        mapper.range_from_byte_span(span.start, span.end),
+        mapper.range_from_byte_span(range.start(), range.end()),
         edit.replacement().to_owned(),
     );
     Ok(WorkspaceEdit::new(HashMap::from([(
@@ -644,61 +551,14 @@ pub fn workspace_edit_from_tool_action_edit(
     )])))
 }
 
-fn diagnostic_from_verify_with_mapper(
-    diagnostic: &VerificationDiagnostic,
-    mapper: &impl LspPositionMapper,
-) -> Diagnostic {
-    Diagnostic {
-        range: diagnostic
-            .source
-            .as_ref()
-            .map_or_else(default_range, |span| {
-                mapper.range_from_byte_span(span.start, span.end)
-            }),
-        severity: Some(match diagnostic.severity {
-            VerifySeverity::Info => DiagnosticSeverity::INFORMATION,
-            VerifySeverity::Warning => DiagnosticSeverity::WARNING,
-            VerifySeverity::Error => DiagnosticSeverity::ERROR,
-        }),
-        code: diagnostic.obligation.clone().map(NumberOrString::String),
-        source: Some("arcweft-verify".to_owned()),
-        message: diagnostic.message.clone(),
-        ..Diagnostic::default()
-    }
-}
-
-fn diagnostic_belongs_to_document(
+fn diagnostic_from_verify(
     diagnostic: &VerificationDiagnostic,
     document: &SourceDocument,
-) -> bool {
-    diagnostic
-        .source
-        .as_ref()
-        .is_some_and(|span| &span.source == document.identity() && span.validate_for(document))
-}
-
-fn validate_verify_span(
-    span: &VerifySourceSpan,
-    current: &SourceDocument,
-) -> Result<(), RevisionBoundWorkspaceEditError> {
-    if span.source.id() != current.identity().id() {
-        return Err(RevisionBoundWorkspaceEditError::WrongDocument {
-            expected: current.identity().id().clone(),
-            actual: span.source.id().clone(),
-        });
-    }
-    if span.source.revision() != current.identity().revision() {
-        return Err(RevisionBoundWorkspaceEditError::WrongRevision {
-            expected: current.identity().revision(),
-            actual: span.source.revision(),
-        });
-    }
-    Ok(())
-}
-
-fn diagnostic_from_verify(diagnostic: &VerificationDiagnostic) -> Diagnostic {
-    Diagnostic {
-        range: default_range(),
+    mapper: &impl LspPositionMapper,
+) -> Option<Diagnostic> {
+    let range = diagnostic.source.as_ref()?.resolve(document).ok()?.range();
+    Some(Diagnostic {
+        range: mapper.range_from_byte_span(range.start(), range.end()),
         severity: Some(match diagnostic.severity {
             VerifySeverity::Info => DiagnosticSeverity::INFORMATION,
             VerifySeverity::Warning => DiagnosticSeverity::WARNING,
@@ -708,7 +568,7 @@ fn diagnostic_from_verify(diagnostic: &VerificationDiagnostic) -> Diagnostic {
         source: Some("arcweft-verify".to_owned()),
         message: diagnostic.message.clone(),
         ..Diagnostic::default()
-    }
+    })
 }
 
 fn adapter_manifest_requirement_diagnostic(
@@ -718,8 +578,10 @@ fn adapter_manifest_requirement_diagnostic(
     match requirement {
         AdapterManifestRequirement::HostCall(id) => {
             (!context.adapter().has_host_call(id)).then(|| {
-                adapter_manifest_diagnostic(
+                missing_requirement(
+                    "arcweft-adapter",
                     "adapter.host_call.missing",
+                    id.as_str(),
                     format!(
                         "adapter manifest `{}` does not provide host call `{}`",
                         context.adapter().id().as_str(),
@@ -730,8 +592,10 @@ fn adapter_manifest_requirement_diagnostic(
         }
         AdapterManifestRequirement::EffectCapability(capability) => {
             (!context.adapter().has_effect(capability)).then(|| {
-                adapter_manifest_diagnostic(
+                missing_requirement(
+                    "arcweft-adapter",
                     "adapter.effect_capability.missing",
+                    capability.as_str(),
                     format!(
                         "adapter manifest `{}` does not grant effect capability `{}`",
                         context.adapter().id().as_str(),
@@ -750,7 +614,7 @@ fn runtime_host_requirement_diagnostic(
     match requirement {
         AdapterManifestRequirement::HostCall(id) => (!runtime_host.has_host_call(id)).then(|| {
             runtime_host_diagnostic(
-                "runtime_host.host_call.missing",
+                id,
                 format!(
                     "runtime host does not provide implementation for host call `{}`",
                     id.as_str()
@@ -761,23 +625,22 @@ fn runtime_host_requirement_diagnostic(
     }
 }
 
-fn adapter_manifest_diagnostic(code: impl Into<String>, message: String) -> Diagnostic {
-    Diagnostic {
-        range: default_range(),
-        severity: Some(DiagnosticSeverity::ERROR),
-        code: Some(NumberOrString::String(code.into())),
-        source: Some("arcweft-adapter".to_owned()),
+fn runtime_host_diagnostic(host_call: &AdapterHostCallId, message: String) -> Diagnostic {
+    missing_requirement(
+        "arcweft-runtime-host",
+        "runtime_host.host_call.missing",
+        host_call.as_str(),
         message,
-        ..Diagnostic::default()
-    }
+    )
 }
 
-fn runtime_host_diagnostic(code: impl Into<String>, message: String) -> Diagnostic {
+fn missing_requirement(source: &str, code: &str, requirement: &str, message: String) -> Diagnostic {
     Diagnostic {
         range: default_range(),
         severity: Some(DiagnosticSeverity::ERROR),
-        code: Some(NumberOrString::String(code.into())),
-        source: Some("arcweft-runtime-host".to_owned()),
+        code: Some(NumberOrString::String(code.to_owned())),
+        source: Some(source.to_owned()),
+        data: Some(serde_json::json!({ "requirement": requirement })),
         message,
         ..Diagnostic::default()
     }
@@ -799,13 +662,11 @@ fn signature_label(name: &str, signature: &AdapterFunctionSignature) -> String {
                 label.push_str(", ");
             }
             label.push_str(parameter.name().map_or("_", |name| name.as_str()));
-            label.push_str(": ");
-            label.push_str(&type_kind_label(parameter.ty()));
+            write!(label, ": {}", parameter.ty()).expect("writing to String cannot fail");
         }
         label.push(')');
     }
-    label.push_str(" -> ");
-    label.push_str(&type_kind_label(signature.return_type()));
+    write!(label, " -> {}", signature.return_type()).expect("writing to String cannot fail");
     label
 }
 
@@ -818,7 +679,7 @@ fn method_signature_label(
 }
 
 fn method_label(receiver: &AdapterTypeKind, name: &str) -> String {
-    format!("{}.{}", type_kind_label(receiver), name)
+    format!("{receiver}.{name}")
 }
 
 fn rust_type_completion_kind(decl: &ArcweftRustTypeDecl) -> CompletionItemKind {
@@ -871,73 +732,6 @@ fn callable_path_label(path: &AdapterCallablePath) -> String {
         .join(".")
 }
 
-fn type_kind_label(ty: &AdapterTypeKind) -> String {
-    match ty {
-        AdapterTypeKind::Bool => "Bool".to_owned(),
-        AdapterTypeKind::I8 => "i8".to_owned(),
-        AdapterTypeKind::I16 => "i16".to_owned(),
-        AdapterTypeKind::I32 => "i32".to_owned(),
-        AdapterTypeKind::I64 => "i64".to_owned(),
-        AdapterTypeKind::I128 => "i128".to_owned(),
-        AdapterTypeKind::ISize => "isize".to_owned(),
-        AdapterTypeKind::U8 => "u8".to_owned(),
-        AdapterTypeKind::U16 => "u16".to_owned(),
-        AdapterTypeKind::U32 => "u32".to_owned(),
-        AdapterTypeKind::U64 => "u64".to_owned(),
-        AdapterTypeKind::U128 => "u128".to_owned(),
-        AdapterTypeKind::USize => "usize".to_owned(),
-        AdapterTypeKind::F32 => "f32".to_owned(),
-        AdapterTypeKind::F64 => "f64".to_owned(),
-        AdapterTypeKind::DenseNumeric { ty } => ty.source_label().to_owned(),
-        AdapterTypeKind::String => "String".to_owned(),
-        AdapterTypeKind::Char => "Char".to_owned(),
-        AdapterTypeKind::Bytes => "Bytes".to_owned(),
-        AdapterTypeKind::Unit => "()".to_owned(),
-        AdapterTypeKind::Never => "Never".to_owned(),
-        AdapterTypeKind::Vec { item } => format!("Vec<{}>", type_kind_label(item)),
-        AdapterTypeKind::Seq { item } => format!("Seq<{}>", type_kind_label(item)),
-        AdapterTypeKind::Option { item } => format!("Option<{}>", type_kind_label(item)),
-        AdapterTypeKind::Result { ok, error } => {
-            format!(
-                "Result<{}, {}>",
-                type_kind_label(ok),
-                type_kind_label(error)
-            )
-        }
-        AdapterTypeKind::Tuple { items } => format!(
-            "({})",
-            items
-                .iter()
-                .map(type_kind_label)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        AdapterTypeKind::Need { item } => format!("Need<{}>", type_kind_label(item)),
-        AdapterTypeKind::Nominal { nominal } => {
-            let mut label = nominal
-                .path()
-                .segments()
-                .iter()
-                .map(arcweft_adapter_context::manifest::AdapterNominalPathSegment::as_str)
-                .collect::<Vec<_>>()
-                .join(".");
-            if !nominal.arguments().is_empty() {
-                label.push('<');
-                label.push_str(
-                    &nominal
-                        .arguments()
-                        .iter()
-                        .map(type_kind_label)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
-                label.push('>');
-            }
-            label
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,181 +752,239 @@ mod tests {
         ArcweftRustTypeRef, ArcweftRustVariant, ArcweftRustVariantPayload,
     };
     use arcweft_verify::{
-        SourceSpan as VerifySourceSpan, ToolActionApplicability, ToolActionCommand,
-        VerificationDiagnostic, VerificationPolicy, VerificationReport,
+        ToolAction, ToolActionApplicability, ToolActionCommand, ToolActionKind,
+        VerificationDiagnostic, VerificationReport,
     };
 
-    struct TestMapper;
+    use arcweft_source::{SourceCoordinate, SourceDocumentId, SourceRange, SourceSpanError};
 
-    impl LspPositionMapper for TestMapper {
+    struct Utf16Line<'a>(&'a str);
+
+    impl LspPositionMapper for Utf16Line<'_> {
         fn range_from_byte_span(&self, start: usize, end: usize) -> Range {
-            Range {
-                start: Position::new(0, u32::try_from(start).expect("fixture offset fits")),
-                end: Position::new(0, u32::try_from(end).expect("fixture offset fits")),
-            }
+            let position = |offset| {
+                Position::new(
+                    0,
+                    u32::try_from(self.0[..offset].encode_utf16().count()).unwrap(),
+                )
+            };
+            Range::new(position(start), position(end))
         }
     }
 
-    fn verifier_document(uri: &Uri) -> SourceDocument {
+    fn verifier_document(uri: &Uri, text: &str) -> SourceDocument {
         SourceDocument::try_new(
-            SourceDocumentId::try_new(uri.to_string()).expect("source id"),
+            SourceDocumentId::try_new(uri.to_string()).unwrap(),
             arcweft_source::SourceName::path(uri.to_string()),
-            "01234567890123456789012345678901",
+            text,
         )
-        .expect("verifier source document")
+        .unwrap()
     }
 
-    fn verifier_span(document: &SourceDocument, start: usize, end: usize) -> VerifySourceSpan {
-        VerifySourceSpan {
-            source: document.identity().clone(),
-            start,
-            end,
+    fn verification_report(
+        document: &SourceDocument,
+        edit: SourceCoordinate,
+    ) -> VerificationReport {
+        VerificationReport {
+            diagnostics: vec![VerificationDiagnostic {
+                id: "d1".to_owned(),
+                severity: VerifySeverity::Warning,
+                message: "missing proof".to_owned(),
+                source: Some(SourceCoordinate::from_span(
+                    &document.span(SourceRange::new(0, 4)).unwrap(),
+                )),
+                obligation: Some("obligation.0001".to_owned()),
+                pending_owner: None,
+                related_ids: Vec::new(),
+                actions: vec![
+                    ToolAction {
+                        id: "action.generate_proof_stub".to_owned(),
+                        label: "Generate proof stub".to_owned(),
+                        kind: ToolActionKind::GenerateProofStub,
+                        source_edit: None,
+                        command: Some(ToolActionCommand::new(
+                            "arcweft.verify.generateProofStub",
+                            "Generate proof stub",
+                        )),
+                    }
+                    .with_source_edit(
+                        edit,
+                        "proof pending() {}",
+                        ToolActionApplicability::HasPlaceholders,
+                    ),
+                    ToolAction {
+                        id: "action.show_obligation".to_owned(),
+                        label: "Show proof obligation".to_owned(),
+                        kind: ToolActionKind::ShowObligation,
+                        source_edit: None,
+                        command: Some(ToolActionCommand::new(
+                            "arcweft.verify.showObligation",
+                            "Show proof obligation",
+                        )),
+                    },
+                ],
+            }],
+            ..VerificationReport::default()
         }
     }
 
     #[test]
-    fn converts_report_diagnostic() {
-        let uri = "file:///game/routes/opening.arcw"
-            .parse::<Uri>()
-            .expect("uri");
-        let document = verifier_document(&uri);
-        let report = VerificationReport {
-            policy: VerificationPolicy::default(),
-            diagnostics: vec![VerificationDiagnostic {
-                id: "d1".to_owned(),
-                severity: VerifySeverity::Error,
-                message: "missing proof".to_owned(),
-                source: Some(verifier_span(&document, 3, 8)),
-                obligation: Some("obligation.0001".to_owned()),
-                related_ids: Vec::new(),
-                actions: Vec::new(),
-            }],
-            ..VerificationReport::default()
+    fn rejected_and_accepted_projects_agree_on_command_intent() {
+        let uri = "file:///game/audit.arcw".parse::<Uri>().unwrap();
+        let document = verifier_document(&uri, "🌅 edit");
+        let span = document.span(SourceRange::new(0, 4)).unwrap();
+        let mut report = verification_report(&document, SourceCoordinate::from_span(&span));
+        report.diagnostics[0].actions[0] = ToolAction {
+            id: "action.generate_unsafe_audit".into(),
+            label: "Audit".into(),
+            kind: ToolActionKind::GenerateUnsafeAudit,
+            source_edit: None,
+            command: Some(ToolActionCommand::new("host.custom.audit", "Audit")),
         };
-        let diagnostics = diagnostics_from_report(&report, &document);
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        let rejected = report.diagnostics[0].source_diagnostic(&document);
+        let accepted =
+            code_actions_from_report(&uri, &document, &report, &Utf16Line(document.text()));
+        let [fix, inspect] = rejected.commands() else {
+            panic!("two diagnostic commands")
+        };
+        assert_eq!(fix.kind(), DiagnosticCommandKind::Fix);
+        assert_eq!(inspect.kind(), DiagnosticCommandKind::Inspect);
+        assert_eq!(accepted.len(), rejected.commands().len());
+        for (action, command) in accepted.iter().zip(rejected.commands()) {
+            assert_eq!(action.kind, Some(diagnostic_action_kind(command.kind())));
+            assert_eq!(action.command.as_ref().unwrap().command, command.id());
+        }
     }
 
     #[test]
-    fn verifier_source_edit_action_becomes_workspace_edit() {
-        let uri = "file:///game/routes/opening.arcw"
-            .parse::<Uri>()
-            .expect("uri");
-        let document = verifier_document(&uri);
-        let report = VerificationReport {
-            policy: VerificationPolicy::default(),
-            diagnostics: vec![VerificationDiagnostic {
-                id: "d1".to_owned(),
-                severity: VerifySeverity::Warning,
-                message: "missing proof".to_owned(),
-                source: Some(verifier_span(&document, 3, 8)),
-                obligation: Some("obligation.0001".to_owned()),
-                related_ids: Vec::new(),
-                actions: vec![ToolAction {
-                    id: "action.generate_proof_stub".to_owned(),
-                    label: "Generate proof stub".to_owned(),
-                    kind: ToolActionKind::GenerateProofStub,
-                    source_edit: Some(arcweft_verify::ToolActionSourceEdit {
-                        span: verifier_span(&document, 10, 15),
-                        replacement: "proof {}".to_owned(),
-                        applicability: ToolActionApplicability::HasPlaceholders,
-                    }),
-                    command: None,
-                }],
-            }],
-            ..VerificationReport::default()
-        };
+    fn verifier_diagnostic_edit_and_command_share_one_utf16_projection() {
+        let uri = "file:///game/opening.arcw".parse::<Uri>().unwrap();
+        let document = verifier_document(&uri, "🌅 edit");
+        let mapper = Utf16Line(document.text());
+        for (start, column) in [(5, 3), (9, 7)] {
+            let coordinate =
+                SourceCoordinate::from_span(&document.span(SourceRange::new(start, 9)).unwrap());
+            let report = verification_report(&document, coordinate);
+            let diagnostics = diagnostics_from_report(&report, &document, &mapper);
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::WARNING));
+            assert_eq!(
+                diagnostics[0].range,
+                Range::new(Position::new(0, 0), Position::new(0, 2))
+            );
 
-        let actions = code_actions_from_report_with_mapper(&uri, &document, &report, &TestMapper);
-
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].kind, Some(CodeActionKind::QUICKFIX));
-        assert!(actions[0].command.is_none());
-        let edit = actions[0].edit.as_ref().expect("workspace edit");
-        let text_edit = &edit.changes.as_ref().expect("changes")[&uri][0];
-        assert_eq!(text_edit.range.start, Position::new(0, 10));
-        assert_eq!(text_edit.range.end, Position::new(0, 15));
-        assert_eq!(text_edit.new_text, "proof {}");
+            let actions = code_actions_from_report(&uri, &document, &report, &mapper);
+            let [quickfix, show] = actions.as_slice() else {
+                panic!("expected one edit and one command");
+            };
+            for action in &actions {
+                assert_eq!(action.diagnostics.as_ref(), Some(&diagnostics));
+            }
+            assert_eq!(quickfix.kind, Some(CodeActionKind::QUICKFIX));
+            assert!(quickfix.command.is_none());
+            let edit = report.diagnostics[0].actions[0].source_edit().unwrap();
+            let replacement = TextEdit::new(
+                Range::new(Position::new(0, column), Position::new(0, 7)),
+                edit.replacement().to_owned(),
+            );
+            assert_eq!(
+                quickfix.edit,
+                Some(WorkspaceEdit::new(HashMap::from([(
+                    uri.clone(),
+                    vec![replacement]
+                )])))
+            );
+            assert_eq!(show.kind, Some(CodeActionKind::REFACTOR));
+            assert!(show.edit.is_none());
+            let command = show.command.as_ref().unwrap();
+            assert_eq!(command.command, "arcweft.verify.showObligation");
+            assert_eq!(
+                command.arguments.as_deref(),
+                Some(
+                    [
+                        serde_json::json!(uri.to_string()),
+                        serde_json::json!("obligation.0001"),
+                        serde_json::json!("action.show_obligation"),
+                    ]
+                    .as_slice()
+                )
+            );
+        }
     }
 
     #[test]
-    fn verifier_empty_insertion_action_becomes_workspace_edit() {
-        let uri = "file:///game/routes/opening.arcw"
-            .parse::<Uri>()
-            .expect("uri");
-        let document = verifier_document(&uri);
-        let report = VerificationReport {
-            policy: VerificationPolicy::default(),
-            diagnostics: vec![VerificationDiagnostic {
-                id: "d1".to_owned(),
-                severity: VerifySeverity::Warning,
-                message: "missing proof".to_owned(),
-                source: Some(verifier_span(&document, 3, 8)),
-                obligation: Some("obligation.0001".to_owned()),
-                related_ids: Vec::new(),
-                actions: vec![ToolAction {
-                    id: "action.generate_proof_stub".to_owned(),
-                    label: "Generate proof stub".to_owned(),
-                    kind: ToolActionKind::GenerateProofStub,
-                    source_edit: Some(arcweft_verify::ToolActionSourceEdit {
-                        span: verifier_span(&document, 21, 21),
-                        replacement: "\n\nproof obligation_0001 {\n    check _\n}\n".to_owned(),
-                        applicability: ToolActionApplicability::HasPlaceholders,
-                    }),
-                    command: None,
-                }],
-            }],
-            ..VerificationReport::default()
-        };
-
-        let actions = code_actions_from_report_with_mapper(&uri, &document, &report, &TestMapper);
-
-        let edit = actions[0].edit.as_ref().expect("workspace edit");
-        let text_edit = &edit.changes.as_ref().expect("changes")[&uri][0];
-        assert_eq!(text_edit.range.start, Position::new(0, 21));
-        assert_eq!(text_edit.range.end, Position::new(0, 21));
-        assert!(text_edit.new_text.contains("proof obligation_0001"));
+    fn an_invalid_edit_cannot_be_mapped_or_retried_as_a_command() {
+        let uri = "file:///game/opening.arcw".parse::<Uri>().unwrap();
+        let document = verifier_document(&uri, "🌅 edit");
+        let changed = verifier_document(&uri, "🌅 note");
+        let mapper = Utf16Line(document.text());
+        let split =
+            SourceCoordinate::try_new(document.identity().clone(), SourceRange::new(1, 4)).unwrap();
+        let stale = SourceCoordinate::from_span(&changed.end_span());
+        for (span, error) in [
+            (
+                split,
+                SourceCoordinateResolveError::InvalidUtf8Range(SourceSpanError::NotUtf8Boundary),
+            ),
+            (
+                stale,
+                SourceCoordinateResolveError::WrongRevision {
+                    expected: document.identity().revision(),
+                    actual: changed.identity().revision(),
+                },
+            ),
+        ] {
+            let report = verification_report(&document, span);
+            let invalid = &report.diagnostics[0].actions[0];
+            assert!(invalid.diagnostic_suggestion(&document).is_none());
+            assert_eq!(
+                workspace_edit_from_tool_action_edit(
+                    &uri,
+                    &document,
+                    invalid.source_edit().unwrap(),
+                    &mapper,
+                ),
+                Err(error)
+            );
+            let actions = code_actions_from_report(&uri, &document, &report, &mapper);
+            assert_eq!(actions.len(), 1);
+            assert_eq!(
+                actions[0].command.as_ref().unwrap().command,
+                "arcweft.verify.showObligation"
+            );
+            assert!(diagnostics_from_report(&report, &changed, &mapper).is_empty());
+            assert!(code_actions_from_report(&uri, &changed, &report, &mapper).is_empty());
+        }
     }
 
     #[test]
-    fn verifier_host_action_becomes_command_action() {
-        let uri = "file:///game/routes/opening.arcw"
-            .parse::<Uri>()
-            .expect("uri");
-        let document = verifier_document(&uri);
-        let report = VerificationReport {
-            policy: VerificationPolicy::default(),
-            diagnostics: vec![VerificationDiagnostic {
-                id: "d1".to_owned(),
-                severity: VerifySeverity::Warning,
-                message: "inspect obligation".to_owned(),
-                source: Some(verifier_span(&document, 3, 8)),
-                obligation: Some("obligation.0001".to_owned()),
-                related_ids: Vec::new(),
-                actions: vec![ToolAction {
-                    id: "action.show_obligation".to_owned(),
-                    label: "Show proof obligation".to_owned(),
-                    kind: ToolActionKind::ShowObligation,
-                    source_edit: None,
-                    command: Some(ToolActionCommand::new(
-                        "arcweft.verify.showObligation",
-                        "Show proof obligation",
-                    )),
-                }],
-            }],
-            ..VerificationReport::default()
-        };
-
-        let actions = code_actions_from_report(&uri, &document, &report);
-
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].kind, Some(CodeActionKind::REFACTOR));
-        assert!(actions[0].edit.is_none());
-        assert_eq!(
-            actions[0].command.as_ref().expect("command").command,
-            "arcweft.verify.showObligation"
-        );
+    fn adapter_completions_use_primitive_names_accepted_by_the_language() {
+        use arcweft_lang_sema::types::TypeKind;
+        for (ty, rust) in [
+            (AdapterTypeKind::Bool, ArcweftRustTypeRef::Bool),
+            (AdapterTypeKind::Char, ArcweftRustTypeRef::Char),
+            (AdapterTypeKind::Unit, ArcweftRustTypeRef::Unit),
+            (AdapterTypeKind::F16, ArcweftRustTypeRef::F16),
+            (AdapterTypeKind::BF16, ArcweftRustTypeRef::BF16),
+            (AdapterTypeKind::F128, ArcweftRustTypeRef::F128),
+        ] {
+            let adapter = AdapterManifest::new("fixture", "Fixture").with_symbol(
+                AdapterSymbol::new(adapter_symbol_path(["sample"]), ty.clone()),
+            );
+            let context = ArcweftLspContext::new(&adapter);
+            let [item]: [CompletionItem; 1] = profile_completions(&context)
+                .try_into()
+                .expect("one typed symbol");
+            let label = item.detail.unwrap();
+            let parsed = TypeKind::primitive_name(&label).expect("Arcweft primitive name");
+            assert_eq!(parsed.source_label(), label);
+            assert_eq!(AdapterTypeKind::primitive_name(&label), Some(ty));
+            assert_eq!(label, rust.to_string());
+            assert_eq!(
+                profile_hover(&context, &item.label),
+                Some(string_hover(format!("sample: {label}")))
+            );
+        }
     }
 
     #[test]
@@ -1176,53 +1028,71 @@ mod tests {
         let context = ArcweftLspContext::new(&adapter);
 
         let completions = rust_adapter_completions(&context);
-        assert!(completions.iter().any(|item| item.label == "score_to_rank"));
-        assert!(completions.iter().any(|item| item.label == "Rank"));
-        let hover = rust_adapter_hover(&context, "score_to_rank").expect("hover is available");
+        let function = completions
+            .iter()
+            .find(|item| item.label == "score_to_rank")
+            .unwrap();
+        assert_eq!(function.kind, Some(CompletionItemKind::FUNCTION));
+        assert_eq!(
+            function.detail.as_deref(),
+            Some("score_to_rank(score: i32) -> Rank")
+        );
         assert!(
-            matches!(hover.contents, HoverContents::Scalar(MarkedString::String(text)) if text.contains("score: i32"))
+            completions
+                .iter()
+                .any(|item| item.label == "Rank" && item.kind == Some(CompletionItemKind::ENUM))
+        );
+        assert_eq!(
+            rust_adapter_hover(&context, &function.label),
+            Some(string_hover(format!(
+                "{}\nRust: truck_game::score_to_rank\nPackage: truck_game",
+                function.detail.as_ref().unwrap()
+            )))
         );
     }
 
     #[test]
     fn exposes_complex_rust_adapter_type_shapes_from_metadata() {
         let manifest = complex_rust_manifest();
+        let mount =
+            AdapterNominalPathPrefix::try_new([
+                AdapterNominalPathSegment::try_new("quest").unwrap()
+            ])
+            .unwrap();
         let adapter = AdapterManifest::new("fixture", "Fixture")
-            .try_with_rust_package_mount(manifest.package.id.clone(), empty_rust_mount())
+            .try_with_rust_package_mount(manifest.package.id.clone(), mount)
             .expect("test Rust package mount is unique")
             .try_with_rust_manifest(&manifest)
             .expect("Rust callable metadata is typed");
         let context = ArcweftLspContext::new(&adapter);
-
         let completions = rust_adapter_completions(&context);
-        let stats = completions
-            .iter()
-            .find(|item| item.label == "PlayerStats")
-            .expect("PlayerStats completion");
-        assert_eq!(stats.kind, Some(CompletionItemKind::STRUCT));
-        assert!(stats.detail.as_deref().is_some_and(|detail| {
-            detail.contains("score: i32")
-                && detail.contains("tags: Vec<String>")
-                && detail.contains("rank: Option<quest_logic::Rank>")
-        }));
-        let rank = completions
-            .iter()
-            .find(|item| item.label == "Rank")
-            .expect("Rank completion");
-        assert_eq!(rank.kind, Some(CompletionItemKind::ENUM));
 
-        let stats_hover = rust_adapter_hover(&context, "PlayerStats").expect("stats hover");
-        assert!(
-            matches!(stats_hover.contents, HoverContents::Scalar(MarkedString::String(text)) if text.contains("struct PlayerStats") && text.contains("Package: quest_logic"))
-        );
-        let rank_hover = rust_adapter_hover(&context, "Rank").expect("rank hover");
-        assert!(
-            matches!(rank_hover.contents, HoverContents::Scalar(MarkedString::String(text)) if text.contains("enum Rank") && text.contains("Custom { label: String }"))
-        );
-        let session_hover = rust_adapter_hover(&context, "SessionId").expect("newtype hover");
-        assert!(
-            matches!(session_hover.contents, HoverContents::Scalar(MarkedString::String(text)) if text.contains("newtype SessionId(u64)"))
-        );
+        for (path, kind, declaration) in [
+            (
+                "quest.PlayerStats",
+                CompletionItemKind::STRUCT,
+                player_stats_type(),
+            ),
+            ("quest.Rank", CompletionItemKind::ENUM, rank_type()),
+            (
+                "quest.SessionId",
+                CompletionItemKind::STRUCT,
+                session_id_type(),
+            ),
+        ] {
+            let item = completions.iter().find(|item| item.label == path).unwrap();
+            assert_eq!(item.kind, Some(kind));
+            assert_eq!(item.detail, Some(declaration.to_string()));
+            assert_eq!(
+                rust_adapter_hover(&context, path),
+                Some(string_hover(format!(
+                    "{declaration}\nRust: {}\nPackage: {}",
+                    declaration.rust_path, manifest.package.id
+                )))
+            );
+        }
+        assert!(rust_adapter_hover(&context, "PlayerStats").is_none());
+        assert!(rust_adapter_hover(&context, "quest::PlayerStats").is_none());
     }
 
     fn complex_rust_manifest() -> ArcweftRustManifest {
@@ -1454,14 +1324,20 @@ mod tests {
                 == Some(NumberOrString::String(
                     "adapter.host_call.missing".to_owned(),
                 ))
-                && diagnostic.message.contains("fs.read_text")
+                && diagnostic
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data["requirement"] == "fs.read_text")
         }));
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.code
                 == Some(NumberOrString::String(
                     "adapter.effect_capability.missing".to_owned(),
                 ))
-                && diagnostic.message.contains("fs.read")
+                && diagnostic
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data["requirement"] == "fs.read")
         }));
     }
 
@@ -1511,7 +1387,10 @@ mod tests {
             diagnostics[0].source,
             Some("arcweft-runtime-host".to_owned())
         );
-        assert!(diagnostics[0].message.contains("custom.read"));
+        assert_eq!(
+            diagnostics[0].data.as_ref().unwrap()["requirement"],
+            "custom.read"
+        );
     }
 
     #[test]
@@ -1552,7 +1431,10 @@ mod tests {
                 "runtime_host.host_call.missing".to_owned()
             ))
         );
-        assert!(diagnostics[0].message.contains("custom.read"));
+        assert_eq!(
+            diagnostics[0].data.as_ref().unwrap()["requirement"],
+            "custom.read"
+        );
 
         let completions = profile_completions(&context);
         assert!(completions.iter().any(|item| item.label == "custom.read"));
@@ -1607,7 +1489,10 @@ mod tests {
                 "runtime_host.host_call.missing".to_owned()
             ))
         );
-        assert!(diagnostics[0].message.contains("custom.read"));
+        assert_eq!(
+            diagnostics[0].data.as_ref().unwrap()["requirement"],
+            "custom.read"
+        );
     }
 
     fn adapter_name(value: &str) -> AdapterCallableName {

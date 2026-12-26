@@ -40,10 +40,9 @@ pub(in crate::plan) enum RuntimeEntrySourceError {
     },
     #[error("Entry source arithmetic overflow")]
     Arithmetic,
-    #[error("Entry source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("Entry source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("Entry source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("invalid Entry source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("Entry source contains an existing Entry inventory")]
@@ -207,7 +206,7 @@ impl<'a> PreparedRuntimeEntrySources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let footprint = reading::inspect(bytes, limits, meter)?;
             Ok(Self {
                 bytes,
@@ -235,7 +234,7 @@ impl<'a> PreparedRuntimeEntrySources<'a> {
             if !source.builder.entries.is_empty() {
                 return Err(Error::ExistingEntries);
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 1)?;
             let footprint = reading::inspect(self.bytes, self.limits, &mut source.meter)?;
             debug_assert_eq!(footprint, self.footprint);
             reading::materialize(self.bytes, self.limits, source)
@@ -253,8 +252,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(u64::try_from(bytes).map_err(|_| Error::Arithmetic)?)?;
-    Ok(())
 }

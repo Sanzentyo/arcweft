@@ -29,30 +29,13 @@ pub(super) struct Argument<'a> {
     pub kind: ArgumentKind<'a>,
     pub value: &'a [u8],
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
     fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
-    }
-    fn raw(&mut self, count: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(count).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
     }
     fn flag(&mut self, kind: &'static str) -> Result<bool, Error> {
         match self.byte()? {
@@ -61,26 +44,14 @@ impl<'a> Cursor<'a> {
             _ => Err(self.invalid(kind)),
         }
     }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
     fn count(&mut self) -> Result<usize, Error> {
         usize::try_from(self.u32()?).map_err(|_| Error::Arithmetic)
-    }
-    fn digest(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.raw(32)?.try_into().expect("source identity width"))
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let count = self.count()?;
-        self.raw(count)
     }
     fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
     }
-    pub fn argument(&mut self) -> Result<Argument<'a>, Error> {
-        let identity = RuntimeRequestRoleIdentity::from_accepted_identity(self.digest()?);
+    pub(super) fn argument(&mut self) -> Result<Argument<'a>, Error> {
+        let identity = RuntimeRequestRoleIdentity::from_accepted_identity(self.fixed::<32>()?);
         let kind = match self.byte()? {
             0 => ArgumentKind::Positional,
             1 => ArgumentKind::Named(self.text()?),
@@ -93,7 +64,7 @@ impl<'a> Cursor<'a> {
             value: self.frame()?,
         })
     }
-    pub fn row(&mut self, counts: &mut Counts) -> Result<Row<'a>, Error> {
+    pub(super) fn row(&mut self, counts: &mut Counts) -> Result<Row<'a>, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -108,8 +79,8 @@ impl<'a> Cursor<'a> {
                 maximum: counts.limits.task_count,
             });
         }
-        let producer_contract = NeedProducerContractDigest::from_bytes(self.digest()?);
-        let producer_site = NeedProducerSiteDigest::from_bytes(self.digest()?);
+        let producer_contract = NeedProducerContractDigest::from_bytes(self.fixed::<32>()?);
+        let producer_site = NeedProducerSiteDigest::from_bytes(self.fixed::<32>()?);
         let public_id = self.text()?;
         let capability = self.text()?;
         let operation = self.text()?;
@@ -117,7 +88,7 @@ impl<'a> Cursor<'a> {
             counts.text(text.len())?;
         }
         let contract = if self.flag("optional host contract")? {
-            Some(HostCallContractDigest::from_bytes(self.digest()?))
+            Some(HostCallContractDigest::from_bytes(self.fixed::<32>()?))
         } else {
             None
         };
@@ -171,14 +142,5 @@ impl<'a> Cursor<'a> {
             arguments: &self.bytes[start..self.offset],
             argument_count,
         })
-    }
-    pub fn finish(self) -> Result<(), Error> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::Trailing {
-                offset: self.offset,
-            })
-        }
     }
 }

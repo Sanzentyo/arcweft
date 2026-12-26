@@ -22,9 +22,9 @@ mod tests {
         .unwrap()
     }
 
-    fn applications<'a>(
-        built: &'a crate::grammar::build::GrammarBuild,
-    ) -> Vec<&'a crate::expressions::SyntaxAttachedContentApplicationProjection> {
+    fn applications(
+        built: &crate::grammar::build::GrammarBuild,
+    ) -> Vec<&crate::expressions::SyntaxAttachedContentApplicationProjection> {
         built
             .index()
             .entries()
@@ -252,6 +252,64 @@ mod tests {
     }
 
     #[test]
+    fn earlier_dialogue_cannot_consume_a_later_scope_loop_or_line_plan() {
+        for separator in ["\n    ", "; ", " // sibling\n    ", "\n\n    "] {
+            for (tail, expected, plan) in [
+                (
+                    "alice()[二行目。[p]] { log.info(\"after\") }",
+                    SyntaxKind::ScopeStatement,
+                    false,
+                ),
+                (
+                    "for item in [true, false] { log.info(item) }",
+                    SyntaxKind::ForStatement,
+                    false,
+                ),
+                (
+                    "alice()[二行目。[p]] with { out () }",
+                    SyntaxKind::DialogueLinePlan,
+                    true,
+                ),
+            ] {
+                let source =
+                    format!("flow opening {{\n    alice()[一行目。[p]]{separator}{tail}\n}}\n");
+                let built =
+                    parse_document(&document(&source), crate::parser::ParseOptions::default())
+                        .unwrap();
+                assert!(
+                    built.diagnostics().is_empty(),
+                    "{source}: {:?}",
+                    built.diagnostics()
+                );
+                let apps = applications(&built);
+                assert_eq!(
+                    apps.len(),
+                    if expected == SyntaxKind::ForStatement {
+                        1
+                    } else {
+                        2
+                    },
+                    "{source}"
+                );
+                assert!(!apps[0].has_plan(), "{source}");
+                assert_eq!(apps.last().unwrap().has_plan(), plan, "{source}");
+                let entries = built.index().entries();
+                assert!(
+                    entries.iter().any(|entry| entry.kind() == expected),
+                    "{source}"
+                );
+                assert!(
+                    entries
+                        .iter()
+                        .any(|entry| entry.role() == SyntaxRole::ThreadFlowItem(1)),
+                    "{source}"
+                );
+                assert_eq!(built.green().to_string(), source);
+            }
+        }
+    }
+
+    #[test]
     fn for_over_bracket_expression_keeps_its_braced_body() {
         let source = "flow opening {\n    for value in [true, false] { log.info(value) }\n}\n";
         let built = parse_document(&document(source), crate::parser::ParseOptions::default())
@@ -474,7 +532,7 @@ mod tests {
             .entries()
             .iter()
             .filter_map(UnattachedGrammarEntry::expression_projection)
-            .flat_map(|projection| projection.components())
+            .flat_map(PendingExpressionProjection::components)
             .find(|component| component.role() == ExpressionComponentRole::Recovery)
             .expect("malformed timed-cue body retains an exact recovery component")
             .range();
@@ -506,6 +564,38 @@ mod tests {
             SyntaxDialogueContentProjection::Present(_)
         ));
         assert_eq!(built.green().to_string(), source);
+    }
+
+    #[test]
+    fn shorthand_interpolations_preserve_punctuation_space_and_nested_action_boundaries() {
+        for phrase in [
+            "#name [p]",
+            "#名前　[p]",
+            "#score!",
+            "#profile.display_name.",
+            "#name #name。",
+            "#name[p]",
+            "#nameさん。",
+            "#strong()[#名前 [p]]",
+            "#名前\n次の行[p]",
+            "#name.",
+            "#[名前]さん。[p]",
+        ] {
+            let source = format!("flow opening {{\n    alice[{phrase}]\n}}\n");
+            let built = parse_document(&document(&source), crate::parser::ParseOptions::default())
+                .expect(phrase);
+            assert_eq!(built.green().to_string(), source);
+            assert!(
+                applications(&built).iter().any(|application| matches!(
+                    application.content(),
+                    SyntaxDialogueContentProjection::Present(content)
+                        if content.nodes().iter().any(|node| matches!(
+                            node, SyntaxDialogueNodeProjection::Interpolation(_)
+                        ))
+                )),
+                "missing interpolation in {phrase}"
+            );
+        }
     }
 
     #[test]

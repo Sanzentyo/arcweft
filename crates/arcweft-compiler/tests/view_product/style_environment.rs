@@ -255,7 +255,11 @@ fn style_environment_rejects_wrong_values_operators_duplicate_fields_and_excessi
         let error = project_view_fixture(&source, "arcweft-test://style-environment-rejection")
             .compile()
             .unwrap_err();
-        assert_eq!(error.stage(), "type-check", "{clause}: {error:?}");
+        assert_eq!(
+            error.stage(),
+            arcweft_compiler::project::ProjectCompileStage::TypeCheck,
+            "{clause}: {error:?}"
+        );
     }
     for source in [
         "style Environment { when environment(color_scheme == dark) { when environment(color_scheme == dark) { Panel { opacity = 1 } } } }",
@@ -266,6 +270,10 @@ fn style_environment_rejects_wrong_values_operators_duplicate_fields_and_excessi
             project_view_fixture(source, "arcweft-test://style-environment-nesting-rejection")
                 .compile()
                 .unwrap_err();
-        assert_eq!(error.stage(), "type-check", "{source}: {error:?}");
+        assert_eq!(
+            error.stage(),
+            arcweft_compiler::project::ProjectCompileStage::TypeCheck,
+            "{source}: {error:?}"
+        );
     }
 }

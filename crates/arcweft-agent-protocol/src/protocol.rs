@@ -5,6 +5,7 @@ use crate::predicate::Predicate;
 use crate::value::AgentValue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// Stable session metadata exposed to Agent controllers.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -201,13 +202,48 @@ pub struct CaptureResult {
     pub byte_len: u64,
 }
 
-/// Bounded wait request executed as a runner state machine.
+/// A positive logical time budget and polling cadence shared by all Agent hosts.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WaitRequest {
     pub predicate: Predicate,
-    pub timeout_millis: u64,
-    pub stable_frames: u32,
-    pub poll_frames: u32,
+    pub timeout_millis: NonZeroU64,
+    #[serde(default = "WaitRequest::default_frames")]
+    pub stable_frames: NonZeroU32,
+    #[serde(default = "WaitRequest::default_frames")]
+    pub poll_frames: NonZeroU32,
+}
+
+/// Invalid wait arguments are rejected before an Agent session is advanced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum WaitRequestError {
+    #[error("wait requires a positive timeout")]
+    ZeroTimeout,
+    #[error("stable_frames must be positive")]
+    ZeroStableFrames,
+    #[error("poll_frames must be positive")]
+    ZeroPollFrames,
+}
+
+impl WaitRequest {
+    /// One observation is sufficient by default, with one frame per poll.
+    pub const fn default_frames() -> NonZeroU32 {
+        NonZeroU32::MIN
+    }
+
+    pub fn try_new(
+        predicate: Predicate,
+        timeout_millis: u64,
+        stable_frames: u32,
+        poll_frames: u32,
+    ) -> Result<Self, WaitRequestError> {
+        Ok(Self {
+            predicate,
+            timeout_millis: NonZeroU64::new(timeout_millis).ok_or(WaitRequestError::ZeroTimeout)?,
+            stable_frames: NonZeroU32::new(stable_frames)
+                .ok_or(WaitRequestError::ZeroStableFrames)?,
+            poll_frames: NonZeroU32::new(poll_frames).ok_or(WaitRequestError::ZeroPollFrames)?,
+        })
+    }
 }
 
 /// RAG request kept separate from pass/fail assertion semantics.

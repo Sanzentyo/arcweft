@@ -1160,8 +1160,10 @@ impl Wire for RuntimeTypeSchema {
             Self::U64 => writer.write_u8(11),
             Self::U128 => writer.write_u8(12),
             Self::USize => writer.write_u8(13),
-            Self::F32 => writer.write_u8(14),
-            Self::F64 => writer.write_u8(15),
+            Self::Float(format) => {
+                writer.write_u8(14);
+                format.write_wire(writer)?;
+            }
             Self::String => writer.write_u8(16),
             Self::Char => writer.write_u8(17),
             Self::Bytes { format } => {
@@ -1276,8 +1278,7 @@ impl Wire for RuntimeTypeSchema {
                 11 => Self::U64,
                 12 => Self::U128,
                 13 => Self::USize,
-                14 => Self::F32,
-                15 => Self::F64,
+                14 => Self::Float(arcweft_primitives::float::FloatFormat::read_wire(reader)?),
                 16 => Self::String,
                 17 => Self::Char,
                 18 => Self::Bytes {

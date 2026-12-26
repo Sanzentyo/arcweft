@@ -63,13 +63,4 @@ impl BundleSession {
         }
         removed
     }
-
-    pub(super) fn append_fx_diagnostics(&self, diagnostics: &mut Vec<String>) {
-        diagnostics.extend(
-            self.presentation
-                .fx_diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.message.clone()),
-        );
-    }
 }

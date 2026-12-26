@@ -8,12 +8,15 @@ use super::{
 };
 use crate::entry::schema::value_encoding::{self, ValueAdmissionOrigin, ValueResourceAdmission};
 use crate::runtime_id::RuntimePlanTypeId;
+#[cfg(test)]
 use crate::task::semantic::TaskSemanticMeter;
 use crate::value::{
-    AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeLiteralSourceError,
-    RuntimeLiteralSourceLimits, RuntimeValue, RuntimeValueView,
+    AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimeValue, RuntimeValueView,
 };
+#[cfg(test)]
+use crate::value::{RuntimeLiteralSourceError, RuntimeLiteralSourceLimits};
 
+#[cfg(test)]
 impl crate::plan::RuntimePlanInventory {
     pub(crate) fn decode_literal_source_value(
         &self,
@@ -58,6 +61,7 @@ impl PlanValueAuthority<'_> {
         self.admit_static_literal_view(value.view(), resources, ValueAdmissionOrigin::Live)
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn decode_static_literal_source_value(
         self,
         bytes: &[u8],
@@ -115,6 +119,7 @@ impl PlanValueAuthority<'_> {
             .map_err(Into::into)
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn decode_literal_source_value(
         self,
         ty: RuntimePlanTypeId,

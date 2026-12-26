@@ -102,7 +102,9 @@ pub(super) fn emit_declaration(
     }
 
     emit_callable_contract_clauses(&mut parser);
-    emit_body(&mut parser, kind, keyword);
+    parser.with_expression_context(super::cursor::ExpressionContext::Contract, |parser| {
+        emit_body(parser, kind, keyword);
+    });
     while parser.bump().is_some() {}
     parser.finish();
 }

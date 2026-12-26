@@ -34,7 +34,8 @@ CREATE INDEX IF NOT EXISTS source_files_program_path
     ON source_files(program_id, path);
 
 CREATE TABLE IF NOT EXISTS symbols (
-    symbol_id TEXT PRIMARY KEY,
+    symbol_key INTEGER PRIMARY KEY,
+    symbol_id TEXT NOT NULL,
     program_id INTEGER NOT NULL REFERENCES programs(program_id) ON DELETE CASCADE,
     public_id TEXT,
     qualified_name TEXT,
@@ -46,11 +47,12 @@ CREATE TABLE IF NOT EXISTS symbols (
     semantic_hash TEXT,
     summary TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (program_id, symbol_id),
     CHECK (start_byte IS NULL OR start_byte >= 0),
     CHECK (end_byte IS NULL OR end_byte >= start_byte)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS symbols_program_public_kind
+CREATE INDEX IF NOT EXISTS symbols_program_public_kind
     ON symbols(program_id, public_id, kind)
     WHERE public_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS symbols_program_qualified
@@ -63,11 +65,13 @@ CREATE INDEX IF NOT EXISTS symbols_semantic_hash
 CREATE TABLE IF NOT EXISTS graph_edges (
     edge_id INTEGER PRIMARY KEY,
     program_id INTEGER NOT NULL REFERENCES programs(program_id) ON DELETE CASCADE,
-    from_symbol_id TEXT NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
-    to_symbol_id TEXT NOT NULL REFERENCES symbols(symbol_id) ON DELETE CASCADE,
+    from_symbol_id TEXT NOT NULL,
+    to_symbol_id TEXT NOT NULL,
     edge_kind TEXT NOT NULL,
     weight REAL NOT NULL DEFAULT 1.0,
     metadata_json TEXT NOT NULL DEFAULT '{}',
+    FOREIGN KEY (program_id, from_symbol_id) REFERENCES symbols(program_id, symbol_id) ON DELETE CASCADE,
+    FOREIGN KEY (program_id, to_symbol_id) REFERENCES symbols(program_id, symbol_id) ON DELETE CASCADE,
     UNIQUE (program_id, from_symbol_id, to_symbol_id, edge_kind)
 );
 
@@ -318,7 +322,7 @@ CREATE INDEX IF NOT EXISTS embeddings_model
 CREATE TABLE IF NOT EXISTS history_entries (
     history_id TEXT PRIMARY KEY,
     program_id INTEGER REFERENCES programs(program_id) ON DELETE CASCADE,
-    symbol_id TEXT REFERENCES symbols(symbol_id) ON DELETE SET NULL,
+    symbol_id TEXT,
     change_id TEXT NOT NULL,
     operation_id TEXT,
     ordinal INTEGER NOT NULL,
@@ -326,11 +330,13 @@ CREATE TABLE IF NOT EXISTS history_entries (
     semantic_hash_after TEXT,
     summary TEXT NOT NULL,
     metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_unix_ms INTEGER NOT NULL
+    created_unix_ms INTEGER NOT NULL,
+    CHECK (symbol_id IS NULL OR program_id IS NOT NULL),
+    FOREIGN KEY (program_id, symbol_id) REFERENCES symbols(program_id, symbol_id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS history_symbol_ordinal
-    ON history_entries(symbol_id, ordinal DESC);
+    ON history_entries(program_id, symbol_id, ordinal DESC);
 CREATE INDEX IF NOT EXISTS history_change
     ON history_entries(change_id, ordinal);
 

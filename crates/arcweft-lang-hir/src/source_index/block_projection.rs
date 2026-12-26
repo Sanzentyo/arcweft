@@ -30,9 +30,8 @@ use super::{HirSourceSite, HirStmtRecoveryOperandSlot};
 use crate::arena::ArenaSnapshot;
 use crate::dialogue_application::{HirDialogueMarkId, HirDialogueMarkName};
 use crate::expr::{
-    HirBlockExpr, HirComputationBlockExpr, HirComputationBlockKind, HirExpr, HirExprKind,
-    HirExpressionRecoveryIssue, HirGenericExprIssue, HirLoopExpr, HirNamedBlockExpr,
-    HirPoisonState, HirRecoveryIssue,
+    HirBlockExpr, HirComputationBlockExpr, HirExpr, HirExprKind, HirExpressionRecoveryIssue,
+    HirGenericExprIssue, HirLoopExpr, HirNamedBlockExpr, HirPoisonState, HirRecoveryIssue,
 };
 use crate::identity::{
     ExprId, HirTypedId, ItemId, LocalGeneration, LocalId, PatternId, ScopeId, StmtId, SyntheticKey,
@@ -105,13 +104,10 @@ pub(super) fn computation_block_expression_matches(
     block: &HirComputationBlockExpr,
     attached: &AttachedExpressionNode,
 ) -> bool {
-    let omitted_tail = match block.kind() {
-        HirComputationBlockKind::Result | HirComputationBlockKind::Option => {
-            OmittedTailExpectation::MissingRequired
-        }
-        HirComputationBlockKind::Seq | HirComputationBlockKind::Stream => {
-            OmittedTailExpectation::ImplicitUnit
-        }
+    let omitted_tail = if block.kind().is_carrier() {
+        OmittedTailExpectation::MissingRequired
+    } else {
+        OmittedTailExpectation::ImplicitUnit
     };
     value_block_expression_matches(
         parsed,

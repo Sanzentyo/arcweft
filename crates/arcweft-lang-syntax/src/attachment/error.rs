@@ -217,9 +217,9 @@ pub enum SyntaxAccessError {
     #[error("syntax Style identity {id:?} carries an invalid declaration projection")]
     InvalidStyleProjection { id: SyntaxNodeId },
     #[error("syntax Flow contract identity {id:?} has no parser-owned clause projection")]
-    MissingFlowContractProjection { id: SyntaxNodeId },
+    MissingContractProjection { id: SyntaxNodeId },
     #[error("syntax Flow contract identity {id:?} carries an invalid clause projection")]
-    InvalidFlowContractProjection { id: SyntaxNodeId },
+    InvalidContractProjection { id: SyntaxNodeId },
     #[error("syntax Flow contract identity {id:?} has an invalid typed child shape")]
     InvalidFlowContractShape { id: SyntaxNodeId },
     #[error("syntax Flow identity {id:?} has no parser-owned declaration projection")]

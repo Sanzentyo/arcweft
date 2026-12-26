@@ -396,7 +396,7 @@ enum RuntimeDialogueRegistrySaveEntry<F, T> {
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub(crate) enum RuntimeDialogueRegistrySnapshotError {
+pub enum RuntimeDialogueRegistrySnapshotError {
     #[error(transparent)]
     Value(#[from] crate::value::AwbcRuntimeValueSnapshotError),
     #[error(transparent)]
@@ -405,6 +405,8 @@ pub(crate) enum RuntimeDialogueRegistrySnapshotError {
     DuplicateActivation { activation: DialogueActivationId },
     #[error("dialogue registry snapshot retains a terminal published-handle entry")]
     TerminalPublishedHandles,
+    #[error("invalid line-task reducer snapshot: {0}")]
+    LineTask(#[source] Box<super::LineTaskSnapshotError>),
     #[error("dialogue registry frame snapshot is invalid: {message}")]
     Frame { message: String },
 }
@@ -413,9 +415,7 @@ impl From<super::LineTaskSnapshotError> for RuntimeDialogueRegistrySnapshotError
     fn from(error: super::LineTaskSnapshotError) -> Self {
         match error {
             super::LineTaskSnapshotError::Value(error) => Self::Value(error),
-            error => Self::Frame {
-                message: format!("invalid line-task reducer snapshot: {error}"),
-            },
+            error => Self::LineTask(Box::new(error)),
         }
     }
 }
@@ -749,6 +749,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         self.snapshot_admitted(owner, snapshot_frame)
     }
 
+    #[cfg(test)]
     pub(crate) fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
@@ -894,7 +895,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
                     RuntimeDialogueRegistryEntry::PublishedHandles { revision, handles },
                 ),
             };
-            match entries.entry(activation.clone()) {
+            match entries.entry(activation) {
                 Entry::Vacant(slot) => {
                     slot.insert(entry);
                 }
@@ -966,7 +967,7 @@ impl<F, T: Clone + super::handle::RuntimeDialogueTypeCoordinate>
             admission.validate_metadata(&(activation, revision))?;
             if !identities.insert(activation) {
                 return Err(RuntimeDialogueRegistrySnapshotError::DuplicateActivation {
-                    activation: activation.clone(),
+                    activation: *activation,
                 });
             }
             match entry {
@@ -1126,8 +1127,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         self.entries
             .iter()
             .filter_map(|(activation, entry)| {
-                matches!(entry, RuntimeDialogueRegistryEntry::Active { .. })
-                    .then_some(activation.clone())
+                matches!(entry, RuntimeDialogueRegistryEntry::Active { .. }).then_some(*activation)
             })
             .collect()
     }
@@ -1264,7 +1264,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
                 else {
                     unreachable!()
                 };
-                updates.insert(activation.clone(), (*revision, handles.clone()));
+                updates.insert(*activation, (*revision, handles.clone()));
             }
             let (revision, handles) = updates
                 .get_mut(activation)
@@ -1321,7 +1321,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
                     unreachable!("only an active payload can be taken")
                 };
                 Ok(RuntimeDialogueActivationTransaction {
-                    activation: activation.clone(),
+                    activation: *activation,
                     revision,
                     reservation,
                     frame,
@@ -1403,7 +1403,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
             None => Err(LineRuntimeError::UnknownActivationLedger),
         }?;
         Ok(RuntimeDialogueCommitProof {
-            activation: transaction.activation.clone(),
+            activation: transaction.activation,
             revision: transaction.revision,
             reservation: transaction.reservation.clone(),
             next_revision,
@@ -1464,7 +1464,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
             None => return Err(LineRuntimeError::UnknownActivationLedger),
         };
         Ok(RuntimeDialoguePublishedCommitProof {
-            activation: transaction.activation.clone(),
+            activation: transaction.activation,
             revision: transaction.revision,
             reservation: transaction.reservation.clone(),
             next_revision,
@@ -1518,7 +1518,7 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
                 reservation,
             }) if *revision == transaction.revision && reservation == &transaction.reservation => {
                 Ok(RuntimeDialogueAbandonedCommitProof {
-                    activation: transaction.activation.clone(),
+                    activation: transaction.activation,
                     revision: transaction.revision,
                     reservation: transaction.reservation.clone(),
                 })
@@ -1557,92 +1557,6 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         receipt
     }
 
-    pub(crate) fn commit_published(
-        &mut self,
-        mut transaction: RuntimeDialogueActivationTransaction<F, T>,
-    ) -> Result<RuntimeDialogueRegistryCommitReceipt, LineRuntimeError> {
-        if transaction.line.terminal_kind() != Some(RuntimeDialogueTerminalKind::Published) {
-            self.restore_transaction(transaction)?;
-            return Err(LineRuntimeError::TerminalDispositionMismatch);
-        }
-        let next_revision = match self.entries.get(&transaction.activation) {
-            Some(RuntimeDialogueRegistryEntry::InFlight {
-                revision,
-                reservation,
-            }) if *revision == transaction.revision && reservation == &transaction.reservation => {
-                revision
-                    .checked_add(1)
-                    .ok_or(LineRuntimeError::ActivationTransactionRevisionOverflow)
-            }
-            Some(
-                RuntimeDialogueRegistryEntry::InFlight { .. }
-                | RuntimeDialogueRegistryEntry::Active { .. },
-            ) => Err(LineRuntimeError::StaleActivationTransaction),
-            Some(RuntimeDialogueRegistryEntry::PublishedHandles { .. }) => {
-                Err(LineRuntimeError::ActivationFrameReleased)
-            }
-            None => Err(LineRuntimeError::UnknownActivationLedger),
-        };
-        let next_revision = match next_revision {
-            Ok(revision) => revision,
-            Err(error) => {
-                self.restore_transaction(transaction)?;
-                return Err(error);
-            }
-        };
-        if let Err(error) = transaction.line.can_into_published_handles() {
-            self.restore_transaction(transaction)?;
-            return Err(error);
-        }
-        if let Err(error) = self.inspect_received_handles(&transaction) {
-            self.restore_transaction(transaction)?;
-            return Err(error);
-        }
-        let receipt = self.take_transaction_receipt(&mut transaction);
-        let handles = transaction
-            .line
-            .into_published_handles()
-            .expect("published handle extraction passed borrowed preflight");
-        if handles.has_live_leases() {
-            *self
-                .entries
-                .get_mut(&transaction.activation)
-                .expect("checked in-flight slot") =
-                RuntimeDialogueRegistryEntry::PublishedHandles {
-                    revision: next_revision,
-                    handles,
-                };
-        } else {
-            self.entries.remove(&transaction.activation);
-        }
-        Ok(receipt)
-    }
-
-    pub(crate) fn commit_abandoned(
-        &mut self,
-        mut transaction: RuntimeDialogueActivationTransaction<F, T>,
-    ) -> Result<RuntimeDialogueRegistryCommitReceipt, LineRuntimeError> {
-        if transaction.line.terminal_kind() != Some(RuntimeDialogueTerminalKind::Abandoned)
-            || !transaction.line.is_terminal()
-        {
-            self.restore_transaction(transaction)?;
-            return Err(LineRuntimeError::TerminalDispositionMismatch);
-        }
-        if !matches!(self.entries.get(&transaction.activation),
-            Some(RuntimeDialogueRegistryEntry::InFlight { revision, reservation }) if *revision == transaction.revision && reservation == &transaction.reservation
-        ) {
-            self.restore_transaction(transaction)?;
-            return Err(LineRuntimeError::StaleActivationTransaction);
-        }
-        if let Err(error) = self.inspect_received_handles(&transaction) {
-            self.restore_transaction(transaction)?;
-            return Err(error);
-        }
-        let receipt = self.take_transaction_receipt(&mut transaction);
-        self.entries.remove(&transaction.activation);
-        Ok(receipt)
-    }
-
     fn inspect_received_handles(
         &self,
         transaction: &RuntimeDialogueActivationTransaction<F, T>,
@@ -1672,36 +1586,6 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
             line.extend_parent_commands(self.commit_parent_fiber_reconciliation(prepared));
         }
         RuntimeDialogueRegistryCommitReceipt { line }
-    }
-
-    pub(crate) fn accept_published_outcome(
-        &mut self,
-        outcome: &crate::presentation::RuntimeLineHostOutcome,
-    ) -> Result<Option<LineRuntimeError>, LineRuntimeError> {
-        let activation = outcome.command().activation().clone();
-        let Some(RuntimeDialogueRegistryEntry::PublishedHandles { revision, handles }) =
-            self.entries.get(&activation)
-        else {
-            return Err(LineRuntimeError::StaleCommandOutcome);
-        };
-        let next_revision = revision
-            .checked_add(1)
-            .ok_or(LineRuntimeError::ActivationTransactionRevisionOverflow)?;
-        let mut candidate = handles.clone();
-        let diagnostic = candidate.accept_outcome(outcome)?;
-        if candidate.is_terminal() {
-            self.entries.remove(&activation);
-        } else {
-            *self
-                .entries
-                .get_mut(&activation)
-                .expect("checked published slot") =
-                RuntimeDialogueRegistryEntry::PublishedHandles {
-                    revision: next_revision,
-                    handles: candidate,
-                };
-        }
-        Ok(diagnostic)
     }
 
     /// Commits the complete before/after parent-fiber affine graph as one
@@ -1752,13 +1636,13 @@ impl<F, T: Clone> RuntimeDialogueActivationRegistry<F, T> {
         let mut grouped_after = BTreeMap::<DialogueActivationId, BTreeMap<_, _>>::new();
         for (token, owner) in before {
             grouped_before
-                .entry(token.activation().clone())
+                .entry(*token.activation())
                 .or_default()
                 .insert(token.clone(), owner_slot(owner));
         }
         for (token, owner) in after {
             grouped_after
-                .entry(token.activation().clone())
+                .entry(*token.activation())
                 .or_default()
                 .insert(token.clone(), owner_slot(owner));
         }

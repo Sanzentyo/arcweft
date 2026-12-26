@@ -990,35 +990,41 @@ pub(super) fn lower_f32_std_float_call(
     args: &[arcweft_core::value::RuntimeCallArgument],
     stats: &mut PureFunctionStats,
 ) -> Option<Result<Value, CraneliftCodegenError>> {
-    let intrinsic = callee.as_intrinsic()?;
-    let result = match (intrinsic, args) {
-        (RuntimeIntrinsic::StdF32Abs, [value]) => {
+    use arcweft_core::value::{FloatFormat, StdFloatOperation};
+    let RuntimeIntrinsic::StdFloat(id) = callee.as_intrinsic()? else {
+        return None;
+    };
+    if id.format() != FloatFormat::F32 {
+        return None;
+    }
+    let result = match (id.operation(), args) {
+        (StdFloatOperation::Abs, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().fabs(value))
         }
-        (RuntimeIntrinsic::StdF32Floor, [value]) => {
+        (StdFloatOperation::Floor, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().floor(value))
         }
-        (RuntimeIntrinsic::StdF32Ceil, [value]) => {
+        (StdFloatOperation::Ceil, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().ceil(value))
         }
-        (RuntimeIntrinsic::StdF32Trunc, [value]) => {
+        (StdFloatOperation::Trunc, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().trunc(value))
         }
-        (RuntimeIntrinsic::StdF32Fract, [value]) => {
+        (StdFloatOperation::Fract, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats).map(|value| {
                 let trunc = builder.ins().trunc(value);
                 builder.ins().fsub(value, trunc)
             })
         }
-        (RuntimeIntrinsic::StdF32Sqrt, [value]) => {
+        (StdFloatOperation::Sqrt, [value]) => {
             lower_f32_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().sqrt(value))
         }
-        (RuntimeIntrinsic::StdF32MulAdd, [a, b, c]) => (|| {
+        (StdFloatOperation::MulAdd, [a, b, c]) => (|| {
             let a = lower_f32_expr(builder, bindings, a.value(), stats)?;
             let b = lower_f32_expr(builder, bindings, b.value(), stats)?;
             let c = lower_f32_expr(builder, bindings, c.value(), stats)?;
@@ -1037,35 +1043,41 @@ pub(super) fn lower_f64_std_float_call(
     args: &[arcweft_core::value::RuntimeCallArgument],
     stats: &mut PureFunctionStats,
 ) -> Option<Result<Value, CraneliftCodegenError>> {
-    let intrinsic = callee.as_intrinsic()?;
-    let result = match (intrinsic, args) {
-        (RuntimeIntrinsic::StdF64Abs, [value]) => {
+    use arcweft_core::value::{FloatFormat, StdFloatOperation};
+    let RuntimeIntrinsic::StdFloat(id) = callee.as_intrinsic()? else {
+        return None;
+    };
+    if id.format() != FloatFormat::F64 {
+        return None;
+    }
+    let result = match (id.operation(), args) {
+        (StdFloatOperation::Abs, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().fabs(value))
         }
-        (RuntimeIntrinsic::StdF64Floor, [value]) => {
+        (StdFloatOperation::Floor, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().floor(value))
         }
-        (RuntimeIntrinsic::StdF64Ceil, [value]) => {
+        (StdFloatOperation::Ceil, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().ceil(value))
         }
-        (RuntimeIntrinsic::StdF64Trunc, [value]) => {
+        (StdFloatOperation::Trunc, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().trunc(value))
         }
-        (RuntimeIntrinsic::StdF64Fract, [value]) => {
+        (StdFloatOperation::Fract, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats).map(|value| {
                 let trunc = builder.ins().trunc(value);
                 builder.ins().fsub(value, trunc)
             })
         }
-        (RuntimeIntrinsic::StdF64Sqrt, [value]) => {
+        (StdFloatOperation::Sqrt, [value]) => {
             lower_f64_expr(builder, bindings, value.value(), stats)
                 .map(|value| builder.ins().sqrt(value))
         }
-        (RuntimeIntrinsic::StdF64MulAdd, [a, b, c]) => (|| {
+        (StdFloatOperation::MulAdd, [a, b, c]) => (|| {
             let a = lower_f64_expr(builder, bindings, a.value(), stats)?;
             let b = lower_f64_expr(builder, bindings, b.value(), stats)?;
             let c = lower_f64_expr(builder, bindings, c.value(), stats)?;

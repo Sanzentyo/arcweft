@@ -25,12 +25,11 @@ fn decode(
     let mut bank = meter();
     let mut values = resources();
     let prepared = PreparedRuntimeProgramSource::preflight(bytes, limits, &values, &mut bank)?;
-    let original = prepared.materialize(bank, &mut values)?;
+    let (original, footprint) = prepared.materialize(bank, &mut values)?;
     assert!(
         original.tasks.is_empty(),
         "these original program fixtures have no Task definitions"
     );
-    let footprint = original.footprint;
     let seal = RuntimeTaskPlanSealLimits::default();
     let plan = original
         .source
@@ -172,7 +171,9 @@ fn program_source_rejects_all_truncations_bad_children_versions_namespaces_and_t
     bytes.push(0);
     assert!(matches!(
         decode(&bytes, limits()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
 }
 #[test]
@@ -245,6 +246,7 @@ fn program_source_counts_task_reservations_in_original_work_bank_and_keeps_them_
         let mut values = resources();
         PreparedRuntimeProgramSource::preflight(bytes, limits(), &values, &mut bank)?
             .materialize(bank, &mut values)
+            .map(|(original, _)| original)
     };
     let baseline = restore(&bytes, u64::MAX).unwrap().source.meter.totals().0;
     // An untrusted namespace can request slots without supplying definitions.

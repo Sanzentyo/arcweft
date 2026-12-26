@@ -10,3 +10,6 @@ mod final_variant;
 #[path = "final_flow.rs"]
 pub mod flow;
 pub mod semantic_facts;
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

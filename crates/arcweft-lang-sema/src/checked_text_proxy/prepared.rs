@@ -422,7 +422,7 @@ impl PreparedCheckedTextProxyCatalog {
                 .filter_map(|(ordinal, attribute)| {
                     checked_attribute_family(attribute.path()).map(|family| {
                         u32::try_from(ordinal)
-                            .map(|ordinal| (ordinal, family, attribute.arguments()))
+                            .map(|ordinal| (ordinal, family, attribute.value_arguments()))
                     })
                 })
                 .collect::<Result<Vec<_>, _>>();
@@ -618,8 +618,8 @@ impl PreparedCheckedTextProxyCatalog {
         Ok(SealedCheckedTextProxyCatalog {
             catalog: CheckedTextProxyCatalog::new(
                 definitions
-                    .into_iter()
-                    .map(|(_, definition)| (definition.checked.id().clone(), definition.checked))
+                    .into_values()
+                    .map(|definition| (definition.checked.id().clone(), definition.checked))
                     .collect(),
             ),
             diagnostics: diagnostics.into_boxed_slice(),
@@ -771,7 +771,7 @@ fn definition_origin_matches_hir(
         return false;
     };
     checked_attribute_family(attribute.path()) == Some(checked.attribute())
-        && attribute.arguments() == definition.arguments()
+        && attribute.value_arguments() == definition.arguments()
         && item
             .prefix()
             .attributes()
@@ -969,24 +969,24 @@ impl PreparedCheckedTextProxyDefinition {
             prepared_metadata_value(
                 named.get("role").copied(),
                 self.checked.metadata_defaults().role_default(),
-                &expressions,
+                expressions,
                 CheckedCompileTimeScalarKind::PublicId,
             )?,
             prepared_metadata_value(
                 named.get("layer").copied(),
                 self.checked.metadata_defaults().layer_default(),
-                &expressions,
+                expressions,
                 CheckedCompileTimeScalarKind::PublicId,
             )?,
             prepared_depth_value(
                 named.get("depth").copied(),
                 self.checked.metadata_defaults().depth_default(),
-                &expressions,
+                expressions,
             )?,
             prepared_hit_test_value(
                 named.get("hit_test").copied(),
                 self.checked.metadata_defaults().hit_test_default(),
-                &expressions,
+                expressions,
             )?,
         );
         let mut fields = Vec::with_capacity(self.checked.fields().len());

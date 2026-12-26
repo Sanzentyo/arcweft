@@ -8,14 +8,14 @@ use super::declaration::{emit_outer_prefixes, emit_visibility};
 use super::expression::{emit_entity_reference, emit_expression};
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter, expected,
     find_matching_close, find_top_level_boundary, first_significant, token_count, token_text,
     trimmed_end,
 };
 use super::type_ref::emit_type;
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::grammar::style_projection::{
     PendingStyleBodyProjection, PendingStyleDeclarationProjection, PendingStyleEnvironmentClause,
     PendingStyleEnvironmentComparison, PendingStyleEnvironmentCondition,
@@ -178,7 +178,7 @@ fn emit_bare_style_id(parser: &mut DocumentParser<'_, '_>) -> PendingStyleId {
         return PendingStyleId::Authored {
             value: SyntaxIdRefSyntax::new(
                 Ok(AuthoredIdRef::new(style_family_root(0), segments)),
-                SyntaxIdRefShape::new(false, false, 0, segment_count),
+                SyntaxIdRefShape::implicit(segment_count),
             ),
             source,
             form: StyleIdForm::Bare,
@@ -203,10 +203,7 @@ fn emit_bare_style_id(parser: &mut DocumentParser<'_, '_>) -> PendingStyleId {
 }
 
 fn recovered_style_id(issue: SyntaxIdRefIssue, segment_count: u32) -> SyntaxIdRefSyntax {
-    SyntaxIdRefSyntax::new(
-        Err(issue),
-        SyntaxIdRefShape::new(false, false, 0, segment_count),
-    )
+    SyntaxIdRefSyntax::new(Err(issue), SyntaxIdRefShape::implicit(segment_count))
 }
 
 fn style_family_root(parent_depth: usize) -> AuthoredIdRoot {
@@ -244,7 +241,7 @@ fn emit_style_body(parser: &mut DocumentParser<'_, '_>) -> PendingStyleBodyProje
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -257,7 +254,7 @@ fn emit_style_body(parser: &mut DocumentParser<'_, '_>) -> PendingStyleBodyProje
     }
 
     parser.start(SyntaxKind::StyleBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let matched_close = find_matching_close(parser, parser.cursor(), "{");
     let close = matched_close.unwrap_or(end);
@@ -268,8 +265,7 @@ fn emit_style_body(parser: &mut DocumentParser<'_, '_>) -> PendingStyleBodyProje
     let closed = parser.at("}");
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.style.missing_body_close",
     );
     parser.finish();
@@ -464,7 +460,7 @@ fn emit_assignment(
     let at = parser.current_offset();
     parser.start(SyntaxKind::EqualsNode, SyntaxRole::Equals);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::EQUALS.expected(),
         at,
     });
     parser.finish();

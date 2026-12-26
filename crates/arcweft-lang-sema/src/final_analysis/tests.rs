@@ -63,78 +63,47 @@ use super::{
     CheckedExpression, CheckedExpressionChildEdge, CheckedExpressionEdgeError,
     CheckedExpressionResolution, CheckedFunctionExecution, CheckedFunctionSiteBoundary,
     CheckedImplicitCallableBody, CheckedItem, CheckedItemRole, CheckedIteration,
-    CheckedIteratorFamily, CheckedMatchLimits, CheckedOrdinaryFunctionEmission,
-    CheckedPatchOperation, CheckedPattern, CheckedPatternResolution, CheckedPipeLeftOccurrence,
-    CheckedSelectResolution, CheckedStatementPayload, CheckedSuspensionRole,
-    CheckedSuspensionStatement, CheckedTryBoundaryOwner, CheckedTryCarrier, CheckedTypeSelection,
-    CheckedValueResolution, CheckedVariantOwnerKind, FinalCallSealLocation, FinalSemanticAnalysis,
+    CheckedMatchLimits, CheckedOrdinaryFunctionEmission, CheckedPatchOperation, CheckedPattern,
+    CheckedPatternResolution, CheckedPipeLeftOccurrence, CheckedSelectResolution,
+    CheckedStatementPayload, CheckedSuspensionRole, CheckedSuspensionStatement,
+    CheckedTryBoundaryOwner, CheckedTryCarrier, CheckedTypeSelection, CheckedValueResolution,
+    CheckedVariantOwnerKind, FinalCallSealLocation, FinalSemanticAnalysis,
     FinalSemanticAnalysisControl, FinalSemanticAnalysisError, FinalSemanticAnalysisInput,
     FinalSemanticCatalogs, PhysicalArgumentEvaluationKind, PostfixBracketResolution,
     PreparedExecutableIngressSeal, PreparedStatementPayload, RegisteredSemanticValueId,
     SemanticFactFamily, analyze_final_project,
 };
-#[path = "tests/accepted_rust_nominal.rs"]
 mod accepted_rust_nominal;
-#[path = "tests/action_declaration.rs"]
 mod action_declaration;
-#[path = "tests/call_diagnostics.rs"]
 mod call_diagnostics;
-#[path = "tests/callable_values.rs"]
 mod callable_values;
-#[path = "tests/collections.rs"]
 mod collections;
-#[path = "tests/compile_time_scalars.rs"]
 mod compile_time_scalars;
-#[path = "tests/content_callables.rs"]
 mod content_callables;
-#[path = "tests/control_results.rs"]
 mod control_results;
-#[path = "tests/data_callables.rs"]
 mod data_callables;
-#[path = "tests/dialogue_mark_authority.rs"]
 mod dialogue_mark_authority;
-#[path = "tests/display_text.rs"]
 mod display_text;
-#[path = "tests/effect_contracts.rs"]
 mod effect_contracts;
-#[path = "tests/evaluated_effects.rs"]
 mod evaluated_effects;
-#[path = "tests/executable_ingress.rs"]
 mod executable_ingress;
-#[path = "tests/execution_context.rs"]
 mod execution_context;
-#[path = "tests/execution_inputs.rs"]
 mod execution_inputs;
-#[path = "tests/generic_calls.rs"]
 mod generic_calls;
-#[path = "tests/higher_order_effects.rs"]
 mod higher_order_effects;
-#[path = "tests/local_use.rs"]
 mod local_use;
-#[path = "tests/match_coverage.rs"]
 mod match_coverage;
-#[path = "tests/style_types.rs"]
 mod style_types;
 
-#[path = "tests/flow_transfer.rs"]
 mod flow_transfer;
-#[path = "tests/presentation.rs"]
 mod presentation;
-#[path = "tests/project_callable_source.rs"]
 mod project_callable_source;
-#[path = "tests/project_specialization.rs"]
 mod project_specialization;
-#[path = "tests/semantic_transcript_acceptance.rs"]
 mod semantic_transcript_acceptance;
-#[path = "tests/statement_contextual.rs"]
 mod statement_contextual;
-#[path = "tests/statement_producers.rs"]
 mod statement_producers;
-#[path = "tests/target_effects.rs"]
 mod target_effects;
-#[path = "tests/text_proxy.rs"]
 mod text_proxy;
-#[path = "tests/type_purpose.rs"]
 mod type_purpose;
 use crate::{
     CheckedNeedProducerAdmissionError,
@@ -234,6 +203,19 @@ fn parse(id: &str, path: &str, source: &str) -> (Arc<SourceDocument>, ParsedSour
 
 pub(crate) fn fixture(root_source: &str, child_source: Option<&str>) -> Fixture {
     try_fixture(root_source, child_source).expect("registered semantic world")
+}
+
+pub(super) fn call_frame_owner() -> arcweft_lang_hir::identity::ExprId {
+    let fixture = fixture("fn caller() { caller(); }\n", None);
+    fixture
+        .project
+        .analysis_view()
+        .expect("executable HIR")
+        .module(&CanonicalModulePath::crate_root())
+        .expect("root module")
+        .expressions()
+        .find_map(|(id, expr)| matches!(expr.kind(), HirExprKind::Call(_)).then_some(id))
+        .expect("recursive call")
 }
 
 pub(crate) fn try_fixture(
@@ -1039,6 +1021,25 @@ fn checked_callables(
         input,
     )
     .expect("checked callable catalog")
+}
+
+/// Exercise the transactional query on rejected roots without ever publishing
+/// an incomplete project. The public entry point must reject the same source.
+fn rejected_match_inputs(world: &Fixture) -> FinalSemanticAnalysis {
+    let Err(FinalSemanticAnalysisError::MatchCoverage { source, .. }) = analyze(world) else {
+        panic!("non-exhaustive source must block final publication");
+    };
+    assert!(matches!(
+        source.as_ref(),
+        super::CheckedSemanticTranscriptError::NonExhaustive { .. }
+    ));
+    super::analyzer::stage_match_inputs_for_test(
+        world.project.analysis_view().expect("executable HIR"),
+        &world.symbols,
+        FinalSemanticCatalogs::production(&world.registered),
+        FinalSemanticAnalysisControl::new(&AtomicBool::new(false)),
+    )
+    .expect("a rejected Match still has queryable inputs")
 }
 
 pub(crate) fn analyze(
@@ -3621,50 +3622,30 @@ fn line_context_alias_cannot_call_voice_handle() {
         .into_evaluation_topology()
         .unwrap_or_else(|error| panic!("capability-alias evaluation topology: {error:?}"));
 
-    match analyze(&fixture) {
-        Err(
-            FinalSemanticAnalysisError::ContextualCapabilityRequiresDirectReceiver { .. }
-            | FinalSemanticAnalysisError::CallResolutionFailed { .. }
-            | FinalSemanticAnalysisError::ExpressionTypeUnavailable { .. },
-        ) => {}
-        Err(FinalSemanticAnalysisError::UnknownValuePath {
-            owner,
-            path,
-            path_source,
-        }) => {
-            assert_eq!(path.lexical_name(), Some("line"));
-            assert_eq!(
-                &fixture.root_document.text()[path_source.range().as_range()],
-                "line"
-            );
-            let module = fixture
-                .project
-                .analysis_view()
-                .expect("executable HIR")
-                .module(&CanonicalModulePath::crate_root())
-                .expect("root HIR module");
-            assert!(matches!(
-                module
-                    .resolve_expr(owner)
-                    .expect("failed value owner")
-                    .kind(),
-                HirExprKind::Path(_)
-            ));
-        }
-        Err(error) => panic!("unexpected line-context alias failure: {error:?}"),
-        Ok(report) => {
-            assert!(!report.calls().any(|(_, call)| {
-                call.selected_application().is_some_and(|application| {
-                    application.core().candidates().selected().id()
-                        == &CallableCandidateId::LineContextMethod(LineContextMethodId::VoiceHandle)
-                })
-            }));
-            assert!(report.call_diagnostics().any(|diagnostic| {
-                diagnostic.severity() == crate::callable::CallableDiagnosticSeverity::Error
-                    && diagnostic.code() == crate::callable::CallableDiagnosticCode::UnknownMethod
-            }));
-        }
-    }
+    let Err(FinalSemanticAnalysisError::UnknownValuePath {
+        owner,
+        path,
+        path_source,
+        ..
+    }) = analyze(&fixture)
+    else {
+        panic!("the line capability cannot be read as an alias");
+    };
+    assert_eq!(path.lexical_name(), Some("line"));
+    assert_eq!(
+        &fixture.root_document.text()[path_source.range().as_range()],
+        "line"
+    );
+    let module = fixture
+        .project
+        .analysis_view()
+        .unwrap()
+        .module(&CanonicalModulePath::crate_root())
+        .unwrap();
+    assert!(matches!(
+        module.resolve_expr(owner).unwrap().kind(),
+        HirExprKind::Path(_)
+    ));
 }
 
 fn assert_dialogue_application_result_authority(
@@ -3766,17 +3747,17 @@ flow done() -> String {
     assert_eq!(
         choice
             .1
-            .option_ids()
+            .routes()
+            .options()
             .iter()
-            .map(arcweft_id::PublicId::as_str)
+            .map(|option| option.id().as_str())
             .collect::<Vec<_>>(),
         ["choice.main.dream.first.next"]
     );
-    let [target] = choice.1.gotos() else {
+    let [row] = choice.1.routes().options() else {
         panic!("one checked Choice goto")
     };
-    assert_eq!(target.arm(), 0);
-    assert_eq!(target.target().public_id().as_str(), "flow.done");
+    assert_eq!(row.target().unwrap().public_id().as_str(), "flow.done");
 }
 
 #[test]
@@ -3812,9 +3793,10 @@ flow done() -> String { return "done" }
     );
     assert_eq!(
         choice
-            .option_ids()
+            .routes()
+            .options()
             .iter()
-            .map(arcweft_id::PublicId::as_str)
+            .map(|option| option.id().as_str())
             .collect::<Vec<_>>(),
         ["choice.main.rain.window.first.next"]
     );
@@ -4264,7 +4246,7 @@ fn push_complete_statement_facts(module: &HirModule, input: &mut FinalSemanticAn
             }
             HirStmtKind::For(_) => {
                 PreparedStatementPayload::Iteration(Box::new(CheckedIteration::Builtin {
-                    family: CheckedIteratorFamily::Seq,
+                    family: crate::types::IteratorStateKind::Seq,
                     item: TypeKind::Unit,
                 }))
             }
@@ -4490,10 +4472,11 @@ fn predicate_assertion_is_context_error_not_reparse() {
 #[test]
 fn callable_body_result_mismatch_is_rejected_by_final_typed_authority() {
     let mismatch = fixture("fn main() -> i32 { true }\n", None);
-    assert!(matches!(
-        analyze(&mismatch),
-        Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { .. })
-    ));
+    let Err(FinalSemanticAnalysisError::TypeMismatch(mismatch)) = analyze(&mismatch) else {
+        panic!("returning a bool for i32 must identify the two types");
+    };
+    assert_eq!(mismatch.expected, "i32");
+    assert_eq!(mismatch.actual, "bool");
 }
 
 #[test]
@@ -4520,10 +4503,11 @@ fn registered_environment_binding_type_change_forces_final_semantic_recheck() {
         None,
         TypeCheckEnv::standard().with_symbol("configured", TypeKind::Bool),
     );
-    assert!(matches!(
-        analyze(&changed),
-        Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { .. })
-    ));
+    let Err(FinalSemanticAnalysisError::TypeMismatch(mismatch)) = analyze(&changed) else {
+        panic!("returning a bool for i32 must identify the two types");
+    };
+    assert_eq!(mismatch.expected, "i32");
+    assert_eq!(mismatch.actual, "bool");
 }
 
 #[test]
@@ -5152,7 +5136,7 @@ flow nested() -> ArcResult<String> {
     ];
     let mut failures = Vec::new();
     for (label, source, expected_ok_calls) in cases {
-        let fixture = fixture(&source, None);
+        let fixture = fixture(source, None);
         match analyze(&fixture) {
             Err(error) => failures.push(format!("{label}: analysis error={error:?}")),
             Ok(report) => {
@@ -5178,10 +5162,7 @@ flow nested() -> ArcResult<String> {
                                 }
                                 _ => None,
                             });
-                    if source_text
-                        .as_deref()
-                        .is_some_and(|source| source.starts_with("Ok("))
-                    {
+                    if source_text.is_some_and(|source| source.starts_with("Ok(")) {
                         match call.selected_application() {
                             Some(application)
                                 if application.core().candidates().selected().id()
@@ -5826,8 +5807,7 @@ fn producer_admission_rejects_an_explicit_extension_receiver_capture() {
         .find_map(|(owner, _)| {
             module
                 .resolve_expr(owner)
-                .ok()
-                .is_some_and(|expression| {
+                .is_ok_and(|expression| {
                     matches!(
                         expression.kind(),
                         HirExprKind::Call(call)
@@ -5955,7 +5935,10 @@ fn observe(need: Need<i64>) -> i64 {
     });
     assert_eq!(
         fields.next(),
-        Some((crate::types::ProgressField::Ratio, TypeKind::F32))
+        Some((
+            crate::types::ProgressField::Ratio,
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+        ))
     );
     assert_eq!(
         fields.next(),
@@ -6052,7 +6035,7 @@ fn pipe_left_occurrences_keep_source_order_and_nearest_nested_binding() {
 fn add(left: i64, right: i64) -> i64 { left + right }
 
 fn nested(input: i64) -> i64 {
-    input |> (input |> add(^, 1i64))
+    input |> add(^, input |> add(^, 1i64))
 }
 
 fn repeated(input: i64) -> i64 {
@@ -6071,7 +6054,8 @@ fn repeated(input: i64) -> i64 {
         .collect::<Vec<_>>();
     pipes.sort_by_key(|pipe| pipe.occurrences().len());
     assert_eq!(pipes.len(), 3);
-    assert_eq!(pipes[0].occurrences().len(), 0);
+    assert_eq!(pipes[0].occurrences().len(), 1);
+    assert_ne!(pipes[0].binding_identity(), pipes[1].binding_identity());
     assert_eq!(pipes[1].occurrences().len(), 1);
     assert_eq!(pipes[2].occurrences().len(), 2);
     assert_eq!(
@@ -6183,7 +6167,7 @@ fn closure_cut(input: i64) -> i64 {
         r#"
 fn saved_binding(input: i64) -> i64 {
     let saved = input
-    input |> (|value: i64| value + saved)(1i64)
+    input |> (|value: i64| value + saved)
 }
 "#,
         None,
@@ -6579,13 +6563,15 @@ fn every_call_expression_requires_one_sealed_shared_resolver_fact() {
     let Err(FinalSemanticAnalysisError::CallSeal(failure)) = result else {
         panic!("missing sealed resolver graph result: {result:?}");
     };
+    let location =
+        FinalCallSealLocation::Site(crate::callable::CheckedCallSite::HirCall(call_owner));
+    assert_eq!(failure.location(), location);
     assert_eq!(
-        failure.location(),
-        FinalCallSealLocation::Site(crate::callable::CheckedCallSite::HirCall(call_owner))
-    );
-    assert_eq!(
-        failure.typed_failure_for_test(),
-        &CallConstraintInvariant::MissingOrStalePreparedNode
+        failure,
+        super::FinalCallSealFailure::new(
+            location,
+            CallConstraintInvariant::MissingOrStalePreparedNode,
+        )
     );
 }
 
@@ -7045,11 +7031,21 @@ fn root(value: Option<i64>) -> i64 {
 
 #[test]
 fn checked_match_transcript_rejects_non_exhaustive_and_enforces_limits() {
-    let fixture = fixture(
+    let incomplete = fixture(
         "fn root(flag: bool) -> i64 { match flag { true => 1i64 } }\n",
         None,
     );
-    let report = analyze(&fixture).expect("non-exhaustive Match final analysis");
+    let Err(FinalSemanticAnalysisError::MatchCoverage { source, .. }) = analyze(&incomplete) else {
+        panic!("unused non-exhaustive Match must be rejected at publication");
+    };
+    assert!(matches!(source.as_ref(),
+        super::CheckedSemanticTranscriptError::NonExhaustive { witness }
+            if witness.boolean() == Some(false)));
+    let fixture = fixture(
+        "fn root(flag: bool) -> i64 { match flag { true => 1i64, false => 0i64 } }\n",
+        None,
+    );
+    let report = analyze(&fixture).expect("complete source Match");
     let project = fixture.project.analysis_view().expect("executable HIR");
     let module = project
         .module(&CanonicalModulePath::crate_root())
@@ -7059,19 +7055,7 @@ fn checked_match_transcript_rejects_non_exhaustive_and_enforces_limits() {
         .find_map(|(owner, expression)| {
             matches!(expression.kind(), HirExprKind::Match(_)).then_some(owner)
         })
-        .expect("non-exhaustive Match expression");
-    let non_exhaustive = report.checked_match(
-        project,
-        &fixture.symbols,
-        owner,
-        CheckedMatchLimits::PRODUCTION,
-    );
-    assert!(matches!(
-        non_exhaustive,
-        Err(super::CheckedSemanticTranscriptError::NonExhaustive { witness })
-            if witness.boolean() == Some(false)
-    ));
-
+        .expect("complete Match expression");
     let byte_limited = report.checked_match(
         project,
         &fixture.symbols,
@@ -8636,6 +8620,13 @@ fn assert_index_postfix_transaction(fixture: &Fixture) {
             PostfixBracketResolution::Index { candidate }
         )) if candidate == index
     ));
+    assert_eq!(
+        report
+            .expression(owner)
+            .and_then(CheckedExpression::execution_plan)
+            .map(super::CheckedExpressionExecutionPlan::value),
+        Some(super::CheckedRuntimeValueDisposition::Retain),
+    );
     assert!(report.expression(*index).is_some());
     assert!(
         report.expression(*dialogue).is_none(),
@@ -8754,7 +8745,7 @@ fn call_adj_a_013_three_candidate_semantic_facts_remain_complete() {
         .filter(|evaluation| evaluation.call_expression() == call.expression())
         .collect::<Vec<_>>();
     assert_eq!(physical.len(), 3);
-    for candidate in considered.iter() {
+    for candidate in considered {
         let mut probes = physical
             .iter()
             .filter(|probe| probe.candidate() == candidate.id());
@@ -8832,7 +8823,7 @@ fn t_lim_12_007_candidate_boundary_probes_each_of_256_candidates_once() {
         }
     }
     assert_eq!(probe_counts.len(), candidate_count);
-    for candidate in considered.iter() {
+    for candidate in considered {
         assert_eq!(
             probe_counts.get(candidate.id()),
             Some(&1),
@@ -10442,8 +10433,7 @@ fn configure(condition: bool) {
         analysis.locals().find_map(|(owner, binding)| {
             module
                 .resolve_local(owner)
-                .ok()
-                .is_some_and(|local| local.name().as_str() == name)
+                .is_ok_and(|local| local.name().as_str() == name)
                 .then(|| binding.ty().clone())
         })
     };
@@ -10505,8 +10495,7 @@ fn configure() {
         let actual = analysis.locals().find_map(|(owner, binding)| {
             module
                 .resolve_local(owner)
-                .ok()
-                .is_some_and(|local| local.name().as_str() == name)
+                .is_ok_and(|local| local.name().as_str() == name)
                 .then(|| binding.ty())
         });
         assert_eq!(actual, Some(&any_dialogue), "local `{name}`");
@@ -10542,8 +10531,7 @@ fn configure() {
     let actual = analysis.locals().find_map(|(owner, binding)| {
         module
             .resolve_local(owner)
-            .ok()
-            .is_some_and(|local| local.name().as_str() == "result")
+            .is_ok_and(|local| local.name().as_str() == "result")
             .then(|| binding.ty())
     });
     assert_eq!(actual, Some(&exact));
@@ -11218,7 +11206,7 @@ fn operations() {
                 .schema()
                 .groups()
                 .iter()
-                .flat_map(|group| group.parameters())
+                .flat_map(CallableParameterGroup::parameters)
                 .all(|parameter| !matches!(
                     parameter.admission(),
                     CallableParameterAdmission::UncheckedSupply
@@ -11665,7 +11653,7 @@ fn data_last_extension_receiver_consumes_the_final_receiver_group() {
 }
 
 #[test]
-fn unknown_associated_receiver_does_not_enter_candidate_neutral_arity_recovery() {
+fn unknown_dot_receiver_falls_through_to_call_resolution() {
     let fixture = fixture("fn caller() { Unknown.with_capacity(1, 2); }\n", None);
     assert!(matches!(
         analyze(&fixture),
@@ -12132,10 +12120,18 @@ fn run_smoke() -> Result<Unit, AgentError> {
         None,
     );
 
-    assert!(matches!(
-        analyze(&fixture),
-        Err(FinalSemanticAnalysisError::ExpressionTypeUnavailable { .. })
-    ));
+    let Err(FinalSemanticAnalysisError::TypeMismatch(mismatch)) = analyze(&fixture) else {
+        panic!("a plain integer cannot be returned as a Result");
+    };
+    assert_eq!(
+        &fixture.root_document.text()[mismatch.at.range().as_range()],
+        "1"
+    );
+    let declaration = mismatch.declaration.expect("declared result type");
+    assert_eq!(
+        &fixture.root_document.text()[declaration.range().as_range()],
+        "Result<Unit, AgentError>"
+    );
 }
 
 #[test]
@@ -12364,7 +12360,7 @@ effects { }
     let FinalSemanticAnalysisError::EffectUpperBoundExceeded {
         callable,
         missing,
-        trace_notes,
+        contributions,
         ..
     } = error
     else {
@@ -12372,19 +12368,28 @@ effects { }
     };
     assert_eq!(callable, "flow.returned_closure_callback_call");
     assert_eq!(missing.to_labels(), ["fs.read"]);
-    let trace = trace_notes.join("\n");
-    assert!(trace.contains("function value call `loader`"), "{trace}");
-    assert!(
-        trace.contains("returned function value from `make_loader`"),
-        "{trace}"
-    );
-    assert!(
-        trace.contains("higher-order argument `load` captured by returned closure"),
-        "{trace}"
-    );
-    assert!(trace.contains("call `fs.read_text`"), "{trace}");
-    assert!(!trace.contains("fs.read_metadata"), "{trace}");
-    assert!(!trace.contains("fs.read_dormant"), "{trace}");
+    use super::EffectContributionKind;
+    let sites = contributions
+        .iter()
+        .map(|contribution| {
+            assert!(missing.contains(&contribution.effect));
+            let text = &fixture.root_document.text()[contribution.span.range().as_range()];
+            (&contribution.kind, text)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 4, "{sites:#?}");
+    assert!(sites.iter().any(|(kind, text)| matches!(kind,
+        EffectContributionKind::FunctionValueCall(Some(name)) if name == "loader" && *text == "loader(())"
+    )));
+    assert!(sites.iter().any(|(kind, text)| matches!(kind,
+        EffectContributionKind::ReturnedFunction(Some(name)) if name == "make_loader" && text.starts_with("make_loader(")
+    )));
+    assert!(sites.iter().any(|(kind, text)| matches!(kind,
+        EffectContributionKind::CapturedBinding(name) if name == "load" && *text == "load"
+    )));
+    assert!(sites.iter().any(|(kind, text)| matches!(kind,
+        EffectContributionKind::DirectCall(Some(name)) if name == "fs.read_text" && *text == "fs.read_text(path = path)"
+    )));
 }
 
 #[test]

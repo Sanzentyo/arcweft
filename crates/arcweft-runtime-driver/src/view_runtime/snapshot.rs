@@ -240,23 +240,27 @@ saved_mount_shape!(BundleViewMountRuntimeSnapshot);
 saved_mount_shape!(MountSnapshot);
 
 impl BindingSnapshot {
-    fn from_live(value: &RuntimeBinding, owner: &RuntimeProgramOwner) -> Result<Self, String> {
+    fn from_live(
+        value: &RuntimeBinding,
+        owner: &RuntimeProgramOwner,
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             name: value.name.clone(),
             value: AwbcRuntimeValueSnapshot::from_unrestricted_runtime_value_for_program(
                 &value.value,
                 owner,
-            )
-            .map_err(|error| error.to_string())?,
+            )?,
         })
     }
-    fn into_live(self, owner: &RuntimeProgramOwner) -> Result<RuntimeBinding, String> {
+    fn into_live(
+        self,
+        owner: &RuntimeProgramOwner,
+    ) -> Result<RuntimeBinding, AwbcRuntimeValueSnapshotError> {
         Ok(RuntimeBinding {
             name: self.name,
             value: self
                 .value
-                .into_unrestricted_runtime_value_for_program(owner)
-                .map_err(|error| error.to_string())?,
+                .into_unrestricted_runtime_value_for_program(owner)?,
         })
     }
 }
@@ -265,14 +269,12 @@ impl BundleViewRuntimeSaveSnapshot {
     pub(crate) fn from_live(
         value: &BundleViewRuntimeSnapshot,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let mut admission = RuntimeRetainedValueAdmission::for_program(
             owner.clone(),
             arcweft_core::entry::RuntimeSchemaLimits::engine_default(),
         );
-        value
-            .admit_resources(&mut admission)
-            .map_err(|error| error.to_string())?;
+        value.admit_resources(&mut admission)?;
         Ok(Self {
             program_id: value.program_id.clone(),
             logical_time: value.logical_time,
@@ -310,14 +312,14 @@ impl BundleViewRuntimeSaveSnapshot {
                                     value_type: field.value_type,
                                     value: AwbcRuntimeValueSnapshot::from_unrestricted_runtime_value_for_program(
                                         &field.value, owner,
-                                    ).map_err(|error| error.to_string())?,
+                                    )?,
                                 })
                             })
-                            .collect::<Result<_, String>>()?,
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                         next_handler_seal_revision: mount.next_handler_seal_revision,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             axis_seeds: value.axis_seeds.clone(),
         })
     }
@@ -325,13 +327,12 @@ impl BundleViewRuntimeSaveSnapshot {
     pub(crate) fn into_live(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<BundleViewRuntimeSnapshot, String> {
+    ) -> Result<BundleViewRuntimeSnapshot, AwbcRuntimeValueSnapshotError> {
         let mut admission = RuntimeRetainedValueAdmission::for_program(
             owner.clone(),
             arcweft_core::entry::RuntimeSchemaLimits::engine_default(),
         );
-        self.admit_resources(&mut admission)
-            .map_err(|error| error.to_string())?;
+        self.admit_resources(&mut admission)?;
         Ok(BundleViewRuntimeSnapshot {
             program_id: self.program_id,
             logical_time: self.logical_time,
@@ -369,15 +370,14 @@ impl BundleViewRuntimeSaveSnapshot {
                                     value_type: field.value_type,
                                     value: field
                                         .value
-                                        .into_unrestricted_runtime_value_for_program(owner)
-                                        .map_err(|error| error.to_string())?,
+                                        .into_unrestricted_runtime_value_for_program(owner)?,
                                 })
                             })
-                            .collect::<Result<_, String>>()?,
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                         next_handler_seal_revision: mount.next_handler_seal_revision,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             axis_seeds: self.axis_seeds,
         })
     }

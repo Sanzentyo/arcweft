@@ -299,7 +299,28 @@ hosts perform presentation, audio, logging, signal, metric, and event side
 effects outside `arcweft-core`, as defined by
 [`effect.rs`](../../crates/arcweft-core/src/effect.rs).
 
+For each accepted task event, the step records a delivery in normalized input
+order. A delivery carries the task ID and a publication cursor with logical
+epoch and sequence. Consumers can observe that order without receiving a
+payload or dispatch authority. Ordinary deliveries leave the diagnostic count
+unchanged. JSON step reports omit `task_deliveries` when the list is empty.
+
 ## Host requests
+
+The driver resolves each committed root command against the host catalog
+before it sends any requests. The result type must exist in the selected
+program. Routing a result to the root event queue also requires the entry's
+event type to match. A binding failure retains the constructor, target and
+type identity together with the original type error.
+
+The executor accepts a prefix of committed commands and one request per
+command. Each request ID comes from the command's transition sequence and
+index. The executor checks the prefix and request order, then admits the
+tasks in a single transaction. If any request fails, the command queue,
+task receipts, launch ordinals and pending result routes remain unchanged.
+A successful dispatch consumes exactly that prefix. The driver installs
+the result routes before it returns the requests to the host. A host
+failure after this point follows the normal result path.
 
 Direct Host calls retain their original producer coordinate, request identity,
 source-ordered positional/named/spread arguments, result type, mode and

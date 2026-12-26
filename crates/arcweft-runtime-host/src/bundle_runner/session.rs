@@ -118,7 +118,7 @@ impl BundleRunnerSession {
         Ok(Self {
             _workspace: workspace,
             source: bundle.source_display_name().to_owned(),
-            bytecode_instructions: bundle.manifest.runtime.bytecode_instructions,
+            bytecode_instructions: bundle.runtime_summary().bytecode_instructions,
             adapter_manifests: bundle.adapter_manifests.len(),
             phases,
             executor,
@@ -233,6 +233,7 @@ impl BundleRunnerSession {
             name: "run",
             elapsed_ns: self.run_started.elapsed().as_nanos(),
         });
+        let status = &self.executor.fiber().frame.status;
         BundleRunnerReport {
             source: self.source,
             bytecode_instructions: self.bytecode_instructions,
@@ -241,12 +242,9 @@ impl BundleRunnerSession {
             executor_stats: self.executor.executor_stats(),
             native_io: self.host.stats(),
             steps: self.steps,
-            final_status: self
-                .executor
-                .fiber()
-                .frame
-                .status
-                .status_label(FlowStatusLabelStyle::Runtime),
+            outcome: status.outcome(),
+            return_value: status.returned().map(str::to_owned),
+            final_status: status.status_label(FlowStatusLabelStyle::Runtime),
         }
     }
 }
@@ -279,7 +277,11 @@ mod tests {
         assert!(session.step().unwrap().is_none());
         let report = session.into_report();
         assert_eq!(report.steps.len(), 1);
-        assert_eq!(report.final_status, "done return done");
+        assert_eq!(
+            report.outcome,
+            arcweft_core::engine::FlowRunOutcome::Completed
+        );
+        assert_eq!(report.return_value.as_deref(), Some("done"));
         assert_eq!(report.native_io.scheduler.submitted, 1);
         assert_eq!(report.native_io.completed_tasks, 1);
         assert_eq!(report.native_io.program_task_terminals, 1);

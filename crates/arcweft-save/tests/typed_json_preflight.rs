@@ -88,7 +88,7 @@ fn complete_json_resource_limits_reject_before_any_typed_construction() {
     TYPED_CONSTRUCTIONS.store(0, Ordering::SeqCst);
     let error = decode_strict_typed_json_save::<ConstructionProbe>(&bytes, &schema(), 1, &options)
         .unwrap_err();
-    assert!(error.to_string().contains("typed construction entered"));
+    assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
     assert_eq!(TYPED_CONSTRUCTIONS.load(Ordering::SeqCst), 1);
 }
 
@@ -108,7 +108,10 @@ fn strict_json_rejects_nested_escaped_duplicate_map_keys() {
     )
     .unwrap_err();
     assert_eq!(error.kind(), &DataErrorKind::DuplicateField);
-    assert!(error.to_string().contains(".values.a"));
+    assert_eq!(
+        error.path(),
+        &arcweft_data::DataPath::root().field("values").field("a")
+    );
 }
 
 #[test]

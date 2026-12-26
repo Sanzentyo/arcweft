@@ -1080,9 +1080,11 @@ fn native_pending_default_uses_the_same_inert_packet_and_original_owner() {
                 retained: vec![],
             },
         )));
-    assert!(matches!(malformed.into_live(&owner),
-        Err(crate::value::AwbcRuntimeValueSnapshotError::Message { message })
-        if message.contains("input projection")));
+    assert!(matches!(
+        malformed.into_live(&owner),
+        Err(crate::value::AwbcRuntimeValueSnapshotError::Callable(source))
+            if matches!(*source, crate::value::RuntimeCallableValueError::InputProjection { .. })
+    ));
 }
 
 #[test]

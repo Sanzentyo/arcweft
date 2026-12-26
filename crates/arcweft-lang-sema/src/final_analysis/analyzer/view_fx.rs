@@ -543,7 +543,7 @@ fn view_runtime_type<D: TypeEffectDomain>(ty: &TypeKind<D>) -> Option<FxRuntimeT
         TypeKind::Bool => FxRuntimeType::Bool,
         TypeKind::I32 => FxRuntimeType::I32,
         TypeKind::U32 => FxRuntimeType::U32,
-        TypeKind::F32 => FxRuntimeType::F32,
+        TypeKind::Float(arcweft_primitives::float::FloatFormat::F32) => FxRuntimeType::F32,
         TypeKind::Duration => FxRuntimeType::Seconds,
         TypeKind::CompileTimeScalar(value) => match value.kind() {
             CompileTimeScalarKind::Milli | CompileTimeScalarKind::Ratio => FxRuntimeType::F32,
@@ -554,7 +554,10 @@ fn view_runtime_type<D: TypeEffectDomain>(ty: &TypeKind<D>) -> Option<FxRuntimeT
         },
         TypeKind::FixedVector(vector)
             if vector.dimensions() == crate::callable::VectorDimensions::Two
-                && matches!(vector.component(), TypeKind::F32) =>
+                && matches!(
+                    vector.component(),
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+                ) =>
         {
             FxRuntimeType::Vec2
         }

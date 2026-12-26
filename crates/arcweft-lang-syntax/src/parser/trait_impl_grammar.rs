@@ -10,15 +10,15 @@ use super::declaration::{
 };
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
-    emit_required_punctuation, expected, find_matching_close, find_top_level_boundary,
-    first_significant, token_count, token_text, trimmed_end,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
+    emit_required_punctuation, find_matching_close, find_top_level_boundary, first_significant,
+    token_count, token_text, trimmed_end,
 };
 use super::statement::emit_braced_block;
 use super::type_ref::emit_type;
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -133,7 +133,7 @@ fn emit_member_body(parser: &mut DocumentParser<'_, '_>, item_kind: SyntaxKind) 
     }
 
     parser.start(SyntaxKind::DelimitedGroup, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     parser.start(SyntaxKind::ItemList, SyntaxRole::Element(0));
@@ -143,14 +143,13 @@ fn emit_member_body(parser: &mut DocumentParser<'_, '_>, item_kind: SyntaxKind) 
     if parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.trait_impl.missing_body_close",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();
@@ -239,7 +238,7 @@ fn emit_associated_type(
 fn emit_missing_associated_type_target(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::EQUALS.expected(),
         at,
     });
     emit_type(parser, parser.cursor(), SyntaxRole::Type);
@@ -347,9 +346,8 @@ fn emit_member_return_type(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.start(SyntaxKind::ReturnType, SyntaxRole::ReturnType);
     emit_required_punctuation(
         parser,
-        SyntaxKind::ThinArrowNode,
+        FixedPunctuation::THIN_ARROW,
         SyntaxRole::Token,
-        "->",
         "syntax.return.missing_arrow",
         "authored return type requires `->`",
     );

@@ -5,7 +5,7 @@ use crate::runtime_id::{DialogueActivationId, RuntimeDialogueEffectSiteId, Runti
 use crate::stream::RuntimeStreamEvent;
 use crate::task::{
     CancelScopeId, NamedHostArg, RuntimeHostPayloadOwnershipError, RuntimeNeedState,
-    RuntimeTaskIngress, TaskSubmission, inspect_host_payload_ownership,
+    RuntimeTaskIngress, TaskDelivery, TaskEvent, TaskSubmission, inspect_host_payload_ownership,
 };
 use crate::time::{LogicalDuration, TickId};
 use crate::value::RuntimePayload;
@@ -149,6 +149,8 @@ pub enum RuntimeDialogueContentEventKind {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct RuntimeStepOutput {
+    /// Publications delivered during this step, in deterministic replay order.
+    pub task_deliveries: Vec<TaskDelivery>,
     pub diagnostics: Vec<RuntimeDiagnostic>,
     pub flow_events: Vec<FlowEvent>,
     pub effects: RuntimeEffectBatch,
@@ -234,38 +236,35 @@ pub struct RuntimeHostCallRequest {
     pub deterministic: bool,
 }
 
-impl RuntimeHostCallRequest {
-    pub(crate) fn admit_start(
-        start: RuntimeHostCallStart,
-        generation: crate::task::GenerationId,
-        registry: &mut crate::task::NeedProducerRegistry,
-    ) -> Result<Self, crate::task::NeedProducerAdmissionError> {
-        Self::admit(
-            start.id,
-            start.producer,
-            generation,
-            start.request,
-            start.result,
-            start.mode,
-            start.deterministic,
-            registry,
-        )
-    }
+impl RuntimeHostCallStart {
     pub(crate) fn admit(
-        id: RuntimeHostCallId,
-        producer: crate::task::HostCallProducerDefinition,
+        self,
         generation: crate::task::GenerationId,
-        request: crate::task::HostTaskRequest,
-        result: crate::pattern::RuntimeSemanticTypeId,
-        mode: RuntimeHostCallMode,
-        deterministic: bool,
         registry: &mut crate::task::NeedProducerRegistry,
-    ) -> Result<Self, crate::task::NeedProducerAdmissionError> {
-        let submission =
-            registry.ensure_task(producer.instantiate(&id, generation, result, request)?)?;
-        Ok(Self::from_submission(id, submission, mode, deterministic))
+    ) -> Result<RuntimeHostCallRequest, crate::task::NeedProducerAdmissionError> {
+        self.admit_with(generation, |spec| registry.ensure_task(spec))
     }
 
+    pub(crate) fn admit_with(
+        self,
+        generation: crate::task::GenerationId,
+        admit: impl FnOnce(
+            crate::task::TaskSpec,
+        ) -> Result<crate::task::TaskSubmission, crate::task::TaskEnsureError>,
+    ) -> Result<RuntimeHostCallRequest, crate::task::NeedProducerAdmissionError> {
+        let spec = self
+            .producer
+            .instantiate(&self.id, generation, self.result, self.request)?;
+        Ok(RuntimeHostCallRequest::from_submission(
+            self.id,
+            admit(spec)?,
+            self.mode,
+            self.deterministic,
+        ))
+    }
+}
+
+impl RuntimeHostCallRequest {
     pub(crate) fn from_submission(
         id: RuntimeHostCallId,
         submission: crate::task::TaskSubmission,
@@ -425,6 +424,70 @@ pub struct RuntimeStepStats {
     pub line_effects: usize,
     pub audio_commands: usize,
     pub diagnostics: usize,
+}
+
+/// Step-local work and baselines. Output counts come from the final envelope
+/// on every exit, including admission failures and root-phase failures.
+pub(crate) struct RuntimeStepProgress {
+    pub(crate) executed_ops: usize,
+    pub(crate) task_events_in: usize,
+    pub(crate) need_states_in: usize,
+    pending_ops_before: usize,
+    root_events_in: usize,
+    pure_before: RuntimePureCallStats,
+    compact_before: RuntimePureCallStats,
+}
+
+impl RuntimeStepProgress {
+    pub(crate) fn begin(
+        pending_ops_before: usize,
+        root_events_in: usize,
+        pure_before: RuntimePureCallStats,
+    ) -> Self {
+        Self {
+            executed_ops: 0,
+            task_events_in: 0,
+            need_states_in: 0,
+            pending_ops_before,
+            root_events_in,
+            pure_before,
+            compact_before: RuntimePureCallStats::default(),
+        }
+    }
+
+    pub(crate) fn with_compact_calls(mut self, before: RuntimePureCallStats) -> Self {
+        self.compact_before = before;
+        self
+    }
+
+    pub(crate) fn finish(
+        self,
+        output: &RuntimeStepOutput,
+        pending_ops_after: usize,
+        child_fibers: usize,
+        pure: RuntimePureCallStats,
+        compact: RuntimePureCallStats,
+    ) -> RuntimeStepStats {
+        RuntimeStepStats {
+            executed_ops: self.executed_ops,
+            pending_ops_before: self.pending_ops_before,
+            pending_ops_after,
+            child_fibers,
+            pure: pure
+                .saturating_delta(self.pure_before)
+                .saturating_add(compact.saturating_delta(self.compact_before)),
+            task_events_in: self.task_events_in,
+            need_states_in: self.need_states_in,
+            root_events_in: self.root_events_in,
+            root_transitions: output.root_transitions.len(),
+            root_commands: output.root_commands.len(),
+            root_events_deferred: output.requests.root_events_next_step.len(),
+            stream_events_emitted: output.effects.stream_events.len(),
+            line_effects: output.effects.line.len(),
+            audio_commands: output.requests.audio.len(),
+            diagnostics: output.diagnostics.len(),
+        }
+    }
 }
 
 /// Deterministic counters for runtime pure helper acceleration.
@@ -642,7 +705,7 @@ pub enum RuntimeStepMode {
 }
 
 /// Reason the runtime stopped returning control to the host.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum RuntimeStepStopReason {
     OneOp,
     Blocked,
@@ -660,35 +723,46 @@ pub struct RuntimeStepOutputSink<'a> {
     output: &'a mut RuntimeStepOutput,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RuntimeDiagnostic {
-    pub message: String,
-    pub category: RuntimeDiagnosticCategory,
-    pub source: Option<RuntimeDiagnosticSource>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RuntimeDiagnosticCategory {
-    #[default]
-    Runtime,
-    Input,
-    Type,
-    Pattern,
-    Host,
-    Capability,
-    Budget,
-    Internal,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeDiagnosticSource {
-    pub label: String,
-    pub start: u32,
-    pub end: u32,
-    pub anchor: Option<String>,
-}
+mod diagnostic;
+pub use diagnostic::{
+    RuntimeDiagnostic, RuntimeDiagnosticCategory, RuntimeDiagnosticReason, RuntimeDiagnosticSource,
+    RuntimeTrapCode,
+};
 
 impl RuntimeStepInput {
+    /// A choice input must address the occurrence that was actually offered.
+    /// Human-readable labels are resolved by tools before reaching this boundary.
+    pub(crate) fn choice_position(
+        &self,
+        choice: &crate::engine::ChoiceState,
+    ) -> Result<Option<usize>, RuntimeDiagnostic> {
+        let invalid =
+            |message| RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Input, message);
+        let Some(event) = self.input_events.iter().find(|event| {
+            matches!(
+                input_event_trigger_name(event),
+                Some(arcweft_interaction_model::choice::ChoiceSelection::EVENT_NAME)
+            )
+        }) else {
+            return Ok(None);
+        };
+        let Some(InteractionPayload::Choice(selection)) = &event.payload else {
+            return Err(invalid(
+                "choice input requires an instance and option ID".to_owned(),
+            ));
+        };
+        selection
+            .position(choice.options())
+            .map(Some)
+            .map_err(|error| {
+                invalid(format!(
+                    "{error} for option `{}` on choice `{}`",
+                    selection.option.as_str(),
+                    choice.id().unwrap_or_default()
+                ))
+            })
+    }
+
     pub fn as_view(&self) -> RuntimeStepInputRef<'_> {
         RuntimeStepInputRef {
             tick: self.tick,
@@ -719,20 +793,6 @@ pub(crate) fn input_event_trigger_name(event: &RoutedInputEvent) -> Option<&str>
         | InputEventKind::Scroll { .. }
         | InputEventKind::KeyDown { .. }
         | InputEventKind::KeyUp { .. } => None,
-    }
-}
-
-pub(crate) fn input_event_text_payload(event: &RoutedInputEvent) -> Option<&str> {
-    match event.payload.as_ref()? {
-        InteractionPayload::Text(value) => Some(value.as_str()),
-        InteractionPayload::Entity(value) => Some(value.as_str()),
-        InteractionPayload::Null
-        | InteractionPayload::Bool(_)
-        | InteractionPayload::I64(_)
-        | InteractionPayload::U64(_)
-        | InteractionPayload::F64(_)
-        | InteractionPayload::List(_)
-        | InteractionPayload::Map(_) => None,
     }
 }
 
@@ -787,7 +847,64 @@ impl<'a> RuntimeStepInputRef<'a> {
     }
 }
 
+/// An input rejection leaves the existing work retryable. A failed root
+/// cannot accept another step, even when the next event batch is empty.
+pub(crate) enum RootStepRefusal {
+    Rejected,
+    Failed(String),
+}
+
 impl RuntimeStepOutput {
+    pub(crate) fn admit_root_events(
+        &mut self,
+        root: Option<&mut crate::root::RootRuntime>,
+        events: Vec<RootEventInput>,
+        program: crate::program_types::RuntimeProgramTypes<'_>,
+    ) -> Result<(), RootStepRefusal> {
+        use crate::root::RootRuntimeError;
+        let Some(root) = root else {
+            if events.is_empty() {
+                return Ok(());
+            }
+            self.diagnostics.push(RuntimeDiagnostic::categorized(
+                RuntimeDiagnosticCategory::Input,
+                "non-stateful runtime entry cannot accept root events",
+            ));
+            return Err(RootStepRefusal::Rejected);
+        };
+        let result = if root.active().pending_command_count() != 0 {
+            Err(RootRuntimeError::PendingCommandsAwaitingDispatch)
+        } else {
+            root.ingress(events, program)
+        };
+        let Err(error) = result else {
+            return Ok(());
+        };
+        let message = error.to_string();
+        let (category, refusal) = match error {
+            RootRuntimeError::InvalidEvent(_)
+            | RootRuntimeError::EventQueueLimit { .. }
+            | RootRuntimeError::TransitionSequenceExhausted
+            | RootRuntimeError::PendingCommandsAwaitingDispatch => {
+                (RuntimeDiagnosticCategory::Input, RootStepRefusal::Rejected)
+            }
+            _ => (
+                RuntimeDiagnosticCategory::Internal,
+                RootStepRefusal::Failed(message.clone()),
+            ),
+        };
+        self.diagnostics
+            .push(RuntimeDiagnostic::categorized(category, message));
+        Err(refusal)
+    }
+}
+
+impl RuntimeStepOutput {
+    pub(crate) fn record_task_deliveries(&mut self, events: &[TaskEvent]) {
+        self.task_deliveries
+            .extend(events.iter().map(TaskDelivery::from));
+    }
+
     /// Work that requires a host adapter before its pending operation can resume.
     pub(crate) fn has_host_requests(&self) -> bool {
         !self.requests.tasks.is_empty()
@@ -828,6 +945,7 @@ impl RuntimeStepOutput {
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
+        self.task_deliveries.extend(other.task_deliveries);
         self.diagnostics.extend(other.diagnostics);
         self.flow_events.extend(other.flow_events);
         self.effects.line.extend(other.effects.line);
@@ -892,31 +1010,5 @@ impl<'a> RuntimeStepOutputSink<'a> {
 
     pub fn merge(&mut self, other: RuntimeStepOutput) {
         self.output.merge(other);
-    }
-}
-
-impl RuntimeDiagnostic {
-    #[must_use]
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            category: RuntimeDiagnosticCategory::Runtime,
-            source: None,
-        }
-    }
-
-    #[must_use]
-    pub fn categorized(category: RuntimeDiagnosticCategory, message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            category,
-            source: None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_source(mut self, source: RuntimeDiagnosticSource) -> Self {
-        self.source = Some(source);
-        self
     }
 }

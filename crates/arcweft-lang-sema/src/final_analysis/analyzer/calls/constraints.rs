@@ -290,7 +290,7 @@ impl AnalyzerCallScopeCoordinate {
     }
 
     fn accepts_materialization(&self, source: AnalyzerCallConstraintSourceId) -> bool {
-        matches!(self, Self::Materialization { sources, .. } if sources.iter().any(|expected| *expected == source))
+        matches!(self, Self::Materialization { sources, .. } if sources.contains(&source))
     }
 }
 
@@ -1659,11 +1659,10 @@ impl<'a, 'project, 'catalog, 'control>
         ) && active
             .scope
             .matches_materialization_checkpoint(&checkpoint.checkpoint)
+            && checkpoint.sources.get(checkpoint.next_source) == Some(&source_id)
         {
-            if checkpoint.sources.get(checkpoint.next_source) == Some(&source_id) {
-                checkpoint.next_source += 1;
-                return Ok(());
-            }
+            checkpoint.next_source += 1;
+            return Ok(());
         }
         Err(crate::callable::SourceCallbackFailure::invariant(
             AnalyzerCallClientInvariant::active_fact_scope_mismatch(
@@ -1912,6 +1911,9 @@ impl<'a, 'project, 'catalog, 'control>
             >,
         >,
     ) -> Result<AnalyzerCallObservedSource, AnalyzerCallCheckFailure> {
+        use super::super::expression_error::AnalyzerExpressionConsumer as Consumer;
+        use crate::callable::{CallableValidator, ViewModifierId};
+
         let phase = check_scope.phase();
         let source = source_id.local();
         let original = application_context
@@ -2029,30 +2031,24 @@ impl<'a, 'project, 'catalog, 'control>
                 ),
             ));
         }
-        let child_context = if matches!(source, AnalyzerCallConstraintSource::Argument { .. })
-            && selected_candidate.is_some_and(|candidate| {
-                candidate.schema().validator()
-                    == &crate::callable::CallableValidator::ViewModifier(
-                        crate::callable::ViewModifierId::Part,
-                    )
-            }) {
-            child_context.with_consumer(
-                super::super::expression_error::AnalyzerExpressionConsumer::ViewPartName,
-            )
-        } else if matches!(source, AnalyzerCallConstraintSource::Argument { .. })
-            && selected_candidate.is_some_and(|candidate| {
-                candidate.schema().validator()
-                    == &crate::callable::CallableValidator::ViewModifier(
-                        crate::callable::ViewModifierId::Fx,
-                    )
-            })
-        {
-            child_context.with_consumer(
-                super::super::expression_error::AnalyzerExpressionConsumer::ViewFxProducer,
-            )
-        } else {
-            child_context
+        // A modifier owns only its immediate operand. Nested calls (for
+        // example a Color constructor inside an Fx invocation) select their
+        // own consumers, independent of the outer View's producer seal.
+        let argument_consumer = match (
+            source,
+            selected_candidate.map(|candidate| candidate.schema().validator()),
+        ) {
+            (
+                AnalyzerCallConstraintSource::Argument { .. },
+                Some(CallableValidator::ViewModifier(ViewModifierId::Part)),
+            ) => Consumer::ViewPartName,
+            (
+                AnalyzerCallConstraintSource::Argument { .. },
+                Some(CallableValidator::ViewModifier(ViewModifierId::Fx)),
+            ) => Consumer::ViewFxProducer,
+            _ => Consumer::Ordinary,
         };
+        let child_context = child_context.with_consumer(argument_consumer);
         if phase == SourcePhase::Probe
             && !source_admission.is_some_and(AnalyzerCallSourceAdmission::requires_reduction)
             && let Some(parent_probe) = parent_probe.as_deref_mut()
@@ -2101,74 +2097,9 @@ impl<'a, 'project, 'catalog, 'control>
                         &expectation,
                         parent_probe,
                     )
-                    .map_err(|error| match error {
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Rejected(_) => {
-                            AnalyzerCallCheckFailure::Mismatch
-                        }
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Fatal(error) => {
-                            AnalyzerCallCheckFailure::Fatal(SourceError::new(
-                                source_id,
-                                phase,
-                                AnalyzerCallSourceFailureCause::FinalSemantic(error),
-                            ))
-                        }
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Abort(error) => {
-                            AnalyzerCallCheckFailure::Abort(error)
-                        }
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                            crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Fact(violation),
-                        ) => AnalyzerCallCheckFailure::Invariant(
-                            AnalyzerCallClientInvariant::fact_transaction(source, *violation),
-                        ),
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                            crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Semantic(error),
-                        ) => AnalyzerCallCheckFailure::Invariant(
-                            AnalyzerCallClientInvariant::final_semantic(source, *error),
-                        ),
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                            crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Cycle { owner },
-                        ) => AnalyzerCallCheckFailure::Invariant(
-                            AnalyzerCallClientInvariant::final_semantic(
-                                source,
-                                crate::final_analysis::FinalSemanticAnalysisError::ExpressionCycle { owner },
-                            ),
-                        ),
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                            crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::CallFrame {
-                                owner,
-                                violation,
-                            },
-                        ) => AnalyzerCallCheckFailure::Invariant(
-                            AnalyzerCallClientInvariant::call_frame(source, owner, *violation),
-                        ),
-                        crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Call {
-                            owner: inner_owner,
-                            failure,
-                        } => match failure {
-                            CallAnalysisFailure::FatalSource(error) => {
-                                AnalyzerCallCheckFailure::Fatal(SourceError::new(
-                                    source_id,
-                                    phase,
-                                    AnalyzerCallSourceFailureCause::NestedCallFatal {
-                                        owner: inner_owner,
-                                        error: Box::new(error),
-                                    },
-                                ))
-                            }
-                            CallAnalysisFailure::Abort(error) => {
-                                AnalyzerCallCheckFailure::Abort(error)
-                            }
-                            CallAnalysisFailure::Invariant(invariant) => {
-                                AnalyzerCallCheckFailure::Invariant(
-                                    AnalyzerCallClientInvariant::nested_call(
-                                        source,
-                                        inner_owner,
-                                        invariant,
-                                    ),
-                                )
-                            }
-                        },
-                })?;
+                    .map_err(|error| {
+                        AnalyzerCallCheckFailure::expression(source_id, phase, error)
+                    })?;
                 if let Some(pending) = pending {
                     let pending = if function_value_use {
                         let enclosing = self
@@ -2213,188 +2144,135 @@ impl<'a, 'project, 'catalog, 'control>
             .then(|| self.analyzer.facts.expression_transaction(&authority))
             .transpose()
             .map_err(fact_failure)?;
-        let result = self.analyzer.evaluate_call_constraint_source(
-            &child_context,
-            source,
-            expectation,
-            source_admission,
-            transaction.as_ref(),
-        );
-        match result {
-            Ok(checked) => {
-                let invalid_variant_evidence = || {
-                    AnalyzerCallCheckFailure::Invariant(
-                        AnalyzerCallClientInvariant::constraint(
-                            source,
-                            CallConstraintInvariant::Lower(
-                                TypeConstraintInvariant::SourceProtocol(
-                                    crate::types::constraints::TypeConstraintSourceProtocolInvariant::InvalidEvidence,
-                                ),
-                            ),
-                        ),
-                    )
-                };
-                let Some(checked_type) = checked.value_type() else {
-                    return Err(AnalyzerCallCheckFailure::Mismatch);
-                };
-                if let Some(target) = callback_target
-                    && self.analyzer.proven_callback_effect_mismatch(target, checked_type, child_context.work())
-                    .map_err(|error| AnalyzerCallCheckFailure::expression(source_id, phase, AnalyzerExpressionError::fatal(error)))?
-                {
-                    return Err(AnalyzerCallCheckFailure::Mismatch);
-                }
-                if function_value_use
-                    && matches!(checked_type, TypeKind::Function { binder, .. } if !binder.is_empty())
-                    && let Some(probe) = parent_probe.as_deref_mut()
-                    && let Some(owner) = source.expression_owner()
-                {
-                    self.analyzer
-                        .prepare_specialization_effect_bodies(&child_context, owner, [checked_type])
-                        .map_err(|error| {
-                            AnalyzerCallCheckFailure::expression(
-                                source_id,
-                                phase,
-                                AnalyzerExpressionError::fatal(error),
-                            )
-                        })?;
-                    let module = self.analyzer.module(owner.module()).map_err(|error| {
-                        AnalyzerCallCheckFailure::Fatal(SourceError::new(source_id, phase, AnalyzerCallSourceFailureCause::FinalSemantic(Box::new(error))))
-                    })?;
-                    let enclosing = self.analyzer.enclosing_constraint_scope(module, owner, None)
-                        .map_err(|error| AnalyzerCallCheckFailure::expression(source_id, phase, error))?;
-                    let graph = self.analyzer.facts.prepared_calls_mut().map_err(|error| {
-                        AnalyzerCallCheckFailure::Invariant(AnalyzerCallClientInvariant::fact_transaction(source, error))
-                    })?;
-                    let pending = probe.specialize_function_value(
-                        graph, CallableConstraintApplication::Specialize(owner), checked_type, &enclosing,
-                        &self.analyzer.catalogs.callable_limits, AnalyzerCallProjection::Result,
-                    ).map_err(|error| AnalyzerCallCheckFailure::specialization(source, error))?;
-                    return Ok(AnalyzerCallObservedSource::child(pending, ObservedSemanticValueEvidence::NoVariantCase, Vec::new()));
-                }
-                let variant = match &checked {
-                    crate::final_analysis::PreparedExpressionFact::Variant(prepared) => {
-                        if &prepared.owner().ty() != checked_type
-                        {
-                            return Err(invalid_variant_evidence());
-                        }
-                        let index = usize::try_from(prepared.selected_ordinal())
-                            .map_err(|_| invalid_variant_evidence())?;
-                        let selected = prepared
-                            .owner()
-                            .cases()
-                            .get(index)
-                            .filter(|case| case.ordinal() == prepared.selected_ordinal())
-                            .ok_or_else(invalid_variant_evidence)?;
-                        Some((
-                            selected.ordinal(),
-                            if selected.payload().is_some() {
-                                VariantPayloadRequirement::Present
-                            } else {
-                                VariantPayloadRequirement::Unit
-                            },
-                        ))
-                    }
-                    crate::final_analysis::PreparedExpressionFact::Resolved(_)
-                    | crate::final_analysis::PreparedExpressionFact::OwnerBound(_)
-                    | crate::final_analysis::PreparedExpressionFact::DialogueApplication(_)
-                    | crate::final_analysis::PreparedExpressionFact::ContentApplication(_)
-                    | crate::final_analysis::PreparedExpressionFact::CompileTimeScalar(_)
-                    | crate::final_analysis::PreparedExpressionFact::Method(_)
-                    | crate::final_analysis::PreparedExpressionFact::Entry(_)
-                    | crate::final_analysis::PreparedExpressionFact::ProjectField(_)
-                    | crate::final_analysis::PreparedExpressionFact::ProjectRecord(_)
-                    | crate::final_analysis::PreparedExpressionFact::ProjectNominalTypeValue(_) => {
-                        None
-                    }
-                };
-                let evidence = variant.map_or(
-                    ObservedSemanticValueEvidence::NoVariantCase,
-                    |(ordinal, payload)| ObservedSemanticValueEvidence::VariantCase {
-                        owner: checked_type.clone(),
-                        ordinal,
-                        payload,
-                    },
-                );
-                let actual = AnalyzerObservedSourceValue::expression(origin, original, checked)
-                    .ok_or(AnalyzerCallCheckFailure::Mismatch)?;
-                Ok(AnalyzerCallObservedSource::checked(actual, evidence))
-            }
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Rejected(_)) => {
-                Err(AnalyzerCallCheckFailure::Mismatch)
-            }
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Fatal(error)) => {
-                Err(AnalyzerCallCheckFailure::Fatal(SourceError::new(
-                    source_id,
-                    phase,
-                    AnalyzerCallSourceFailureCause::FinalSemantic(error),
-                )))
-            }
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Abort(error)) => {
-                Err(AnalyzerCallCheckFailure::Abort(error))
-            }
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Fact(
-                    violation,
-                ),
-            )) => Err(AnalyzerCallCheckFailure::Invariant(
-                AnalyzerCallClientInvariant::fact_transaction(source, *violation),
-            )),
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Semantic(
-                    error,
-                ),
-            )) => Err(AnalyzerCallCheckFailure::Invariant(
-                AnalyzerCallClientInvariant::final_semantic(source, *error),
-            )),
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::Cycle {
-                    owner,
-                },
-            )) => Err(AnalyzerCallCheckFailure::Invariant(
-                AnalyzerCallClientInvariant::final_semantic(
+        let checked = self
+            .analyzer
+            .evaluate_call_constraint_source(
+                &child_context,
+                source,
+                expectation,
+                source_admission,
+                transaction.as_ref(),
+            )
+            .map_err(|error| AnalyzerCallCheckFailure::expression(source_id, phase, error))?;
+        let invalid_variant_evidence = || {
+            AnalyzerCallCheckFailure::Invariant(
+                AnalyzerCallClientInvariant::constraint(
                     source,
-                    crate::final_analysis::FinalSemanticAnalysisError::ExpressionCycle { owner },
-                ),
-            )),
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Invariant(
-                crate::final_analysis::analyzer::expression_error::AnalyzerExpressionInvariant::CallFrame {
-                    owner,
-                    violation,
-                },
-            )) => Err(AnalyzerCallCheckFailure::Invariant(
-                AnalyzerCallClientInvariant::call_frame(source, owner, *violation),
-            )),
-            Err(crate::final_analysis::analyzer::expression_error::AnalyzerExpressionError::Call {
-                owner: inner_owner,
-                failure,
-            }) => match failure {
-                CallAnalysisFailure::FatalSource(error) => {
-                    Err(AnalyzerCallCheckFailure::Fatal(SourceError::new(
-                        source_id,
-                        phase,
-                        AnalyzerCallSourceFailureCause::NestedCallFatal {
-                            owner: inner_owner,
-                            error: Box::new(error),
-                        },
-                    )))
-                }
-                CallAnalysisFailure::Abort(error) => Err(AnalyzerCallCheckFailure::Abort(error)),
-                CallAnalysisFailure::Invariant(CallAnalysisInvariant::Client(error)) => {
-                    Err(AnalyzerCallCheckFailure::Invariant(
-                        AnalyzerCallClientInvariant::nested_call(
-                            source,
-                            inner_owner,
-                            CallAnalysisInvariant::Client(error),
+                    CallConstraintInvariant::Lower(
+                        TypeConstraintInvariant::SourceProtocol(
+                            crate::types::constraints::TypeConstraintSourceProtocolInvariant::InvalidEvidence,
                         ),
-                    ))
-                }
-                CallAnalysisFailure::Invariant(invariant) => Err(
-                    AnalyzerCallCheckFailure::Invariant(
-                        AnalyzerCallClientInvariant::nested_call(source, inner_owner, invariant),
                     ),
                 ),
-            },
+            )
+        };
+        let Some(checked_type) = checked.value_type() else {
+            return Err(AnalyzerCallCheckFailure::Mismatch);
+        };
+        if let Some(target) = callback_target
+            && self
+                .analyzer
+                .proven_callback_effect_mismatch(target, checked_type, child_context.work())
+                .map_err(|error| {
+                    AnalyzerCallCheckFailure::expression(
+                        source_id,
+                        phase,
+                        AnalyzerExpressionError::fatal(error),
+                    )
+                })?
+        {
+            return Err(AnalyzerCallCheckFailure::Mismatch);
         }
+        if function_value_use
+            && matches!(checked_type, TypeKind::Function { binder, .. } if !binder.is_empty())
+            && let Some(probe) = parent_probe
+            && let Some(owner) = source.expression_owner()
+        {
+            self.analyzer
+                .prepare_specialization_effect_bodies(&child_context, owner, [checked_type])
+                .map_err(|error| {
+                    AnalyzerCallCheckFailure::expression(
+                        source_id,
+                        phase,
+                        AnalyzerExpressionError::fatal(error),
+                    )
+                })?;
+            let module = self.analyzer.module(owner.module()).map_err(|error| {
+                AnalyzerCallCheckFailure::Fatal(SourceError::new(
+                    source_id,
+                    phase,
+                    AnalyzerCallSourceFailureCause::FinalSemantic(Box::new(error)),
+                ))
+            })?;
+            let enclosing = self
+                .analyzer
+                .enclosing_constraint_scope(module, owner, None)
+                .map_err(|error| AnalyzerCallCheckFailure::expression(source_id, phase, error))?;
+            let graph = self.analyzer.facts.prepared_calls_mut().map_err(|error| {
+                AnalyzerCallCheckFailure::Invariant(AnalyzerCallClientInvariant::fact_transaction(
+                    source, error,
+                ))
+            })?;
+            let pending = probe
+                .specialize_function_value(
+                    graph,
+                    CallableConstraintApplication::Specialize(owner),
+                    checked_type,
+                    &enclosing,
+                    &self.analyzer.catalogs.callable_limits,
+                    AnalyzerCallProjection::Result,
+                )
+                .map_err(|error| AnalyzerCallCheckFailure::specialization(source, error))?;
+            return Ok(AnalyzerCallObservedSource::child(
+                pending,
+                ObservedSemanticValueEvidence::NoVariantCase,
+                Vec::new(),
+            ));
+        }
+        let variant = match &checked {
+            crate::final_analysis::PreparedExpressionFact::Variant(prepared) => {
+                if &prepared.owner().ty() != checked_type {
+                    return Err(invalid_variant_evidence());
+                }
+                let index = usize::try_from(prepared.selected_ordinal())
+                    .map_err(|_| invalid_variant_evidence())?;
+                let selected = prepared
+                    .owner()
+                    .cases()
+                    .get(index)
+                    .filter(|case| case.ordinal() == prepared.selected_ordinal())
+                    .ok_or_else(invalid_variant_evidence)?;
+                Some((
+                    selected.ordinal(),
+                    if selected.payload().is_some() {
+                        VariantPayloadRequirement::Present
+                    } else {
+                        VariantPayloadRequirement::Unit
+                    },
+                ))
+            }
+            crate::final_analysis::PreparedExpressionFact::Resolved(_)
+            | crate::final_analysis::PreparedExpressionFact::OwnerBound(_)
+            | crate::final_analysis::PreparedExpressionFact::DialogueApplication(_)
+            | crate::final_analysis::PreparedExpressionFact::ContentApplication(_)
+            | crate::final_analysis::PreparedExpressionFact::CompileTimeScalar(_)
+            | crate::final_analysis::PreparedExpressionFact::Method(_)
+            | crate::final_analysis::PreparedExpressionFact::Entry(_)
+            | crate::final_analysis::PreparedExpressionFact::ProjectField(_)
+            | crate::final_analysis::PreparedExpressionFact::ProjectRecord(_)
+            | crate::final_analysis::PreparedExpressionFact::ProjectNominalTypeValue(_) => None,
+        };
+        let evidence = variant.map_or(
+            ObservedSemanticValueEvidence::NoVariantCase,
+            |(ordinal, payload)| ObservedSemanticValueEvidence::VariantCase {
+                owner: checked_type.clone(),
+                ordinal,
+                payload,
+            },
+        );
+        let actual = AnalyzerObservedSourceValue::expression(origin, original, checked)
+            .ok_or(AnalyzerCallCheckFailure::Mismatch)?;
+        Ok(AnalyzerCallObservedSource::checked(actual, evidence))
     }
 
     fn close_fact_failure(
@@ -2537,9 +2415,7 @@ trait AnalyzerCallConstraintOperations {
     ) -> Result<(), crate::callable::SourceCheckpointFailure<AnalyzerCallConstraintDomain>>;
 }
 
-impl<'a, 'project, 'catalog, 'control> AnalyzerCallConstraintOperations
-    for AnalyzerCallExpressionClient<'a, 'project, 'catalog, 'control>
-{
+impl AnalyzerCallConstraintOperations for AnalyzerCallExpressionClient<'_, '_, '_, '_> {
     type ProbeCheckpoint = AnalyzerProbeCheckpoint;
     type MaterializationCheckpoint = AnalyzerMaterializationCheckpoint;
     type PreparedSealedBranchValue = AnalyzerCallPreparedSealedBranch;
@@ -4648,7 +4524,7 @@ impl PreparedCallApplicationTransaction {
             .ok_or(CallConstraintInvariant::MalformedMapperSeal)?;
         let action = match slot.coordinate() {
             None => {
-                if slot.open_argument().is_none() || !closed.selection().is_unchecked() {
+                if slot.open_argument().is_none() || closed.selection().is_some() {
                     return Err(CallConstraintInvariant::MalformedMapperSeal);
                 }
                 CallableArgumentSemanticAction::Supply
@@ -4664,14 +4540,13 @@ impl PreparedCallApplicationTransaction {
                     .ok_or(CallConstraintInvariant::MalformedSchemaInventory)?;
                 match parameter.admission() {
                     CallableParameterAdmission::UncheckedSupply => {
-                        if !closed.selection().is_unchecked() {
+                        if closed.selection().is_some() {
                             return Err(CallConstraintInvariant::MalformedMapperSeal);
                         }
                         CallableArgumentSemanticAction::Supply
                     }
                     CallableParameterAdmission::Checked { rule, .. } => {
                         let alternative = closed
-                            .selection()
                             .alternative()
                             .ok_or(CallConstraintInvariant::MalformedMapperSeal)?;
                         let alternative = usize::try_from(alternative)
@@ -4733,24 +4608,19 @@ impl SealedAcceptedCandidate {
         }
     }
 
+    pub(super) fn candidate_id(&self) -> &CallableCandidateId {
+        self.ran.data.candidate.id()
+    }
+
+    pub(super) fn into_recovery_projection(self) -> super::PreparedCandidateSemanticProjection {
+        super::PreparedCandidateSemanticProjection {
+            outer: self.outer_projection,
+            branch: self.ran.data.sealed_branch,
+        }
+    }
+
     pub(crate) fn into_parts(self) -> (RanCandidateTransaction, CandidateSemanticProjection) {
         (self.ran, self.outer_projection)
-    }
-}
-
-impl RanCandidateTransaction {
-    /// Consume a completed lower transaction for deterministic unselected
-    /// recovery. The callback branch remains affine and travels with the
-    /// exact candidate that produced it.
-    pub(crate) fn into_recovery_parts(
-        self,
-    ) -> (Arc<PreparedResolvedCallable>, AnalyzerCallSealedBranch) {
-        let RanCandidateTransactionData {
-            candidate,
-            sealed_branch,
-            ..
-        } = *self.data;
-        (candidate, sealed_branch)
     }
 }
 
@@ -5011,17 +4881,12 @@ impl PreparedCallPrefixPayload for AnalyzerPreparedCallPrefix {
     fn validate_site(&self, site: CheckedCallSite) -> Result<(), CallConstraintInvariant> {
         (self.site == site
             && matches!(
-                (site, self.record.expression()),
-                (CheckedCallSite::HirCall(owner), expression)
-                    | (
-                        CheckedCallSite::AttachedContentApplication {
-                            expression: owner,
-                            ..
-                        },
-                        expression,
-                    )
-                    if owner == expression
-            ))
+                            (site, self.record.expression()),
+                            (CheckedCallSite::HirCall(owner) |
+            CheckedCallSite::AttachedContentApplication { expression: owner, .. },
+            expression)
+                                if owner == expression
+                        ))
         .then_some(())
         .ok_or(CallConstraintInvariant::PreparedCallSiteMismatch)
     }
@@ -5074,34 +4939,21 @@ pub(crate) enum AnalyzerPreparedUnselectedOutcome {
         source: crate::callable::NonCallableSource,
         ty: TypeKind,
     },
-    Missing {
-        callee: Option<crate::callable::CallCalleeClassificationFact>,
-        kind: crate::callable::UnknownCallKind,
-    },
 }
 
 impl AnalyzerPreparedUnselectedCall {
-    pub(crate) fn selected_expression_inventory(&self) -> HirSelectedCallExpressionInventory {
-        self.selected_expression_inventory.clone()
-    }
-
     pub(crate) fn source_expression_disposition(
         &self,
     ) -> arcweft_lang_hir::project::HirSelectedCallExpressionDisposition {
         use arcweft_lang_hir::project::HirSelectedCallExpressionDisposition;
-
+        let inventory = self.selected_expression_inventory.clone();
         match &self.outcome {
             AnalyzerPreparedUnselectedOutcome::NonCallable { .. } => {
-                HirSelectedCallExpressionDisposition::NonCallable(
-                    self.selected_expression_inventory(),
-                )
+                HirSelectedCallExpressionDisposition::IndependentOperands(inventory)
             }
             AnalyzerPreparedUnselectedOutcome::Ambiguous { .. }
-            | AnalyzerPreparedUnselectedOutcome::Rejected { .. }
-            | AnalyzerPreparedUnselectedOutcome::Missing { .. } => {
-                HirSelectedCallExpressionDisposition::Unselected(
-                    self.selected_expression_inventory(),
-                )
+            | AnalyzerPreparedUnselectedOutcome::Rejected { .. } => {
+                HirSelectedCallExpressionDisposition::Unselected(inventory)
             }
         }
     }
@@ -5110,8 +4962,7 @@ impl AnalyzerPreparedUnselectedCall {
         let candidates: &[Arc<PreparedResolvedCallable>] = match &self.outcome {
             AnalyzerPreparedUnselectedOutcome::Ambiguous { considered, .. } => considered,
             AnalyzerPreparedUnselectedOutcome::Rejected { candidates, .. } => candidates,
-            AnalyzerPreparedUnselectedOutcome::NonCallable { .. }
-            | AnalyzerPreparedUnselectedOutcome::Missing { .. } => &[],
+            AnalyzerPreparedUnselectedOutcome::NonCallable { .. } => &[],
         };
         candidates
             .iter()
@@ -5151,9 +5002,6 @@ impl AnalyzerPreparedUnselectedCall {
             AnalyzerPreparedUnselectedOutcome::NonCallable { callee, source, ty } => {
                 AnalyzerDetachedUnselectedOutcome::NonCallable { callee, source, ty }
             }
-            AnalyzerPreparedUnselectedOutcome::Missing { callee, kind } => {
-                AnalyzerDetachedUnselectedOutcome::Missing { callee, kind }
-            }
         };
         Ok(AnalyzerDetachedUnselectedCall {
             enclosing_callable: self.enclosing_callable,
@@ -5183,10 +5031,6 @@ pub(crate) enum AnalyzerDetachedUnselectedOutcome {
         callee: Option<crate::callable::CallCalleeClassificationFact>,
         source: crate::callable::NonCallableSource,
         ty: TypeKind,
-    },
-    Missing {
-        callee: Option<crate::callable::CallCalleeClassificationFact>,
-        kind: crate::callable::UnknownCallKind,
     },
 }
 
@@ -5286,17 +5130,17 @@ pub(crate) struct AnalyzerPreparedCandidateInventory {
 impl AnalyzerPreparedCandidateInventory {
     pub(crate) fn from_considered(
         selected: &PreparedResolvedCallable,
-        considered: Vec<Arc<PreparedResolvedCallable>>,
+        considered: &[Arc<PreparedResolvedCallable>],
     ) -> Result<Self, CallConstraintInvariant> {
         let mut selected_count = 0;
         let considered = considered
-            .into_iter()
+            .iter()
             .map(|candidate| {
                 if candidate.id() == selected.id() {
                     selected_count += 1;
                     AnalyzerPreparedConsideredCandidate::Selected
                 } else {
-                    AnalyzerPreparedConsideredCandidate::Other(candidate)
+                    AnalyzerPreparedConsideredCandidate::Other(Arc::clone(candidate))
                 }
             })
             .collect();
@@ -5798,9 +5642,12 @@ pub(super) fn validate_and_prepare_call_constraints(
                             coordinate,
                         ),
                     )) => Some(*coordinate),
-                    Some((_, crate::callable::CallableParameterConsumer::Value))
-                    | Some((_, crate::callable::CallableParameterConsumer::Presentation(_)))
-                    | Some((_, crate::callable::CallableParameterConsumer::DialoguePatch(_)))
+                    Some((
+                        _,
+                        crate::callable::CallableParameterConsumer::Value
+                        | crate::callable::CallableParameterConsumer::Presentation(_)
+                        | crate::callable::CallableParameterConsumer::DialoguePatch(_),
+                    ))
                     | None => None,
                 };
                 let dialogue_patch_coordinate = match consumer {
@@ -6658,7 +6505,7 @@ fn prepare_parameter_source_constraint(
 /// Execute one complete lower candidate transaction through the affine
 /// callable driver. This helper is intentionally independent of semantic
 /// publication; its caller moves the selected candidate into the fact ledger.
-pub(crate) fn run_prepared_candidate(
+pub(super) fn run_prepared_candidate(
     analyzer: &mut super::super::Analyzer<'_, '_, '_>,
     application: ExprId,
     site: CheckedCallSite,
@@ -7056,12 +6903,12 @@ fn specialization_seal_failure(
     ))
 }
 
-fn collect_completed_nested_calls<'h>(
+fn collect_completed_nested_calls(
     facts: &super::super::state::SemanticFactState,
     application: ExprId,
     recipes: &[super::PreparedCorrelatedCallRecipe],
     parent_recipe: Option<&super::PreparedCorrelatedCallRecipe>,
-    requests: &[MaterializedSourceRequest<'h, AnalyzerCallConstraintDomain>],
+    requests: &[MaterializedSourceRequest<'_, AnalyzerCallConstraintDomain>],
     requests_by_application: &BTreeMap<ExprId, Vec<usize>>,
     visited_applications: &mut BTreeSet<ExprId>,
     work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
@@ -7658,7 +7505,7 @@ pub(crate) fn run_prepared_child_candidate(
 
 #[cfg(test)]
 mod tests {
-    use std::{rc::Rc, sync::atomic::AtomicBool};
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
     use crate::callable::SourceCheckpointFailure;
@@ -7863,54 +7710,82 @@ mod tests {
     }
 
     #[test]
-    fn nested_failure_payload_keeps_inner_owner_and_outer_source() {
-        let fixture = crate::final_analysis::tests::fixture("fn caller() { 1; }\n", None);
-        let module = fixture
-            .project
-            .analysis_view()
-            .expect("executable HIR")
-            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
-            .expect("root module");
-        let inner_owner = module
-            .expressions()
-            .next()
-            .map(|(owner, _)| owner)
-            .expect("nested expression owner");
-        let outer_source = AnalyzerCallConstraintSource::Result {
-            source: inner_owner,
-        };
-        let invariant = AnalyzerCallClientInvariant::nested_call(
-            outer_source,
-            inner_owner,
-            CallAnalysisInvariant::Constraint(CallConstraintInvariant::MalformedSchemaInventory),
+    fn nested_call_failures_keep_their_own_source_phase_and_owner() {
+        use crate::types::constraints::test_support::source_id;
+        use arcweft_lang_hir::expr::HirExprKind;
+        let fixture = crate::final_analysis::tests::fixture(
+            "fn inner() -> i64 { 1 }\nfn outer(v: i64) {}\nfn caller() { outer(inner()); }\n",
+            None,
         );
-        assert!(matches!(
-            invariant.cause,
-            AnalyzerCallClientInvariantCause::NestedCall { owner, .. } if owner == inner_owner
-        ));
+        let project = fixture.project.analysis_view().unwrap();
+        let module = project
+            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
+            .unwrap();
+        let call_owner = |arity| {
+            module.expressions().find_map(|(id, expr)| {
+            matches!(expr.kind(), HirExprKind::Call(call) if call.arguments().len() == arity).then_some(id)
+        }).unwrap()
+        };
+        let inner = call_owner(0);
+        let outer = source_id(AnalyzerCallConstraintSource::Result {
+            source: call_owner(1),
+        });
+        let classify = |failure| {
+            AnalyzerCallCheckFailure::expression(
+                outer,
+                SourcePhase::Materialize,
+                AnalyzerExpressionError::Call {
+                    owner: inner,
+                    failure,
+                },
+            )
+        };
 
         let inner_error = SourceError::new(
-            crate::types::constraints::test_support::source_id(outer_source),
+            source_id(AnalyzerCallConstraintSource::Result { source: inner }),
             SourcePhase::Probe,
-            AnalyzerCallSourceFailureCause::Mismatch,
+            AnalyzerCallSourceFailureCause::FinalSemantic(Box::new(
+                FinalSemanticAnalysisError::InvalidOwner,
+            )),
         );
-        let fatal = AnalyzerCallSourceFailureCause::NestedCallFatal {
-            owner: inner_owner,
-            error: Box::new(inner_error),
+        let AnalyzerCallCheckFailure::Fatal(fatal) =
+            classify(CallAnalysisFailure::FatalSource(inner_error))
+        else {
+            panic!("inner failure must be fatal");
         };
-        assert!(matches!(
-            fatal,
-            AnalyzerCallSourceFailureCause::NestedCallFatal { owner, .. }
-                if owner == inner_owner
-        ));
+        assert_eq!(*fatal.source(), outer);
+        assert_eq!(fatal.phase(), SourcePhase::Materialize);
+        assert!(fatal.cause().direct_final_semantic().is_none());
+        let AnalyzerCallSourceFailureCause::NestedCallFatal { owner, error } = fatal.cause() else {
+            panic!("expected nested call");
+        };
+        assert_eq!(*owner, inner);
+        assert_eq!(
+            error.source().local(),
+            AnalyzerCallConstraintSource::Result { source: inner }
+        );
+        assert_eq!(error.phase(), SourcePhase::Probe);
+        assert_eq!(
+            error.cause().direct_final_semantic(),
+            Some(&FinalSemanticAnalysisError::InvalidOwner)
+        );
 
-        let public = crate::final_analysis::FinalCallConstraintFailure::new(
-            inner_owner,
+        let AnalyzerCallCheckFailure::Invariant(invariant) = classify(
             CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
                 CallConstraintInvariant::MalformedSchemaInventory,
             )),
+        ) else {
+            panic!("expected nested invariant");
+        };
+        assert_eq!(invariant.source, outer.local());
+        assert!(
+            matches!(invariant.cause, AnalyzerCallClientInvariantCause::NestedCall { owner, invariant }
+            if owner == inner && matches!(*invariant, CallAnalysisInvariant::Constraint(CallConstraintInvariant::MalformedSchemaInventory)))
         );
-        assert_eq!(public, public.clone());
+        assert!(matches!(
+            classify(CallAnalysisFailure::Abort(TypeConstraintAbort::Cancelled)),
+            AnalyzerCallCheckFailure::Abort(TypeConstraintAbort::Cancelled),
+        ));
     }
 
     #[test]

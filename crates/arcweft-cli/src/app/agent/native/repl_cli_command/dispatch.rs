@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 
 use super::super::repl::{AgentReplCellReport, AgentReplConnection, AgentReplState};
 use super::super::{AgentReplOptions, NativeAdapterRegistrar};
+use super::parse::CliConnectError;
 use super::types::{
     CliCaptureCommand, CliCompleteCommand, CliConnectCommand, CliConnectTarget, CliDropCommand,
-    CliHighlightCommand, CliInspectionCommand, CliInspectionKind, CliParseCommand, CliQueryCommand,
-    CliReplCommand, CliReplCommandEvidence, CliReplCommandKind, CliReplCommandResult,
-    CliSaveCommand,
+    CliHighlightCommand, CliParseCommand, CliQueryCommand, CliReplCommand, CliReplCommandEvidence,
+    CliReplCommandKind, CliReplCommandResult, CliSaveCommand,
 };
 
 pub(in crate::app::agent::native) struct CliReplCommandContext<'a> {
@@ -28,26 +28,16 @@ pub(in crate::app::agent::native) fn dispatch_cli_repl_command(
     context: CliReplCommandContext<'_>,
     command: CliReplCommand,
 ) -> CliReplCommandResult {
-    let command_name = command.name();
-    if !context.trace_policy.permits_command(command.effect()) {
-        return CliReplCommandResult::rejected(
-            context.command_id,
-            command_name,
-            CliReplCommandEvidence::Empty,
-            ReplCommandDiagnostic::error(
-                ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
-                format!("read-only trace mode rejects mutating CLI command `{command_name}`"),
-            )
-            .with_field(command_name),
-        );
+    if let Some(rejected) = command.trace_rejection(context.command_id, context.trace_policy) {
+        return rejected;
     }
-
+    let command_name = command.name();
     let mut context = context;
     match command.kind {
         CliReplCommandKind::Trace => dispatch_trace(&mut context, command_name),
         CliReplCommandKind::Actions => dispatch_actions(&mut context, command_name),
         CliReplCommandKind::Inspection(command) => {
-            dispatch_inspection(&mut context, command_name, command)
+            command.inspect(context.command_id, context.state.command_session.as_ref())
         }
         CliReplCommandKind::Capture(command) => {
             dispatch_capture(&mut context, command_name, command)
@@ -94,47 +84,15 @@ fn dispatch_actions(
     )
 }
 
-fn dispatch_inspection(
-    context: &mut CliReplCommandContext<'_>,
-    command_name: &'static str,
-    command: CliInspectionCommand,
-) -> CliReplCommandResult {
-    let report = match command.kind {
-        CliInspectionKind::Type => {
-            super::super::repl::agent_repl_type(context.index, context.input, &command.source)
-        }
-        CliInspectionKind::Ast => {
-            super::super::repl::agent_repl_ast(context.index, context.input, &command.source)
-        }
-        CliInspectionKind::Hir => {
-            super::super::repl::agent_repl_hir(context.index, context.input, &command.source)
-        }
-        CliInspectionKind::Bytecode => {
-            super::super::repl::agent_repl_awbc(context.index, context.input, &command.source)
-        }
-    };
-    result_from_report(
-        context.command_id,
-        command_name,
-        |value| CliReplCommandEvidence::Inspection {
-            kind: command.kind,
-            source: command.source,
-            value,
-        },
-        report,
-    )
-}
-
 fn dispatch_capture(
     context: &mut CliReplCommandContext<'_>,
     command_name: &'static str,
     command: CliCaptureCommand,
 ) -> CliReplCommandResult {
-    let target_arg = command.target.to_repl_arg();
     let report = super::super::repl::agent_repl_capture(
         context.index,
         context.input,
-        &target_arg,
+        &command.target,
         context.options,
         context.state,
         context.adapter_registrars,
@@ -227,12 +185,12 @@ fn dispatch_connect(
         .into_agent_repl_connection(context.options)
     {
         Ok(connection) => connection,
-        Err(message) => {
+        Err(error) => {
             return CliReplCommandResult::error(
                 context.command_id,
                 command_name,
                 CliReplCommandEvidence::Empty,
-                ReplCommandDiagnostic::error(ReplCommandDiagnosticCode::InvalidArgument, message)
+                ReplCommandDiagnostic::error(error.code(), error.to_string())
                     .with_field(command_name),
             );
         }
@@ -259,7 +217,8 @@ fn dispatch_parse(
     command_name: &'static str,
     command: CliParseCommand,
 ) -> CliReplCommandResult {
-    let value = super::super::repl::agent_repl_parse_cell(&command.source);
+    let value =
+        super::inspection::classify(&command.source, context.state.command_session.as_ref());
     CliReplCommandResult::ok(
         context.command_id,
         command_name,
@@ -351,7 +310,7 @@ fn result_from_report(
                 command_name,
                 CliReplCommandEvidence::Empty,
                 ReplCommandDiagnostic::error(
-                    ReplCommandDiagnosticCode::HostError,
+                    ReplCommandDiagnosticCode::MissingEvidence,
                     format!(
                         "CLI command `{command_name}` reported success without result evidence"
                     ),
@@ -375,17 +334,14 @@ fn result_from_report(
 }
 
 impl CliConnectTarget {
-    fn into_agent_repl_connection(
+    pub(super) fn into_agent_repl_connection(
         self,
         options: &AgentReplOptions,
-    ) -> Result<Option<AgentReplConnection>, String> {
+    ) -> Result<Option<AgentReplConnection>, CliConnectError> {
         match self {
             Self::Current => {
                 if options.path.is_none() && options.profile.profile.is_none() {
-                    return Err(
-                        ":connect current requires the REPL to start with a source path or --profile"
-                            .to_owned(),
-                    );
+                    return Err(CliConnectError::NoCurrentSource);
                 }
                 Ok(None)
             }
@@ -462,7 +418,7 @@ mod tests {
     #[test]
     fn successful_cli_report_without_result_evidence_is_a_typed_error() {
         let result = result_from_report(
-            ReplCommandId::new(7),
+            ReplCommandId::default(),
             "trace",
             |value| CliReplCommandEvidence::Trace { value },
             AgentReplCellReport {
@@ -478,14 +434,10 @@ mod tests {
 
         assert_eq!(result.status, ReplCommandStatus::Error);
         assert_eq!(result.evidence, CliReplCommandEvidence::Empty);
-        assert_eq!(
-            result.diagnostics[0].code,
-            ReplCommandDiagnosticCode::HostError
-        );
-        assert!(
-            result.diagnostics[0]
-                .message
-                .contains("without result evidence")
-        );
+        let [diagnostic] = result.diagnostics.as_slice() else {
+            panic!("one missing result must produce one diagnostic")
+        };
+        assert_eq!(diagnostic.code, ReplCommandDiagnosticCode::MissingEvidence);
+        assert_eq!(diagnostic.field.as_deref(), Some("trace"));
     }
 }

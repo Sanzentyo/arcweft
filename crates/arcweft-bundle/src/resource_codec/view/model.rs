@@ -8,7 +8,9 @@ use arcweft_presentation::fx::{
     FxDefinitionArgumentValue, FxDefinitionParameterIndex, FxDefinitionParameterLayoutDigest, FxId,
     FxRuntimeType,
 };
+#[cfg(test)]
 use arcweft_presentation::text_input::{EnterKeyHint, TextInputPurpose};
+
 use arcweft_source::ProductSourceRef;
 use arcweft_text_model::{LineDisplayFrameSnapshot, RichTextDocument};
 pub use arcweft_view::ViewProgramId;

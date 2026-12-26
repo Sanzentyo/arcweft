@@ -69,9 +69,11 @@ pub enum TaskOutcomeBindingError {
     ProgramType(#[from] RuntimeProgramTypeError),
 }
 
-/// Failure to admit a task outcome value through its bound type authority.
-#[derive(Clone, Debug, Error, PartialEq)]
+/// Failure to bind or admit a task outcome through its selected type authority.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum TaskOutcomeValueError {
+    #[error(transparent)]
+    Binding(#[from] TaskOutcomeBindingError),
     #[error("task outcome resource admission failed: {0}")]
     Resource(Box<crate::entry::RuntimeSchemaError>),
     #[error(
@@ -80,11 +82,11 @@ pub enum TaskOutcomeValueError {
     WrongProgramOwner {
         semantic_type: RuntimeSemanticTypeId,
     },
-    #[error("standalone task outcome rejected its value: {0}")]
-    Standalone(String),
+    #[error("standalone task outcome does not satisfy its checked type")]
+    StandaloneTypeMismatch,
     #[error("program task outcome rejected its value: {0}")]
     Program(#[from] RuntimeProgramTypeError),
-    #[error("program task outcome type {semantic_type:?} is not a Result")]
+    #[error("task outcome type {semantic_type:?} is not a Result")]
     NotResult {
         semantic_type: RuntimeSemanticTypeId,
     },
@@ -130,9 +132,7 @@ impl TaskOutcomeTypeView<'_> {
                 if payload.accepts_admitted_value_view(value, &resources.work())? {
                     Ok(())
                 } else {
-                    Err(TaskOutcomeValueError::Standalone(
-                        "runtime payload does not satisfy its checked type".to_owned(),
-                    ))
+                    Err(TaskOutcomeValueError::StandaloneTypeMismatch)
                 }
             }
             Self::Program {
@@ -624,14 +624,11 @@ impl BoundTaskOutcome {
         value: RuntimeValueView<'_>,
     ) -> Result<(), TaskOutcomeValueError> {
         if !self.is_result_type()? {
-            return Err(match &self.ty {
-                BoundTaskOutcomeType::Standalone(_) => TaskOutcomeValueError::Standalone(
-                    "checked payload contract is not a Result type".to_owned(),
-                ),
-                BoundTaskOutcomeType::Program { payload, .. } => TaskOutcomeValueError::NotResult {
-                    semantic_type: *payload,
-                },
-            });
+            let semantic_type = match &self.ty {
+                BoundTaskOutcomeType::Standalone(payload) => payload.semantic_identity_digest(),
+                BoundTaskOutcomeType::Program { payload, .. } => *payload,
+            };
+            return Err(TaskOutcomeValueError::NotResult { semantic_type });
         }
         self.validate_result_case(case, value)
     }

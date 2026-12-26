@@ -1,10 +1,7 @@
 //! Bounded version-one AWFB framing for one Dialogue generation and its
 //! referenced Character package metadata.
 
-use crate::{
-    ArcweftBundle, BundleCodecError, BundleVirtualFileSpace,
-    character_package::BundleCharacterPackage,
-};
+use crate::{ArcweftBundle, BundleCodecError, character_package::BundleCharacterPackage};
 use arcweft_character::{
     catalog::{CharacterCatalog, CharacterVisualManifestEvidence},
     package::{CHARACTER_PACKAGE_MANIFEST_PATH, CharacterLayerPayload, CharacterPackage},
@@ -14,6 +11,7 @@ use arcweft_core::pattern::RuntimeSemanticTypeId;
 use arcweft_core::task::RuntimeProgramOwner;
 use arcweft_core::value::RuntimeCharacterDialogueProducerId;
 use arcweft_dialogue::{CharacterDialogueGenerationDeclaration, CharacterDialogueVisualType};
+use arcweft_id::VirtualPathSpace;
 use std::{collections::BTreeMap, sync::Arc};
 
 const MAGIC: &[u8; 8] = b"AWDG\r\n\x1a\n";
@@ -129,7 +127,7 @@ fn admit_character_inventory(
             .path
             .strip_suffix(&suffix)
             .ok_or_else(|| invalid_package(id, "manifest path is not a Character package root"))?;
-        if root.is_empty() || metadata.manifest.space != BundleVirtualFileSpace::Asset {
+        if root.is_empty() || metadata.manifest.space != VirtualPathSpace::Asset {
             return Err(invalid_package(
                 id,
                 "manifest is not under an asset package root",
@@ -144,7 +142,7 @@ fn admit_character_inventory(
             .ok_or_else(|| invalid_package(id, "manifest file is missing"))?;
         let mut layers = Vec::with_capacity(metadata.layers.len());
         for layer in &metadata.layers {
-            if layer.file.space != BundleVirtualFileSpace::Asset
+            if layer.file.space != VirtualPathSpace::Asset
                 || layer.file.path != format!("{root}/{}", layer.asset_path.as_str())
             {
                 return Err(invalid_package(

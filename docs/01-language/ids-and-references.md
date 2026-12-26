@@ -15,7 +15,7 @@ SemanticHash 内容・意味のfingerprint
 
 通常:
 
-```arcw
+```arcw design
 @flow.opening
 @choice.opening.listen
 @asset:.bg.room
@@ -24,7 +24,7 @@ SemanticHash 内容・意味のfingerprint
 
 境界明示:
 
-```arcw
+```arcw design
 @<activity.truck_game>.run(...)
 @<flow.alice_intro@jj:qtnqlkkm>
 @<say.opening.dream_hint@sem:b3_9f2a1c>
@@ -91,7 +91,7 @@ schema declares that exact path.
 
 コメント:
 
-```arcw
+```arcw module
 /// [[flow.alice_intro]]
 /// [[soft:flow.alice_intro]]
 /// [[say.opening.dream_hint@sem:b3_9f2a1c]]
@@ -99,7 +99,7 @@ schema declares that exact path.
 
 ## 参照レベル
 
-```arcw
+```arcw module
 pub enum ReferenceLevel {
     Mention,
     Soft,
@@ -126,28 +126,21 @@ pub enum ReferenceLevel {
 
 ## ID 自動生成
 
-ID は省略できる。
+下書きでは台詞の ID を省略できる。
 
-```arcw
-flow opening(state: GameState) {
-    say alice "おはよう。"
+```arcw module
+pub character alice { display = "アリス" }
+flow opening() {
+    alice: おはよう。[p]
+    alice(id=@.dawn): 晴れたね。[p]
 }
 ```
 
-LSP 表示:
-
-```text
-flow opening(...)   // @flow.opening
-say alice ...       // @say.opening.001
-```
-
-Code Action:
-
-- Insert inferred ID
-- Rename ID
-- Store in registry
-- Copy EntityId
-- Show history
+先頭の行は `@say.flow.opening.001` という仮 ID を持つ。後続の行の
+`@say.flow.opening.dawn` は話者や先頭行の挿入に左右されない。
+翻訳・収録・既読管理の前に LSP の一括編集か
+[`arcw locale stabilize`](localization-dialogue.md#stabilizing-drafts) で仮 ID を確定する。
+他の Flow に移しても同じ行として扱う場合は絶対 ID を使う。
 
 ## 生成規則の設定
 
@@ -176,21 +169,7 @@ crate root: proof ready -> proof.ready
 
 明示 ID は受理した指定値を保持する。module/name の変更から identity を独立させる
 場合は explicit ID を使う。file の移動だけでは canonical module が変わらない限り
-implicit ID は変わらない。生成した content ID の registry policy は別の所有境界である。
-
-```toml
-[id]
-separator = "."
-collision = "error"
-renumber_on_format = false
-
-[id.rules.say]
-pattern = "say.{flow}.{slot:03}"
-slot = "stable_registry_slot"
-scope = "flow"
-```
-
-`seq` は registry で保持し、挿入時に既存 ID をずらさない。
+implicit ID は変わらない。台詞の自動採番はビルド内に限り、変更後の安定性は明示 ID で保証する。
 
 ## 相対 ID と名前付き scope
 
@@ -201,7 +180,7 @@ scope = "flow"
 ID を期待する文脈では、一貫性のため family-relative spelling も使える。
 ただし手書きでは短い `@.suffix` を推奨する。
 
-```arcw
+```arcw design
 flow @.opening {
     goto @flow:.next
 }
@@ -241,7 +220,7 @@ public-id prefix を持つ family を参照する場合は、absolute ID を手�
 推奨する。family が明示されるので、ID を宣言する `@.suffix` と値として
 参照する `@flow:.suffix` / `@asset:.suffix` が混ざらない。
 
-```arcw
+```arcw design
 goto @flow:.next
 include @flow:.intro
 view = @view:.SideDialogue
@@ -274,7 +253,7 @@ Lint policy note: `@...suffix` remains valid syntax for generated code and
 compact authoring, but lint/formatter tooling should recommend
 `@super.super.suffix` when the parent depth is greater than one.
 
-```arcw
+```arcw fragment dialogue
 alice(id=@.greeting):
     おはよう。[p]
 
@@ -285,7 +264,7 @@ choice @.first {
 
 名前付き scope は、lexical scope であると同時に ID namespace として使う。
 
-```arcw
+```arcw fragment narration
 scope rain {
     地の文(id=@.sound):
         扉の向こうから、雨の音がした。[p]
@@ -300,16 +279,15 @@ scope rain {
 ```text
 line id:
   id=@.suffix
-    -> @say.{flow}.{speaker}.{scope_path}.{suffix}
-    -> @say.{flow}.{speaker}.{suffix}                 # scope_path が空の場合
+    -> @say.{complete_flow_id}.{scope_path}.{suffix}
+  id=@say.story.dawn
+    -> @say.story.dawn
 
-omitted line id:
-  -> @say.{flow}.{speaker}.{scope_path}.{stable_slot}
-  -> @say.{flow}.{speaker}.{stable_slot}               # scope_path が空の場合
+omitted line id (draft):
+  -> @say.{complete_flow_id}.{scope_path}.{ordinal:03}
 
 omitted text key:
-  -> @text.{flow}.{speaker}.{scope_path}.{line_suffix_or_slot}
-  -> @text.{flow}.{speaker}.{line_suffix_or_slot}      # scope_path が空の場合
+  @say.{line_path} -> @text.{line_path}
 
 voice key when voice=auto:
   -> @voice.{speaker}.{module_path}.{flow}.{scope_path}.{line_suffix_or_slot}
@@ -331,10 +309,9 @@ choice option id:
     -> {grandparent_choice_or_scope_id}.{suffix}
 ```
 
-The same rule applies to both narration and character dialogue. The current
-speaker segment is inserted before the named-scope path for dialogue IDs:
+台詞と地の文に同じ規則を適用する。話者が変わっても行 ID と本文キーは変わらない。
 
-```arcw
+```arcw fragment narration
 地の文(id=@.rain):
     扉の向こうから、雨の音がした。[p]
 
@@ -342,19 +319,16 @@ alice(id=@.greeting, voice=auto):
     おはよう。[p]
 ```
 
-Ordinary speaker segments are case-sensitive and retain their authored entity
-case. Built-in narrator aliases normalize to `narrator`. Explicit absolute line
-and text identities are restricted to `@say.*` and `@text.*`, respectively;
-other families are rejected instead of being rewritten.
+話者は音声の参照に使う。行 ID の絶対指定には `@say.*`、本文キーには `@text.*` を使う。異なる family の指定はエラーになる。
 
 ```text
 地の文(id=@.rain)
-  -> @say.opening.narrator.rain
-  -> @text.opening.narrator.rain
+  -> @say.flow.opening.rain
+  -> @text.flow.opening.rain
 
 alice(id=@.greeting, voice=auto)
-  -> @say.opening.alice.greeting
-  -> @text.opening.alice.greeting
+  -> @say.flow.opening.greeting
+  -> @text.flow.opening.greeting
   -> @voice.alice.game.routes.opening.opening.greeting
 ```
 
@@ -381,7 +355,7 @@ audio/voice/en-US/alice/game/routes/opening/opening/greeting.ogg
 ```
 
 The checked slot is the relative suffix, the terminal component of an explicit
-absolute line ID, or the allocated stable slot when the ID is omitted. The
+absolute line ID, or the build-local ordinal when the ID is omitted. The
 enclosing module, callable and named scopes stay source-owned in each case.
 
 名前付き scope がない場合、`scope_path` セグメントは空文字として残さず、
@@ -391,7 +365,7 @@ ID から省略する。
 
 Relative ID lowering currently uses the enclosing flow ID plus named `scope`
 segments. For example, `flow @flow.opening` and `scope rain` produce
-`say.opening.alice.rain.greeting` for `alice(id=@.greeting)`.
+`say.flow.opening.rain.greeting` for `alice(id=@.greeting)`.
 
 Declaration headers have a separate authored-surface rule: prefer
 `flow opening`, `proof opening`, and the corresponding local-name form for
@@ -407,7 +381,7 @@ references omit only the family prefix, so the implicit declaration above is
 referenced as `@flow:.game.routes.opening.opening`; the shorter `@flow.opening`
 does not resolve to it. Visibility still follows the declaration module.
 
-```arcw
+```arcw fragment dialogue
 alice(id=@.greeting):
     おはよう。[p]
 
@@ -418,8 +392,8 @@ choice @.first {
 
 ```text
 alice(id=@.greeting)
-  -> @say.opening.alice.greeting
-  -> @text.opening.alice.greeting
+  -> @say.flow.opening.greeting
+  -> @text.flow.opening.greeting
 
 choice @.first
   -> @choice.opening.first
@@ -432,12 +406,12 @@ choice @.first
 
 ```text
 地の文(id=@.sound)
-  -> @say.opening.narrator.rain.sound
-  -> @text.opening.narrator.rain.sound
+  -> @say.flow.opening.rain.sound
+  -> @text.flow.opening.rain.sound
 
 alice(id=@.comment)
-  -> @say.opening.alice.rain.comment
-  -> @text.opening.alice.rain.comment
+  -> @say.flow.opening.rain.comment
+  -> @text.flow.opening.rain.comment
   -> @voice.alice.game.routes.opening.opening.rain.comment
 
 choice @.first
@@ -448,11 +422,9 @@ choice @.first
   -> @text.choice.opening.rain.first.listen
 ```
 
-When a line ID is omitted, the stable ordinal is generated under the same
-flow/speaker/scope prefix. This keeps later insertions stable while making the
-scope visible in localization and voice manifests.
+同じ所有者と名前付き scope の組ごとに、ID を省略した行だけを 001 から数える。先頭に下書きを追加すると後続の仮 ID は変わる。
 
-```arcw
+```arcw fragment narration
 scope rain {
     地の文:
         扉の向こうから、雨の音がした。[p]
@@ -460,13 +432,13 @@ scope rain {
 ```
 
 ```text
-@say.opening.narrator.rain.001
-@text.opening.narrator.rain.001
+@say.flow.opening.rain.001
+@text.flow.opening.rain.001
 ```
 
 `scope` は入れ子にでき、`scope_path` は外側から順に連結する。
 
-```arcw
+```arcw fragment narration
 scope rain {
     scope window {
         地の文(id=@.rattle):
@@ -476,8 +448,8 @@ scope rain {
 ```
 
 ```text
-@say.opening.narrator.rain.window.rattle
-@text.opening.narrator.rain.window.rattle
+@say.flow.opening.rain.window.rattle
+@text.flow.opening.rain.window.rattle
 ```
 
 `scope` は expression block としても使える。この場合も名前は trace / LSP
@@ -485,7 +457,7 @@ scope rain {
 text key の namespace に使う。`scope` 式そのものの値は通常の `{ ... }`
 と同じく最後の式で決まる。
 
-```arcw
+```arcw design
 let can_enter = scope alice_route_check {
     let affection_ok = state.affection[@character.alice] >= 3
     let has_key = state.inventory.contains(@item.alice_key)
@@ -495,7 +467,7 @@ let can_enter = scope alice_route_check {
 
 ID に反映されるのは、その scope 内の ID-bearing construct だけである。
 
-```arcw
+```arcw design
 scope dream {
     let can_enter = {
         let affection_ok = state.affection[@character.alice] >= 3
@@ -522,14 +494,14 @@ choice @.first
 `self.`、`super.`、`crate.` を使う。`parent.` は `super.` の予約
 alias で、formatter は `super.` に正規化する。
 
-```arcw
+```arcw design
 alice(id=@.greeting):       // ID context
 use self.characters.alice // module path context
 ```
 
 Module and import roots are deliberately separate from relative IDs:
 
-```arcw
+```arcw design
 mod crate.game.routes.opening
 mod self.routes.opening
 mod super.shared

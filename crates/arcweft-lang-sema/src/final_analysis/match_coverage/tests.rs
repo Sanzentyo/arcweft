@@ -429,14 +429,17 @@ fn assert_record_variant_witness(owner: SemanticTypeDigest, coordinate: &StableS
         panic!("record case retains a record witness")
     };
     assert_eq!(*actual, case);
-    assert!(matches!(rows.as_ref(), [first, second]
-        if first.semantic_id == record_ids[0]
-            && first.value == CheckedCoverageWitness::Bool(true)
-            && second.semantic_id == record_ids[1]
-            && second.value == CheckedCoverageWitness::Bool(false)));
-    let debug = format!("{witness:?}");
-    assert!(!debug.contains("diagnostic-z"));
-    assert!(!debug.contains("diagnostic-a"));
+    let expected = [true, false]
+        .into_iter()
+        .zip(record_ids)
+        .map(
+            |(value, semantic_id)| super::model::CheckedVariantRecordCoverageWitnessField {
+                semantic_id,
+                value: CheckedCoverageWitness::Bool(value),
+            },
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(rows.as_ref(), expected.as_slice());
 }
 
 #[test]

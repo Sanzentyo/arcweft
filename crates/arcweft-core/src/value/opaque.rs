@@ -36,6 +36,7 @@ pub enum RuntimeDialogueOpaqueRole {
 /// This owner is shared by standard pure-program lowering and runtime value
 /// construction, so neither side can independently invent tuple ordinals.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
 pub enum RuntimeDialogueViewField {
     Character,
     Content,
@@ -43,17 +44,20 @@ pub enum RuntimeDialogueViewField {
     Stage,
     Reveal,
     PrimaryAction,
+    Read,
+}
+
+/// Field values are exact opaque domain roles or checked primitive values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeDialogueViewFieldType {
+    Opaque(RuntimeDialogueOpaqueRole),
+    Bool,
 }
 
 /// Typed, owner-validated payload of one standard `DialogueView` value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeDialogueViewValue {
-    character: RuntimeValue,
-    content: RuntimeValue,
-    occurrence: RuntimeValue,
-    stage: RuntimeValue,
-    reveal: RuntimeValue,
-    primary_action: RuntimeValue,
+    fields: [RuntimeValue; RuntimeDialogueViewField::ALL.len()],
 }
 
 /// Closed data carried by a `DialogueAction` token.
@@ -83,7 +87,7 @@ pub enum RuntimeDialogueValueError {
         field: RuntimeDialogueViewField,
         expected: RuntimeDialogueOpaqueRole,
     },
-    #[error("DialogueView payload does not contain its six canonical fields")]
+    #[error("DialogueView payload has an invalid field layout")]
     InvalidViewPayload,
     #[error("DialogueAction payload violates its closed token schema")]
     InvalidActionPayload,
@@ -244,8 +248,26 @@ impl RuntimeInlineTextValue {
             RuntimeValue::Bool(value) => value.to_string(),
             RuntimeValue::Int(value) => value.to_string(),
             RuntimeValue::UInt(value) => value.to_string(),
+            RuntimeValue::F16(value) if value.is_finite() => {
+                arcweft_primitives::float::format_f16(*value)
+            }
+            RuntimeValue::BF16(value) if value.is_finite() => {
+                arcweft_primitives::float::format_bf16(*value)
+            }
+            RuntimeValue::F128(value) if value.is_finite() => {
+                arcweft_primitives::float::format_f128(*value)
+            }
             RuntimeValue::F32(value) if value.is_finite() => value.to_string(),
             RuntimeValue::F64(value) if value.is_finite() => value.to_string(),
+            RuntimeValue::F16(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "f16" });
+            }
+            RuntimeValue::BF16(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "bf16" });
+            }
+            RuntimeValue::F128(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "f128" });
+            }
             RuntimeValue::F32(_) => {
                 return Err(RuntimeInlineTextValueError::NonFinite { kind: "f32" });
             }
@@ -274,8 +296,26 @@ impl RuntimeInlineTextValue {
             RuntimeValue::Bool(value) => value.to_string(),
             RuntimeValue::Int(value) => value.to_string(),
             RuntimeValue::UInt(value) => value.to_string(),
+            RuntimeValue::F16(value) if value.is_finite() => {
+                arcweft_primitives::float::format_f16(value)
+            }
+            RuntimeValue::BF16(value) if value.is_finite() => {
+                arcweft_primitives::float::format_bf16(value)
+            }
+            RuntimeValue::F128(value) if value.is_finite() => {
+                arcweft_primitives::float::format_f128(value)
+            }
             RuntimeValue::F32(value) if value.is_finite() => value.to_string(),
             RuntimeValue::F64(value) if value.is_finite() => value.to_string(),
+            RuntimeValue::F16(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "f16" });
+            }
+            RuntimeValue::BF16(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "bf16" });
+            }
+            RuntimeValue::F128(_) => {
+                return Err(RuntimeInlineTextValueError::NonFinite { kind: "f128" });
+            }
             RuntimeValue::F32(_) => {
                 return Err(RuntimeInlineTextValueError::NonFinite { kind: "f32" });
             }
@@ -1536,76 +1576,6 @@ impl RuntimeDialogueContentValue {
         Self::try_from_evaluated_bindings_with_effects(artifact, &manifest, evaluated, effects)
     }
 
-    /// AWBC bridge for a verifier-admitted callback list.  AWBC owns its
-    /// runtime type table, so this path deliberately consumes only the
-    /// canonical callback sites after AWBC has checked each callback's
-    /// capture ABI.  It does not fabricate plan-local type IDs in the core
-    /// manifest domain.
-    pub(crate) fn try_from_evaluated_bindings_parts_with_effect_bindings(
-        artifact: RuntimeArtifactFingerprint,
-        template: RuntimeDialogueContentTemplateId,
-        template_digest: RuntimeDialogueContentTemplateDigest,
-        slots: &[crate::plan::RuntimeDialogueContentSlot],
-        evaluated: &[RuntimeDialogueValueBinding],
-        effects: &[RuntimeDialogueContentEffectBinding],
-    ) -> Result<Self, RuntimeDialogueContentValueError> {
-        Self::require_unrestricted_effects(effects)?;
-        let mut value = Self::try_from_evaluated_bindings_parts(
-            artifact,
-            template,
-            template_digest,
-            slots,
-            evaluated,
-        )?;
-        if !RuntimeSchemaLimits::engine_default().permits_sequence_items(effects.len()) {
-            return Err(RuntimeDialogueContentValueError::BindingLimit {
-                actual: effects.len(),
-                maximum: usize::try_from(RuntimeSchemaLimits::engine_default().max_sequence_items)
-                    .unwrap_or(usize::MAX),
-            });
-        }
-        for (index, effect) in effects.iter().enumerate() {
-            let expected = crate::runtime_id::RuntimeDialogueEffectSiteId::from_zero_based(index)
-                .ok_or(RuntimeDialogueContentValueError::NodeLimit {
-                maximum: usize::try_from(RuntimeSchemaLimits::engine_default().max_nodes)
-                    .unwrap_or(usize::MAX),
-            })?;
-            if effect.site() != expected {
-                return Err(RuntimeDialogueContentValueError::NonCanonicalEffectSite {
-                    index,
-                    expected,
-                    actual: effect.site(),
-                });
-            }
-            let remaining = effect.callback().remaining_arity().map_err(|error| {
-                RuntimeDialogueContentValueError::InvalidEffectCallback {
-                    index,
-                    message: error.to_string(),
-                }
-            })?;
-            if matches!(
-                effect.callback().owner(),
-                crate::task::RuntimeProgramOwner::Plan(_)
-            ) && !effect.callback().is_structured_executable_callback()
-            {
-                return Err(RuntimeDialogueContentValueError::InvalidEffectCallback {
-                    index,
-                    message: "structured callback site is not an executable Unit body".to_owned(),
-                });
-            }
-            if remaining != 0 {
-                return Err(RuntimeDialogueContentValueError::InvalidEffectCallback {
-                    index,
-                    message: format!("callback has {remaining} remaining parameters"),
-                });
-            }
-        }
-        value.effects = effects.to_owned().into_boxed_slice();
-        value.validate_structure(RuntimeSchemaLimits::engine_default())?;
-        value.validate_runtime_graph(RuntimeSchemaLimits::engine_default())?;
-        Ok(value)
-    }
-
     /// Packages the AWBC-owned values and callbacks by transferring each
     /// evaluated value exactly once into the final Content envelope.
     pub(crate) fn try_from_evaluated_bindings_parts_with_effect_bindings_owned(
@@ -2616,38 +2586,49 @@ impl RuntimeDialogueOpaqueRole {
 }
 
 impl RuntimeDialogueViewField {
-    /// Canonical payload order used by both projection bytecode and values.
-    pub const ALL: [Self; 6] = [
+    /// Canonical payload order used by projection bytecode, authoring and values.
+    pub const ALL: [Self; 7] = [
         Self::Character,
         Self::Content,
         Self::Occurrence,
         Self::Stage,
         Self::Reveal,
         Self::PrimaryAction,
+        Self::Read,
     ];
 
-    #[must_use]
     pub const fn ordinal(self) -> u32 {
+        self as u32
+    }
+
+    /// Field spelling for the standard source record.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Character => 0,
-            Self::Content => 1,
-            Self::Occurrence => 2,
-            Self::Stage => 3,
-            Self::Reveal => 4,
-            Self::PrimaryAction => 5,
+            Self::Character => "character",
+            Self::Content => "content",
+            Self::Occurrence => "occurrence",
+            Self::Stage => "stage",
+            Self::Reveal => "reveal",
+            Self::PrimaryAction => "primary_action",
+            Self::Read => "read",
         }
     }
 
-    #[must_use]
-    pub const fn role(self) -> RuntimeDialogueOpaqueRole {
-        match self {
-            Self::Character => RuntimeDialogueOpaqueRole::Character,
-            Self::Content => RuntimeDialogueOpaqueRole::Content,
-            Self::Occurrence => RuntimeDialogueOpaqueRole::Occurrence,
-            Self::Stage => RuntimeDialogueOpaqueRole::Stage,
-            Self::Reveal => RuntimeDialogueOpaqueRole::Reveal,
-            Self::PrimaryAction => RuntimeDialogueOpaqueRole::Action,
-        }
+    pub fn resolve(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.name() == name)
+    }
+
+    pub const fn value_type(self) -> RuntimeDialogueViewFieldType {
+        use RuntimeDialogueOpaqueRole as Role;
+        RuntimeDialogueViewFieldType::Opaque(match self {
+            Self::Character => Role::Character,
+            Self::Content => Role::Content,
+            Self::Occurrence => Role::Occurrence,
+            Self::Stage => Role::Stage,
+            Self::Reveal => Role::Reveal,
+            Self::PrimaryAction => Role::Action,
+            Self::Read => return RuntimeDialogueViewFieldType::Bool,
+        })
     }
 }
 
@@ -2659,19 +2640,17 @@ impl RuntimeDialogueViewValue {
         stage: RuntimeValue,
         reveal: RuntimeValue,
         primary_action: RuntimeValue,
+        read: bool,
     ) -> Result<Self, RuntimeDialogueValueError> {
-        let value = Self {
+        Self::from_fields([
             character,
             content,
             occurrence,
             stage,
             reveal,
             primary_action,
-        };
-        for field in RuntimeDialogueViewField::ALL {
-            value.validate_field(field)?;
-        }
-        Ok(value)
+            RuntimeValue::Bool(read),
+        ])
     }
 
     pub fn try_from_runtime_value(value: &RuntimeValue) -> Result<Self, RuntimeDialogueValueError> {
@@ -2679,66 +2658,50 @@ impl RuntimeDialogueViewValue {
         let RuntimeValue::Tuple(fields) = payload else {
             return Err(RuntimeDialogueValueError::InvalidViewPayload);
         };
-        let [
-            character,
-            content,
-            occurrence,
-            stage,
-            reveal,
-            primary_action,
-        ] = fields.as_slice()
-        else {
-            return Err(RuntimeDialogueValueError::InvalidViewPayload);
-        };
-        Self::try_new(
-            character.clone(),
-            content.clone(),
-            occurrence.clone(),
-            stage.clone(),
-            reveal.clone(),
-            primary_action.clone(),
-        )
+        let fields: &[RuntimeValue; RuntimeDialogueViewField::ALL.len()] = fields
+            .as_slice()
+            .try_into()
+            .map_err(|_| RuntimeDialogueValueError::InvalidViewPayload)?;
+        Self::from_fields(fields.clone())
+    }
+
+    fn from_fields(
+        fields: [RuntimeValue; RuntimeDialogueViewField::ALL.len()],
+    ) -> Result<Self, RuntimeDialogueValueError> {
+        let view = Self { fields };
+        for field in RuntimeDialogueViewField::ALL {
+            match field.value_type() {
+                RuntimeDialogueViewFieldType::Bool => {
+                    if !matches!(view.field(field), RuntimeValue::Bool(_)) {
+                        return Err(RuntimeDialogueValueError::InvalidViewPayload);
+                    }
+                }
+                RuntimeDialogueViewFieldType::Opaque(expected) => {
+                    let invalid =
+                        || RuntimeDialogueValueError::InvalidViewFieldOwner { field, expected };
+                    if expected == RuntimeDialogueOpaqueRole::Content {
+                        RuntimeDialogueContentValue::try_from_runtime_value(view.field(field))
+                            .map_err(|_| invalid())?;
+                    } else {
+                        exact_dialogue_payload(view.field(field), expected)
+                            .map_err(|_| invalid())?;
+                    }
+                }
+            }
+        }
+        Ok(view)
     }
 
     #[must_use]
     pub fn field(&self, field: RuntimeDialogueViewField) -> &RuntimeValue {
-        match field {
-            RuntimeDialogueViewField::Character => &self.character,
-            RuntimeDialogueViewField::Content => &self.content,
-            RuntimeDialogueViewField::Occurrence => &self.occurrence,
-            RuntimeDialogueViewField::Stage => &self.stage,
-            RuntimeDialogueViewField::Reveal => &self.reveal,
-            RuntimeDialogueViewField::PrimaryAction => &self.primary_action,
-        }
+        &self.fields[field as usize]
     }
 
     pub fn into_runtime_value(self) -> RuntimeValue {
         wrap_dialogue_payload(
             RuntimeDialogueOpaqueRole::View,
-            RuntimeValue::Tuple(vec![
-                self.character,
-                self.content,
-                self.occurrence,
-                self.stage,
-                self.reveal,
-                self.primary_action,
-            ]),
+            RuntimeValue::Tuple(self.fields.into()),
         )
-    }
-
-    fn validate_field(
-        &self,
-        field: RuntimeDialogueViewField,
-    ) -> Result<(), RuntimeDialogueValueError> {
-        let expected = field.role();
-        if field == RuntimeDialogueViewField::Content {
-            return RuntimeDialogueContentValue::try_from_runtime_value(self.field(field))
-                .map(|_| ())
-                .map_err(|_| RuntimeDialogueValueError::InvalidViewFieldOwner { field, expected });
-        }
-        exact_dialogue_payload(self.field(field), expected)
-            .map(|_| ())
-            .map_err(|_| RuntimeDialogueValueError::InvalidViewFieldOwner { field, expected })
     }
 }
 
@@ -3529,8 +3492,17 @@ mod tests {
             wrap(RuntimeDialogueOpaqueRole::Stage),
             wrap(RuntimeDialogueOpaqueRole::Reveal),
             RuntimeDialogueActionValue::None.into_runtime_value(),
+            true,
         )
         .expect("canonical dialogue fields admit");
+        for (index, field) in RuntimeDialogueViewField::ALL.into_iter().enumerate() {
+            assert_eq!(field as usize, index);
+            assert_eq!(RuntimeDialogueViewField::resolve(field.name()), Some(field));
+        }
+        assert_eq!(
+            view.field(RuntimeDialogueViewField::Read),
+            &RuntimeValue::Bool(true)
+        );
         let runtime_value = view.clone().into_runtime_value();
         assert_eq!(
             RuntimeDialogueViewValue::try_from_runtime_value(&runtime_value),
@@ -3555,6 +3527,7 @@ mod tests {
                 wrap(RuntimeDialogueOpaqueRole::Stage),
                 wrap(RuntimeDialogueOpaqueRole::Reveal),
                 forged_action,
+                false,
             ),
             Err(RuntimeDialogueValueError::InvalidViewFieldOwner {
                 field: RuntimeDialogueViewField::PrimaryAction,

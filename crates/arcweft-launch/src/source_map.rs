@@ -55,6 +55,19 @@ impl ManifestSourceMap {
         Ok(Self { document, entries })
     }
 
+    /// Reissue ranges only on the same text. The accepted map and its
+    /// document remain one unit throughout the namespace change.
+    pub(crate) fn into_namespace(
+        mut self,
+        id: arcweft_source::SourceDocumentId,
+    ) -> Result<Self, arcweft_source::SourceSpanError> {
+        self.document = Arc::new(self.document.with_id(id));
+        for span in self.entries.values_mut() {
+            *span = self.document.span(span.range())?;
+        }
+        Ok(self)
+    }
+
     pub(crate) const fn document(&self) -> &Arc<SourceDocument> {
         &self.document
     }

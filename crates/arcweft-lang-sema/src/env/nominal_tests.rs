@@ -710,7 +710,11 @@ fn standard_environment_projects_domain_and_structural_nominals_exactly() {
 
     for (name, expected_producer, argument) in [
         ("Watch", "std.watch", TypeKind::Bool),
-        ("Sample", "std.sample", TypeKind::F32),
+        (
+            "Sample",
+            "std.sample",
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+        ),
     ] {
         let record = environment
             .nominal_catalog()

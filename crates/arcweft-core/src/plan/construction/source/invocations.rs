@@ -48,10 +48,9 @@ pub(in crate::plan) enum RuntimeInvocationSourceError {
     },
     #[error("invocation source arithmetic overflow")]
     Arithmetic,
-    #[error("invocation source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("invocation source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("invocation source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("invalid invocation source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("invocation source {kind} reference {actual} is outside 1..={maximum}")]
@@ -205,8 +204,8 @@ impl<'a> PreparedRuntimeInvocationSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = cursor::Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = cursor::Cursor::with_limits(bytes, limits);
             let mut counts = Counts::new(limits);
             let roots = cursor.header(&mut counts)?;
             for _ in 0..roots {
@@ -251,8 +250,8 @@ impl<'a> PreparedRuntimeInvocationSources<'a> {
         source.meter.status()?;
         let result = (|| {
             namespace(source, self.limits, functions)?;
-            charge(&mut source.meter, self.bytes.len())?;
-            let mut cursor = cursor::Cursor::new(self.bytes, self.limits);
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
+            let mut cursor = cursor::Cursor::with_limits(self.bytes, self.limits);
             let mut counts = Counts::new(self.limits);
             let roots = cursor.header(&mut counts)?;
             for _ in 0..roots {
@@ -286,7 +285,7 @@ impl<'a> PreparedRuntimeInvocationSources<'a> {
                 let row = cursor.schema(&mut counts)?;
                 let flow = row.flow.materialize(self.limits)?;
                 let mut parameters = Vec::with_capacity(row.parameter_count);
-                let mut inputs = cursor::Cursor::new(row.parameters, self.limits);
+                let mut inputs = cursor::Cursor::with_limits(row.parameters, self.limits);
                 for _ in 0..row.parameter_count {
                     parameters.push(inputs.parameter()?.materialize());
                 }
@@ -406,14 +405,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

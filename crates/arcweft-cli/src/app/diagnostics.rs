@@ -1,7 +1,7 @@
 use annotate_snippets::{Annotation, AnnotationKind, Group, Level, Patch, Renderer, Snippet};
 use arcweft_source::{
     Diagnostic, DiagnosticCommand, DiagnosticLabel, DiagnosticLabelStyle, DiagnosticSeverity,
-    SourceDocument, SourceDocumentIdentity, SourceSpan,
+    SourceDocument, SourceDocumentIdentity, SourceEdit, SourceSpan,
 };
 use std::io::{self, IsTerminal};
 
@@ -10,9 +10,10 @@ pub(in crate::app) struct DiagnosticEmitter {
     renderer: Renderer,
 }
 
-/// Source text and display path used while rendering one direct-source diagnostic batch.
-pub(in crate::app) struct DiagnosticSource<'a> {
-    document: &'a SourceDocument,
+/// One direct source, or the exact set of revisions used by a linked diagnostic.
+pub(in crate::app) enum DiagnosticSource<'a> {
+    Direct(&'a SourceDocument),
+    Project(&'a arcweft_compiler::project::ProjectCompileDiagnostic),
 }
 
 impl DiagnosticEmitter {
@@ -62,16 +63,28 @@ pub(in crate::app) fn emit_diagnostics(document: &SourceDocument, diagnostics: &
 
 impl<'a> DiagnosticSource<'a> {
     pub(in crate::app) const fn new(document: &'a SourceDocument) -> Self {
-        Self { document }
+        Self::Direct(document)
     }
 
-    fn text(&self) -> &'a str {
-        self.document.text()
+    fn document_for(&self, identity: &SourceDocumentIdentity) -> Option<&'a SourceDocument> {
+        match self {
+            Self::Direct(document) => (document.identity() == identity).then_some(*document),
+            Self::Project(diagnostic) => diagnostic
+                .source_for(identity)
+                .map(arcweft_compiler::project::ProjectDiagnosticSource::document),
+        }
     }
 
-    fn path_for(&self, identity: &SourceDocumentIdentity) -> Option<String> {
-        (identity == self.document.identity())
-            .then(|| self.document.display_name().display_name().to_owned())
+    fn patch(&self, edit: &SourceEdit) -> Option<Snippet<'a, Patch<'a>>> {
+        let document = self.document_for(edit.span().source())?;
+        Some(
+            Snippet::source(document.text())
+                .path(document.display_name().display_name())
+                .patch(Patch::new(
+                    edit.span().range().as_range(),
+                    edit.replacement().to_owned(),
+                )),
+        )
     }
 }
 
@@ -133,13 +146,8 @@ fn diagnostic_groups_with_optional_source<'source>(
         );
         if let Some(source) = source {
             for edit in suggestion.edits() {
-                if let Some(path) = source.path_for(edit.span().source()) {
-                    suggestion_group = suggestion_group.element(
-                        Snippet::source(source.text()).path(path).patch(Patch::new(
-                            edit.span().range().as_range(),
-                            edit.replacement().to_owned(),
-                        )),
-                    );
+                if let Some(snippet) = source.patch(edit) {
+                    suggestion_group = suggestion_group.element(snippet);
                 } else {
                     suggestion_group = suggestion_group.element(stale_span_note());
                 }
@@ -178,9 +186,10 @@ fn snippet_for_span<'source>(
     source: &'source DiagnosticSource<'source>,
     span: &SourceSpan,
 ) -> Option<Snippet<'source, Annotation<'source>>> {
+    let document = source.document_for(span.source())?;
     Some(
-        Snippet::source(source.text())
-            .path(source.path_for(span.source())?)
+        Snippet::source(document.text())
+            .path(document.display_name().display_name())
             .annotation(AnnotationKind::Primary.span(span.range().as_range())),
     )
 }
@@ -194,7 +203,8 @@ fn snippet_for_label<'source>(
         DiagnosticLabelStyle::Secondary => AnnotationKind::Context,
     };
     let annotation = annotation_kind.span(label.span().range().as_range());
-    let snippet = Snippet::source(source.text()).path(source.path_for(label.span().source())?);
+    let document = source.document_for(label.span().source())?;
+    let snippet = Snippet::source(document.text()).path(document.display_name().display_name());
     if let Some(message) = label.message() {
         Some(snippet.annotation(annotation.label(message.to_owned())))
     } else {
@@ -215,197 +225,6 @@ fn level_for(severity: DiagnosticSeverity) -> Level<'static> {
         DiagnosticSeverity::Warning => Level::WARNING,
         DiagnosticSeverity::Info => Level::INFO,
         DiagnosticSeverity::Hint => Level::HELP.with_name(Some("hint")),
-    }
-}
-
-#[cfg(test)]
-mod renderer_tests {
-    use super::*;
-    use arcweft_core::effect::{
-        RuntimeAssertion, RuntimeAssertionFailure, RuntimeAssertionGuardId, RuntimeAssertionProfile,
-    };
-    use arcweft_lang_syntax::{incremental::SyntaxDatabase, parser::ParseOptions};
-    use arcweft_source::{
-        DiagnosticApplicability, DiagnosticCommand, DiagnosticLabel, DiagnosticSuggestion,
-        SourceDocumentId, SourceEdit, SourceName, SourceRange, identity::SourceSnapshotId,
-    };
-    use arcweft_tooling::runtime_diagnostic::project_persisted_assertion_failure;
-    use std::sync::Arc;
-
-    fn document(text: &str) -> SourceDocument {
-        SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-project://game/game.arcw")
-                .expect("test document id"),
-            SourceName::path("game.arcw"),
-            text,
-        )
-        .expect("test source document")
-    }
-
-    #[test]
-    fn plain_renderer_includes_code_label_and_patch() {
-        let source = "flow @flow.opening {\n}\n";
-        let document = document(source);
-        let span = document.span(SourceRange::new(5, 18)).expect("test span");
-        let diagnostic = Diagnostic::new(DiagnosticSeverity::Hint, "explicit id")
-            .with_code("AWF0103")
-            .with_label(DiagnosticLabel::primary(
-                span.clone(),
-                Some("style::explicit_decl_id".to_owned()),
-            ))
-            .with_suggestion(
-                DiagnosticSuggestion::new(
-                    "replace explicit id with compact form",
-                    DiagnosticApplicability::MachineApplicable,
-                )
-                .with_edit(SourceEdit::new(span, "opening")),
-            )
-            .with_command(
-                DiagnosticCommand::new("arcweft.verify.showObligation", "Show proof obligation")
-                    .with_argument("obligation.0001"),
-            );
-        let source = DiagnosticSource::new(&document);
-        let groups = diagnostic_groups(&diagnostic, &source);
-        let rendered = Renderer::plain().render(&groups);
-        assert!(rendered.contains("hint[AWF0103]: explicit id"));
-        assert!(rendered.contains("style::explicit_decl_id"));
-        assert!(rendered.contains("replace explicit id with compact form"));
-        assert!(rendered.contains("+ flow opening"));
-        assert!(rendered.contains("arcweft.verify.showObligation"));
-    }
-
-    #[test]
-    fn plain_renderer_includes_verifier_proof_stub_patch_preview() {
-        let source = "flow opening {\n}\n";
-        let document = document(source);
-        let span = document
-            .span(SourceRange::new(source.len(), source.len()))
-            .expect("test insertion span");
-        let diagnostic = Diagnostic::new(
-            DiagnosticSeverity::Warning,
-            "lifetime promotion requires proof",
-        )
-        .with_code("AWF0703")
-        .with_suggestion(
-            DiagnosticSuggestion::new(
-                "Generate proof stub",
-                DiagnosticApplicability::HasPlaceholders,
-            )
-            .with_edit(SourceEdit::new(
-                span,
-                "\n\nproof obligation_0001 {\n    // TODO: prove it\n    check _\n}\n",
-            )),
-        );
-        let source = DiagnosticSource::new(&document);
-        let groups = diagnostic_groups(&diagnostic, &source);
-        let rendered = Renderer::plain().render(&groups);
-
-        assert!(rendered.contains("warning[AWF0703]: lifetime promotion requires proof"));
-        assert!(rendered.contains("Generate proof stub"));
-        assert!(rendered.contains("+ proof obligation_0001"));
-        assert!(rendered.contains("+     check _"));
-    }
-
-    #[test]
-    fn plain_renderer_includes_verifier_unsafe_audit_patch_preview() {
-        let source = "flow audit_demo {\n    unsafe lifetime @unsafe.cache_last_line {\n        let summary = promote_unchecked('flow)\n    }\n}\n";
-        let marker = "@unsafe.cache_last_line {";
-        let start = source.find(marker).expect("unsafe lifetime marker") + marker.len() - 1;
-        let document = document(source);
-        let span = document
-            .span(SourceRange::new(start, start + 1))
-            .expect("test replacement span");
-        let diagnostic = Diagnostic::new(
-            DiagnosticSeverity::Warning,
-            "unsafe lifetime audit `unsafe.cache_last_line` must include string reason and SAFETY docs",
-        )
-        .with_code("AWF0703")
-        .with_suggestion(
-            DiagnosticSuggestion::new(
-                "Generate unsafe lifetime audit metadata",
-                DiagnosticApplicability::HasPlaceholders,
-            )
-            .with_edit(SourceEdit::new(
-                span,
-                " reason = _\n{\n    /// SAFETY: TODO: justify this unsafe lifetime block.",
-            )),
-        );
-        let source = DiagnosticSource::new(&document);
-        let groups = diagnostic_groups(&diagnostic, &source);
-        let rendered = Renderer::plain().render(&groups);
-
-        assert!(rendered.contains(
-            "warning[AWF0703]: unsafe lifetime audit `unsafe.cache_last_line` must include string reason and SAFETY docs"
-        ));
-        assert!(rendered.contains("Generate unsafe lifetime audit metadata"));
-        assert!(rendered.contains("reason = _"));
-        assert!(rendered.contains("/// SAFETY: TODO"));
-    }
-
-    #[test]
-    fn plain_renderer_preserves_typed_parser_code_without_injecting_kind_label() {
-        let source = "pub view Card() {\n    export part as heading\n    Panel()\n}\n";
-        let document = Arc::new(document(source));
-        let mut syntax = SyntaxDatabase::try_new().expect("syntax database");
-        let parsed = syntax
-            .parse_initial(
-                SourceSnapshotId::initial(document.display_name().clone()),
-                Arc::clone(&document),
-                ParseOptions::default(),
-            )
-            .expect("source attaches");
-        let syntax_diagnostic = parsed
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| diagnostic.code() == "syntax.view.export_missing_local")
-            .expect("typed parser diagnostic");
-        let mut diagnostic =
-            Diagnostic::new(DiagnosticSeverity::Error, syntax_diagnostic.message())
-                .with_code(syntax_diagnostic.code())
-                .with_label(DiagnosticLabel::primary(
-                    syntax_diagnostic.primary().clone(),
-                    None,
-                ));
-        if let Some(related) = syntax_diagnostic.related() {
-            diagnostic = diagnostic.with_label(DiagnosticLabel::secondary(
-                related.clone(),
-                Some("related syntax recovery".to_owned()),
-            ));
-        }
-        let source = DiagnosticSource::new(document.as_ref());
-        let groups = diagnostic_groups(&diagnostic, &source);
-        let rendered = Renderer::plain().render(&groups);
-
-        assert!(rendered.contains(
-            "error[syntax.view.export_missing_local]: View export requires a dotted name"
-        ));
-        assert!(!rendered.contains("Missing local View part name"));
-    }
-
-    #[test]
-    fn plain_renderer_consumes_shared_runtime_assertion_diagnostic() {
-        let source = "flow checks { assert.check(ready) }\n";
-        let document = document(source);
-        let condition_start = source.find("ready").expect("condition source");
-        let condition_span = document
-            .span(SourceRange::new(
-                condition_start,
-                condition_start + "ready".len(),
-            ))
-            .expect("condition span");
-        let failure = RuntimeAssertionFailure::new(RuntimeAssertion::new(
-            RuntimeAssertionGuardId::try_from_bytes([0x41; 16]).expect("fixture guard"),
-            "ready".to_owned(),
-            "runtime condition failed".to_owned(),
-            RuntimeAssertionProfile::Always,
-        ));
-        let diagnostic = project_persisted_assertion_failure(&failure, Some(condition_span))
-            .to_source_diagnostic();
-        let source = DiagnosticSource::new(&document);
-        let rendered = Renderer::plain().render(&diagnostic_groups(&diagnostic, &source));
-
-        assert!(rendered.contains("error[runtime.assertion_failed]: runtime condition failed"));
-        assert!(rendered.contains("ready"));
     }
 }
 

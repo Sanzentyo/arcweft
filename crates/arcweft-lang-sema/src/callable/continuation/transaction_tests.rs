@@ -202,8 +202,22 @@ fn batch_restore_retries_after_relation_preflight_aborts_and_rolls_back_as_one()
         PreparedCallGraphMutationFailure::Control(Exhausted)
     ));
     assert_eq!(sources.len(), 2);
-    assert_eq!(sources[0].site_states().unwrap()[0].0, first_site);
-    assert_eq!(sources[1].site_states().unwrap()[0].0, second_site);
+    assert_eq!(
+        sources[0]
+            .site_states()
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [first_site]
+    );
+    assert_eq!(
+        sources[1]
+            .site_states()
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [second_site]
+    );
     assert_eq!(graph.sites().count(), 0);
     assert!(rows.iter().all(|row| !retained(&mut graph, row)));
     graph.restore_deltas(&target, sources, &mut work).unwrap();

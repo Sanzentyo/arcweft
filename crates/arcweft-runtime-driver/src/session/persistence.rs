@@ -445,8 +445,7 @@ impl BundleSession {
             &executable.program,
             &self.installed_presentation_image().program,
             executable.character_dialogue_schema.as_deref(),
-        )
-        .map_err(|message| BundleSessionSaveError::Encode { message })?;
+        )?;
         arcweft_save::encode_typed_json_save(
             &payload,
             arcweft_save::SaveSchemaId::new(BUNDLE_SESSION_SAVE_SCHEMA_ID),
@@ -602,9 +601,6 @@ impl BundleSession {
             .program
             .admit_retained_roots(&mut admission, |admission| {
                 snapshot.view_runtime.admit_resources(admission)
-            })
-            .map_err(|error| BundleSessionSaveError::ViewRuntime {
-                message: error.to_string(),
             })?;
         snapshot.admit_executor(&owner, &mut admission)?;
         snapshot
@@ -1270,9 +1266,7 @@ fn admit_session_save(
     visitor.visit_payload(&payload)?;
     validate_retained_asset_inventory(&payload, visitor.assets)?;
     SessionRestoreValueValidator::new(validator).visit_payload(&payload)?;
-    payload
-        .into_admitted_snapshot(&owner, view_program, dialogue_schema)
-        .map_err(|message| BundleSessionSaveError::Decode { message })
+    payload.into_admitted_snapshot(&owner, view_program, dialogue_schema)
 }
 
 fn validate_retained_asset_inventory<P, V, S>(
@@ -1335,6 +1329,18 @@ fn validate_dialogue_content_frames(
     presentation: &BundlePresentationSnapshot,
 ) -> Result<(), BundleSessionSaveError> {
     let catalog = &runtime.dialogue_content;
+    if let Some(line) = presentation
+        .dialogue
+        .read_lines()
+        .find(|line| !catalog.accepts_read_key(line))
+    {
+        return Err(BundleSessionSaveError::Presentation {
+            message: format!(
+                "read history contains an unknown or provisional line {}",
+                line.public_label()
+            ),
+        });
+    }
     for dialogue in presentation.dialogue.iter() {
         for entry in dialogue.entries() {
             let frame = entry.frame();

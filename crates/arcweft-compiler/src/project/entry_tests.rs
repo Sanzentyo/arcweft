@@ -330,10 +330,7 @@ fn sel_005_checks_selected_entry_identity_and_kind_before_runtime_lowering() {
     );
     let missing = compile_attached_project(&missing_project, &missing_context)
         .expect_err("missing selected entry is rejected");
-    assert_eq!(
-        missing.stage(),
-        ProjectCompileStage::EntrySelection.as_str()
-    );
+    assert_eq!(missing.stage(), ProjectCompileStage::EntrySelection);
     assert!(missing.diagnostics().iter().any(|diagnostic| {
         diagnostic
             .diagnostic()
@@ -348,10 +345,7 @@ fn sel_005_checks_selected_entry_identity_and_kind_before_runtime_lowering() {
     );
     let mismatch = compile_attached_project(&mismatch_project, &mismatch_context)
         .expect_err("entry kind mismatch is rejected");
-    assert_eq!(
-        mismatch.stage(),
-        ProjectCompileStage::EntrySelection.as_str()
-    );
+    assert_eq!(mismatch.stage(), ProjectCompileStage::EntrySelection);
     assert!(mismatch.diagnostics().iter().any(|diagnostic| {
         diagnostic
             .diagnostic()
@@ -392,6 +386,39 @@ entry cli @entry.cli.main {
         entry.binding,
         EntryBindingIdentity::from_bytes(*checked.binding_digest().as_bytes())
     );
+}
+
+#[test]
+fn runtime_snapshot_uses_only_emitted_entries_even_under_the_same_profile() {
+    use crate::incremental::{
+        BuildSnapshotRequest, runtime_plan_artifact_key, snapshot_compiled_project,
+    };
+
+    let source = r"
+entry cli @entry.left { goto @flow.left }
+entry cli @entry.right { goto @flow.right }
+flow left() -> i32 { return 1i32 }
+flow right() -> i32 { return 2i32 }
+";
+    let build = |selected: &str| {
+        let (sources, context) = entry_project(source, selected, ProjectEntrySelectionKind::Cli);
+        let compiled = compile_attached_project(&sources, &context).unwrap();
+        assert_eq!(compiled.analysis_lease().checked_entries().len(), 2);
+        let snapshot = snapshot_compiled_project(
+            &sources,
+            &compiled,
+            BuildSnapshotRequest {
+                build_id: "build".to_owned(),
+                compiler_build_id: "compiler".to_owned(),
+                target_triple: "target".to_owned(),
+                target_features: Vec::new(),
+                profile: "one-profile".to_owned(),
+            },
+        );
+        assert_eq!(snapshot.selected_entries(), &[selected]);
+        runtime_plan_artifact_key(&snapshot, &compiled)
+    };
+    assert_ne!(build("entry.left"), build("entry.right"));
 }
 
 #[test]
@@ -491,16 +518,14 @@ fn stateful_project_lowering_requires_explicit_adapter_command_policy() {
     let error = compile_attached_project(&project, &context)
         .expect_err("an absent adapter policy must not become an implicit deny-all policy");
 
+    assert_eq!(error.stage(), ProjectCompileStage::RuntimePlanLower);
+    let [failure] = error.diagnostics() else {
+        panic!("one command policy rejection: {error:?}")
+    };
     assert_eq!(
-        error.stage(),
-        ProjectCompileStage::RuntimePlanLower.as_str()
+        failure.diagnostic().code().unwrap().as_str(),
+        "compiler.entry.missing_command_policy"
     );
-    assert!(error.diagnostics().iter().any(|diagnostic| {
-        diagnostic
-            .diagnostic()
-            .message()
-            .contains("requires an explicit selected-adapter command constructor policy")
-    }));
 }
 
 #[test]
@@ -578,7 +603,7 @@ entry agent @entry.agent.smoke {
 }
 
 #[test]
-fn dense_numeric_bench_entries_preserve_all_four_checked_contract_roles() {
+fn dense_numeric_bench_entries_preserve_all_checked_contract_roles() {
     let mut bindings = BTreeSet::new();
     for ty in arcweft_core::math::RuntimeDenseNumericType::ALL {
         let source = format!(
@@ -1339,7 +1364,7 @@ entry agent @entry.agent.controller {
     let report = runner
         .run_controller_bundle(&decoded, AgentControllerRunConfig::default())
         .expect("decoded exact Agent artifact runs");
-    assert!(report.final_status.is_some());
+    assert_eq!(report.exit.returned(), Some(".Ok(...)"));
 
     let mut tampered = decoded;
     tampered.agent.as_mut().unwrap().entry_binding_hash = StableHash::from_blake3_bytes([9; 32]);

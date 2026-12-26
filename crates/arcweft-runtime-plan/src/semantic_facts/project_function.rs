@@ -559,7 +559,12 @@ impl RuntimeProjectFunctionCallPlan {
             }
             RuntimeProjectFunctionCallOutcome::Invoke { instance }
                 if instance.callable() != callable.runtime()
-                    || instance.group() != completed_group =>
+                    || (instance.group() != completed_group
+                        && !(matches!(&input, RuntimeProjectFunctionCallInput::Direct)
+                            && completed_group.get().checked_add(1)
+                                == Some(instance.group().get())
+                            && matches!(application_type.shape(), RuntimeTypeShape::Function {result,..}
+                            if matches!(result.shape(), RuntimeTypeShape::Function {parameters,..} if parameters.len() == 1)))) =>
             {
                 return Err(RuntimeProjectFunctionFactError::InstanceKeyMismatch);
             }
@@ -624,6 +629,24 @@ impl RuntimeProjectFunctionCallPlan {
 
     pub const fn input(&self) -> &RuntimeProjectFunctionCallInput {
         &self.input
+    }
+
+    /// The declared arrow applied after the written group by a data-last
+    /// receiver. The closed instance still owns the original body and groups.
+    pub(crate) fn receiver_application(
+        &self,
+    ) -> Option<(&RuntimeNormalizedType, &RuntimeNormalizedType)> {
+        let instance = self.outcome.instance()?;
+        if instance.group() == self.position.group() {
+            return None;
+        }
+        let RuntimeTypeShape::Function { result: arrow, .. } = self.application_type.shape() else {
+            unreachable!("validated application type");
+        };
+        let RuntimeTypeShape::Function { parameters, .. } = arrow.shape() else {
+            unreachable!("validated receiver arrow");
+        };
+        Some((arrow, &parameters[0]))
     }
 
     pub const fn current_group_materialization(

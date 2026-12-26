@@ -15,45 +15,6 @@ use super::{CheckedEvaluatedEffectReference, CheckedExecutableCapture, CheckedPl
 use crate::final_analysis::statement_effects::CompletedStatementEffectFold;
 use arcweft_lang_hir::{identity::ExprId, project::HirRuntimeIteratorWitnessMethodRole};
 
-/// Built-in iteration families whose runtime behavior is language-owned.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum CheckedIteratorFamily {
-    Range,
-    Seq,
-    Stream,
-    Vec,
-    Array,
-    Slice,
-}
-
-impl CheckedIteratorFamily {
-    pub(crate) fn source_item<D: TypeEffectDomain>(
-        source: &TypeKind<D>,
-    ) -> Option<(Self, &TypeKind<D>)> {
-        let (family, item) = match source {
-            TypeKind::Range(item) => (Self::Range, item),
-            TypeKind::Seq(item) => (Self::Seq, item),
-            TypeKind::Stream { item, .. } => (Self::Stream, item),
-            TypeKind::Vec(item) => (Self::Vec, item),
-            TypeKind::Array { item, .. } => (Self::Array, item),
-            TypeKind::Slice(item) => (Self::Slice, item),
-            _ => return None,
-        };
-        Some((family, item))
-    }
-
-    const fn state_kind(self) -> IteratorStateKind {
-        match self {
-            Self::Range => IteratorStateKind::Range,
-            Self::Seq => IteratorStateKind::Seq,
-            Self::Stream => IteratorStateKind::Stream,
-            Self::Vec => IteratorStateKind::Vec,
-            Self::Array => IteratorStateKind::Array,
-            Self::Slice => IteratorStateKind::Slice,
-        }
-    }
-}
-
 /// Generation-bound identity of the selected trait authority.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CheckedTraitIdentity {
@@ -107,7 +68,7 @@ impl CheckedTraitConformance {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckedIteration<D: TypeEffectDomain = CanonicalEffects> {
     Builtin {
-        family: CheckedIteratorFamily,
+        family: IteratorStateKind,
         item: TypeKind<D>,
     },
     Witness {
@@ -182,7 +143,7 @@ impl<D: TypeEffectDomain> CheckedIteration<D> {
     pub(crate) fn iterator_type(&self) -> TypeKind<D> {
         match self {
             Self::Builtin { family, item } => TypeKind::IteratorState {
-                family: family.state_kind(),
+                family: *family,
                 item: Box::new(item.clone()),
             },
             Self::Witness { into_iter, .. } => into_iter.clone(),
@@ -193,7 +154,7 @@ impl<D: TypeEffectDomain> CheckedIteration<D> {
     pub(crate) fn matches_source(&self, source: &TypeKind<D>) -> bool {
         match self {
             Self::Builtin { family, item } => {
-                CheckedIteratorFamily::source_item(source) == Some((*family, item))
+                IteratorStateKind::source_item(source) == Some((*family, item))
             }
             Self::Witness {
                 source: expected, ..

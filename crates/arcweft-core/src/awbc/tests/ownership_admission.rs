@@ -1,8 +1,11 @@
 use super::*;
-use crate::awbc::fiber::FiberCursor;
+use crate::awbc::fiber::{FiberCursor, FiberStateError};
 use crate::awbc::schema::AwbcPlaceReadMode;
+use crate::awbc::value_admission::AwbcValueAdmissionError;
 use crate::entry::RuntimeSchemaLimits;
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
+use crate::program_types::RuntimeProgramTypeError;
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::ownership::RuntimeValueOwnershipAdmissionError;
 use crate::value::{AwbcRuntimeValueSnapshot, RuntimePlaceStorage, RuntimeSeq};
 use std::sync::Arc;
@@ -75,7 +78,7 @@ fn group_application_retained_copy_requires_the_actual_input_proof() {
         .unwrap();
     let mut affine = program;
     make_retained_operand_affine_capable(&mut affine);
-    expect_project_call_rejection(affine, "producer-proven unrestricted CopyValue source");
+    assert_copy_without_proof(&affine, 3, AwbcRegisterId(1));
 }
 
 #[test]
@@ -178,23 +181,23 @@ fn ownership_guard_refines_only_the_checked_value_at_the_exact_cursor() {
         (1, vec![AwbcRegisterId(0)]),
         (2, vec![AwbcRegisterId(0), AwbcRegisterId(1)]),
     ] {
-        assert_eq!(
-            program
-                .copy_proofs_at(FiberCursor {
-                    function: AwbcFunctionId(0),
-                    block: AwbcBlockId(0),
-                    instruction_offset: offset,
-                })
-                .unwrap()
-                .into_iter()
-                .map(|(register, _)| register)
-                .collect::<Vec<_>>(),
-            expected
-        );
+        let checks = program
+            .resume_validation()
+            .copy_proofs_at(FiberCursor {
+                function: AwbcFunctionId(0),
+                block: AwbcBlockId(0),
+                instruction_offset: offset,
+            })
+            .unwrap();
+        let registers = [AwbcRegisterId(0), AwbcRegisterId(1)]
+            .into_iter()
+            .filter(|register| checks.get(register.index()).is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(registers, expected);
     }
     let mut unchecked = program.clone();
     unchecked.instructions[0] = AwbcInstruction::Nop;
-    expect_project_call_rejection(unchecked, "producer-proven unrestricted CopyValue source");
+    assert_copy_without_proof(&unchecked, 1, AwbcRegisterId(0));
     let mut wrong_source = program;
     wrong_source.instructions[0] = AwbcInstruction::RequireUnrestricted {
         value: AwbcRegisterId(1),
@@ -203,6 +206,163 @@ fn ownership_guard_refines_only_the_checked_value_at_the_exact_cursor() {
         wrong_source.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
         Err(AwbcVerifyError::UninitializedRegister { register: 1, .. })
     ));
+}
+
+#[test]
+fn product_resume_proofs_are_bound_to_one_executable_instance() {
+    use crate::awbc::verify::ResumeValidation;
+    use crate::entry::schema::value_encoding::ValueAdmissionOrigin;
+
+    let program = Arc::new(guarded_copy_program());
+    let product = checkpoint_program(&RuntimeProgramOwner::Awbc(Arc::clone(&program)));
+    let cursor = FiberCursor {
+        function: AwbcFunctionId(0),
+        block: AwbcBlockId(0),
+        instruction_offset: 1,
+    };
+    let bound = ResumeValidation::for_owner(&program, Some(product.resumption()));
+    let original = bound.copy_proofs_at(cursor).unwrap();
+    let proof = original.get(0).unwrap();
+    let mut admission = product.retained_value_admission(RuntimeSchemaLimits::engine_default());
+    // Live and inert publication both borrow the admitted proof, including
+    // after the enclosing bank temporarily selects a different program.
+    for origin in [
+        ValueAdmissionOrigin::Live,
+        ValueAdmissionOrigin::InertSnapshot,
+    ] {
+        admission
+            .admit_awbc_fiber(origin, |_, code, _| {
+                let checks = code.copy_proofs_at(cursor).unwrap();
+                assert!(std::ptr::eq(proof, checks.get(0).unwrap()));
+                Ok(())
+            })
+            .unwrap();
+        let foreign = Arc::new((*program).clone());
+        let detached = ResumeValidation::for_owner(&foreign, Some(product.resumption()));
+        let checks = detached.copy_proofs_at(cursor).unwrap();
+        assert_eq!(checks.get(0), Some(proof));
+        assert!(!std::ptr::eq(proof, checks.get(0).unwrap()));
+        admission
+            .with_program_owner(RuntimeProgramOwner::Awbc(foreign), |nested| {
+                nested.admit_awbc_fiber(origin, |_, code, _| {
+                    let checks = code.copy_proofs_at(cursor).unwrap();
+                    assert!(!std::ptr::eq(proof, checks.get(0).unwrap()));
+                    Ok(())
+                })
+            })
+            .unwrap();
+    }
+    let mut altered = Arc::clone(&program);
+    Arc::make_mut(&mut altered).instructions[0] = AwbcInstruction::Nop;
+    assert!(
+        ResumeValidation::for_owner(&altered, Some(product.resumption()))
+            .copy_proofs_at(cursor)
+            .is_err()
+    );
+    for wrong in [
+        FiberCursor {
+            instruction_offset: 3,
+            ..cursor
+        },
+        FiberCursor {
+            block: AwbcBlockId(1),
+            ..cursor
+        },
+        FiberCursor {
+            function: AwbcFunctionId(1),
+            ..cursor
+        },
+    ] {
+        assert!(bound.copy_proofs_at(wrong).is_err());
+    }
+}
+
+#[test]
+fn resume_proofs_use_the_fixed_point_at_the_loop_entry_and_terminator() {
+    let mut program = guarded_copy_program();
+    program.functions[0].blocks.len = 2;
+    let backedge = AwbcTerminator::Jump {
+        target: AwbcBlockId(1),
+    };
+    program.blocks[0].terminator = backedge.clone();
+    program.blocks.push(AwbcBlock {
+        owner: AwbcFunctionId(0),
+        instructions: AwbcTableRange::new(2, 2),
+        terminator: backedge,
+        safe_point: AwbcSafePointKind::LoopBackedge,
+        source_map: None,
+    });
+    program.instructions.extend([
+        AwbcInstruction::CopyValue {
+            dst: AwbcRegisterId(1),
+            src: AwbcRegisterId(0),
+        },
+        AwbcInstruction::Drop {
+            register: AwbcRegisterId(1),
+            policy: AwbcDropPolicy::Default,
+        },
+    ]);
+    let program = Arc::new(program);
+    let product = checkpoint_program(&RuntimeProgramOwner::Awbc(Arc::clone(&program)));
+    let admitted =
+        crate::awbc::verify::ResumeValidation::for_owner(&program, Some(product.resumption()));
+    // Register 1 has a Copy proof the first time the loop is entered. The
+    // backedge invalidates that initial fact, including for a saved cursor.
+    for validation in [admitted, program.resume_validation()] {
+        for (block, offset, second) in [(0, 2, true), (1, 0, false), (1, 1, true), (1, 2, false)] {
+            let checks = validation
+                .copy_proofs_at(FiberCursor {
+                    function: AwbcFunctionId(0),
+                    block: AwbcBlockId(block),
+                    instruction_offset: offset,
+                })
+                .unwrap();
+            assert!(checks.get(0).is_some());
+            assert_eq!(checks.get(1).is_some(), second);
+        }
+    }
+}
+
+#[test]
+fn resume_proof_budget_charges_changes_and_nested_nodes_before_retention() {
+    let mut sparse = guarded_copy_program();
+    sparse
+        .instructions
+        .extend(std::iter::repeat_n(AwbcInstruction::Nop, 4096));
+    sparse.blocks[0].instructions.len += 4096;
+    let mut nested = mixed_copy_program();
+    // Build a sequence, consume it, then keep a two-child tuple.
+    nested.instructions.truncate(2);
+    nested.blocks[0].instructions.len = 2;
+    for (program, needed) in [(sparse, 2), (nested, 5)] {
+        let budget = |resume_proof_nodes| AwbcVerifyBudget {
+            resume_proof_nodes,
+            ..Default::default()
+        };
+        program
+            .verify(budget(needed), AwbcVerifyContext::default())
+            .unwrap();
+        let error = program
+            .verify(budget(needed - 1), AwbcVerifyContext::default())
+            .unwrap_err();
+        assert_eq!(
+            error,
+            AwbcVerifyError::BudgetExceeded {
+                budget: "resume_proof_nodes"
+            }
+        );
+        let product = crate::awbc::product_step::AwbcProductProgram::admit(
+            Arc::new(program),
+            budget(needed - 1),
+            AwbcVerifyContext::default(),
+            crate::plan::RuntimeTaskSourceArtifactLimits::default(),
+            None,
+        );
+        assert!(matches!(
+            product,
+            Err(crate::awbc::product_step::AwbcProductStepBuildError::Verification(source)) if *source == error
+        ));
+    }
 }
 
 #[test]
@@ -277,10 +437,21 @@ fn restore_rechecks_original_cursor_ownership_before_atomic_replacement() {
     let mut restored = decoded.into_live_for_program(&owner).unwrap();
     let mut tampered = saved.clone();
     tampered.frames[0].registers[0] = affine_image.frames[0].registers[0].clone();
-    let error = restored
-        .replace_from_snapshot(tampered, &owner)
+    let product = checkpoint_program(&owner);
+    product.restore_fiber_snapshot(saved.clone()).unwrap();
+    let error = product
+        .restore_fiber_snapshot(tampered.clone())
         .unwrap_err();
-    assert!(error.to_string().contains("unrestricted"), "{error:?}");
+    assert_eq!(
+        error,
+        AwbcRuntimeValueSnapshotError::ProgramType(Box::new(
+            RuntimeProgramTypeError::UnrestrictedValueRequired
+        ))
+    );
+    assert_eq!(
+        restored.replace_from_snapshot(tampered, &owner),
+        Err(FiberStateError::Snapshot(error))
+    );
     assert_eq!(
         AwbcFiberStateSnapshot::from_live(
             &restored,
@@ -374,6 +545,29 @@ fn inert_frame_counts_precede_original_ownership_dataflow() {
             );
         }
     }
+}
+
+#[track_caller]
+fn assert_copy_rejection(
+    error: &AwbcRuntimeValueSnapshotError,
+    ty: AwbcTypeId,
+    expected_path: &str,
+) {
+    let AwbcRuntimeValueSnapshotError::ProgramType(cause) = error else {
+        panic!("expected a program type rejection, got {error:?}")
+    };
+    let RuntimeProgramTypeError::AwbcValue(cause) = cause.as_ref() else {
+        panic!("expected AWBC value admission, got {error:?}")
+    };
+    let AwbcValueAdmissionError::Value {
+        ty: actual,
+        source: crate::entry::RuntimeSchemaError::Type { path, .. },
+    } = cause.as_ref()
+    else {
+        panic!("expected an invalid retained value, got {error:?}")
+    };
+    assert_eq!(*actual, ty);
+    assert_eq!(path, expected_path);
 }
 
 fn mixed_copy_program() -> AwbcProgram {
@@ -474,12 +668,10 @@ fn restore_checks_copy_subtrees_without_rejecting_affine_siblings() {
     let error = restored
         .replace_from_snapshot(tampered, &owner)
         .expect_err("a distinct affine descendant cannot replace a producer-proven Copy subtree");
-    assert!(
-        error
-            .to_string()
-            .contains("original Copy-proof value shape"),
-        "{error:?}"
-    );
+    let FiberStateError::Snapshot(rejection) = error else {
+        panic!("unexpected fiber error: {error:?}")
+    };
+    assert_copy_rejection(&rejection, AwbcTypeId(3), "frames[0].registers[2][0]");
     assert_eq!(
         AwbcFiberStateSnapshot::from_live(
             &restored,
@@ -516,12 +708,7 @@ fn restore_checks_copy_subtrees_without_rejecting_affine_siblings() {
         ),
     )
     .expect_err("live capture must check the same original subtree proof before copying");
-    assert!(
-        error
-            .to_string()
-            .contains("original Copy-proof value shape"),
-        "{error:?}"
-    );
+    assert_eq!(error, rejection);
 }
 
 #[test]
@@ -589,7 +776,7 @@ fn pushing_to_an_unknown_copy_sequence_does_not_invent_a_copy_prefix() {
     };
     program.blocks.extend([some, none]);
     program.functions[0].blocks = AwbcTableRange::new(0, 3);
-    expect_project_call_rejection(program, "producer-proven unrestricted CopyValue source");
+    assert_copy_without_proof(&program, 1, AwbcRegisterId(2));
 }
 
 #[test]
@@ -713,6 +900,15 @@ fn restore_checks_surviving_copy_children_in_a_partially_moved_record() {
     .unwrap();
     assert_eq!(fiber.cursor.instruction_offset, 3);
     assert!(fiber.frames[0].registers[2].record_parts().unwrap().1[1].is_vacant());
+    let product = checkpoint_program(&owner);
+    let mut admission = product.retained_value_admission(RuntimeSchemaLimits::engine_default());
+    fiber.admit_retained(&mut admission).unwrap();
+    let rollback =
+        crate::awbc::fiber::InstructionRollback::from_admitted_live(&fiber, &owner).unwrap();
+    assert_eq!(
+        rollback.into_admitted_live_for_program(&owner).unwrap(),
+        fiber
+    );
     let saved = AwbcFiberStateSnapshot::from_live(
         &fiber,
         &mut crate::value::RuntimeRetainedValueAdmission::for_program(
@@ -739,12 +935,10 @@ fn restore_checks_surviving_copy_children_in_a_partially_moved_record() {
     let error = restored
         .replace_from_snapshot(tampered, &owner)
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("original Copy-proof value shape"),
-        "{error:?}"
-    );
+    let FiberStateError::Snapshot(rejection) = error else {
+        panic!("unexpected fiber error: {error:?}")
+    };
+    assert_copy_rejection(&rejection, AwbcTypeId(3), "frames[0].registers[2][0]");
     assert_eq!(
         AwbcFiberStateSnapshot::from_live(
             &restored,

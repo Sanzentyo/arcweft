@@ -60,18 +60,18 @@ use crate::value::{
     RuntimeExpr, RuntimeExprKind, RuntimeExprMatchArm, RuntimeFieldProjection,
     RuntimeFmtParameterId, RuntimeFormatContentOperand, RuntimeMutablePlace,
     RuntimeNominalRecordExpr, RuntimeRecordFieldId, RuntimeRecordFieldIdError,
-    RuntimeReductionProducer, RuntimeSignedIntWidth, RuntimeStandardMapFamily, RuntimeUnaryOp,
+    RuntimeReductionProducer, RuntimeSignedIntWidth, RuntimeTransformKind, RuntimeUnaryOp,
     RuntimeUnsignedIntWidth, RuntimeValue,
 };
 
 use super::super::{
     ChoiceRuntimeOption, FlowOp, RuntimeAgentTypeProjection, RuntimeBuiltinIteratorEvidence,
     RuntimeBuiltinIteratorFamily, RuntimeDialogueResultTarget, RuntimeFunctionInputBinding,
-    RuntimeFunctionInputSource, RuntimeFunctionSiteBodyKind, RuntimeHostCallTarget,
-    RuntimeIteratorEvidence, RuntimeIteratorWitnessEvidence, RuntimeIteratorWitnessExecutable,
-    RuntimeLineOperation, RuntimeMatchArm, RuntimeMatchGuard, RuntimePlanRecordField,
-    RuntimePlanSequenceKind, RuntimePlanTypeProjection, RuntimePureInputType,
-    RuntimePureOutputType, RuntimeReceiverMode, RuntimeSequenceMutation,
+    RuntimeFunctionInputSource, RuntimeHostCallTarget, RuntimeIteratorEvidence,
+    RuntimeIteratorWitnessEvidence, RuntimeIteratorWitnessExecutable, RuntimeLineOperation,
+    RuntimeMatchArm, RuntimeMatchGuard, RuntimePlanRecordField, RuntimePlanSequenceKind,
+    RuntimePlanTypeProjection, RuntimePureInputType, RuntimePureOutputType, RuntimeReceiverMode,
+    RuntimeSequenceMutation,
 };
 use super::{
     RuntimeAgentExprSeed, RuntimeAudioCommandSeed, RuntimeBuiltinIteratorEvidenceSeed,
@@ -198,6 +198,7 @@ impl RuntimePlanBuilder {
     ) -> Result<RuntimePattern, RuntimePlanBuildError> {
         self.root_body_context().lower_pattern_seed(seed)
     }
+    #[cfg(test)]
     pub(super) fn lower_pattern_seed(
         &self,
         seed: RuntimePatternSeed,
@@ -384,990 +385,991 @@ impl RuntimePlanBodyConstruction<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let ty = self.resolve_seed_type("expression", semantic_ty)?;
         admit_expression_variants!(kind, ty, guard_copy_locals, {
-            RuntimeExprSeedKind::Value(value) => {
-                self.validate_plan_value("expression constant", ty, &value)?;
-                RuntimeExprKind::Value(value)
-            }
-            RuntimeExprSeedKind::Agent(agent) => {
-                RuntimeExprKind::Agent(self.lower_agent_expression(ty, agent)?)
-            }
-            RuntimeExprSeedKind::RegistryRead { key, kind } => {
-                use arcweft_id::LifetimeScopeKind;
-                if !matches!(key.scope(), LifetimeScopeKind::Flow | LifetimeScopeKind::Line)
-                    || (kind == crate::effect::RuntimeRegistryReadKind::Optional
-                        && !matches!(self.projection(ty)?, RuntimePlanTypeProjection::Option { .. }))
-                {
-                    return Err(RuntimePlanBuildError::InvalidRegistryRead);
-                }
-                RuntimeExprKind::RegistryRead { key, kind }
-            }
-            RuntimeExprSeedKind::Local(local) => {
-                let (local_seed, mode, fields) = local.into_parts();
-                let (local, local_ty) = self.resolve_local(&local_seed)?;
-                let mut selected_ty = local_ty;
-                let fields = fields
-                    .into_vec()
-                    .into_iter()
-                    .map(|field| {
-                        let (field, field_ty) = self.resolve_record_field(selected_ty, field)?;
-                        selected_ty = field_ty;
-                        Ok(field)
-                    })
-                    .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
-                require_same("local place expression", ty, selected_ty)?;
-                RuntimeExprKind::Local(crate::value::RuntimeLocalRead::from_admitted_place(
-                    local,
-                    mode,
-                    fields.into_boxed_slice(),
-                ))
-            }
-            RuntimeExprSeedKind::SequencePopFront { place } => {
-                let (place, item) = self.lower_sequence_place(
-                    place,
-                    "Vec.pop_front place",
-                    RuntimeSequenceMutation::PopFront,
-                )?;
-                self.require_projection("Vec.pop_front result", ty, |projection| {
-                    matches!(
-                        projection,
-                        RuntimePlanTypeProjection::Option { item: result, .. } if *result == item
-                    )
-                })?;
-                RuntimeExprKind::SequencePopFront { place }
-            }
-            RuntimeExprSeedKind::SequencePush { place, value } => {
-                let (place, item) = self.lower_sequence_place(
-                    place,
-                    "sequence append place",
-                    RuntimeSequenceMutation::Append,
-                )?;
-                let value = self.lower_expression(*value)?;
-                require_same("sequence append item", item, value.ty())?;
-                self.require_projection("sequence append result", ty, |projection| {
-                    matches!(projection, RuntimePlanTypeProjection::Unit)
-                })?;
-                RuntimeExprKind::SequencePush {
-                    place,
-                    value: Box::new(value),
-                }
-            }
-            RuntimeExprSeedKind::SequencePopBack { place } => {
-                let (place, item) = self.lower_sequence_place(
-                    place,
-                    "Vec.pop_back place",
-                    RuntimeSequenceMutation::PopBack,
-                )?;
-                self.require_projection("Vec.pop_back result", ty, |projection| {
-                    matches!(
-                        projection,
-                        RuntimePlanTypeProjection::Option { item: result, .. } if *result == item
-                    )
-                })?;
-                RuntimeExprKind::SequencePopBack { place }
-            }
-            RuntimeExprSeedKind::EntityRef(entity) => {
-                self.require_projection("entity-reference expression", ty, |projection| {
-                    matches!(projection, RuntimePlanTypeProjection::EntityReference(expected) if expected.accepts(&entity))
-                })?;
-                RuntimeExprKind::EntityRef(entity)
-            }
-            RuntimeExprSeedKind::Let {
-                binding,
-                expr,
-                body,
-            } => {
-                let (binding, binding_ty) = self.resolve_local(&binding)?;
-                let expr = self.lower_expression(*expr)?;
-                let body = self.lower_expression(*body)?;
-                self.require_expression_assignable("let binding", binding_ty, expr.ty())?;
-                require_same("let body", ty, body.ty())?;
-                RuntimeExprKind::Let {
-                    binding,
-                    expr: Box::new(expr),
-                    body: Box::new(body),
-                }
-            }
-            RuntimeExprSeedKind::Scope { identity, body } => {
-                let body = self.lower_expression(*body)?;
-                require_same("scope body", ty, body.ty())?;
-                RuntimeExprKind::Scope {
-                    identity,
-                    body: Box::new(body),
-                }
-            }
-            RuntimeExprSeedKind::Tuple(items) => {
-                let traversal;
-                let expected: &[RuntimePlanTypeId] = match self.projection(ty)? {
-                    RuntimePlanTypeProjection::Tuple(items) => items.as_ref(),
-                    RuntimePlanTypeProjection::Traversal { source, mapping } => {
-                        traversal = [*source, *mapping];
-                        &traversal
+                    RuntimeExprSeedKind::Value(value) => {
+                        self.validate_plan_value("expression constant", ty, &value)?;
+                        RuntimeExprKind::Value(value)
                     }
-                    _ => return invalid_projection("tuple expression", ty),
-                };
-                if expected.len() != items.len() {
-                    return invalid_projection("tuple expression arity", ty);
-                }
-                let mut lowered = Vec::with_capacity(items.len());
-                for (item, expected) in items.into_vec().into_iter().zip(expected) {
-                    let item = self.lower_expression(item)?;
-                    self.require_expression_assignable("tuple element", *expected, item.ty())?;
-                    lowered.push(item);
-                }
-                RuntimeExprKind::Tuple(lowered)
-            }
-            RuntimeExprSeedKind::CharacterDialogue {
-                operation,
-                target,
-                fields,
-            } => {
-                let producer = crate::value::RuntimeCharacterDialogueProducerId::get();
-                self.require_projection("CharacterDialogue result", ty, |projection| {
-                    matches!(
-                        projection,
-                        RuntimePlanTypeProjection::Opaque {
-                            producer: actual,
-                            value_class: crate::value::RuntimeOpaqueValueClass::Plain,
-                            persistence: crate::value::RuntimeOpaquePersistence::ConstantAndSnapshot,
-                            ..
-                        } if actual == &producer
-                    )
-                })?;
-                let target = self.lower_expression(*target)?;
-                match operation {
-                    CharacterDialogueOperation::Factory => {
-                        self.require_projection(
-                            "CharacterDialogue factory target",
-                            target.ty(),
-                            |projection| {
-                                matches!(projection, RuntimePlanTypeProjection::EntityReference(_))
-                            },
+                    RuntimeExprSeedKind::Agent(agent) => {
+                        RuntimeExprKind::Agent(self.lower_agent_expression(ty, agent)?)
+                    }
+                    RuntimeExprSeedKind::RegistryRead { key, kind } => {
+                        use arcweft_id::LifetimeScopeKind;
+                        if !matches!(key.scope(), LifetimeScopeKind::Flow | LifetimeScopeKind::Line)
+                            || (kind == crate::effect::RuntimeRegistryReadKind::Optional
+                                && !matches!(self.projection(ty)?, RuntimePlanTypeProjection::Option { .. }))
+                        {
+                            return Err(RuntimePlanBuildError::InvalidRegistryRead);
+                        }
+                        RuntimeExprKind::RegistryRead { key, kind }
+                    }
+                    RuntimeExprSeedKind::Local(local) => {
+                        let (local_seed, mode, fields) = local.into_parts();
+                        let (local, local_ty) = self.resolve_local(&local_seed)?;
+                        let mut selected_ty = local_ty;
+                        let fields = fields
+                            .into_vec()
+                            .into_iter()
+                            .map(|field| {
+                                let (field, field_ty) = self.resolve_record_field(selected_ty, field)?;
+                                selected_ty = field_ty;
+                                Ok(field)
+                            })
+                            .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
+                        require_same("local place expression", ty, selected_ty)?;
+                        RuntimeExprKind::Local(crate::value::RuntimeLocalRead::from_admitted_place(
+                            local,
+                            mode,
+                            fields.into_boxed_slice(),
+                        ))
+                    }
+                    RuntimeExprSeedKind::SequencePopFront { place } => {
+                        let (place, item) = self.lower_sequence_place(
+                            place,
+                            "Vec.pop_front place",
+                            RuntimeSequenceMutation::PopFront,
                         )?;
-                    }
-                    CharacterDialogueOperation::Reconfigure => {
-                        self.require_projection("CharacterDialogue reconfigure target", target.ty(), |projection| {
-                            matches!(projection, RuntimePlanTypeProjection::Opaque { producer: actual, .. } if actual == &producer)
+                        self.require_projection("Vec.pop_front result", ty, |projection| {
+                            matches!(
+                                projection,
+                                RuntimePlanTypeProjection::Option { item: result, .. } if *result == item
+                            )
                         })?;
+                        RuntimeExprKind::SequencePopFront { place }
                     }
-                }
-                let mut lowered_fields = Vec::with_capacity(fields.len());
-                for field in fields.into_vec() {
-                    let operation = match field.operation {
-                        CharacterDialoguePatchOperation::Set(value) => {
-                            CharacterDialoguePatchOperation::Set(self.lower_expression(value)?)
+                    RuntimeExprSeedKind::SequencePush { place, value } => {
+                        let (place, item) = self.lower_sequence_place(
+                            place,
+                            "sequence append place",
+                            RuntimeSequenceMutation::Append,
+                        )?;
+                        let value = self.lower_expression(*value)?;
+                        require_same("sequence append item", item, value.ty())?;
+                        self.require_projection("sequence append result", ty, |projection| {
+                            matches!(projection, RuntimePlanTypeProjection::Unit)
+                        })?;
+                        RuntimeExprKind::SequencePush {
+                            place,
+                            value: Box::new(value),
                         }
-                        CharacterDialoguePatchOperation::Clear => {
-                            CharacterDialoguePatchOperation::Clear
+                    }
+                    RuntimeExprSeedKind::SequencePopBack { place } => {
+                        let (place, item) = self.lower_sequence_place(
+                            place,
+                            "Vec.pop_back place",
+                            RuntimeSequenceMutation::PopBack,
+                        )?;
+                        self.require_projection("Vec.pop_back result", ty, |projection| {
+                            matches!(
+                                projection,
+                                RuntimePlanTypeProjection::Option { item: result, .. } if *result == item
+                            )
+                        })?;
+                        RuntimeExprKind::SequencePopBack { place }
+                    }
+                    RuntimeExprSeedKind::EntityRef(entity) => {
+                        self.require_projection("entity-reference expression", ty, |projection| {
+                            matches!(projection, RuntimePlanTypeProjection::EntityReference(expected) if expected.accepts(&entity))
+                        })?;
+                        RuntimeExprKind::EntityRef(entity)
+                    }
+                    RuntimeExprSeedKind::Let {
+                        binding,
+                        expr,
+                        body,
+                    } => {
+                        let (binding, binding_ty) = self.resolve_local(&binding)?;
+                        let expr = self.lower_expression(*expr)?;
+                        let body = self.lower_expression(*body)?;
+                        self.require_expression_assignable("let binding", binding_ty, expr.ty())?;
+                        require_same("let body", ty, body.ty())?;
+                        RuntimeExprKind::Let {
+                            binding,
+                            expr: Box::new(expr),
+                            body: Box::new(body),
                         }
-                    };
-                    lowered_fields.push(CharacterDialoguePatchField {
-                        coordinate: field.coordinate,
+                    }
+                    RuntimeExprSeedKind::Scope { identity, body } => {
+                        let body = self.lower_expression(*body)?;
+                        require_same("scope body", ty, body.ty())?;
+                        RuntimeExprKind::Scope {
+                            identity,
+                            body: Box::new(body),
+                        }
+                    }
+                    RuntimeExprSeedKind::Tuple(items) => {
+                        let traversal;
+                        let expected: &[RuntimePlanTypeId] = match self.projection(ty)? {
+                            RuntimePlanTypeProjection::Tuple(items) => items.as_ref(),
+                            RuntimePlanTypeProjection::Traversal { source, mapping } => {
+                                traversal = [*source, *mapping];
+                                &traversal
+                            }
+                            _ => return invalid_projection("tuple expression", ty),
+                        };
+                        if expected.len() != items.len() {
+                            return invalid_projection("tuple expression arity", ty);
+                        }
+                        let mut lowered = Vec::with_capacity(items.len());
+                        for (item, expected) in items.into_vec().into_iter().zip(expected) {
+                            let item = self.lower_expression(item)?;
+                            self.require_expression_assignable("tuple element", *expected, item.ty())?;
+                            lowered.push(item);
+                        }
+                        RuntimeExprKind::Tuple(lowered)
+                    }
+                    RuntimeExprSeedKind::CharacterDialogue {
                         operation,
-                    });
-                }
-                RuntimeExprKind::CharacterDialogue {
-                    operation,
-                    target: Box::new(target),
-                    fields: lowered_fields,
-                }
-            }
-            RuntimeExprSeedKind::DialogueContent {
-                template,
-                values,
-                effects,
-            } => complete {
-                if !self.is_exact_dialogue_content_type(ty) {
-                    return Err(RuntimePlanBuildError::InvalidDialogueContentType {
-                        slot: crate::runtime_id::RuntimeDialogueValueSlotId::from_zero_based(0)
-                            .expect("dialogue content type diagnostics use slot zero"),
-                        ty,
-                    });
-                }
-                let manifest = self
-                    .dialogue_content
-                    .template(template)
-                    .ok_or(RuntimePlanBuildError::MissingDialogueTemplateManifest { template })?;
-                if manifest.slots().len() != values.len() {
-                    return Err(RuntimePlanBuildError::DialogueValueCountMismatch {
-                        expected: manifest.slots().len(),
-                        actual: values.len(),
-                    });
-                }
-                let expected_slots = manifest.slots();
-                let expected_effects = manifest.effects();
-                let mut lowered = Vec::with_capacity(values.len());
-                for (value, expected) in values.into_vec().into_iter().zip(expected_slots) {
-                    let value = self.lower_expression(value)?;
-                    let expected_ty = self
-                        .resolve_seed_type("dialogue content binding", expected.semantic_type())?;
-                    require_same("dialogue content binding", expected_ty, value.ty())?;
-                    lowered.push(value);
-                }
-                if effects.len() != expected_effects.len() {
-                    return Err(RuntimePlanBuildError::DialogueEffectCountMismatch {
-                        expected: expected_effects.len(),
-                        actual: effects.len(),
-                    });
-                }
-                let mut lowered_effects = Vec::with_capacity(effects.len());
-                for (index, effect) in effects.into_vec().into_iter().enumerate() {
-                    let expected = expected_effects.get(index).ok_or(
-                        RuntimePlanBuildError::DialogueEffectCountMismatch {
-                            expected: expected_effects.len(),
-                            actual: index,
-                        },
-                    )?;
-                    if effect.site != expected.site() {
-                        return Err(RuntimePlanBuildError::NonCanonicalDialogueEffectSite {
-                            expected: expected.site(),
-                            actual: effect.site,
-                        });
-                    }
-                    lowered_effects.push(self.lower_dialogue_effect_site(effect, expected)?.into());
-                }
-                return Ok(RuntimeExpr::dialogue_content_with_effects(
-                    ty,
-                    template,
-                    lowered,
-                    lowered_effects,
-                ));
-            }
-            RuntimeExprSeedKind::FormatContent {
-                template,
-                attempt,
-                operands,
-                project_method: project_method_seed,
-                project_option,
-            } => {
-                if !self.is_exact_dialogue_content_type(ty) {
-                    return Err(RuntimePlanBuildError::InvalidDialogueContentType {
-                        slot: crate::runtime_id::RuntimeDialogueValueSlotId::from_zero_based(0)
-                            .expect("fmt Content diagnostics use slot zero"),
-                        ty,
-                    });
-                }
-                let manifest = self
-                    .dialogue_content
-                    .template(template)
-                    .ok_or(RuntimePlanBuildError::MissingDialogueTemplateManifest { template })?;
-                let exact_formatted_slot = matches!(
-                    manifest.slots(),
-                    [slot]
-                        if slot.role() == super::super::RuntimeDialogueValueRole::Formatted
-                            && slot.semantic_type()
-                                == crate::value::RuntimeDialogueOpaqueRole::Content.semantic_identity()
-                );
-                if !exact_formatted_slot || !manifest.effects().is_empty() {
-                    return Err(RuntimePlanBuildError::InvalidFormatContentTemplate { template });
-                }
-
-                if let Some(attempt_seed) = attempt {
-                    let attempt = attempt_seed
-                        .resolve(&self.issuer)
-                        .ok_or(RuntimePlanBuildError::ForeignFormatAttemptSeed)?;
-                    if !operands.is_empty() {
-                        return Err(RuntimePlanBuildError::FormatAttemptHasInlineOperands {
-                            attempt,
-                        });
-                    }
-                    let format_attempt = self
-                        .format_attempts
-                        .get(attempt.index())
-                        .filter(|candidate| candidate.id() == attempt)
-                        .ok_or(RuntimePlanBuildError::UnknownFormatAttempt { attempt })?;
-                    if format_attempt.template() != template {
-                        return Err(RuntimePlanBuildError::FormatAttemptTemplateMismatch {
-                            attempt,
-                            template,
-                        });
-                    }
-                    let value_ty = format_attempt
-                        .operands()
-                        .iter()
-                        .find(|operand| operand.parameter() == RuntimeFmtParameterId::Value)
-                        .map(super::super::RuntimeFormatAttemptOperand::ty)
-                        .ok_or(RuntimePlanBuildError::MissingFormatPrimaryValue)?;
-                    let receiver_type = if project_option {
-                        match self.projection(value_ty)? {
-                            RuntimePlanTypeProjection::Option { item, .. } => *item,
-                            _ => {
-                                return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                    context: "OptionProject receiver type",
-                                });
+                        target,
+                        fields,
+                    } => {
+                        let producer = crate::value::RuntimeCharacterDialogueProducerId::get();
+                        self.require_projection("CharacterDialogue result", ty, |projection| {
+                            matches!(
+                                projection,
+                                RuntimePlanTypeProjection::Opaque {
+                                    producer: actual,
+                                    value_class: crate::value::RuntimeOpaqueValueClass::Plain,
+                                    persistence: crate::value::RuntimeOpaquePersistence::ConstantAndSnapshot,
+                                    ..
+                                } if actual == &producer
+                            )
+                        })?;
+                        let target = self.lower_expression(*target)?;
+                        match operation {
+                            CharacterDialogueOperation::Factory => {
+                                self.require_projection(
+                                    "CharacterDialogue factory target",
+                                    target.ty(),
+                                    |projection| {
+                                        matches!(projection, RuntimePlanTypeProjection::EntityReference(_))
+                                    },
+                                )?;
+                            }
+                            CharacterDialogueOperation::Reconfigure => {
+                                self.require_projection("CharacterDialogue reconfigure target", target.ty(), |projection| {
+                                    matches!(projection, RuntimePlanTypeProjection::Opaque { producer: actual, .. } if actual == &producer)
+                                })?;
                             }
                         }
-                    } else {
-                        value_ty
-                    };
-                    let project_method = project_method_seed
-                        .as_ref()
-                        .map(|method| {
-                            let (method_id, receiver, inputs, result) = method
-                                .resolve(&self.issuer)
-                                .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
-                            if receiver != RuntimeReceiverMode::Owned
-                                || inputs.len() != 2
-                                || inputs[0] != receiver_type
-                            {
-                                return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                    context: "receiver and DisplayContext inputs",
-                                });
-                            }
-                            let returns_content = match self.projection(result)? {
-                                RuntimePlanTypeProjection::Result { value, .. } => {
-                                    self.is_exact_dialogue_content_type(*value)
+                        let mut lowered_fields = Vec::with_capacity(fields.len());
+                        for field in fields.into_vec() {
+                            let operation = match field.operation {
+                                CharacterDialoguePatchOperation::Set(value) => {
+                                    CharacterDialoguePatchOperation::Set(self.lower_expression(value)?)
                                 }
-                                _ => false,
+                                CharacterDialoguePatchOperation::Clear => {
+                                    CharacterDialoguePatchOperation::Clear
+                                }
                             };
-                            if !returns_content {
-                                return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                    context: "Result<Content, DisplayError> output",
+                            lowered_fields.push(CharacterDialoguePatchField {
+                                coordinate: field.coordinate,
+                                operation,
+                            });
+                        }
+                        RuntimeExprKind::CharacterDialogue {
+                            operation,
+                            target: Box::new(target),
+                            fields: lowered_fields,
+                        }
+                    }
+                    RuntimeExprSeedKind::DialogueContent {
+                        template,
+                        values,
+                        effects,
+                    } => complete {
+                        if !self.is_exact_dialogue_content_type(ty) {
+                            return Err(RuntimePlanBuildError::InvalidDialogueContentType {
+                                slot: crate::runtime_id::RuntimeDialogueValueSlotId::from_zero_based(0)
+                                    .expect("dialogue content type diagnostics use slot zero"),
+                                ty,
+                            });
+                        }
+                        let manifest = self
+                            .dialogue_content
+                            .template(template)
+                            .ok_or(RuntimePlanBuildError::MissingDialogueTemplateManifest { template })?;
+                        if manifest.slots().len() != values.len() {
+                            return Err(RuntimePlanBuildError::DialogueValueCountMismatch {
+                                expected: manifest.slots().len(),
+                                actual: values.len(),
+                            });
+                        }
+                        let expected_slots = manifest.slots();
+                        let expected_effects = manifest.effects();
+                        let mut lowered = Vec::with_capacity(values.len());
+                        for (value, expected) in values.into_vec().into_iter().zip(expected_slots) {
+                            let value = self.lower_expression(value)?;
+                            let expected_ty = self
+                                .resolve_seed_type("dialogue content binding", expected.semantic_type())?;
+                            require_same("dialogue content binding", expected_ty, value.ty())?;
+                            lowered.push(value);
+                        }
+                        if effects.len() != expected_effects.len() {
+                            return Err(RuntimePlanBuildError::DialogueEffectCountMismatch {
+                                expected: expected_effects.len(),
+                                actual: effects.len(),
+                            });
+                        }
+                        let mut lowered_effects = Vec::with_capacity(effects.len());
+                        for (index, effect) in effects.into_vec().into_iter().enumerate() {
+                            let expected = expected_effects.get(index).ok_or(
+                                RuntimePlanBuildError::DialogueEffectCountMismatch {
+                                    expected: expected_effects.len(),
+                                    actual: index,
+                                },
+                            )?;
+                            if effect.site != expected.site() {
+                                return Err(RuntimePlanBuildError::NonCanonicalDialogueEffectSite {
+                                    expected: expected.site(),
+                                    actual: effect.site,
                                 });
                             }
-                            Ok(method_id)
-                        })
-                        .transpose()?;
-                    if project_option && project_method.is_none() {
-                        return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                            context: "OptionProject requires a selected project method",
-                        });
-                    }
-                    if project_method.is_none()
-                        && (project_option || !self.is_format_display_type(value_ty)?)
-                    {
-                        return Err(RuntimePlanBuildError::InvalidFormatParameterType {
-                            parameter: RuntimeFmtParameterId::Value,
-                            ty: value_ty,
-                        });
-                    }
-                    return Ok(RuntimeExpr::from_admitted_parts(
-                        ty,
-                        RuntimeExprKind::FormatContent {
+                            lowered_effects.push(self.lower_dialogue_effect_site(effect, expected)?.into());
+                        }
+                        return Ok(RuntimeExpr::dialogue_content_with_effects(
+                            ty,
                             template,
-                            attempt: Some(attempt),
-                            operands: Vec::new(),
-                            project_method,
-                            project_option,
-                        },
-                    ));
-                }
+                            lowered,
+                            lowered_effects,
+                        ));
+                    }
+                    RuntimeExprSeedKind::FormatContent {
+                        template,
+                        attempt,
+                        operands,
+                        project_method: project_method_seed,
+                        project_option,
+                    } => {
+                        if !self.is_exact_dialogue_content_type(ty) {
+                            return Err(RuntimePlanBuildError::InvalidDialogueContentType {
+                                slot: crate::runtime_id::RuntimeDialogueValueSlotId::from_zero_based(0)
+                                    .expect("fmt Content diagnostics use slot zero"),
+                                ty,
+                            });
+                        }
+                        let manifest = self
+                            .dialogue_content
+                            .template(template)
+                            .ok_or(RuntimePlanBuildError::MissingDialogueTemplateManifest { template })?;
+                        let exact_formatted_slot = matches!(
+                            manifest.slots(),
+                            [slot]
+                                if slot.role() == super::super::RuntimeDialogueValueRole::Formatted
+                                    && slot.semantic_type()
+                                        == crate::value::RuntimeDialogueOpaqueRole::Content.semantic_identity()
+                        );
+                        if !exact_formatted_slot || !manifest.effects().is_empty() {
+                            return Err(RuntimePlanBuildError::InvalidFormatContentTemplate { template });
+                        }
 
-                let mut seen = BTreeSet::new();
-                let mut primary_present = false;
-                let mut failure_policy_count = 0;
-                let mut lowered = Vec::with_capacity(operands.len());
-                for operand in operands.into_vec() {
-                    if !seen.insert(operand.parameter) {
-                        return Err(RuntimePlanBuildError::DuplicateFormatParameter {
-                            parameter: operand.parameter,
-                        });
-                    }
-                    if operand.parameter == RuntimeFmtParameterId::Value {
-                        primary_present = true;
-                    }
-                    if matches!(
-                        operand.parameter,
-                        RuntimeFmtParameterId::OnError
-                            | RuntimeFmtParameterId::Fallback
-                            | RuntimeFmtParameterId::DiscardError
-                    ) {
-                        failure_policy_count += 1;
-                        if failure_policy_count > 1 {
-                            return Err(RuntimePlanBuildError::ConflictingFormatFailurePolicy);
+                        if let Some(attempt_seed) = attempt {
+                            let attempt = attempt_seed
+                                .resolve(&self.issuer)
+                                .ok_or(RuntimePlanBuildError::ForeignFormatAttemptSeed)?;
+                            if !operands.is_empty() {
+                                return Err(RuntimePlanBuildError::FormatAttemptHasInlineOperands {
+                                    attempt,
+                                });
+                            }
+                            let format_attempt = self
+                                .format_attempts
+                                .get(attempt.index())
+                                .filter(|candidate| candidate.id() == attempt)
+                                .ok_or(RuntimePlanBuildError::UnknownFormatAttempt { attempt })?;
+                            if format_attempt.template() != template {
+                                return Err(RuntimePlanBuildError::FormatAttemptTemplateMismatch {
+                                    attempt,
+                                    template,
+                                });
+                            }
+                            let value_ty = format_attempt
+                                .operands()
+                                .iter()
+                                .find(|operand| operand.parameter() == RuntimeFmtParameterId::Value)
+                                .map(super::super::RuntimeFormatAttemptOperand::ty)
+                                .ok_or(RuntimePlanBuildError::MissingFormatPrimaryValue)?;
+                            let receiver_type = if project_option {
+                                match self.projection(value_ty)? {
+                                    RuntimePlanTypeProjection::Option { item, .. } => *item,
+                                    _ => {
+                                        return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                            context: "OptionProject receiver type",
+                                        });
+                                    }
+                                }
+                            } else {
+                                value_ty
+                            };
+                            let project_method = project_method_seed
+                                .as_ref()
+                                .map(|method| {
+                                    let (method_id, receiver, inputs, result) = method
+                                        .resolve(&self.issuer)
+                                        .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
+                                    if receiver != RuntimeReceiverMode::Owned
+                                        || inputs.len() != 2
+                                        || inputs[0] != receiver_type
+                                    {
+                                        return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                            context: "receiver and DisplayContext inputs",
+                                        });
+                                    }
+                                    let returns_content = match self.projection(result)? {
+                                        RuntimePlanTypeProjection::Result { value, .. } => {
+                                            self.is_exact_dialogue_content_type(*value)
+                                        }
+                                        _ => false,
+                                    };
+                                    if !returns_content {
+                                        return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                            context: "Result<Content, DisplayError> output",
+                                        });
+                                    }
+                                    Ok(method_id)
+                                })
+                                .transpose()?;
+                            if project_option && project_method.is_none() {
+                                return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                    context: "OptionProject requires a selected project method",
+                                });
+                            }
+                            if project_method.is_none()
+                                && (project_option || !self.is_format_display_type(value_ty)?)
+                            {
+                                return Err(RuntimePlanBuildError::InvalidFormatParameterType {
+                                    parameter: RuntimeFmtParameterId::Value,
+                                    ty: value_ty,
+                                });
+                            }
+                            return Ok(RuntimeExpr::from_admitted_parts(
+                                ty,
+                                RuntimeExprKind::FormatContent {
+                                    template,
+                                    attempt: Some(attempt),
+                                    operands: Vec::new(),
+                                    project_method,
+                                    project_option,
+                                },
+                            ));
                         }
-                    }
-                    let expression = self.lower_expression(operand.expression)?;
-                    let valid_type = match operand.parameter {
-                        RuntimeFmtParameterId::Style
-                        | RuntimeFmtParameterId::Locale
-                        | RuntimeFmtParameterId::Currency
-                        | RuntimeFmtParameterId::NoneValue
-                        | RuntimeFmtParameterId::Fallback => self.is_string(expression.ty())?,
-                        RuntimeFmtParameterId::Color => {
-                            matches!(
-                                self.projection(expression.ty())?,
-                                RuntimePlanTypeProjection::Color
-                            )
-                        }
-                        RuntimeFmtParameterId::DiscardError => {
-                            matches!(
-                                self.projection(expression.ty())?,
-                                RuntimePlanTypeProjection::Bool
-                            )
-                        }
-                        RuntimeFmtParameterId::Value => match project_method_seed.as_ref() {
-                            Some(method) => {
-                                let receiver_type = if project_option {
-                                    match self.projection(expression.ty())? {
-                                        RuntimePlanTypeProjection::Option { item, .. } => *item,
-                                        _ => {
+
+                        let mut seen = BTreeSet::new();
+                        let mut primary_present = false;
+                        let mut failure_policy_count = 0;
+                        let mut lowered = Vec::with_capacity(operands.len());
+                        for operand in operands.into_vec() {
+                            if !seen.insert(operand.parameter) {
+                                return Err(RuntimePlanBuildError::DuplicateFormatParameter {
+                                    parameter: operand.parameter,
+                                });
+                            }
+                            if operand.parameter == RuntimeFmtParameterId::Value {
+                                primary_present = true;
+                            }
+                            if matches!(
+                                operand.parameter,
+                                RuntimeFmtParameterId::OnError
+                                    | RuntimeFmtParameterId::Fallback
+                                    | RuntimeFmtParameterId::DiscardError
+                            ) {
+                                failure_policy_count += 1;
+                                if failure_policy_count > 1 {
+                                    return Err(RuntimePlanBuildError::ConflictingFormatFailurePolicy);
+                                }
+                            }
+                            let expression = self.lower_expression(operand.expression)?;
+                            let valid_type = match operand.parameter {
+                                RuntimeFmtParameterId::Style
+                                | RuntimeFmtParameterId::Locale
+                                | RuntimeFmtParameterId::Currency
+                                | RuntimeFmtParameterId::NoneValue
+                                | RuntimeFmtParameterId::Fallback => self.is_string(expression.ty())?,
+                                RuntimeFmtParameterId::Color => {
+                                    matches!(
+                                        self.projection(expression.ty())?,
+                                        RuntimePlanTypeProjection::Color
+                                    )
+                                }
+                                RuntimeFmtParameterId::DiscardError => {
+                                    matches!(
+                                        self.projection(expression.ty())?,
+                                        RuntimePlanTypeProjection::Bool
+                                    )
+                                }
+                                RuntimeFmtParameterId::Value => match project_method_seed.as_ref() {
+                                    Some(method) => {
+                                        let receiver_type = if project_option {
+                                            match self.projection(expression.ty())? {
+                                                RuntimePlanTypeProjection::Option { item, .. } => *item,
+                                                _ => {
+                                                    return Err(
+                                                        RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                                            context: "OptionProject receiver type",
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        } else {
+                                            expression.ty()
+                                        };
+                                        let (_, receiver, inputs, result) = method
+                                            .resolve(&self.issuer)
+                                            .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
+                                        if receiver != RuntimeReceiverMode::Owned
+                                            || inputs.len() != 2
+                                            || inputs[0] != receiver_type
+                                        {
                                             return Err(
                                                 RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                                    context: "OptionProject receiver type",
+                                                    context: "receiver and DisplayContext inputs",
                                                 },
                                             );
                                         }
+                                        let returns_content = match self.projection(result)? {
+                                            RuntimePlanTypeProjection::Result { value, .. } => {
+                                                self.is_exact_dialogue_content_type(*value)
+                                            }
+                                            _ => false,
+                                        };
+                                        if !returns_content {
+                                            return Err(
+                                                RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                                    context: "Result<Content, DisplayError> output",
+                                                },
+                                            );
+                                        }
+                                        true
                                     }
-                                } else {
-                                    expression.ty()
-                                };
-                                let (_, receiver, inputs, result) = method
+                                    None => {
+                                        !project_option && self.is_format_display_type(expression.ty())?
+                                    }
+                                },
+                                // InlineFailure's nominal identity belongs to the
+                                // selected project schema, which Core deliberately
+                                // does not duplicate. The selected producer's checked
+                                // type remains attached to this value expression.
+                                RuntimeFmtParameterId::OnError => true,
+                            };
+                            if !valid_type {
+                                return Err(RuntimePlanBuildError::InvalidFormatParameterType {
+                                    parameter: operand.parameter,
+                                    ty: expression.ty(),
+                                });
+                            }
+                            lowered.push(RuntimeFormatContentOperand::from_admitted_parts(
+                                operand.definition,
+                                operand.parameter,
+                                expression,
+                            ));
+                        }
+                        if !primary_present {
+                            return Err(RuntimePlanBuildError::MissingFormatPrimaryValue);
+                        }
+                        if project_option && project_method_seed.is_none() {
+                            return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
+                                context: "OptionProject requires a selected project method",
+                            });
+                        }
+                        let project_method = project_method_seed
+                            .as_ref()
+                            .map(|method| {
+                                method
                                     .resolve(&self.issuer)
-                                    .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
-                                if receiver != RuntimeReceiverMode::Owned
-                                    || inputs.len() != 2
-                                    || inputs[0] != receiver_type
-                                {
-                                    return Err(
-                                        RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                            context: "receiver and DisplayContext inputs",
-                                        },
-                                    );
-                                }
-                                let returns_content = match self.projection(result)? {
-                                    RuntimePlanTypeProjection::Result { value, .. } => {
-                                        self.is_exact_dialogue_content_type(*value)
-                                    }
-                                    _ => false,
-                                };
-                                if !returns_content {
-                                    return Err(
-                                        RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                                            context: "Result<Content, DisplayError> output",
-                                        },
-                                    );
-                                }
-                                true
-                            }
-                            None => {
-                                !project_option && self.is_format_display_type(expression.ty())?
-                            }
-                        },
-                        // InlineFailure's nominal identity belongs to the
-                        // selected project schema, which Core deliberately
-                        // does not duplicate. The selected producer's checked
-                        // type remains attached to this value expression.
-                        RuntimeFmtParameterId::OnError => true,
-                    };
-                    if !valid_type {
-                        return Err(RuntimePlanBuildError::InvalidFormatParameterType {
-                            parameter: operand.parameter,
-                            ty: expression.ty(),
-                        });
-                    }
-                    lowered.push(RuntimeFormatContentOperand::from_admitted_parts(
-                        operand.definition,
-                        operand.parameter,
-                        expression,
-                    ));
-                }
-                if !primary_present {
-                    return Err(RuntimePlanBuildError::MissingFormatPrimaryValue);
-                }
-                if project_option && project_method_seed.is_none() {
-                    return Err(RuntimePlanBuildError::InvalidFormatDisplayMethod {
-                        context: "OptionProject requires a selected project method",
-                    });
-                }
-                let project_method = project_method_seed
-                    .as_ref()
-                    .map(|method| {
-                        method
-                            .resolve(&self.issuer)
-                            .map(|(method_id, _, _, _)| method_id)
-                            .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)
-                    })
-                    .transpose()?;
-                RuntimeExprKind::FormatContent {
-                    template,
-                    attempt: None,
-                    operands: lowered,
-                    project_method,
-                    project_option,
-                }
-            }
-            RuntimeExprSeedKind::BracketSeq(items) => {
-                let (item_ty, fixed_len) = self.sequence_projection(ty, "sequence expression")?;
-                if let Some(expected) = fixed_len {
-                    validate_sequence_length(expected, items.len())?;
-                }
-                let mut lowered = Vec::with_capacity(items.len());
-                for item in items {
-                    let item = self.lower_expression(item)?;
-                    require_same("sequence element", item_ty, item.ty())?;
-                    lowered.push(item);
-                }
-                RuntimeExprKind::BracketSeq(lowered)
-            }
-            RuntimeExprSeedKind::RepeatSeq { value, len } => {
-                let (item_ty, fixed_len) = self.sequence_projection(ty, "repeat expression")?;
-                if let Some(expected) = fixed_len {
-                    validate_sequence_length(expected, len)?;
-                }
-                let value = self.lower_expression(*value)?;
-                require_same("repeat element", item_ty, value.ty())?;
-                RuntimeExprKind::RepeatSeq {
-                    value: Box::new(value),
-                    len,
-                }
-            }
-            RuntimeExprSeedKind::ArrayFromVec { value } => {
-                let item = match self.projection(ty)? {
-                    RuntimePlanTypeProjection::Array { item, .. } => *item,
-                    _ => return invalid_projection("Array construction result", ty),
-                };
-                let value = self.lower_expression(*value)?;
-                self.require_projection("Array construction source", value.ty(), |projection| {
-                    matches!(projection, RuntimePlanTypeProjection::Sequence {
-                        kind: super::super::RuntimePlanSequenceKind::Vec,
-                        item: source_item,
-                    } if *source_item == item)
-                })?;
-                RuntimeExprKind::ArrayFromVec {
-                    value: Box::new(value),
-                }
-            }
-            RuntimeExprSeedKind::Range {
-                start,
-                end,
-                inclusive,
-            } => {
-                if start.is_none() && end.is_none() {
-                    return Err(RuntimePlanBuildError::EmptyRangeExpression);
-                }
-                let item_ty = match self.projection(ty)? {
-                    RuntimePlanTypeProjection::Range(item) => *item,
-                    _ => return invalid_projection("range expression", ty),
-                };
-                let start = self.lower_optional_expression(start)?;
-                let end = self.lower_optional_expression(end)?;
-                for bound in start.iter().chain(end.iter()) {
-                    require_same("range bound", item_ty, bound.ty())?;
-                }
-                RuntimeExprKind::Range {
-                    start: start.map(Box::new),
-                    end: end.map(Box::new),
-                    inclusive,
-                }
-            }
-            RuntimeExprSeedKind::NominalRecord(fields) => {
-                RuntimeExprKind::NominalRecord(self.lower_nominal_record(ty, fields)?)
-            }
-            RuntimeExprSeedKind::Variant { ordinal, payload } => {
-                let payload = self.lower_optional_expression(payload)?;
-                self.validate_variant_payload(ty, ordinal, payload.as_ref().map(RuntimeExpr::ty))?;
-                RuntimeExprKind::Variant {
-                    ordinal,
-                    payload: payload.map(Box::new),
-                }
-            }
-            RuntimeExprSeedKind::Field { target, field } => {
-                let target = self.lower_value_target(target)?;
-                let field = self.lower_field_projection(ty, target.ty(), &field)?;
-                if matches!(target, crate::value::RuntimeValueTarget::Inspect { .. })
-                    && !self.field_inspection_result_is_copy(
-                        ty,
-                        0,
-                        &mut std::collections::BTreeMap::new(),
-                    )?
-                {
-                    return invalid_projection("Copy field inspection result", ty);
-                }
-                RuntimeExprKind::Field { target, field }
-            }
-            RuntimeExprSeedKind::PresentationHandleMethod { method, target } => {
-                let target = self.lower_value_target(target)?;
-                let resource = match self.projection(target.ty())? {
-                    super::RuntimePlanTypeProjection::Opaque { producer, admission, value_class, persistence, .. } => {
-                        RuntimeOpaqueTypeOwner::with_admission(
-                            producer.clone(),
-                            self.plan.types.get(target.ty()).expect("resolved receiver type").semantic_identity(),
-                            *admission, *value_class, *persistence,
-                        ).presentation_handle_resource()
-                    }
-                    _ => None,
-                };
-                let operation = method.operation();
-                let result_matches = if operation.promotion_scope().is_some() {
-                    ty == target.ty()
-                } else {
-                    matches!(self.projection(ty)?, super::RuntimePlanTypeProjection::Unit)
-                };
-                if !result_matches
-                    || resource.is_none()
-                    || !method.accepts_resource(resource)
-                    || !matches!(
-                        self.projection(target.ty())?,
-                        super::RuntimePlanTypeProjection::Opaque {
-                            value_class: crate::value::RuntimeOpaqueValueClass::PresentationHandle,
-                            ..
+                                    .map(|(method_id, _, _, _)| method_id)
+                                    .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)
+                            })
+                            .transpose()?;
+                        RuntimeExprKind::FormatContent {
+                            template,
+                            attempt: None,
+                            operands: lowered,
+                            project_method,
+                            project_option,
                         }
-                    )
-                    || (operation.consumes_handle()
-                        && matches!(target, crate::value::RuntimeValueTarget::Inspect { .. }))
-                {
-                    return invalid_projection("presentation handle method", ty);
-                }
-                RuntimeExprKind::PresentationHandleMethod { method, target }
-            }
-            RuntimeExprSeedKind::ProjectTuple { target, ordinal } => {
-                let target = self.lower_expression(*target)?;
-                let ordinal = usize::try_from(ordinal).map_err(|_| {
-                    RuntimePlanBuildError::InvalidTypeProjection {
-                        context: "tuple projection ordinal",
-                        ty: target.ty(),
                     }
-                })?;
-                let expected = self
-                    .projection(target.ty())?
-                    .tuple_element(ordinal)
-                    .copied()
-                .ok_or(RuntimePlanBuildError::InvalidTypeProjection {
-                    context: "tuple projection",
-                    ty: target.ty(),
-                })?;
-                require_same("tuple projection result", expected, ty)?;
-                RuntimeExprKind::ProjectTuple {
-                    target: Box::new(target),
-                    ordinal,
-                }
-            }
-            RuntimeExprSeedKind::ProjectRecord { target, field } => {
-                let target = self.lower_expression(*target)?;
-                let (field, field_ty) = self.resolve_record_field(target.ty(), field)?;
-                require_same("record projection result", field_ty, ty)?;
-                RuntimeExprKind::ProjectRecord {
-                    target: Box::new(target),
-                    ordinal: usize::try_from(field.zero_based()).map_err(|_| {
-                        RuntimePlanBuildError::RecordFieldIdentity(
-                            RuntimeRecordFieldIdError::OrdinalOverflow,
-                        )
-                    })?,
-                }
-            }
-            RuntimeExprSeedKind::Assign { place, expr, body } => {
-                let (place, place_ty) = self.lower_assignment_place(place, "assignment place")?;
-                let expr = self.lower_expression(*expr)?;
-                let body = self.lower_expression(*body)?;
-                require_same("assigned place", place_ty, expr.ty())?;
-                require_same("assignment body", ty, body.ty())?;
-                RuntimeExprKind::Assign {
-                    place,
-                    expr: Box::new(expr),
-                    body: Box::new(body),
-                }
-            }
-            RuntimeExprSeedKind::Call { callee, args } => {
-                let args = self.lower_call_arguments(args)?;
-                if let crate::value::RuntimeCallTarget::External(call) = &callee {
-                    call.validate_arguments(args.len(), |index| {
-                        let argument = args.get(index)?;
-                        let width = match argument.mode() {
-                            RuntimeCallArgumentMode::Value => 1,
-                            RuntimeCallArgumentMode::Spread => match self.projection(argument.value().ty()).ok()? {
-                                RuntimePlanTypeProjection::Tuple(items) => u32::try_from(items.len()).ok()?,
-                                RuntimePlanTypeProjection::Array { length, .. } => u32::try_from(length.constant()?).ok()?,
-                                _ => return None,
-                            },
+                    RuntimeExprSeedKind::BracketSeq(items) => {
+                        let (item_ty, fixed_len) = self.sequence_projection(ty, "sequence expression")?;
+                        if let Some(expected) = fixed_len {
+                            validate_sequence_length(expected, items.len())?;
+                        }
+                        let mut lowered = Vec::with_capacity(items.len());
+                        for item in items {
+                            let item = self.lower_expression(item)?;
+                            require_same("sequence element", item_ty, item.ty())?;
+                            lowered.push(item);
+                        }
+                        RuntimeExprKind::BracketSeq(lowered)
+                    }
+                    RuntimeExprSeedKind::RepeatSeq { value, len } => {
+                        let (item_ty, fixed_len) = self.sequence_projection(ty, "repeat expression")?;
+                        if let Some(expected) = fixed_len {
+                            validate_sequence_length(expected, len)?;
+                        }
+                        let value = self.lower_expression(*value)?;
+                        require_same("repeat element", item_ty, value.ty())?;
+                        RuntimeExprKind::RepeatSeq {
+                            value: Box::new(value),
+                            len,
+                        }
+                    }
+                    RuntimeExprSeedKind::ArrayFromVec { value } => {
+                        let item = match self.projection(ty)? {
+                            RuntimePlanTypeProjection::Array { item, .. } => *item,
+                            _ => return invalid_projection("Array construction result", ty),
                         };
-                        Some((argument.abi_position(), width))
-                    }).map_err(|error| RuntimePlanBuildError::ExternalCallOperands(Box::new(error)))?;
-                    let argument_types = self.expanded_argument_types(&args)?;
-                    call.validate_binding_types(|position| {
-                        argument_types.get(position as usize).and_then(|ty| self.projection(*ty).ok())
-                            .is_some_and(|ty| matches!(ty, RuntimePlanTypeProjection::Option { .. }))
-                    }).map_err(|error| RuntimePlanBuildError::ExternalCallOperands(Box::new(error)))?;
-                }
-                if let crate::value::RuntimeCallTarget::PresentationView(call) = &callee {
-                    let authority = super::super::value_admission::PlanValueAuthority::Building {
-                        types: &self.types, records: &self.nominal_record_domains, variants: &self.variant_domains,
-                    };
-                    call.validate_plan_call(authority, args.len(), |index| args.get(index).and_then(|argument| {
-                        authority.get(argument.value().ty()).map(|row| (argument.abi_position(), argument.mode(), row.semantic_identity()))
-                    }), self.types.get(ty).expect("resolved expression type").semantic_identity())
-                        .map_err(|cause| RuntimePlanBuildError::PresentationView(Box::new(cause)))?;
-                }
-                if let crate::value::RuntimeCallTarget::PresentationFactory(call) = &callee {
-                    let authority = super::super::value_admission::PlanValueAuthority::Building {
-                        types: &self.types,
-                        records: &self.nominal_record_domains,
-                        variants: &self.variant_domains,
-                    };
-                    call.validate_plan_call(
-                        authority,
-                        args.len(),
-                        |index| args.get(index).and_then(|argument| {
-                            authority.get(argument.value().ty()).map(|row| (
-                                argument.abi_position(), argument.mode(), row.semantic_identity(),
-                            ))
-                        }),
-                        self.types.get(ty).expect("resolved expression type").semantic_identity(),
-                    ).map_err(|cause| RuntimePlanBuildError::PresentationFactory(Box::new(cause)))?;
-                }
-                if let Some(intrinsic) = callee.as_intrinsic() {
-                    self.validate_ownership_intrinsic_signature(intrinsic, &args, ty)?;
-                    self.validate_collection_intrinsic_signature(intrinsic, &args, ty)?;
-                    self.validate_string_intrinsic_signature(intrinsic, &args, ty)?;
-                }
-                if let crate::value::RuntimeCallTarget::PresentationSlot(call) = &callee {
-                    if args.len() != call.inputs().len() {
-                        return Err(RuntimePlanBuildError::CallableAbiArity { context: "slot reference", expected: call.inputs().len(), actual: args.len() });
-                    }
-                    if !call.accepts_plan_result(self.projection(ty)?, |item|
-                        self.types.get(*item).and_then(|row| match row.projection() {
-                            RuntimePlanTypeProjection::PresentationResource(kind) => Some(*kind), _ => None,
-                        })) {
-                        return invalid_projection("slot reference result", ty);
-                    }
-                    for argument in &args {
-                        if argument.mode() != RuntimeCallArgumentMode::Value || !matches!(self.projection(argument.value().ty())?, RuntimePlanTypeProjection::EntityReference(_)) {
-                            return invalid_projection("slot reference input", argument.value().ty());
+                        let value = self.lower_expression(*value)?;
+                        self.require_projection("Array construction source", value.ty(), |projection| {
+                            matches!(projection, RuntimePlanTypeProjection::Sequence {
+                                kind: super::super::RuntimePlanSequenceKind::Vec,
+                                item: source_item,
+                            } if *source_item == item)
+                        })?;
+                        RuntimeExprKind::ArrayFromVec {
+                            value: Box::new(value),
                         }
                     }
-                }
-                RuntimeExprKind::Call { callee, args }
-            }
-            RuntimeExprSeedKind::Function { site, captures } => {
-                let (_, input_sources, input_types, ..) =
-                    site.resolve(&self.issuer)
-                        .ok_or(RuntimePlanBuildError::ForeignFunctionSiteSeed)?;
-                let capture_types = input_sources
-                    .iter()
-                    .zip(input_types)
-                    .filter_map(|(source, ty)| {
-                        matches!(
-                            source,
-                            RuntimeFunctionInputSource::Capture { .. }
-                                | RuntimeFunctionInputSource::CapturedParameter { .. }
-                        )
-                        .then_some(*ty)
-                    })
-                    .collect::<Vec<_>>();
-                if captures.len() != capture_types.len() {
-                    return Err(RuntimePlanBuildError::CallableAbiArity {
-                        context: "function capture expressions",
-                        expected: capture_types.len(),
-                        actual: captures.len(),
-                    });
-                }
-                let captures = captures
-                    .into_vec()
-                    .into_iter()
-                    .zip(capture_types)
-                    .map(|(capture, expected)| {
-                        let capture = self.lower_expression(capture)?;
-                        require_same("function capture expression", expected, capture.ty())?;
-                        Ok(capture)
-                    })
-                    .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
-                let state = self.function_callable_state(ty, &site)?;
-                RuntimeExprKind::MakeCallable { state, captures }
-            }
-            RuntimeExprSeedKind::MakeCallable { state, captures } => {
-                let state = self.resolve_callable_state_seed(&state)?;
-                let definition = self.callable_states.borrow().states[state.index()]
-                    .clone()
-                    .ok_or(RuntimePlanBuildError::UnknownCallableState { state })?;
-                require_same("callable expression", definition.function_type, ty)?;
-                if captures.len() != definition.retained.len() {
-                    return Err(RuntimePlanBuildError::CallableAbiArity {
-                        context: "callable retained values",
-                        expected: definition.retained.len(),
-                        actual: captures.len(),
-                    });
-                }
-                let captures = captures
-                    .into_vec()
-                    .into_iter()
-                    .zip(&definition.retained)
-                    .map(|(capture, input)| {
-                        let capture = self.lower_expression(capture)?;
-                        require_same("callable retained value", input.ty, capture.ty())?;
-                        Ok(capture)
-                    })
-                    .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
-                RuntimeExprKind::MakeCallable { state, captures }
-            }
-            RuntimeExprSeedKind::SpecializeCallable {
-                value,
-                specialization,
-            } => {
-                let value = self.lower_expression(*value)?;
-                let (specialization, definition) =
-                    self.resolve_callable_specialization_seed(&specialization)?;
-                require_same("specialization source", definition.source_type, value.ty())?;
-                require_same("specialization target", definition.target_type, ty)?;
-                RuntimeExprKind::SpecializeCallable {
-                    value: Box::new(value),
-                    specialization,
-                }
-            }
-            RuntimeExprSeedKind::Apply { callee, args } => {
-                let (callee, args) = self.lower_function_application(*callee, args, ty)?;
-                RuntimeExprKind::ApplyGroup {
-                    callee: Box::new(callee),
-                    args,
-                }
-            }
-            RuntimeExprSeedKind::TraitCall {
-                callable,
-                receiver,
-                args,
-            } => {
-                let (callable, receiver_mode, parameters, result) = callable
-                    .resolve(&self.issuer)
-                    .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
-                if self.trait_methods.get(callable.0).is_none() {
-                    return Err(RuntimePlanBuildError::ForeignTraitMethodSeed);
-                }
-                let Some((&receiver_ty, argument_types)) = parameters.split_first() else {
-                    return Err(RuntimePlanBuildError::MissingTraitMethodReceiver);
-                };
-                let receiver = self.lower_expression(*receiver)?;
-                require_same("trait-call receiver", receiver_ty, receiver.ty())?;
-                let args = self.lower_call_arguments(args)?;
-                let actual = self.expanded_argument_types(&args)?;
-                if argument_types != actual.as_slice() {
-                    return invalid_projection("trait-call arguments", ty);
-                }
-                require_same("trait-call result", result, ty)?;
-                RuntimeExprKind::TraitCall {
-                    callable,
-                    receiver: Box::new(receiver),
-                    receiver_mode,
-                    args,
-                }
-            }
-            RuntimeExprSeedKind::PureCall { helper, args } => {
-                let (helper, parameters, result) = helper
-                    .resolve(&self.issuer)
-                    .ok_or(RuntimePlanBuildError::ForeignPureHelperSeed)?;
-                if self.pure_helpers.get(helper.0).is_none() {
-                    return Err(RuntimePlanBuildError::ForeignPureHelperSeed);
-                }
-                let args = self.lower_call_arguments(args)?;
-                let actual = self.expanded_argument_types(&args)?;
-                if parameters != actual.as_slice() {
-                    return invalid_projection("pure-call arguments", ty);
-                }
-                require_same("pure-call result", result, ty)?;
-                RuntimeExprKind::PureCall { helper, args }
-            }
-            RuntimeExprSeedKind::Sum { source } => {
-                let source = self.lower_expression(*source)?;
-                let (item, _) = self.sequence_projection(source.ty(), "sum source expression")?;
-                if !matches!(
-                    self.projection(item)?,
-                    RuntimePlanTypeProjection::Signed(_) | RuntimePlanTypeProjection::Unsigned(_)
-                ) {
-                    return invalid_projection("sum element", item);
-                }
-                if !matches!(
-                    self.projection(ty)?,
-                    RuntimePlanTypeProjection::Signed(RuntimeSignedIntWidth::I64)
-                ) {
-                    return invalid_projection("sum result", ty);
-                }
-                RuntimeExprKind::Sum {
-                    source: Box::new(source),
-                }
-            }
-            RuntimeExprSeedKind::Unary { op, expr } => {
-                let expr = self.lower_expression(*expr)?;
-                self.validate_unary(op, expr.ty(), ty)?;
-                RuntimeExprKind::Unary {
-                    op,
-                    expr: Box::new(expr),
-                }
-            }
-            RuntimeExprSeedKind::Binary { lhs, op, rhs } => {
-                let lhs = self.lower_expression(*lhs)?;
-                let rhs = self.lower_expression(*rhs)?;
-                self.validate_binary(op, lhs.ty(), rhs.ty(), ty)?;
-                RuntimeExprKind::Binary {
-                    lhs: Box::new(lhs),
-                    op,
-                    rhs: Box::new(rhs),
-                }
-            }
-            RuntimeExprSeedKind::If {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                let condition = self.lower_expression(*condition)?;
-                let then_expr = self.lower_expression(*then_expr)?;
-                let else_expr = self.lower_expression(*else_expr)?;
-                self.require_bool("if condition", condition.ty())?;
-                self.require_expression_assignable("if then branch", ty, then_expr.ty())?;
-                self.require_expression_assignable("if else branch", ty, else_expr.ty())?;
-                RuntimeExprKind::If {
-                    condition: Box::new(condition),
-                    then_expr: Box::new(then_expr),
-                    else_expr: Box::new(else_expr),
-                }
-            }
-            RuntimeExprSeedKind::IfLet {
-                pattern,
-                expr,
-                guard,
-                then_expr,
-                else_expr,
-            } => {
-                let pattern = self.lower_pattern_seed(pattern)?;
-                let expr = self.lower_expression(*expr)?;
-                require_same("if-let scrutinee", pattern.ty(), expr.ty())?;
-                let guard = guard
-                    .map(|guard| self.lower_guard_expression(*guard, &pattern))
-                    .transpose()?;
-                if let Some(guard) = &guard {
-                    self.require_bool("if-let guard", guard.ty())?;
-                }
-                let then_expr = self.lower_expression(*then_expr)?;
-                let else_expr = self.lower_expression(*else_expr)?;
-                self.require_expression_assignable("if-let then branch", ty, then_expr.ty())?;
-                self.require_expression_assignable("if-let else branch", ty, else_expr.ty())?;
-                RuntimeExprKind::IfLet {
-                    pattern,
-                    expr: Box::new(expr),
-                    guard: guard.map(Box::new),
-                    then_expr: Box::new(then_expr),
-                    else_expr: Box::new(else_expr),
-                }
-            }
-            RuntimeExprSeedKind::Match { scrutinee, arms } => {
-                let scrutinee = self.lower_expression(*scrutinee)?;
-                let mut lowered = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    lowered.push(self.lower_match_arm(scrutinee.ty(), ty, arm)?);
-                }
-                RuntimeExprKind::Match {
-                    scrutinee: Box::new(scrutinee),
-                    arms: lowered,
-                }
-            }
-            RuntimeExprSeedKind::ReductionUnchanged { state } => {
-                let state = self.lower_expression(*state)?;
-                let state_ty = match self.projection(state.ty())? {
-                    RuntimePlanTypeProjection::Reference(inner) => *inner,
-                    _ => state.ty(),
-                };
-                match self.projection(ty)? {
-                    RuntimePlanTypeProjection::Opaque {
-                        producer,
-                        admission: RuntimeOpaqueTypeAdmission::ExactIdentity,
-                        value_class: crate::value::RuntimeOpaqueValueClass::Plain,
-                        persistence: crate::value::RuntimeOpaquePersistence::ConstantAndSnapshot,
-                        arguments,
-                    } if RuntimeReductionProducer::accepts(producer)
-                        && arguments.as_ref() == [state_ty] => {}
-                    _ => return Err(RuntimePlanBuildError::InvalidReductionUnchanged { ty }),
-                }
-                RuntimeExprKind::ReductionUnchanged {
-                    state: Box::new(state),
-                }
-            }
-        })
+                    RuntimeExprSeedKind::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        if start.is_none() && end.is_none() {
+                            return Err(RuntimePlanBuildError::EmptyRangeExpression);
+                        }
+                        let item_ty = match self.projection(ty)? {
+                            RuntimePlanTypeProjection::Range(item) => *item,
+                            _ => return invalid_projection("range expression", ty),
+                        };
+                        let start = self.lower_optional_expression(start)?;
+                        let end = self.lower_optional_expression(end)?;
+                        for bound in start.iter().chain(end.iter()) {
+                            require_same("range bound", item_ty, bound.ty())?;
+                        }
+                        RuntimeExprKind::Range {
+                            start: start.map(Box::new),
+                            end: end.map(Box::new),
+                            inclusive,
+                        }
+                    }
+                    RuntimeExprSeedKind::NominalRecord(fields) => {
+                        RuntimeExprKind::NominalRecord(self.lower_nominal_record(ty, fields)?)
+                    }
+                    RuntimeExprSeedKind::Variant { ordinal, payload } => {
+                        let payload = self.lower_optional_expression(payload)?;
+                        self.validate_variant_payload(ty, ordinal, payload.as_ref().map(RuntimeExpr::ty))?;
+                        RuntimeExprKind::Variant {
+                            ordinal,
+                            payload: payload.map(Box::new),
+                        }
+                    }
+                    RuntimeExprSeedKind::Field { target, field } => {
+                        let target = self.lower_value_target(target)?;
+                        let field = self.lower_field_projection(ty, target.ty(), &field)?;
+                        if matches!(target, crate::value::RuntimeValueTarget::Inspect { .. })
+                            && !self.field_inspection_result_is_copy(
+                                ty,
+                                0,
+                                &mut std::collections::BTreeMap::new(),
+                            )?
+                        {
+                            return invalid_projection("Copy field inspection result", ty);
+                        }
+                        RuntimeExprKind::Field { target, field }
+                    }
+                    RuntimeExprSeedKind::PresentationHandleMethod { method, target } => {
+                        let target = self.lower_value_target(target)?;
+                        let resource = match self.projection(target.ty())? {
+                            super::RuntimePlanTypeProjection::Opaque { producer, admission, value_class, persistence, .. } => {
+                                RuntimeOpaqueTypeOwner::with_admission(
+                                    producer.clone(),
+                                    self.plan.types.get(target.ty()).expect("resolved receiver type").semantic_identity(),
+                                    *admission, *value_class, *persistence,
+                                ).presentation_handle_resource()
+                            }
+                            _ => None,
+                        };
+                        let operation = method.operation();
+                        let result_matches = if operation.promotion_scope().is_some() {
+                            ty == target.ty()
+                        } else {
+                            matches!(self.projection(ty)?, super::RuntimePlanTypeProjection::Unit)
+                        };
+                        if !result_matches
+                            || resource.is_none()
+                            || !method.accepts_resource(resource)
+                            || !matches!(
+                                self.projection(target.ty())?,
+                                super::RuntimePlanTypeProjection::Opaque {
+                                    value_class: crate::value::RuntimeOpaqueValueClass::PresentationHandle,
+                                    ..
+                                }
+                            )
+                            || (operation.consumes_handle()
+                                && matches!(target, crate::value::RuntimeValueTarget::Inspect { .. }))
+                        {
+                            return invalid_projection("presentation handle method", ty);
+                        }
+                        RuntimeExprKind::PresentationHandleMethod { method, target }
+                    }
+                    RuntimeExprSeedKind::ProjectTuple { target, ordinal } => {
+                        let target = self.lower_expression(*target)?;
+                        let ordinal = usize::try_from(ordinal).map_err(|_| {
+                            RuntimePlanBuildError::InvalidTypeProjection {
+                                context: "tuple projection ordinal",
+                                ty: target.ty(),
+                            }
+                        })?;
+                        let expected = self
+                            .projection(target.ty())?
+                            .tuple_element(ordinal)
+                            .copied()
+                        .ok_or(RuntimePlanBuildError::InvalidTypeProjection {
+                            context: "tuple projection",
+                            ty: target.ty(),
+                        })?;
+                        require_same("tuple projection result", expected, ty)?;
+                        RuntimeExprKind::ProjectTuple {
+                            target: Box::new(target),
+                            ordinal,
+                        }
+                    }
+                    RuntimeExprSeedKind::ProjectRecord { target, field } => {
+                        let target = self.lower_expression(*target)?;
+                        let (field, field_ty) = self.resolve_record_field(target.ty(), field)?;
+                        require_same("record projection result", field_ty, ty)?;
+                        RuntimeExprKind::ProjectRecord {
+                            target: Box::new(target),
+                            ordinal: usize::try_from(field.zero_based()).map_err(|_| {
+                                RuntimePlanBuildError::RecordFieldIdentity(
+                                    RuntimeRecordFieldIdError::OrdinalOverflow,
+                                )
+                            })?,
+                        }
+                    }
+                    RuntimeExprSeedKind::Assign { place, expr, body } => {
+                        let (place, place_ty) = self.lower_assignment_place(place, "assignment place")?;
+                        let expr = self.lower_expression(*expr)?;
+                        let body = self.lower_expression(*body)?;
+                        require_same("assigned place", place_ty, expr.ty())?;
+                        require_same("assignment body", ty, body.ty())?;
+                        RuntimeExprKind::Assign {
+                            place,
+                            expr: Box::new(expr),
+                            body: Box::new(body),
+                        }
+                    }
+                    RuntimeExprSeedKind::Call { callee, args } => {
+                        let args = self.lower_call_arguments(args)?;
+                        if let crate::value::RuntimeCallTarget::External(call) = &callee {
+                            call.validate_arguments(args.len(), |index| {
+                                let argument = args.get(index)?;
+                                let width = match argument.mode() {
+                                    RuntimeCallArgumentMode::Value => 1,
+                                    RuntimeCallArgumentMode::Spread => match self.projection(argument.value().ty()).ok()? {
+                                        RuntimePlanTypeProjection::Tuple(items) => u32::try_from(items.len()).ok()?,
+                                        RuntimePlanTypeProjection::Array { length, .. } => u32::try_from(length.constant()?).ok()?,
+                                        _ => return None,
+                                    },
+                                };
+                                Some((argument.abi_position(), width))
+                            }).map_err(|error| RuntimePlanBuildError::ExternalCallOperands(Box::new(error)))?;
+                            let argument_types = self.expanded_argument_types(&args)?;
+                            call.validate_binding_types(|position| {
+                                argument_types.get(position as usize).and_then(|ty| self.projection(*ty).ok())
+                                    .is_some_and(|ty| matches!(ty, RuntimePlanTypeProjection::Option { .. }))
+                            }).map_err(|error| RuntimePlanBuildError::ExternalCallOperands(Box::new(error)))?;
+                        }
+                        if let crate::value::RuntimeCallTarget::PresentationView(call) = &callee {
+                            let authority = super::super::value_admission::PlanValueAuthority::Building {
+                                types: &self.types, records: &self.nominal_record_domains, variants: &self.variant_domains,
+                            };
+                            call.validate_plan_call(authority, args.len(), |index| args.get(index).and_then(|argument| {
+                                authority.get(argument.value().ty()).map(|row| (argument.abi_position(), argument.mode(), row.semantic_identity()))
+                            }), self.types.get(ty).expect("resolved expression type").semantic_identity())
+                                .map_err(|cause| RuntimePlanBuildError::PresentationView(Box::new(cause)))?;
+                        }
+                        if let crate::value::RuntimeCallTarget::PresentationFactory(call) = &callee {
+                            let authority = super::super::value_admission::PlanValueAuthority::Building {
+                                types: &self.types,
+                                records: &self.nominal_record_domains,
+                                variants: &self.variant_domains,
+                            };
+                            call.validate_plan_call(
+                                authority,
+                                args.len(),
+                                |index| args.get(index).and_then(|argument| {
+                                    authority.get(argument.value().ty()).map(|row| (
+                                        argument.abi_position(), argument.mode(), row.semantic_identity(),
+                                    ))
+                                }),
+                                self.types.get(ty).expect("resolved expression type").semantic_identity(),
+                            ).map_err(|cause| RuntimePlanBuildError::PresentationFactory(Box::new(cause)))?;
+                        }
+                        if let Some(intrinsic) = callee.as_intrinsic() {
+                            self.validate_ownership_intrinsic_signature(intrinsic, &args, ty)?;
+                            self.validate_collection_intrinsic_signature(intrinsic, &args, ty)?;
+                            self.validate_numeric_intrinsic_signature(intrinsic, &args, ty)?;
+        self.validate_string_intrinsic_signature(intrinsic, &args, ty)?;
+                        }
+                        if let crate::value::RuntimeCallTarget::PresentationSlot(call) = &callee {
+                            if args.len() != call.inputs().len() {
+                                return Err(RuntimePlanBuildError::CallableAbiArity { context: "slot reference", expected: call.inputs().len(), actual: args.len() });
+                            }
+                            if !call.accepts_plan_result(self.projection(ty)?, |item|
+                                self.types.get(*item).and_then(|row| match row.projection() {
+                                    RuntimePlanTypeProjection::PresentationResource(kind) => Some(*kind), _ => None,
+                                })) {
+                                return invalid_projection("slot reference result", ty);
+                            }
+                            for argument in &args {
+                                if argument.mode() != RuntimeCallArgumentMode::Value || !matches!(self.projection(argument.value().ty())?, RuntimePlanTypeProjection::EntityReference(_)) {
+                                    return invalid_projection("slot reference input", argument.value().ty());
+                                }
+                            }
+                        }
+                        RuntimeExprKind::Call { callee, args }
+                    }
+                    RuntimeExprSeedKind::Function { site, captures } => {
+                        let (_, input_sources, input_types, ..) =
+                            site.resolve(&self.issuer)
+                                .ok_or(RuntimePlanBuildError::ForeignFunctionSiteSeed)?;
+                        let capture_types = input_sources
+                            .iter()
+                            .zip(input_types)
+                            .filter_map(|(source, ty)| {
+                                matches!(
+                                    source,
+                                    RuntimeFunctionInputSource::Capture { .. }
+                                        | RuntimeFunctionInputSource::CapturedParameter { .. }
+                                )
+                                .then_some(*ty)
+                            })
+                            .collect::<Vec<_>>();
+                        if captures.len() != capture_types.len() {
+                            return Err(RuntimePlanBuildError::CallableAbiArity {
+                                context: "function capture expressions",
+                                expected: capture_types.len(),
+                                actual: captures.len(),
+                            });
+                        }
+                        let captures = captures
+                            .into_vec()
+                            .into_iter()
+                            .zip(capture_types)
+                            .map(|(capture, expected)| {
+                                let capture = self.lower_expression(capture)?;
+                                require_same("function capture expression", expected, capture.ty())?;
+                                Ok(capture)
+                            })
+                            .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
+                        let state = self.function_callable_state(ty, &site)?;
+                        RuntimeExprKind::MakeCallable { state, captures }
+                    }
+                    RuntimeExprSeedKind::MakeCallable { state, captures } => {
+                        let state = self.resolve_callable_state_seed(&state)?;
+                        let definition = self.callable_states.borrow().states[state.index()]
+                            .clone()
+                            .ok_or(RuntimePlanBuildError::UnknownCallableState { state })?;
+                        require_same("callable expression", definition.function_type, ty)?;
+                        if captures.len() != definition.retained.len() {
+                            return Err(RuntimePlanBuildError::CallableAbiArity {
+                                context: "callable retained values",
+                                expected: definition.retained.len(),
+                                actual: captures.len(),
+                            });
+                        }
+                        let captures = captures
+                            .into_vec()
+                            .into_iter()
+                            .zip(&definition.retained)
+                            .map(|(capture, input)| {
+                                let capture = self.lower_expression(capture)?;
+                                require_same("callable retained value", input.ty, capture.ty())?;
+                                Ok(capture)
+                            })
+                            .collect::<Result<Vec<_>, RuntimePlanBuildError>>()?;
+                        RuntimeExprKind::MakeCallable { state, captures }
+                    }
+                    RuntimeExprSeedKind::SpecializeCallable {
+                        value,
+                        specialization,
+                    } => {
+                        let value = self.lower_expression(*value)?;
+                        let (specialization, definition) =
+                            self.resolve_callable_specialization_seed(&specialization)?;
+                        require_same("specialization source", definition.source_type, value.ty())?;
+                        require_same("specialization target", definition.target_type, ty)?;
+                        RuntimeExprKind::SpecializeCallable {
+                            value: Box::new(value),
+                            specialization,
+                        }
+                    }
+                    RuntimeExprSeedKind::Apply { callee, args } => {
+                        let (callee, args) = self.lower_function_application(*callee, args, ty)?;
+                        RuntimeExprKind::ApplyGroup {
+                            callee: Box::new(callee),
+                            args,
+                        }
+                    }
+                    RuntimeExprSeedKind::TraitCall {
+                        callable,
+                        receiver,
+                        args,
+                    } => {
+                        let (callable, receiver_mode, parameters, result) = callable
+                            .resolve(&self.issuer)
+                            .ok_or(RuntimePlanBuildError::ForeignTraitMethodSeed)?;
+                        if self.trait_methods.get(callable.0).is_none() {
+                            return Err(RuntimePlanBuildError::ForeignTraitMethodSeed);
+                        }
+                        let Some((&receiver_ty, argument_types)) = parameters.split_first() else {
+                            return Err(RuntimePlanBuildError::MissingTraitMethodReceiver);
+                        };
+                        let receiver = self.lower_expression(*receiver)?;
+                        require_same("trait-call receiver", receiver_ty, receiver.ty())?;
+                        let args = self.lower_call_arguments(args)?;
+                        let actual = self.expanded_argument_types(&args)?;
+                        if argument_types != actual.as_slice() {
+                            return invalid_projection("trait-call arguments", ty);
+                        }
+                        require_same("trait-call result", result, ty)?;
+                        RuntimeExprKind::TraitCall {
+                            callable,
+                            receiver: Box::new(receiver),
+                            receiver_mode,
+                            args,
+                        }
+                    }
+                    RuntimeExprSeedKind::PureCall { helper, args } => {
+                        let (helper, parameters, result) = helper
+                            .resolve(&self.issuer)
+                            .ok_or(RuntimePlanBuildError::ForeignPureHelperSeed)?;
+                        if self.pure_helpers.get(helper.0).is_none() {
+                            return Err(RuntimePlanBuildError::ForeignPureHelperSeed);
+                        }
+                        let args = self.lower_call_arguments(args)?;
+                        let actual = self.expanded_argument_types(&args)?;
+                        if parameters != actual.as_slice() {
+                            return invalid_projection("pure-call arguments", ty);
+                        }
+                        require_same("pure-call result", result, ty)?;
+                        RuntimeExprKind::PureCall { helper, args }
+                    }
+                    RuntimeExprSeedKind::Sum { source } => {
+                        let source = self.lower_expression(*source)?;
+                        let (item, _) = self.sequence_projection(source.ty(), "sum source expression")?;
+                        if !matches!(
+                            self.projection(item)?,
+                            RuntimePlanTypeProjection::Signed(_) | RuntimePlanTypeProjection::Unsigned(_)
+                        ) {
+                            return invalid_projection("sum element", item);
+                        }
+                        if !matches!(
+                            self.projection(ty)?,
+                            RuntimePlanTypeProjection::Signed(RuntimeSignedIntWidth::I64)
+                        ) {
+                            return invalid_projection("sum result", ty);
+                        }
+                        RuntimeExprKind::Sum {
+                            source: Box::new(source),
+                        }
+                    }
+                    RuntimeExprSeedKind::Unary { op, expr } => {
+                        let expr = self.lower_expression(*expr)?;
+                        self.validate_unary(op, expr.ty(), ty)?;
+                        RuntimeExprKind::Unary {
+                            op,
+                            expr: Box::new(expr),
+                        }
+                    }
+                    RuntimeExprSeedKind::Binary { lhs, op, rhs } => {
+                        let lhs = self.lower_expression(*lhs)?;
+                        let rhs = self.lower_expression(*rhs)?;
+                        self.validate_binary(op, lhs.ty(), rhs.ty(), ty)?;
+                        RuntimeExprKind::Binary {
+                            lhs: Box::new(lhs),
+                            op,
+                            rhs: Box::new(rhs),
+                        }
+                    }
+                    RuntimeExprSeedKind::If {
+                        condition,
+                        then_expr,
+                        else_expr,
+                    } => {
+                        let condition = self.lower_expression(*condition)?;
+                        let then_expr = self.lower_expression(*then_expr)?;
+                        let else_expr = self.lower_expression(*else_expr)?;
+                        self.require_bool("if condition", condition.ty())?;
+                        self.require_expression_assignable("if then branch", ty, then_expr.ty())?;
+                        self.require_expression_assignable("if else branch", ty, else_expr.ty())?;
+                        RuntimeExprKind::If {
+                            condition: Box::new(condition),
+                            then_expr: Box::new(then_expr),
+                            else_expr: Box::new(else_expr),
+                        }
+                    }
+                    RuntimeExprSeedKind::IfLet {
+                        pattern,
+                        expr,
+                        guard,
+                        then_expr,
+                        else_expr,
+                    } => {
+                        let pattern = self.lower_pattern_seed(pattern)?;
+                        let expr = self.lower_expression(*expr)?;
+                        require_same("if-let scrutinee", pattern.ty(), expr.ty())?;
+                        let guard = guard
+                            .map(|guard| self.lower_guard_expression(*guard, &pattern))
+                            .transpose()?;
+                        if let Some(guard) = &guard {
+                            self.require_bool("if-let guard", guard.ty())?;
+                        }
+                        let then_expr = self.lower_expression(*then_expr)?;
+                        let else_expr = self.lower_expression(*else_expr)?;
+                        self.require_expression_assignable("if-let then branch", ty, then_expr.ty())?;
+                        self.require_expression_assignable("if-let else branch", ty, else_expr.ty())?;
+                        RuntimeExprKind::IfLet {
+                            pattern,
+                            expr: Box::new(expr),
+                            guard: guard.map(Box::new),
+                            then_expr: Box::new(then_expr),
+                            else_expr: Box::new(else_expr),
+                        }
+                    }
+                    RuntimeExprSeedKind::Match { scrutinee, arms } => {
+                        let scrutinee = self.lower_expression(*scrutinee)?;
+                        let mut lowered = Vec::with_capacity(arms.len());
+                        for arm in arms {
+                            lowered.push(self.lower_match_arm(scrutinee.ty(), ty, arm)?);
+                        }
+                        RuntimeExprKind::Match {
+                            scrutinee: Box::new(scrutinee),
+                            arms: lowered,
+                        }
+                    }
+                    RuntimeExprSeedKind::ReductionUnchanged { state } => {
+                        let state = self.lower_expression(*state)?;
+                        let state_ty = match self.projection(state.ty())? {
+                            RuntimePlanTypeProjection::Reference(inner) => *inner,
+                            _ => state.ty(),
+                        };
+                        match self.projection(ty)? {
+                            RuntimePlanTypeProjection::Opaque {
+                                producer,
+                                admission: RuntimeOpaqueTypeAdmission::ExactIdentity,
+                                value_class: crate::value::RuntimeOpaqueValueClass::Plain,
+                                persistence: crate::value::RuntimeOpaquePersistence::ConstantAndSnapshot,
+                                arguments,
+                            } if RuntimeReductionProducer::accepts(producer)
+                                && arguments.as_ref() == [state_ty] => {}
+                            _ => return Err(RuntimePlanBuildError::InvalidReductionUnchanged { ty }),
+                        }
+                        RuntimeExprKind::ReductionUnchanged {
+                            state: Box::new(state),
+                        }
+                    }
+                })
     }
 
     /// The variant's frame contains only its own construction work. This
@@ -1557,15 +1559,15 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
         }
     }
 
-    fn standard_map_item_projection(
+    fn transform_item_projection(
         &self,
-        family: RuntimeStandardMapFamily,
+        family: RuntimeTransformKind,
         source: RuntimePlanTypeId,
         result: RuntimePlanTypeId,
     ) -> Result<(RuntimePlanTypeId, RuntimePlanTypeId), RuntimePlanBuildError> {
         match (family, self.projection(source)?, self.projection(result)?) {
             (
-                RuntimeStandardMapFamily::Vec,
+                RuntimeTransformKind::VecMap,
                 RuntimePlanTypeProjection::Sequence {
                     kind: RuntimePlanSequenceKind::Vec,
                     item: input,
@@ -1576,7 +1578,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 },
             )
             | (
-                RuntimeStandardMapFamily::Seq,
+                RuntimeTransformKind::SeqMap,
                 RuntimePlanTypeProjection::Sequence {
                     kind: RuntimePlanSequenceKind::Seq,
                     item: input,
@@ -1587,7 +1589,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 },
             )
             | (
-                RuntimeStandardMapFamily::Slice,
+                RuntimeTransformKind::SliceMap,
                 RuntimePlanTypeProjection::Sequence {
                     kind: RuntimePlanSequenceKind::Slice,
                     item: input,
@@ -1598,12 +1600,12 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 },
             )
             | (
-                RuntimeStandardMapFamily::Option,
+                RuntimeTransformKind::OptionMap,
                 RuntimePlanTypeProjection::Option { item: input, .. },
                 RuntimePlanTypeProjection::Option { item: output, .. },
             ) => Ok((*input, *output)),
             (
-                RuntimeStandardMapFamily::Array,
+                RuntimeTransformKind::ArrayMap,
                 RuntimePlanTypeProjection::Array {
                     item: input,
                     length: input_length,
@@ -1614,7 +1616,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 },
             ) if input_length == output_length => Ok((*input, *output)),
             (
-                RuntimeStandardMapFamily::Result,
+                RuntimeTransformKind::ResultMap,
                 RuntimePlanTypeProjection::Result {
                     value: input,
                     error: input_error,
@@ -1626,7 +1628,30 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                     ..
                 },
             ) if input_error == output_error => Ok((*input, *output)),
-            _ => invalid_projection("standard map family", source),
+            (
+                RuntimeTransformKind::Filter,
+                RuntimePlanTypeProjection::Array { item: input, .. }
+                | RuntimePlanTypeProjection::Sequence {
+                    kind: RuntimePlanSequenceKind::Vec | RuntimePlanSequenceKind::Slice,
+                    item: input,
+                },
+                RuntimePlanTypeProjection::Sequence {
+                    kind: RuntimePlanSequenceKind::Vec,
+                    item: output,
+                },
+            )
+            | (
+                RuntimeTransformKind::Filter,
+                RuntimePlanTypeProjection::Sequence {
+                    kind: RuntimePlanSequenceKind::Seq,
+                    item: input,
+                },
+                RuntimePlanTypeProjection::Sequence {
+                    kind: RuntimePlanSequenceKind::Seq,
+                    item: output,
+                },
+            ) if input == output => Ok((*input, *output)),
+            _ => invalid_projection("standard transform family", source),
         }
     }
 
@@ -1739,8 +1764,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
             | RuntimePlanTypeProjection::Bool
             | RuntimePlanTypeProjection::Signed(_)
             | RuntimePlanTypeProjection::Unsigned(_)
-            | RuntimePlanTypeProjection::F32
-            | RuntimePlanTypeProjection::F64
+            | RuntimePlanTypeProjection::Float(_)
             | RuntimePlanTypeProjection::String
             | RuntimePlanTypeProjection::Color
             | RuntimePlanTypeProjection::Char
@@ -1896,9 +1920,12 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                     matches!(projection, RuntimePlanTypeProjection::Progress)
                 })?;
                 let result_matches = match (field, self.projection(result_ty)?) {
-                    (crate::value::RuntimeProgressField::Ratio, RuntimePlanTypeProjection::F32) => {
-                        true
-                    }
+                    (
+                        crate::value::RuntimeProgressField::Ratio,
+                        RuntimePlanTypeProjection::Float(
+                            arcweft_primitives::float::FloatFormat::F32,
+                        ),
+                    ) => true,
                     (
                         crate::value::RuntimeProgressField::Label,
                         RuntimePlanTypeProjection::Option { item, .. },
@@ -2142,12 +2169,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
         result: RuntimePlanTypeId,
     ) -> Result<(), RuntimePlanBuildError> {
         use crate::value::RuntimeIntrinsic;
-        if !matches!(
-            intrinsic,
-            RuntimeIntrinsic::CoreSeqLen
-                | RuntimeIntrinsic::CoreSeqSum
-                | RuntimeIntrinsic::CoreFanoutInputs
-        ) {
+        if !intrinsic.is_core_collection_intrinsic() {
             return Ok(());
         }
         let inputs = self.expanded_argument_types(args)?;
@@ -2206,7 +2228,18 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                     return invalid_projection("collection length result", result);
                 }
             }
-            RuntimeIntrinsic::CoreSeqSum => {
+            RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::Float(format)) => {
+                for (ty, role) in [
+                    (item, "collection sum element"),
+                    (result, "collection sum result"),
+                ] {
+                    if !matches!(self.projection(ty)?, RuntimePlanTypeProjection::Float(actual) if *actual == format)
+                    {
+                        return invalid_projection(role, ty);
+                    }
+                }
+            }
+            RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64) => {
                 if !matches!(
                     self.projection(item)?,
                     RuntimePlanTypeProjection::Signed(_) | RuntimePlanTypeProjection::Unsigned(_)
@@ -2221,6 +2254,36 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 }
             }
             _ => unreachable!("the closed collection intrinsic family was selected above"),
+        }
+        Ok(())
+    }
+
+    fn validate_numeric_intrinsic_signature(
+        &self,
+        intrinsic: crate::value::RuntimeIntrinsic,
+        args: &[RuntimeCallArgument],
+        result: RuntimePlanTypeId,
+    ) -> Result<(), RuntimePlanBuildError> {
+        let Some((arity, input, output)) =
+            intrinsic.numeric_signature::<RuntimePlanTypeProjection<RuntimePlanTypeId>>()
+        else {
+            return Ok(());
+        };
+        let inputs = self.expanded_argument_types(args)?;
+        if inputs.len() != arity {
+            return Err(RuntimePlanBuildError::CallableAbiArity {
+                context: "numeric intrinsic",
+                expected: arity,
+                actual: inputs.len(),
+            });
+        }
+        for &ty in &inputs {
+            if self.projection(ty)? != &input {
+                return invalid_projection("numeric intrinsic operand", ty);
+            }
+        }
+        if self.projection(result)? != &output {
+            return invalid_projection("numeric intrinsic result", result);
         }
         Ok(())
     }
@@ -2270,8 +2333,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
         let lowered = args
             .into_vec()
             .into_iter()
-            .enumerate()
-            .map(|(_index, argument)| {
+            .map(|argument| {
                 let (value, mode, abi_position) = argument.into_parts();
                 let value = self.lower_expression(value)?;
                 if mode == RuntimeCallArgumentMode::Spread {
@@ -2578,8 +2640,9 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 projection,
                 RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::USize)
             ),
-            RuntimePureInputType::F32 => matches!(projection, RuntimePlanTypeProjection::F32),
-            RuntimePureInputType::F64 => matches!(projection, RuntimePlanTypeProjection::F64),
+            RuntimePureInputType::Float(format) => {
+                matches!(projection, RuntimePlanTypeProjection::Float(actual) if *actual == format)
+            }
             RuntimePureInputType::Value => true,
         })
     }
@@ -2643,8 +2706,9 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 projection,
                 RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::USize)
             ),
-            RuntimePureOutputType::F32 => matches!(projection, RuntimePlanTypeProjection::F32),
-            RuntimePureOutputType::F64 => matches!(projection, RuntimePlanTypeProjection::F64),
+            RuntimePureOutputType::Float(format) => {
+                matches!(projection, RuntimePlanTypeProjection::Float(actual) if *actual == format)
+            }
             RuntimePureOutputType::Value => true,
         })
     }
@@ -2658,8 +2722,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
             self.projection(ty)?,
             RuntimePlanTypeProjection::Signed(_)
                 | RuntimePlanTypeProjection::Unsigned(_)
-                | RuntimePlanTypeProjection::F32
-                | RuntimePlanTypeProjection::F64
+                | RuntimePlanTypeProjection::Float(_)
         ) {
             Ok(())
         } else {
@@ -2676,8 +2739,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
             self.projection(ty)?,
             RuntimePlanTypeProjection::Signed(_)
                 | RuntimePlanTypeProjection::Unsigned(_)
-                | RuntimePlanTypeProjection::F32
-                | RuntimePlanTypeProjection::F64
+                | RuntimePlanTypeProjection::Float(_)
         ) {
             Ok(())
         } else {
@@ -2692,9 +2754,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
     ) -> Result<(), RuntimePlanBuildError> {
         if matches!(
             self.projection(ty)?,
-            RuntimePlanTypeProjection::Signed(_)
-                | RuntimePlanTypeProjection::F32
-                | RuntimePlanTypeProjection::F64
+            RuntimePlanTypeProjection::Signed(_) | RuntimePlanTypeProjection::Float(_)
         ) || match self.projection(ty)? {
             RuntimePlanTypeProjection::Opaque {
                 producer,
@@ -2759,8 +2819,7 @@ impl<'plan> RuntimePlanBodyConstruction<'plan> {
                 | RuntimePlanTypeProjection::Bool
                 | RuntimePlanTypeProjection::Signed(_)
                 | RuntimePlanTypeProjection::Unsigned(_)
-                | RuntimePlanTypeProjection::F32
-                | RuntimePlanTypeProjection::F64
+                | RuntimePlanTypeProjection::Float(_)
                 | RuntimePlanTypeProjection::String
                 | RuntimePlanTypeProjection::Char
                 | RuntimePlanTypeProjection::Duration
@@ -3495,10 +3554,11 @@ impl RuntimePlanBodyConstruction<'_> {
         let mut pending = operations.into_iter();
         let mut output = Vec::new();
         while let Some(mut operation) = pending.next() {
-            if let FlowOp::StandardMap(control) = &mut operation
+            if let FlowOp::StandardTransform(control) = &mut operation
+                && control.family() != RuntimeTransformKind::Filter
                 && matches!(
                     control.completion(),
-                    super::super::RuntimeStandardMapCompletion::Collection
+                    super::super::RuntimeTransformCompletion::Collection
                 )
             {
                 let ty = self
@@ -3849,13 +3909,40 @@ impl RuntimePlanBodyConstruction<'_> {
             RuntimeFlowOpSeed::SelectDialogueResult { value } => FlowOp::SelectDialogueResult {
                 value: self.lower_expression(value)?,
             },
-            RuntimeFlowOpSeed::Choice { id, options } => FlowOp::Choice {
+            RuntimeFlowOpSeed::Choice {
                 id,
-                options: options
-                    .into_iter()
-                    .map(|option| self.lower_choice_option(option))
-                    .collect::<Result<_, _>>()?,
-            },
+                options,
+                selection,
+            } => {
+                if options.is_empty() {
+                    return Err(RuntimePlanBuildError::EmptyChoice);
+                }
+                let mut ids = BTreeSet::new();
+                for id in options.iter().map(|option| &option.id) {
+                    if !ids.insert(id) {
+                        return Err(RuntimePlanBuildError::DuplicateChoiceOption {
+                            id: id.as_str().to_owned(),
+                        });
+                    }
+                }
+                let selection = selection
+                    .map(|local| {
+                        let (local, ty) = self.resolve_local(&local)?;
+                        if !matches!(self.projection(ty)?, RuntimePlanTypeProjection::String) {
+                            return invalid_projection("choice selection", ty);
+                        }
+                        Ok(local)
+                    })
+                    .transpose()?;
+                FlowOp::Choice {
+                    id,
+                    selection,
+                    options: options
+                        .into_iter()
+                        .map(|option| self.lower_choice_option(option))
+                        .collect::<Result<_, _>>()?,
+                }
+            }
             RuntimeFlowOpSeed::Await {
                 binding,
                 target,
@@ -4182,21 +4269,34 @@ impl RuntimePlanBodyConstruction<'_> {
                     },
                 }
             }
-            RuntimeFlowOpSeed::StandardMap(control) => {
+            RuntimeFlowOpSeed::StandardTransform(control) => {
                 let family = control.family();
                 let (source, source_type) = self.resolve_local(control.source())?;
                 let (mapping, mapping_type) = self.resolve_local(control.mapping())?;
                 let (result, result_type) = self.resolve_local(control.result())?;
                 let (input, output) =
-                    self.standard_map_item_projection(family, source_type, result_type)?;
-                match self.projection(mapping_type)? {
-                    RuntimePlanTypeProjection::Function {
-                        parameters, result, ..
-                    } if parameters.as_ref() == [input] && *result == output => {}
-                    _ => return invalid_projection("standard map callback", mapping_type),
+                    self.transform_item_projection(family, source_type, result_type)?;
+                let RuntimePlanTypeProjection::Function {
+                    parameters,
+                    result: callback_result,
+                    ..
+                } = self.projection(mapping_type)?
+                else {
+                    return invalid_projection("standard transform callback", mapping_type);
+                };
+                let output_matches = if family == RuntimeTransformKind::Filter {
+                    matches!(
+                        self.projection(*callback_result)?,
+                        RuntimePlanTypeProjection::Bool
+                    )
+                } else {
+                    *callback_result == output
+                };
+                if parameters.as_ref() != [input] || !output_matches {
+                    return invalid_projection("standard transform callback", mapping_type);
                 }
                 let (body, consumption) = control.into_body_parts();
-                let mut control = crate::plan::RuntimeStandardMapControl::new(
+                let mut control = crate::plan::RuntimeTransformControl::new(
                     family,
                     source,
                     mapping,
@@ -4211,14 +4311,14 @@ impl RuntimePlanBodyConstruction<'_> {
                         consumption.iter(),
                     )
                     .is_some_and(|sum| sum.skipped_ops == consumption.len());
-                    if !valid {
+                    if !valid || family == RuntimeTransformKind::Filter {
                         return Err(RuntimePlanBuildError::InvalidStandardMapConsumption {
                             result,
                         });
                     }
                     control.append_sum(consumption);
                 }
-                FlowOp::StandardMap(control)
+                FlowOp::StandardTransform(control)
             }
             RuntimeFlowOpSeed::ReceiveAction { channel, result } => {
                 let (channel, channel_type) = self.resolve_local(&channel)?;
@@ -5127,6 +5227,11 @@ impl RuntimePlanBodyConstruction<'_> {
         option: RuntimeChoiceOptionSeed,
     ) -> Result<ChoiceRuntimeOption, RuntimePlanBuildError> {
         Ok(ChoiceRuntimeOption {
+            conditions: option.conditions.try_map(|seed| {
+                let (local, ty) = self.resolve_local(seed)?;
+                self.require_bool("choice condition", ty)?;
+                Ok::<_, RuntimePlanBuildError>(local)
+            })?,
             id: option.id,
             label: option.label,
             target: option.target,
@@ -5332,9 +5437,9 @@ impl RuntimePlanBodyConstruction<'_> {
                 let ty = self.resolve_seed_type("Action payload", payload.ty())?;
                 let row = self.types.get(ty).expect("resolved original type");
                 if !matches!(row.projection(), RuntimePlanTypeProjection::Nominal { arguments, .. } if arguments.is_empty())
-                    || !row
+                    || row
                         .nominal_declaration()
-                        .is_some_and(|declaration| declaration.action().is_some())
+                        .is_none_or(|declaration| declaration.action().is_none())
                 {
                     return Err(RuntimePlanBuildError::InvalidTypeProjection {
                         context: "Action payload",
@@ -5588,9 +5693,9 @@ impl RuntimePlanBodyConstruction<'_> {
                 FlowOp::ReceiveAction { channel, result } => {
                     require_local_in_scope(*channel, scope)?;
                     used.insert(*channel);
-                    *scope = extend_scope(scope, [*result].into_iter())?;
+                    *scope = extend_scope(scope, [*result])?;
                 }
-                FlowOp::StandardMap(control) => {
+                FlowOp::StandardTransform(control) => {
                     require_local_in_scope(control.source(), scope)?;
                     require_local_in_scope(control.mapping(), scope)?;
                     used.insert(control.source());
@@ -5706,9 +5811,18 @@ impl RuntimePlanBodyConstruction<'_> {
                 FlowOp::CommitDialogueResult { value } | FlowOp::SelectDialogueResult { value } => {
                     self.validate_expression_locals(value, scope, used)?;
                 }
-                FlowOp::Choice { options, .. } => {
+                FlowOp::Choice {
+                    options, selection, ..
+                } => {
                     for option in options {
+                        for &local in option.conditions.operands() {
+                            require_local_in_scope(local, scope)?;
+                            used.insert(local);
+                        }
                         self.validate_line_effect_locals(&option.effects, scope, used)?;
+                    }
+                    if let Some(local) = selection {
+                        *scope = extend_scope(scope, [*local])?;
                     }
                 }
                 FlowOp::Await {

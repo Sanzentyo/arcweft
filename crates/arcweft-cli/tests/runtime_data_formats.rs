@@ -148,7 +148,8 @@ fn assert_data_runtime(manifest: &Path, profile: &str) {
             String::from_utf8_lossy(&result.stdout),
         );
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(report["final_status"], r#"done Return(".Ok(...)")"#);
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["return_value"], ".Ok(...)");
         let steps = report["steps"].as_array().unwrap();
         assert!(!steps.is_empty());
         assert!(

@@ -26,7 +26,7 @@ use crate::runtime_id::{
 };
 use crate::value::{RuntimeExpr, RuntimeFlowParameterBinding};
 
-use super::{FlowOp, FlowRuntimeId, RuntimeFlowTransfer, RuntimePlan, RuntimePureHelperId};
+use super::{FlowOp, FlowRuntimeId, RuntimeFlowTransfer, RuntimePlan};
 
 /// Runtime identifier for a source-declared entry.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -1238,7 +1238,7 @@ impl super::RuntimePlanInventory {
             }
             FlowOp::ReceiveAction { .. }
             | FlowOp::LetElse { .. }
-            | FlowOp::StandardMap(_)
+            | FlowOp::StandardTransform(_)
             | FlowOp::FormatOperandAttempt { .. }
             | FlowOp::ProgramTask { .. }
             | FlowOp::Scope { .. }
@@ -1299,12 +1299,12 @@ impl super::RuntimePlanInventory {
             }
         }
         for flow in &self.flows {
-            if let Some(schema) = self.flows.schema(&flow.id) {
-                if !flow.matches_parameter_contract(schema) {
-                    return Err(RuntimePlanError::FlowParameterContractMismatch {
-                        flow: flow.id.canonical_label(),
-                    });
-                }
+            if let Some(schema) = self.flows.schema(&flow.id)
+                && !flow.matches_parameter_contract(schema)
+            {
+                return Err(RuntimePlanError::FlowParameterContractMismatch {
+                    flow: flow.id.canonical_label(),
+                });
             }
         }
         if let Some(flow) = flow_ids
@@ -1540,7 +1540,7 @@ impl super::RuntimePlanInventory {
                         binding.parameter.index().ok() == Some(parameter_index)
                             && match binding.source {
                                 RuntimeRouteBindingSource::PathCapture(capture) => {
-                                    capture.index().ok().is_some_and(|capture_index| {
+                                    capture.index().is_ok_and(|capture_index| {
                                         capture_index < route.path.capture_count()
                                             && captures.insert(capture_index)
                                     })

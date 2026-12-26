@@ -304,7 +304,7 @@ fn a_live_argument_crosses_the_template_binder_before_original_body_preparation(
     let result = template
         .prepare_type_arguments_with_control(
             &declaration,
-            &[argument.clone()],
+            std::slice::from_ref(&argument),
             &caller,
             &mut graph,
             &mut Meter::new(1_000_000),
@@ -522,7 +522,7 @@ fn original_work_and_cancellation_abort_without_partial_application() {
     template
         .prepare_type_arguments_with_control(
             &declaration,
-            &[argument.clone()],
+            std::slice::from_ref(&argument),
             &caller,
             &mut graph,
             &mut full,
@@ -532,7 +532,7 @@ fn original_work_and_cancellation_abort_without_partial_application() {
         assert!(matches!(
             template.prepare_type_arguments_with_control(
                 &declaration,
-                &[argument.clone()],
+                std::slice::from_ref(&argument),
                 &caller,
                 &mut graph,
                 &mut Meter::new(budget)

@@ -1,72 +1,6 @@
-import { createReadStream } from "node:fs";
-import { open } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { withPlayerBrowser } from "./player-server.mjs";
 
-const root = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
-const contentTypes = new Map([
-  [".css", "text/css; charset=utf-8"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-]);
-
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  const pathname = decodeURIComponent(url.pathname);
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(root, pathname === "/" ? "/ime-sample.html" : pathname));
-  return fullPath.startsWith(root) ? fullPath : null;
-}
-
-async function serveFile(request, response) {
-  const fullPath = staticPath(request.url);
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ?? "application/octet-stream",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer() {
-  const server = createServer((request, response) => {
-    serveFile(request, response).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolve, reject) => {
-    server.close((error) => error ? reject(error) : resolve());
-  });
-}
-
-const { server, baseUrl } = await startServer();
-const browser = await chromium.launch();
-try {
+await withPlayerBrowser(async (browser, baseUrl) => {
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
   await page.addInitScript(() => {
     class FakeEditContext extends EventTarget {
@@ -383,7 +317,4 @@ try {
     throw new Error(`inside pointerdown should dispatch one text selection update: ${JSON.stringify(result.pointer)}`);
   }
   console.log(JSON.stringify({ test: "player-editcontext-invisible-glue-unit", result }));
-} finally {
-  await browser.close();
-  await closeServer(server);
-}
+}, { launch: {}, index: "ime-sample.html" });

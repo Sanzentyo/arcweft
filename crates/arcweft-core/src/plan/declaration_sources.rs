@@ -166,6 +166,7 @@ impl PreparedRuntimePlanDeclarationSources<'_> {
         ]
     }
 
+    #[cfg(test)]
     pub(super) const fn storage_bytes(&self) -> usize {
         self.storage_bytes
     }

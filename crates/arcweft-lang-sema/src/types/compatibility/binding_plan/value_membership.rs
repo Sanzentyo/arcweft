@@ -70,7 +70,7 @@ where
             return relate_agent_value(graph, &value.view(), path, context, direction);
         }
         ConstraintAliasResolution::Cycle(parameters) => {
-            for parameter in parameters.iter() {
+            for parameter in &parameters {
                 context.enter_node()?;
                 path.deferred_cycles
                     .parameters

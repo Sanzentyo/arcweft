@@ -77,6 +77,8 @@ struct ReplayMark {
     name: String,
     logical_tick: u64,
     elapsed_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<FrameCpuProfile>,
 }
 
 #[derive(Debug, Error)]
@@ -149,6 +151,7 @@ pub fn capture_native_replay(
                 name,
                 logical_tick: player.tick,
                 elapsed_ms: clock(),
+                cpu: player.profile.as_ref().map(|(_, profile)| profile.clone()),
             }),
             command => player.apply(command)?,
         }
@@ -186,13 +189,11 @@ impl<'a> ReplayPlayer<'a> {
         if full_frame_reference {
             capture.set_full_frame_reference();
         }
-        let mut input = InputController::default();
-        input.enable_dialogue_backlog();
         Ok(Self {
             session: BundleSession::new(bundle, BundleSessionOptions::for_player())?,
             images: BundleImageCatalog::from_bundle(bundle)?,
             planner,
-            input,
+            input: InputController::for_player(),
             capture,
             frame: None,
             viewport: capture_viewport(NativePlayerCaptureRequest::new(width, height, 1))?,
@@ -224,9 +225,13 @@ impl<'a> ReplayPlayer<'a> {
 
     fn paint(&mut self) -> Result<(), NativeReplayError> {
         let start = self.profile.as_ref().map(|(clock, _)| clock.now_millis());
+        let mut recorder = self
+            .profile
+            .as_mut()
+            .map(|(clock, profile)| Recorder::new(*clock, &mut profile.pipeline));
         let candidate = self
             .planner
-            .prepare_candidate(
+            .prepare_candidate_recording_profile(
                 &self.input,
                 PlayerFrameRequest {
                     presentation: self.session.presentation(),
@@ -240,6 +245,7 @@ impl<'a> ReplayPlayer<'a> {
                     time: PlayerFrameTime::runtime(self.tick.saturating_mul(16)),
                     preferences: RenderPreferences::default(),
                 },
+                recorder.as_mut(),
             )
             .map_err(NativePlayerCaptureError::from)?;
         candidate
@@ -278,10 +284,7 @@ impl<'a> ReplayPlayer<'a> {
             .publish_with(candidate, &mut self.input, |_| ())
             .map_err(NativePlayerCaptureError::from)?;
         if let Some(((clock, profile), start)) = self.profile.as_mut().zip(start) {
-            profile
-                .pipeline
-                .phases
-                .record(Phase::PublishFrame, clock.now_millis() - start);
+            profile.record_publication(&frame.frame, clock.now_millis() - start);
         }
         self.frame = Some(frame.frame);
         Ok(())

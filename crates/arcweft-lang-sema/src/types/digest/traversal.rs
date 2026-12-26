@@ -122,7 +122,7 @@ impl Encoder {
     ) -> Result<Self, E> {
         let mut encoder = Self::new(GenericScope::default());
         if !scope.binders().is_empty() {
-            encoder.tag(96);
+            encoder.tag(super::RuntimeSemanticTypeTag::GenericScope);
             encoder.len(scope.binders().len());
             for binder in scope.binders() {
                 binding(control)?;

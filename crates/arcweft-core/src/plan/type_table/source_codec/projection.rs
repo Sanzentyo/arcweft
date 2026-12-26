@@ -47,6 +47,7 @@ impl Writer<'_> {
             }
             P::Signed(width) => self.tag(width.semantic_tag())?,
             P::Unsigned(width) => self.tag(width.semantic_tag())?,
+            P::Float(format) => self.tag(format.semantic_tag())?,
             P::DenseNumeric(dense) => self.bytes(&dense.semantic_parts())?,
             P::EntityReference(reference) => {
                 self.tag(reference.kind_tag())?;
@@ -134,11 +135,11 @@ impl Writer<'_> {
                 if !contract.binder().is_empty() {
                     self.counts.scope_admission(1)?;
                 }
-                let prepared = if let Some(meter) = &mut self.meter {
-                    contract.prepare_source_encoding(scope, self.counts.limits.function(), meter)?
-                } else {
-                    contract.prepare_source_in_frame(scope, self.counts.limits.function())?
-                };
+                let prepared = contract.prepare_source_in_frame(
+                    scope,
+                    self.counts.limits.function(),
+                    self.meter.as_mut(),
+                )?;
                 self.count(prepared.encoded_bytes())?;
                 self.extent(prepared.encoded_bytes())?;
                 self.counts.storage(prepared.storage_bytes())?;
@@ -192,8 +193,6 @@ impl Writer<'_> {
             P::Never
             | P::Unit
             | P::Bool
-            | P::F32
-            | P::F64
             | P::String
             | P::Color
             | P::Char
@@ -269,8 +268,16 @@ impl Reader<'_, '_> {
                 )?;
                 materialize.then_some(P::Unsigned(width))
             }
-            6 => materialize.then_some(P::F32),
-            7 => materialize.then_some(P::F64),
+            6 => {
+                let tag = self.tag()?;
+                let format = arcweft_primitives::float::FloatFormat::from_semantic_tag(tag).ok_or(
+                    RuntimeTypeSourceError::Tag {
+                        kind: "float format",
+                        tag,
+                    },
+                )?;
+                materialize.then_some(P::Float(format))
+            }
             8 => materialize.then_some(P::String),
             9 => materialize.then_some(P::Color),
             10 => materialize.then_some(P::Char),

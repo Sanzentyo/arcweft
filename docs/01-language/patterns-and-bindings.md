@@ -11,7 +11,7 @@ The typed source and HIR projections preserve this recovery state.
 
 ## Basic patterns
 
-```arcw
+```arcw design
 _                    // wildcard
 x                    // binding
 mut x                // mutable local binding, advanced use
@@ -30,7 +30,7 @@ alternatives must agree on binding mutability as well as binding names.
 
 ## Tuple patterns
 
-```arcw
+```arcw design
 let (actor, voice) = pair
 
 match result {
@@ -41,7 +41,7 @@ match result {
 
 Nested tuple destructuring is supported:
 
-```arcw
+```arcw design
 let (actor, (face0, _, voice)) = line_result
 ```
 
@@ -49,7 +49,7 @@ let (actor, (face0, _, voice)) = line_result
 
 ## Record / struct patterns
 
-```arcw
+```arcw design
 match event {
     .ChoiceSelected { id } => handle_choice(id)
     .View { event: view_event } => handle_view(view_event)
@@ -77,7 +77,7 @@ Construct a record variant with named arguments, for example
 `.ChoiceSelected(id = selected)`. The arguments evaluate in source order.
 The payload stores them in the case's declared field order.
 
-```arcw
+```arcw design
 match maybe_route {
     .Some(route) => goto route
     .None => goto @flow.title
@@ -86,7 +86,7 @@ match maybe_route {
 
 When the expected enum type is known, short `.Variant` syntax is preferred:
 
-```arcw
+```arcw design
 .Some(x)
 .Err(e)
 .ChoiceSelected { id }
@@ -94,7 +94,7 @@ When the expected enum type is known, short `.Variant` syntax is preferred:
 
 Fully qualified variant names are allowed when needed:
 
-```arcw
+```arcw design
 Option.Some(x)
 Result.Err(e)
 GameEvent.ChoiceSelected { id }
@@ -104,7 +104,7 @@ GameEvent.ChoiceSelected { id }
 
 Sequence patterns use fixed-length brackets and rest patterns.
 
-```arcw
+```arcw design
 match items {
     [] => .Empty
     [one] => .One(one)
@@ -127,7 +127,7 @@ Whole-pattern binding is supported without `@`. `@` remains reserved for
 attributes and scenario commands, so pattern binding uses a leading name followed
 by a non-binding pattern in contexts where this is unambiguous.
 
-```arcw
+```arcw design
 match event {
     ev .ChoiceSelected { id } => {
         log.info("choice event {ev:?}", ev = ev)
@@ -144,7 +144,7 @@ The binding name captures the entire matched value, while nested fields such as
 
 Arcweft uses `when` for pattern guards to align with hooks and contracts.
 
-```arcw
+```arcw design
 match selected.id {
     @choice.opening.listen when state.affection[@character.alice] >= 3 => @flow.alice_intro
     @choice.opening.listen => @flow.alice_locked
@@ -154,7 +154,7 @@ match selected.id {
 
 `when` bindings can use names bound by the pattern.
 
-```arcw
+```arcw design
 match event {
     .ChoiceSelected { id } when choice_enabled(id, state) => handle_choice(id)
     _ => ()
@@ -172,7 +172,7 @@ function value, the runtime checks the selected binding's Copy obligation.
 
 Bindings introduced by a pattern are scoped to the arm/body where the pattern succeeded.
 
-```arcw
+```arcw design
 if let .Some(route) = state.route_override {
     goto route
 }
@@ -185,7 +185,7 @@ else block is statically typed as `Never` (`!`). A failure branch with a
 normal continuation is rejected; all-branch divergence and a `Never`-returning
 expression are checked through the same control-flow and type rules.
 
-```arcw
+```arcw design
 let .Some(route) = state.route_override else {
     goto @flow.title
 }

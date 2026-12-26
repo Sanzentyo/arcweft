@@ -1073,14 +1073,9 @@ fn dense_constants_preserve_exact_bits_in_native_decoded_awbc_and_saved_results(
         AwbcProductExecutorSaveSnapshot, AwbcProductStepExecutor,
     };
 
-    let f32_bits = [0x3f80_0000, 0x8000_0000, 0x7f80_0000, 0x7fc0_1234];
-    let f64_bits = [
-        0x3ff0_0000_0000_0000,
-        0x8000_0000_0000_0000,
-        0x7ff0_0000_0000_0000,
-        0x7ff8_0000_0000_1234,
-    ];
-    let (plan, cases) = dense_constant_plan(f32_bits, f64_bits);
+    use arcweft_core::math::RuntimeDenseNumericPayload;
+
+    let (plan, cases) = dense_constant_plan();
     let encoded = lower(&plan).encode_canonical().unwrap();
     let decoded = arcweft_core::awbc::schema::AwbcProgram::decode_canonical(
         &encoded,
@@ -1088,7 +1083,10 @@ fn dense_constants_preserve_exact_bits_in_native_decoded_awbc_and_saved_results(
     )
     .unwrap();
     assert!(decoded.entries.is_empty());
-    assert_eq!(decoded.pure_programs.len(), 4);
+    assert_eq!(
+        decoded.pure_programs.len(),
+        arcweft_core::math::RuntimeDenseNumericType::ALL.len()
+    );
     decoded
         .verify(
             AwbcVerifyBudget::default(),
@@ -1100,7 +1098,7 @@ fn dense_constants_preserve_exact_bits_in_native_decoded_awbc_and_saved_results(
         .unwrap();
     assert_eq!(decoded.encode_canonical().unwrap(), encoded);
     let program = Arc::new(decoded);
-    for (id, ty) in cases {
+    for (id, expected) in cases {
         let mut native_backend = VmRuntimePureCallBackend::default();
         let native = arcweft_core::pure::evaluate_pure_program_with_backend(
             &plan,
@@ -1109,7 +1107,10 @@ fn dense_constants_preserve_exact_bits_in_native_decoded_awbc_and_saved_results(
             &mut native_backend,
         )
         .unwrap();
-        assert_dense_bits(&native, ty, &f32_bits, &f64_bits);
+        assert_eq!(
+            RuntimeDenseNumericPayload::try_from(&native).unwrap(),
+            expected
+        );
         let mut executor = AwbcProductStepExecutor::for_program_invocation(
             Arc::clone(&program),
             id,
@@ -1138,47 +1139,28 @@ fn dense_constants_preserve_exact_bits_in_native_decoded_awbc_and_saved_results(
         executor = executor.restore_snapshot_owned(snapshot).unwrap();
         let (returned_id, value) = executor.take_program_result().unwrap().unwrap();
         assert_eq!(returned_id, id);
-        assert_dense_bits(&value, ty, &f32_bits, &f64_bits);
+        assert_eq!(
+            RuntimeDenseNumericPayload::try_from(&value).unwrap(),
+            expected
+        );
         assert!(executor.take_program_result().unwrap().is_none());
     }
 }
 
-fn dense_constant_plan(
-    f32_bits: [u32; 4],
-    f64_bits: [u64; 4],
-) -> (
+fn dense_constant_plan() -> (
     Arc<RuntimePlan>,
     Vec<(
         RuntimePureProgramId,
-        arcweft_core::math::RuntimeDenseNumericType,
+        arcweft_core::math::RuntimeDenseNumericPayload,
     )>,
 ) {
     use arcweft_core::math::{
-        DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64,
-        RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width,
+        FloatFormat, RuntimeDenseNumericElements as Elements, RuntimeDenseNumericPayload,
+        RuntimeDenseNumericType as Dense,
     };
     use arcweft_core::pattern::RuntimeCheckedType;
 
-    let values = [
-        RuntimeValue::MatrixF32(
-            DenseMatrixF32::new(2, 2, f32_bits.map(f32::from_bits).to_vec()).unwrap(),
-        ),
-        RuntimeValue::MatrixF64(
-            DenseMatrixF64::new(2, 2, f64_bits.map(f64::from_bits).to_vec()).unwrap(),
-        ),
-        RuntimeValue::TensorF32(
-            DenseTensorF32::new(vec![2, 2], f32_bits.map(f32::from_bits).to_vec()).unwrap(),
-        ),
-        RuntimeValue::TensorF64(
-            DenseTensorF64::new(vec![2, 2], f64_bits.map(f64::from_bits).to_vec()).unwrap(),
-        ),
-    ];
-    let types = [
-        Dense::Matrix(Width::F32),
-        Dense::Matrix(Width::F64),
-        Dense::Tensor(Width::F32),
-        Dense::Tensor(Width::F64),
-    ];
+    let types = Dense::ALL;
     let mut builder = RuntimePlanBuilder::new();
     builder
         .admit_type_batch(
@@ -1192,8 +1174,29 @@ fn dense_constant_plan(
         )
         .unwrap();
     let mut cases = Vec::new();
-    for (index, (ty, value)) in types.into_iter().zip(values).enumerate() {
-        let marker = u8::try_from(index).expect("four dense roles fit the fixture marker");
+    for (index, ty) in types.into_iter().enumerate() {
+        let elements = match ty.scalar_format() {
+            FloatFormat::F16 => Elements::F16(vec![0x3c00, 0x8000, 0x7c00, 0x7e34]),
+            FloatFormat::BF16 => Elements::BF16(vec![0x3f80, 0x8000, 0x7f80, 0x7ff4]),
+            FloatFormat::F32 => {
+                Elements::F32(vec![0x3f80_0000, 0x8000_0000, 0x7f80_0000, 0x7fc0_1234])
+            }
+            FloatFormat::F64 => Elements::F64(vec![
+                0x3ff0_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x7ff0_0000_0000_0000,
+                0x7ff8_0000_0000_1234,
+            ]),
+            FloatFormat::F128 => Elements::F128(vec![
+                (0x3fff << 112) | 1,
+                1 << 127,
+                0x7fff << 112,
+                0x7fff_8000_0000_0000_0000_0000_0000_1234,
+            ]),
+        };
+        let expected = RuntimeDenseNumericPayload::try_new(ty, vec![2, 2], elements).unwrap();
+        let value = RuntimeValue::try_from(&expected).unwrap();
+        let marker = u8::try_from(index).expect("dense roles fit the fixture marker");
         let site = builder
             .push_function_site_seed(
                 arcweft_core::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity(
@@ -1211,64 +1214,8 @@ fn dense_constant_plan(
         builder
             .push_pure_program_binding_seed(&RuntimePureProgramBindingSeed { program, site })
             .unwrap();
-        cases.push((program, ty));
+        cases.push((program, expected));
     }
     let plan = Arc::new(builder.finish().unwrap());
     (plan, cases)
-}
-
-fn assert_dense_bits(
-    value: &RuntimeValue,
-    ty: arcweft_core::math::RuntimeDenseNumericType,
-    f32_bits: &[u32],
-    f64_bits: &[u64],
-) {
-    use arcweft_core::math::{RuntimeDenseNumericType as Dense, RuntimeFloatWidth as Width};
-    match (ty, value) {
-        (Dense::Matrix(Width::F32), RuntimeValue::MatrixF32(value)) => {
-            assert_eq!((value.rows(), value.cols()), (2, 2));
-            assert_eq!(
-                value
-                    .values()
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>(),
-                f32_bits
-            );
-        }
-        (Dense::Matrix(Width::F64), RuntimeValue::MatrixF64(value)) => {
-            assert_eq!((value.rows(), value.cols()), (2, 2));
-            assert_eq!(
-                value
-                    .values()
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>(),
-                f64_bits
-            );
-        }
-        (Dense::Tensor(Width::F32), RuntimeValue::TensorF32(value)) => {
-            assert_eq!(value.shape().dims(), &[2, 2]);
-            assert_eq!(
-                value
-                    .values()
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>(),
-                f32_bits
-            );
-        }
-        (Dense::Tensor(Width::F64), RuntimeValue::TensorF64(value)) => {
-            assert_eq!(value.shape().dims(), &[2, 2]);
-            assert_eq!(
-                value
-                    .values()
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect::<Vec<_>>(),
-                f64_bits
-            );
-        }
-        (ty, value) => panic!("dense kind/width changed: {ty:?} {value:?}"),
-    }
 }

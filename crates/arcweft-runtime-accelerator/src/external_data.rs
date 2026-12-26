@@ -1,9 +1,6 @@
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 
-use arcweft_codec_avro::{
-    codec::AvroCodec,
-    container::{AvroDatum, DatumWriter, ObjectContainer},
-};
+use crate::data_codec::codec;
 use arcweft_core::{
     entry::{RuntimeNominalRecordShape, RuntimeSchemaLimits},
     pattern::{RuntimeBuiltinVariantCaseIdentity, RuntimeCheckedType, RuntimeSemanticTypeId},
@@ -17,9 +14,9 @@ use arcweft_core::{
     },
 };
 use arcweft_data::{
-    Bytes, BytesFormat, Codec, DataError, DataErrorKind, DataFormat, DecodeBudget, DecodeOptions,
-    DecodeShapeAccess, EncodeOptions, FieldDefaultProvider, FieldDefaultRequest, FieldShape,
-    Number, PathSegment, ShapeAccess, ShapeId, ShapeRef, TypeShape, Value,
+    Bytes, DataError, DataErrorKind, DataFormat, DecodeBudget, DecodeOptions, DecodeShapeAccess,
+    EncodeOptions, FieldDefaultProvider, FieldDefaultRequest, Number, PathSegment, ShapeAccess,
+    ShapeId, ShapeRef, TypeShape, Value,
 };
 
 use super::{
@@ -325,10 +322,9 @@ fn encode_call(
     root: ShapeRef<'_>,
     shapes: &RuntimeProgramDataShapes<'_>,
 ) -> arcweft_data::Result<RuntimeValue> {
-    let format = data_format_arg(call, "data.encode", &args[1])
-        .map_err(|error| data_error_from_runtime(error))?;
+    let format = data_format_arg(call, "data.encode", &args[1]).map_err(data_error_from_runtime)?;
     let value = runtime_value_to_data_value(&args[0], root, shapes, call.types, call.limits)?;
-    let bytes = encode_value(format, &value, root, shapes)?;
+    let bytes = EncodeOptions::default().encode_value(codec(format), &value, root, shapes)?;
     // Codec output is the transport Bytes value. A Bytes use-site policy is
     // needed only when a byte sequence itself is represented in a data format.
     if !call.limits.permits_sequence_items(bytes.len()) {
@@ -363,7 +359,7 @@ fn decode_call(
         limits: call.limits,
     };
     let access = DecodeShapeAccess::new(shapes, &defaults);
-    decode_value(format, &bytes, root, &access, &options)
+    codec(format).decode_value(&bytes, root, &access, &options)
 }
 
 fn validate_shape_value(
@@ -747,8 +743,11 @@ fn runtime_value_to_data_value(
         (RuntimeValue::UInt(value), shape) if shape.unsigned_max().is_some() => {
             Ok(Value::Number(Number::U(runtime_uint_to_u128(*value))))
         }
-        (RuntimeValue::F32(value), TypeShape::F32) => Ok(Value::Number(Number::F32(*value))),
-        (RuntimeValue::F64(value), TypeShape::F64) => Ok(Value::Number(Number::F64(*value))),
+        (value, TypeShape::Float(format)) => value
+            .float_bits()
+            .filter(|bits| bits.format() == *format)
+            .map(|bits| Value::Number(Number::from(bits)))
+            .ok_or_else(|| DataError::invalid_type(format.as_str(), value.label())),
         (RuntimeValue::String(value), TypeShape::String) => Ok(Value::String(value.clone())),
         (RuntimeValue::Char(value), TypeShape::Char) => Ok(Value::Char(*value)),
         (RuntimeValue::Seq(sequence), TypeShape::Bytes { .. }) => {
@@ -1031,8 +1030,11 @@ fn data_value_to_runtime_value(
         (Value::Number(Number::U(value)), TypeShape::Usize) => u64::try_from(value)
             .map(RuntimeValue::usize)
             .map_err(|_| number_range_error("usize")),
-        (Value::Number(Number::F32(value)), TypeShape::F32) => Ok(RuntimeValue::F32(value)),
-        (Value::Number(Number::F64(value)), TypeShape::F64) => Ok(RuntimeValue::F64(value)),
+        (Value::Number(number), TypeShape::Float(format)) => number
+            .float_bits()
+            .filter(|bits| bits.format() == *format)
+            .map(RuntimeValue::from)
+            .ok_or_else(|| DataError::invalid_type(format.as_str(), number.type_name())),
         (Value::String(value), TypeShape::String) => Ok(RuntimeValue::String(value)),
         (Value::Char(value), TypeShape::Char) => Ok(RuntimeValue::Char(value)),
         (Value::Bytes(bytes), TypeShape::Bytes { .. }) => {
@@ -1317,143 +1319,4 @@ fn number_range_error(expected: &'static str) -> DataError {
         DataErrorKind::NumberOutOfRange,
         format!("decoded integer is outside {expected} range"),
     )
-}
-
-fn encode_value(
-    format: DataFormat,
-    value: &Value,
-    shape: ShapeRef<'_>,
-    access: &dyn ShapeAccess,
-) -> arcweft_data::Result<Vec<u8>> {
-    let options = EncodeOptions::default();
-    match format {
-        DataFormat::Json => {
-            options.encode_value(&arcweft_codec_json::JsonCodec, value, shape, access)
-        }
-        DataFormat::Toml => {
-            options.encode_value(&arcweft_codec_toml::TomlCodec, value, shape, access)
-        }
-        DataFormat::Yaml => {
-            options.encode_value(&arcweft_codec_yaml::YamlCodec, value, shape, access)
-        }
-        DataFormat::MessagePack => options.encode_value(
-            &arcweft_codec_msgpack::MessagePackCodec,
-            value,
-            shape,
-            access,
-        ),
-        DataFormat::Cbor => {
-            options.encode_value(&arcweft_codec_cbor::CborCodec, value, shape, access)
-        }
-        DataFormat::Avro => encode_avro_json_envelope(value, shape, access),
-        DataFormat::Csv => options.encode_value(&arcweft_codec_csv::CsvCodec, value, shape, access),
-        DataFormat::ArrowIpc => {
-            options.encode_value(&arcweft_codec_arrow::ArrowIpcCodec, value, shape, access)
-        }
-        DataFormat::Parquet => {
-            options.encode_value(&arcweft_codec_arrow::ParquetCodec, value, shape, access)
-        }
-        DataFormat::ArcweftBinary => options.encode_value(
-            &arcweft_codec_binary::ArcweftBinaryCodec,
-            value,
-            shape,
-            access,
-        ),
-    }
-}
-
-fn decode_value(
-    format: DataFormat,
-    input: &[u8],
-    shape: ShapeRef<'_>,
-    access: &dyn ShapeAccess,
-    options: &DecodeOptions,
-) -> arcweft_data::Result<Value> {
-    match format {
-        DataFormat::Json => {
-            arcweft_codec_json::JsonCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::Toml => {
-            arcweft_codec_toml::TomlCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::Yaml => {
-            arcweft_codec_yaml::YamlCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::MessagePack => {
-            arcweft_codec_msgpack::MessagePackCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::Cbor => {
-            arcweft_codec_cbor::CborCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::Avro => decode_avro_json_envelope(input, shape, access, options),
-        DataFormat::Csv => arcweft_codec_csv::CsvCodec.decode_value(input, shape, access, options),
-        DataFormat::ArrowIpc => {
-            arcweft_codec_arrow::ArrowIpcCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::Parquet => {
-            arcweft_codec_arrow::ParquetCodec.decode_value(input, shape, access, options)
-        }
-        DataFormat::ArcweftBinary => {
-            arcweft_codec_binary::ArcweftBinaryCodec.decode_value(input, shape, access, options)
-        }
-    }
-}
-
-const AVRO_ENVELOPE_SCHEMA: &str =
-    r#"{"type":"record","name":"ArcweftDataEnvelope","fields":[{"name":"json","type":"bytes"}]}"#;
-
-fn encode_avro_json_envelope(
-    value: &Value,
-    shape: ShapeRef<'_>,
-    access: &dyn ShapeAccess,
-) -> arcweft_data::Result<Vec<u8>> {
-    let json = EncodeOptions::default().encode_value(
-        &arcweft_codec_json::JsonCodec,
-        value,
-        shape,
-        access,
-    )?;
-    let container = ObjectContainer::new(AVRO_ENVELOPE_SCHEMA)?;
-    struct JsonEnvelope<'a>(&'a [u8]);
-    impl AvroDatum for JsonEnvelope<'_> {
-        fn write_avro(&self, writer: DatumWriter<'_>) -> arcweft_data::Result<()> {
-            writer.record(|record| record.field("json", |writer| writer.bytes(self.0)))
-        }
-    }
-    EncodeOptions::default()
-        .encode_with(|output| container.encode_to(|| std::iter::once(JsonEnvelope(&json)), output))
-}
-
-fn decode_avro_json_envelope(
-    input: &[u8],
-    shape: ShapeRef<'_>,
-    access: &dyn ShapeAccess,
-    options: &DecodeOptions,
-) -> arcweft_data::Result<Value> {
-    let envelope_shape = TypeShape::Record {
-        name: "ArcweftDataEnvelope".to_owned(),
-        fields: vec![FieldShape::new(
-            "json",
-            "json",
-            TypeShape::Bytes {
-                format: BytesFormat::Binary,
-            },
-        )],
-        policy: Default::default(),
-    };
-    let codec = AvroCodec::new(AVRO_ENVELOPE_SCHEMA)?;
-    let envelope = codec.decode_value(input, ShapeRef::Inline(&envelope_shape), access, options)?;
-    let Value::Record(mut fields) = envelope else {
-        return Err(DataError::invalid_type(
-            "Avro data envelope record",
-            envelope.type_name(),
-        ));
-    };
-    let Some(Value::Bytes(json)) = fields.remove("json") else {
-        return Err(DataError::new(
-            DataErrorKind::MissingField,
-            "Avro data envelope is missing json bytes",
-        ));
-    };
-    arcweft_codec_json::JsonCodec.decode_value(json.as_slice(), shape, access, options)
 }

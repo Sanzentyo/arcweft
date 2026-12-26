@@ -76,15 +76,10 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
     let mut terminals = Vec::new();
     let mut logs = Vec::new();
     for step in 0..128 {
-        let expected_diagnostics = events
+        let expected = events
             .iter()
             .map(RuntimeTaskIngress::event)
-            .map(|event| {
-                arcweft_core::step::RuntimeDiagnostic::new(format!(
-                    "task {} sequence {} delivered",
-                    event.correlation.task_id, event.cursor.sequence.0,
-                ))
-            })
+            .map(arcweft_core::task::TaskDelivery::from)
             .collect::<Vec<_>>();
         let result = runtime.step(
             RuntimeStepInput {
@@ -94,12 +89,9 @@ fn actual_program_body_retirement_is_required_and_duplicate_batch_is_atomic() {
             RuntimeStepOptions::default(),
         );
         assert!(result.stats.executed_ops <= 1);
-        assert_eq!(
-            result.output.diagnostics, expected_diagnostics,
-            "{:?}",
-            result.output
-        );
-        assert_eq!(result.stats.task_events_in, expected_diagnostics.len());
+        assert!(result.output.diagnostics.is_empty(), "{:?}", result.output);
+        assert_eq!(result.output.task_deliveries, expected);
+        assert_eq!(result.stats.task_events_in, expected.len());
         logs.extend(
             result
                 .output

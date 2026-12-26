@@ -1,6 +1,6 @@
 # Localization for Dialogue, Voice, and Text Keys
 
-Arcweft is Japanese-first by default: ordinary `.arcw` source can be written directly in Japanese. The compiler extracts each dialogue line, narration line, choice label, and View label into stable text units with generated IDs shown by LSP inlay hints.
+Write Japanese directly in `.arcw` source. Use explicit line IDs before translation, recording or durable read tracking.
 
 Related:
 
@@ -14,7 +14,7 @@ Related:
 ## Source locale policy
 
 ```toml
-# project.arcw.toml
+# arcw.toml
 [locale]
 source = "ja-JP"
 default = "ja-JP"
@@ -48,276 +48,142 @@ silently retained as inert configuration.
 
 ---
 
-## Source stays concise
+## Stable line identities
 
-```arcw
-pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
-    bg(@asset:.bg.room, fade = 300ms)
-    show(@character.alice, .smile, at = .center)
+A draft may omit the line ID. This is useful during composition.
 
-    地の文: 扉の向こうから、雨の音がした。[p]
-    alice: おはよう。[l]
-    alice(voice=auto): 今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
-
-    choice @choice.opening.first {
-        @choice.opening.listen "聞いてみる" -> @flow.alice_intro
-        @choice.opening.silent "黙っている" -> @flow.quiet_intro
-    }
+```arcw module
+pub character alice { display = "アリス" }
+entry cli @entry.main { goto @flow.opening }
+flow opening() {
+    let 名前 = "光"
+    alice: #[名前]さん、おはよう。[p]
+    alice(id=@.dawn): 今日も晴れだね。[p]
 }
 ```
 
-LSP inlay view:
+| Row | Line ID | Derived text key | Durable |
+| --- | --- | --- | --- |
+| First | `say.flow.opening.001` | `text.flow.opening.001` | No |
+| Second | `say.flow.opening.dawn` | `text.flow.opening.dawn` | Yes |
 
-```text
-地の文: 扉の向こうから、雨の音がした。[p]
-        @say.opening.narrator.001 / text.opening.narrator.001
+The compiler numbers **only omitted IDs**, starting at 001 per owner and
+named-scope path. Inserting another draft before the first line can change its
+number. No registry assigns slots behind the scenes. A generated ID identifies
+a line in the current build only.
 
-alice: おはよう。[l]
-       @say.opening.alice.001 / text.opening.alice.001 / voice.ja-JP.alice.opening.001
+The owner of a relative ID is the complete Flow identity, including its
+`flow` family. Inside a named `scope rain`, `@.dawn` resolves to
+`say.flow.opening.rain.dawn`. A callable uses its package, module, declaration
+owner and name, prefixed with `say.fn`. The speaker never participates in
+either prefix. Two speakers using the same relative ID in the same scope
+collide. Use distinct suffixes even if they say exactly the same thing.
 
-alice(voice=auto): 今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
-                   @say.opening.alice.002 / text.opening.alice.002 / voice.ja-JP.alice.opening.002
+Use an absolute ID, such as `id=@say.story.dawn`, to preserve the identity
+across owner or scope moves. Its derived key is `text.story.dawn`. An explicit
+`text_key=@text.chapter.sunrise` names the translation unit independently.
+See [ID resolution](ids-and-references.md#相対-id-と名前付き-scope).
+
+## Stabilizing drafts
+
+```sh
+arcw locale stabilize story.arcw --json
+arcw locale stabilize story.arcw --write
+arcw locale stabilize --manifest-path arcw.toml --profile main --write
 ```
 
----
+The preview lists every proposed replacement. The editor offers the same
+project-wide action from a draft line. The operation assigns absolute IDs,
+reserves existing IDs and text keys before allocating new ones, and updates
+resolved references. For example, in the source above the first line becomes
+`alice(id = @say.flow.opening.line_001): #[名前]さん、おはよう。[p]`.
+The second line retains its explicit relative ID. If a prefix cannot fit the
+portable ID limit, allocation uses the top-level `say` namespace.
 
-## Identity model
+The CLI rechecks the entire proposed source set in memory. It checks each file
+against the original revision before replacing it and attempts to restore
+already written files if a subsequent write fails. Repeating the command
+without new drafts produces no edits. The formatter never allocates IDs.
 
-A dialogue line has separate identities:
+## Translation export
 
-```text
-LineId      @say.opening.alice.002        stable narrative line entity
-TextKey     @text.opening.alice.002       localization key
-VoiceKey    @voice.alice.opening.002      logical recorded voice ID
-Speaker     @character.alice
+```sh
+arcw locale export story.arcw --json --out before.json
+arcw locale export story.arcw --baseline before.json --json
+arcw locale export --manifest-path arcw.toml --profile main --format csv --out source.csv
 ```
 
-`LineId` remains stable through text edits. `source_hash` changes and marks translations as stale.
+The default JSON format is a schema 1 source inventory. CSV has one record
+per accepted line. Use a new output path for each export. Omitting `--out`
+writes to stdout. The exporter includes unused Flow and callable bodies as well
+as executable ones. It extracts dialogue, with its authored markup intact.
+Choice labels and View labels have separate owners.
 
-The canonical dialogue form is `speaker(...)[...]`; `speaker(...):` is sugar. Dialogue and narration use the same line options:
+| Field | Meaning |
+| --- | --- |
+| `line_id`, `id_origin` | Accepted narrative identity and how it was selected |
+| `text_key`, `text_key_origin` | Explicit or derived translation unit |
+| `speaker` | Exact public Character ID, or null for a dynamic speaker |
+| `voice_location` | Source owner and recording slot, independent of the text key |
+| `automatic_voice` | Logical automatic recording ID when statically known |
+| `source`, `start`, `end` | Source document ID and half-open UTF-8 byte range of the body |
+| `text`, `text_hash` | Source atoms and their BLAKE3 digest, preserving markup and excluding formatting margins |
+| `text_changed`, `voice_review` | Differences from a successful JSON baseline for the same line |
 
-```arcw
-alice(
-    id = @say.opening.alice.greeting,
-    text_key = @text.opening.alice.greeting,
-    voice = auto,
-    args = { player_name = state.player_name },
-)[
-    {player_name}、おはよう。[p]
-]
+A duplicate line identity fails project analysis. Export also rejects every
+draft (`locale.provisional_id`), repeated translation key
+(`locale.duplicate_key`), and key assigned to another line in the supplied
+baseline (`locale.reassigned_key`). With `--json` the rejected inventory names
+the affected rows and previous owners. No output file is published on
+rejection. Without a baseline the exporter can check the current project
+only. Equal text hashes on different lines are valid.
 
-alice(
-    id = @say.opening.alice.greeting,
-    text_key = @text.opening.alice.greeting,
-    voice = auto,
-    args = { player_name = state.player_name },
-):
-    {player_name}、おはよう。[p]
-```
+## Voice per locale
 
-`text_key` is optional. If omitted, it is derived from the narrative line ID:
+For `alice(id=@.dawn)` in the root Flow `opening` the automatic voice location
+is `opening.dawn`. The logical recording is `voice.alice.opening.dawn`.
+The catalog chooses the locale-specific asset. See
+[audio resource selection](../03-presentation/audio.md#voice-resource-loading).
+A relative suffix, absolute terminal segment or draft ordinal supplies the
+slot. Moving a line can change the recording location even when the line has
+an absolute ID. Changing speaker, source body or recording location sets
+`voice_review` in a comparison export. The automatic ID describes the default
+lookup, without guaranteeing that a recording exists.
 
-```text
-id = @say.opening.alice.greeting
-  -> text_key = @text.opening.alice.greeting
-  -> automatic voice key = @voice.alice.opening.greeting
-```
+## Read state
 
-This example uses root module `flow opening`. The selected locale identifies a
-physical recording under the asset root. The logical voice key is stable across
-locale changes. See [audio resource selection](../03-presentation/audio.md#voice-resource-loading).
+The bundle retains the source ID origin. An accepted advance of the final
+page marks a stable line as read. Completing reveal, advancing an intermediate
+page, abandoning the line or submitting an obsolete action leaves that marker
+unchanged. Draft ordinals never enter the read history. A session save retains
+the markers, and restore verifies them against the executable catalog.
+The dialogue View receives `dialogue.read` as a boolean.
 
-An absolute line ID must belong to the `@say.*` family, and an absolute
-localization override must belong to `@text.*`. A family mismatch is a lowering
-error; it is never repaired by prefixing or by deriving a second, phantom key.
+## Translation workflow design examples
 
-Generated IDs preserve the case of an ordinary authored speaker/entity segment.
-Only built-in narrator spellings normalize to the reserved `narrator` segment.
-HIR lowering and ID materialization use this same normalization rule.
+The following examples describe future translator input and review formats.
+The current CLI exports the source inventory above. It does not import these
+formats or execute translator-provided code.
 
-Line IDs may be written as relative IDs when the surrounding flow and speaker
-provide the stable prefix:
+### CSV localization
 
-```arcw
-alice(id=@.greeting, voice=auto):
-    おはよう。[p]
+These proposed target sheets add translation columns to the source data.
 
-地の文(id=@.rain):
-    扉の向こうから、雨の音がした。[p]
-```
-
-Relative line IDs normalize to full `@say...` IDs:
-
-```text
-alice(id=@.greeting)
-  -> @say.opening.alice.greeting
-  -> @text.opening.alice.greeting
-
-地の文(id=@.rain)
-  -> @say.opening.narrator.rain
-  -> @text.opening.narrator.rain
-```
-
-Named `scope` blocks become part of generated and relative IDs:
-
-```arcw
-scope rain {
-    地の文(id=@.sound):
-        扉の向こうから、雨の音がした。[p]
-
-    alice(id=@.comment):
-        雨、強くなってきたね。[p]
-}
-```
-
-```text
-@say.opening.narrator.rain.sound
-@text.opening.narrator.rain.sound
-@say.opening.alice.rain.comment
-@text.opening.alice.rain.comment
-```
-
-If `id` is omitted, the generated stable ID still includes the named scope path:
-
-```text
-scope rain { 地の文: ... }
-  -> @say.opening.narrator.rain.001
-  -> @text.opening.narrator.rain.001
-```
-
-Narration is the built-in narrator speaker alias and accepts the same options:
-
-```arcw
-地の文(id=@say.opening.narrator.rain):
-    扉の向こうから、雨の音がした。[p]
-
-narrator(id=@say.opening.narrator.rain):
-    扉の向こうから、雨の音がした。[p]
-```
-
-Locale is split into source locale and runtime locale. `source` in project config describes the language of text written directly in `.arcw`. Runtime locale comes from engine state/config and is not normally a line option. Per-line `source_locale` is only for exceptional embedded-language lines:
-
-```arcw
-alice(id=@say.opening.alice.english_quote, source_locale=en-US):
-    Good morning.[p]
-```
-
-For a scoped override, use a lexical source locale block:
-
-```arcw
-source locale en-US {
-    alice(id=@say.opening.alice.english_quote):
-        Good morning.[p]
-}
-```
-
----
-
-## Dialogue line registry
-
-The extracted line registry is versioned and stored under `.arcweft/`.
-
-```toml
-# .arcweft/dialogue-lines.toml
-
-[lines."ent_01JABC_OPENING_NARRATOR_001"]
-kind = "Narration"
-public_id = "say.opening.narrator.001"
-text_key = "text.opening.narrator.001"
-speaker = "character.narrator"
-source_locale = "ja-JP"
-source_text = "扉の向こうから、雨の音がした。"
-source_rich_text = "扉の向こうから、雨の音がした。[p]"
-source_hash = "b3:91a2..."
-source_anchor = "game/routes/opening.arcw:7:5-7:32"
-flow = "flow.opening"
-
-[lines."ent_01JABC_OPENING_ALICE_002"]
-kind = "Dialogue"
-public_id = "say.opening.alice.002"
-text_key = "text.opening.alice.002"
-speaker = "character.alice"
-source_locale = "ja-JP"
-source_text = "今日は少しだけ、変な夢を見たんだ。"
-source_rich_text = "今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]"
-source_hash = "b3:f8c0..."
-source_anchor = "game/routes/opening.arcw:9:5-9:48"
-voice_key = "voice.alice.opening.002"
-flow = "flow.opening"
-
-[lines."ent_01JABC_CHOICE_LISTEN"]
-kind = "ChoiceLabel"
-public_id = "choice.opening.listen"
-text_key = "text.choice.opening.listen"
-source_locale = "ja-JP"
-source_text = "聞いてみる"
-source_hash = "b3:12cd..."
-source_anchor = "game/routes/opening.arcw:12:9-12:15"
-flow = "flow.opening"
-```
-
-Static choice labels are localization extraction targets. Their text key is derived from the choice option ID unless explicitly provided:
-
-```text
-@choice.opening.listen
-  -> @text.choice.opening.listen
-```
-
-Dynamic option labels are extracted only when the label value is `LocalizedText`, `TextKey`, or rich text with a stable text key. Plain runtime `String` labels are displayed but are not extractable; LSP should report `CHOICE_DYNAMIC_LABEL_NOT_LOCALIZABLE` for user-facing strings that need translation.
-
----
-
-## ID generation rules
-
-Default generated keys:
-
-```text
-flow.opening
-  say.opening.narrator.001
-  text.opening.narrator.001
-
-  say.opening.alice.001
-  text.opening.alice.001
-  voice.ja-JP.alice.opening.001
-
-  say.opening.alice.002
-  text.opening.alice.002
-  voice.ja-JP.alice.opening.002
-
-  text.choice.opening.listen
-  text.choice.opening.silent
-```
-
-Counters are stable. Inserting a new line between `.001` and `.002` creates `.003`; it does not renumber old lines.
-
-Renumbering is explicit:
-
-```bash
-arcw locale renumber --flow flow.opening --preview
-arcw locale renumber --flow flow.opening --apply
-```
-
----
-
-## CSV localization
-
-Arcweft supports CSV import/export for translators, spreadsheets, and LLM batch workflows.
-
-### Long CSV, recommended
+#### Long CSV, recommended
 
 ```csv
 key,locale,speaker,source_text,target_text,status,source_hash,voice,context,notes
-text.opening.alice.001,en-US,character.alice,おはよう。,Good morning.,translated,b3:91a2...,voice.en-US.alice.opening.001,flow.opening,
-text.opening.alice.002,en-US,character.alice,"今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。",I had a strange dream today.,draft,b3:f8c0...,voice.en-US.alice.opening.002,flow.opening,
+text.flow.opening.line_001,en-US,character.alice,おはよう。,Good morning.,translated,b3:91a2...,voice.alice.opening.line_001,flow.opening,
+text.flow.opening.line_002,en-US,character.alice,"今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。",I had a strange dream today.,draft,b3:f8c0...,voice.alice.opening.line_002,flow.opening,
 text.choice.opening.listen,en-US,,聞いてみる,Ask her about it,translated,b3:12cd...,,choice.opening.first,
 ```
 
-### Wide CSV, optional
+#### Wide CSV, optional
 
 ```csv
 key,speaker,ja-JP,en-US,zh-CN,status,source_hash,context,notes
-text.opening.alice.001,character.alice,おはよう。,Good morning.,早上好。,translated,b3:91a2...,flow.opening,
-text.opening.alice.002,character.alice,"今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。",I had a strange dream today.,今天我做了一个奇怪的梦。,draft,b3:f8c0...,flow.opening,
+text.flow.opening.line_001,character.alice,おはよう。,Good morning.,早上好。,translated,b3:91a2...,flow.opening,
+text.flow.opening.line_002,character.alice,"今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。",I had a strange dream today.,今天我做了一个奇怪的梦。,draft,b3:f8c0...,flow.opening,
 ```
 
 Recommended policy:
@@ -330,29 +196,29 @@ structured rich text / voice / notes: .arcwloc
 
 ---
 
-## `.arcwloc` localization file
+### `.arcwloc` localization file
 
 CSV is intentionally simple. `.arcwloc` is used for structured localization metadata.
 
-```arcw
+```arcw design
 locale en-US from ja-JP {
-    line text.opening.alice.001 {
+    line text.flow.opening.line_001 {
         speaker = @character.alice
         source = "おはよう。"
         text = "Good morning."
         status = translated
         source_hash = "b3:91a2..."
-        voice = @voice.en-US.alice.opening.001
+        voice = @voice.alice.opening.line_001
         context = @flow.opening
     }
 
-    line text.opening.alice.002 {
+    line text.flow.opening.line_002 {
         speaker = @character.alice
         source = rich "今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。"
         text = "I had a strange dream today."
         status = draft
         source_hash = "b3:f8c0..."
-        voice = @voice.en-US.alice.opening.002
+        voice = @voice.alice.opening.line_002
 
         notes {
             translator = "Keep this line slightly ominous."
@@ -371,15 +237,15 @@ locale en-US from ja-JP {
 
 ---
 
-## Rich text actions and translations
+### Rich text actions and translations
 
 Japanese source may contain ruby and point actions:
 
-```arcw
+```arcw fragment dialogue
 alice: 今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 ```
 
-Exported source fields distinguish plain text and rich text:
+A translator sheet could carry both plain text and rich text.
 
 ```text
 source_text      今日は少しだけ、変な夢を見たんだ。
@@ -399,19 +265,19 @@ Import validation checks:
 
 ---
 
-## Placeholders and runtime interpolation
+### Placeholders and runtime interpolation
 
 Arcweft separates localization placeholders from runtime interpolation.
 
-Runtime interpolation with `#[expr]` is not exported as a translator-editable placeholder by default:
+Runtime interpolation with `#[expr]` is preserved verbatim in the source inventory.
 
-```arcw
+```arcw design
 narrator: #[state.player_name]は鍵を手に入れた。[p]
 ```
 
 A localizable placeholder uses `{name}` and must be supplied by line args or context:
 
-```arcw
+```arcw design
 narrator(args={ player_name = state.player_name })[
     {player_name}は鍵を手に入れた。[p]
 ]
@@ -442,53 +308,13 @@ error[LOCALE_PLACEHOLDER_MISSING]:
 
 Runtime interpolation still requires `DisplayText` or explicit `fmt(...)`:
 
-```arcw
+```arcw fragment dialogue
 narrator: スコアは#[fmt(score, style="number", on_error=InlineFailure.fallback("?"))]点です。[p]
 ```
 
 ---
 
-## Voice per locale
-
-`voice auto` resolves by locale, speaker, and line ID.
-
-```text
-voice.{locale}.{speaker}.{line_id}
-  ↓
-voice.{source_locale}.{speaker}.{line_id}
-  ↓
-TTS fallback or no voice
-```
-
-CSV can specify localized voice:
-
-```csv
-key,locale,target_text,voice,status,source_hash
-text.opening.alice.002,en-US,I had a strange dream today.,voice.en-US.alice.opening.002,translated,b3:f8c0...
-```
-
-`.arcwloc` can also set voice:
-
-```arcw
-line text.opening.alice.002 {
-    text = "I had a strange dream today."
-    voice = @voice.en-US.alice.opening.002
-}
-```
-
-TTS fallback:
-
-```toml
-[localization.voice]
-missing_voice = "tts"  # silent | warn | error | tts
-
-[tts."en-US"]
-speaker.alice = "en-US-female-soft"
-```
-
----
-
-## Stale translation detection
+### Stale translation detection
 
 If the Japanese source changes, `source_hash` changes.
 
@@ -502,53 +328,31 @@ Diagnostic:
 
 ```text
 warning[LOCALE_STALE]:
-  en-US translation for text.opening.alice.002 was translated from an older source.
+  en-US translation for text.flow.opening.line_002 was translated from an older source.
 ```
 
 CSV export marks stale rows:
 
 ```csv
 key,locale,source_text,target_text,status,source_hash
-text.opening.alice.002,en-US,今日は少しだけ、変な夢を見たんだ。,I had a strange dream today.,stale,b3:a921...
+text.flow.opening.line_002,en-US,今日は少しだけ、変な夢を見たんだ。,I had a strange dream today.,stale,b3:a921...
 ```
 
 ---
 
-## CLI
-
-```bash
-arcw locale extract
-arcw locale check
-arcw locale stale
-arcw locale stats
-
-arcw locale export --locale en-US --format csv --out locales/en-US.csv
-arcw locale export --format wide-csv --out locales/all.csv
-arcw locale export --flow flow.opening --locale en-US --format csv
-
-arcw locale import locales/en-US.csv
-arcw locale import locales/en-US.arcwloc
-
-arcw locale missing --locale en-US
-arcw locale open text.opening.alice.002
-arcw locale attach-voice text.opening.alice.002 --locale en-US --file voice/en/alice/opening_002.ogg
-```
-
----
-
-## LSP features
+### Proposed review features
 
 Inlay hints:
 
 ```text
 alice: おはよう。[l]
-       @say.opening.alice.001 / text.opening.alice.001 / en-US: translated / zh-CN: missing
+       @say.flow.opening.line_001 / text.flow.opening.line_001 / en-US: translated / zh-CN: missing
 ```
 
 Hover:
 
 ```text
-text.opening.alice.002
+text.flow.opening.line_002
 source locale: ja-JP
 source hash: b3:f8c0...
 en-US: draft

@@ -1,7 +1,9 @@
 use super::ProductStepError;
+#[cfg(test)]
+use crate::awbc::schema::AwbcStringId;
 use crate::awbc::schema::{
     AwbcConstant, AwbcContentUnitId, AwbcEffectKind, AwbcEffectPlanId, AwbcProgram,
-    AwbcResourceResidency, AwbcStringId,
+    AwbcResourceResidency,
 };
 use crate::awbc::vm::constant_value;
 use crate::effect::{
@@ -135,12 +137,7 @@ impl AwbcProgram {
                     return command
                         .map_product_audio(program, dynamic_args)
                         .map_or_else(
-                            |error| {
-                                MappedEffect::Unsupported(RuntimeDiagnostic::categorized(
-                                    error.category(),
-                                    error.to_string(),
-                                ))
-                            },
+                            |error| MappedEffect::Unsupported(error.into_diagnostic()),
                             MappedEffect::Audio,
                         );
                 }
@@ -250,15 +247,11 @@ impl AwbcProgram {
                         "malformed AWBC assertion guard",
                     ));
                 };
-                let profile = match string(3).as_str() {
-                    "always" => RuntimeAssertionProfile::Always,
-                    "debug_only" => RuntimeAssertionProfile::DebugOnly,
-                    _ => {
-                        return MappedEffect::Unsupported(RuntimeDiagnostic::categorized(
-                            RuntimeDiagnosticCategory::Internal,
-                            "malformed AWBC assertion profile",
-                        ));
-                    }
+                let Some(profile) = RuntimeAssertionProfile::from_wire_name(&string(3)) else {
+                    return MappedEffect::Unsupported(RuntimeDiagnostic::categorized(
+                        RuntimeDiagnosticCategory::Internal,
+                        "malformed AWBC assertion profile",
+                    ));
                 };
                 if dynamic_args.is_empty() {
                     LineEffectRequest::Assert(RuntimeAssertion::new(

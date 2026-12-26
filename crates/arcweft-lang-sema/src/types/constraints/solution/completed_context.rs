@@ -104,10 +104,6 @@ impl CompletedGenericContext {
     pub(super) fn value_scope(&self) -> &GenericScope {
         self.value_scope.shape()
     }
-
-    pub(super) fn value_lexical_scope(&self) -> &ConstraintLexicalScope {
-        &self.value_scope
-    }
 }
 
 /// A completed value and the Free references its own transport retained.

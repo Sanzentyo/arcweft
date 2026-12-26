@@ -35,8 +35,8 @@ pub use catalog::{
     CheckedRustFieldDefaultProgram, RegisteredRustFieldDefaultProgram, RustFieldDefaultBindingError,
 };
 
-pub use crate::types::StandardMapFamily;
 pub use crate::types::{CheckedConstraintContainerConstructor, CheckedConstraintSourceProjection};
+pub use crate::types::{StandardTransform, TransformOperation};
 pub(crate) use application::{
     CompletedCallResult, DetachedPreparedCallableApplication, PreparedCallApplicationFailure,
     PreparedCallResult, PreparedCallableApplication, PreparedCallableApplicationReplayMismatch,
@@ -134,7 +134,7 @@ pub use digest::{
     RegisteredCallableCatalogDigest,
 };
 pub use error::{
-    BuiltinIdentityError, CallableBuildLimitError, CallableCatalogBuildError, CallableCatalogError,
+    CallableBuildLimitError, CallableCatalogBuildError, CallableCatalogError,
     CallableDiagnosticCode, CallableDocumentationError, CallableFamilyInvariantCode,
     CallableIdentityError, CallableIndexKind, CallablePathError, CallablePublicationError,
     CallableQueryLimitError, CallableScalarError, CallableScalarKind, CallableSchemaError,
@@ -147,11 +147,11 @@ pub use facts::{
     CallAnalysisOutcome, CallCalleeClassificationFact, CallPoison, CallTargetFacts,
     CallableDiagnostic, CallableDiagnosticRelated, CallableDiagnosticSeverity,
     CallableDiagnosticSubject, CheckedAmbiguousCallEvidence, CheckedCallArgumentSlotSource,
-    CheckedMissingCallEvidence, CheckedNonCallableEvidence, CheckedRejectedCallEvidence,
-    SemanticAttachedContentParameter, SemanticParameter, SemanticParameterGroup, SemanticSignature,
-    SemanticSignatureHelp, SemanticSignatureIndex, SemanticSignatureRecovery,
-    SemanticSignatureSurface,
+    CheckedNonCallableEvidence, CheckedRejectedCallEvidence, SemanticAttachedContentParameter,
+    SemanticParameter, SemanticParameterGroup, SemanticSignature, SemanticSignatureHelp,
+    SemanticSignatureIndex, SemanticSignatureRecovery, SemanticSignatureSurface,
 };
+pub(crate) use identity::StdFloatMember;
 pub use identity::{
     ActionCallableId, AdapterPackageId, AgentIntrinsicSignatureId, BuiltinCallableId,
     CallableArgumentSlotIndex, CallableAuthorityRank, CallableCandidateId, CallableFamily,
@@ -162,15 +162,15 @@ pub use identity::{
     CheckedClosureId, CheckedEffectCallableId, CollectionMethodId, ContentCallableIdentity,
     DetachedCallableDeclarationId, DomainMethodId, DropCallableId, EnumVariantSignatureId,
     EnvironmentCallableDigest, EnvironmentCallableId, EnvironmentCallableKind,
-    EnvironmentCallableOwner, FloatWidth, FmtParameterId, FunctionValueOrdinal,
+    EnvironmentCallableOwner, FloatFormat, FmtParameterId, FunctionValueOrdinal,
     FunctionValueSignatureId, IntegerMethodId, LanguageCallableFamily, LanguageDocumentationFamily,
     LineContextMethodId, LineScheduleCallableId, LocalCallableId, MathCallableId,
     OptionConstructorKind, PresentationHandleMethodId, ProbeComparisonId, ProbeComparisonOperator,
     ProjectCallablePath, ProjectNameBinding, PromotionCallableId, ReceiverMethodKey,
     RecordConstructorSignatureId, ReductionConstructorKind, ResultConstructorKind, RustItemPath,
     STANDARD_TRAIT_CATALOG_VERSION, StageMethodId, StandardCallableDeclarationId,
-    StandardEnvironmentId, StandardTraitCatalogVersion, StdFloatCallableId, StdFloatOperation,
-    VectorDimensions,
+    StandardEnvironmentId, StandardTraitCatalogVersion, StdFloatCallableId, StdFloatConstant,
+    StdFloatOperation, VectorDimensions,
 };
 pub(crate) use identity::{CallableReceiverAccess, resolve_fx_source_constructor};
 pub use join::{

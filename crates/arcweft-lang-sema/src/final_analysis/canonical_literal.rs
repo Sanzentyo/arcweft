@@ -123,26 +123,15 @@ pub(crate) fn encode_canonical_literal<E>(
         }
         HirLiteral::Float(HirFloatLiteral::Value { decimal, .. }) => {
             write(&[3]).map_err(CanonicalLiteralEncodingError::Sink)?;
-            let canonical = decimal.to_decimal_string();
-            match ty {
-                TypeKind::F32 => {
-                    write(&[0]).map_err(CanonicalLiteralEncodingError::Sink)?;
-                    let value = canonical
-                        .parse::<f32>()
-                        .map_err(|_| CanonicalLiteralEncodingError::Invalid)?;
-                    write(&value.to_bits().to_le_bytes())
-                        .map_err(CanonicalLiteralEncodingError::Sink)?;
-                }
-                TypeKind::F64 => {
-                    write(&[1]).map_err(CanonicalLiteralEncodingError::Sink)?;
-                    let value = canonical
-                        .parse::<f64>()
-                        .map_err(|_| CanonicalLiteralEncodingError::Invalid)?;
-                    write(&value.to_bits().to_le_bytes())
-                        .map_err(CanonicalLiteralEncodingError::Sink)?;
-                }
-                _ => return Err(CanonicalLiteralEncodingError::Invalid),
-            }
+            let width = ty
+                .float_format()
+                .ok_or(CanonicalLiteralEncodingError::Invalid)?;
+            let bits = decimal
+                .float_bits(width)
+                .ok_or(CanonicalLiteralEncodingError::Invalid)?;
+            write(&[width.semantic_tag()]).map_err(CanonicalLiteralEncodingError::Sink)?;
+            bits.with_le_bytes(&mut write)
+                .map_err(CanonicalLiteralEncodingError::Sink)?;
         }
         HirLiteral::UnitNumber(HirUnitNumberLiteral::Value { decimal, unit }) => {
             write(&[4, unit_number_tag(*unit)]).map_err(CanonicalLiteralEncodingError::Sink)?;

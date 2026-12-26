@@ -307,19 +307,8 @@ fn awbc_handle_retirement_capacity_rejects_before_moving_its_register_or_bank() 
         let error = crate::awbc::vm::step_with_execution_resources(
             &executor.program,
             &mut executor.fiber,
-            crate::awbc::vm::VmStepOptions {
-                max_instructions: 1,
-            },
-            crate::awbc::vm::VmExecutionResources {
-                context: Some(&context),
-                presentation: Some(&mut executor.presentation),
-                actions: Some(&mut executor.actions),
-                registry: None,
-                reached_flow_presentation: None,
-                line_presentation: None,
-                presentation_custody: checkpoint.presentation_custody(),
-                instruction: Some(checkpoint.instruction()),
-            },
+            crate::awbc::vm::VmStepOptions::SINGLE_INSTRUCTION,
+            checkpoint.resources(&context, &mut executor.presentation, &mut executor.actions),
             &mut crate::awbc::vm::RejectingVmHost,
         )
         .unwrap_err();

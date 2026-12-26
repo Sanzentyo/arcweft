@@ -1,7 +1,7 @@
-use super::super::bench::run_runtime_bench_steps_with_pure;
+use super::super::bench::{RuntimeBenchRunError, run_runtime_bench_steps_with_pure};
 use super::super::executor::RuntimeExecutorTemplate;
 use super::super::expectations::{
-    RuntimeExpectationView, evaluate_runtime_expectation, script_commands,
+    RuntimeExpectationView, ScriptContext, evaluate_runtime_expectation, script_commands,
 };
 use super::super::invocation::seal_resolved_flow_invocation;
 use super::super::options::ScriptBenchOptions;
@@ -10,32 +10,37 @@ use super::super::steps::{
 };
 use super::BenchRuntimeContext;
 use super::samples::{RuntimeBenchSamples, bench_goto_flow, validate_bench_section};
+use crate::output::script_diagnostic::{
+    BenchIterationFailure, BenchPhase, ScriptDiagnostic, ScriptIssue,
+};
 use crate::output::{
-    RuntimeExecutorTier, RuntimeStepRunSummary, ScriptBenchMeasurementSummary,
-    ScriptBenchRunSummary, ScriptBenchSectionRunSummary, ScriptBenchSectionStatus,
-    ScriptBenchStatus,
+    RuntimeExecutorTier, ScriptBenchMeasurementSummary, ScriptBenchRunSummary,
+    ScriptBenchSectionRunSummary, ScriptBenchSectionStatus, ScriptBenchStatus,
 };
 use arcweft_core::engine::{FlowFiberStatus, FlowStatusLabelStyle};
-use arcweft_core::plan::{
-    EntryRuntimeId, FlowRuntimeId, RuntimeEntryKind, RuntimeEntryTarget, RuntimePlan,
-};
-use arcweft_runtime_host::{NativeFileRoots, host_system_info};
+use arcweft_core::plan::RuntimePlan;
+use arcweft_runtime_host::host_system_info;
 use arcweft_test::{BenchSection, ScriptBench, ScriptCommand, ScriptExpectation};
 use std::path::Path;
 use std::time::Instant;
 
-#[derive(Clone, Copy)]
-enum BenchPhase {
-    Warmup,
-    Measured,
-}
-
-impl std::fmt::Display for BenchPhase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Warmup => "warmup",
-            Self::Measured => "measured",
-        })
+impl RuntimeBenchRunError {
+    fn into_diagnostic(self, phase: BenchPhase, iteration: usize) -> ScriptDiagnostic {
+        let message = format!("{phase} iteration {iteration} failed: {self}");
+        let failure = match self {
+            Self::Step(_) => BenchIterationFailure::Step,
+            Self::Failed { steps_run, reason } => BenchIterationFailure::Failed {
+                steps_run,
+                diagnostic: Box::new(reason),
+            },
+            Self::StepLimit { step_limit, .. } => BenchIterationFailure::StepLimit { step_limit },
+        };
+        ScriptIssue::BenchIteration {
+            phase,
+            iteration,
+            failure,
+        }
+        .report(message)
     }
 }
 
@@ -46,12 +51,12 @@ fn validate_script_bench(bench: &ScriptBench) -> ScriptBenchRunSummary {
         .map(|section| validate_bench_section(section, &bench.target))
         .collect::<Vec<_>>();
     let mut diagnostics = Vec::new();
-    if !bench
+    let has_measure = bench
         .sections
         .iter()
-        .any(|section| section.name == "measure")
-    {
-        diagnostics.push("bench requires a `measure` section".to_owned());
+        .any(|section| section.name == "measure");
+    if !has_measure {
+        diagnostics.push(ScriptIssue::MissingMeasure.report("bench requires a `measure` section"));
     }
     diagnostics.extend(
         sections
@@ -63,10 +68,7 @@ fn validate_script_bench(bench: &ScriptBench) -> ScriptBenchRunSummary {
             section.status,
             ScriptBenchSectionStatus::Unknown | ScriptBenchSectionStatus::Failed
         )
-    }) || !bench
-        .sections
-        .iter()
-        .any(|section| section.name == "measure");
+    }) || !has_measure;
     let status = if has_error {
         ScriptBenchStatus::Failed
     } else if sections
@@ -98,7 +100,7 @@ pub(in crate::app) fn run_script_bench(
             .any(|section| bench_pure_helper_name(section).is_some())
     {
         summary.status = ScriptBenchStatus::Failed;
-        summary.diagnostics.push("--value supplies Flow inputs; pure helper measurements use their checked generated input series".to_owned());
+        summary.diagnostics.push(ScriptIssue::PureFlowInputs.report("--value supplies Flow inputs. Pure helper measurements use their checked generated input series."));
         return summary;
     }
     if !options.values.is_empty()
@@ -110,89 +112,85 @@ pub(in crate::app) fn run_script_bench(
         summary.status = ScriptBenchStatus::Failed;
         summary
             .diagnostics
-            .push("--value requires a measured goto Flow".to_owned());
+            .push(ScriptIssue::MissingMeasuredFlow.report("--value requires a measured goto Flow"));
         return summary;
     }
-    let sections = bench
+    summary.sections = bench
         .sections
         .iter()
-        .map(|section| {
-            run_bench_section(section, &bench.target, plan, source_path, options, runtime)
+        .zip(summary.sections)
+        .map(|(section, validated)| {
+            if section.name == "measure" {
+                measure_bench_section(section, validated, plan, source_path, options, runtime)
+            } else {
+                validated
+            }
         })
-        .collect::<Vec<_>>();
-    let section_failures = sections
-        .iter()
-        .filter(|section| section.status == ScriptBenchSectionStatus::Failed)
-        .flat_map(|section| section.diagnostics.iter().cloned())
-        .collect::<Vec<_>>();
-    let has_measured = sections
-        .iter()
-        .any(|section| section.status == ScriptBenchSectionStatus::Measured);
-    if sections
-        .iter()
-        .any(|section| section.status == ScriptBenchSectionStatus::Failed)
-    {
-        summary.status = ScriptBenchStatus::Failed;
-        summary.sections = sections;
-        summary.diagnostics.extend(section_failures);
-    } else if has_measured {
-        summary.status = ScriptBenchStatus::Measured;
-        summary.sections = sections;
-        let diagnostics = bench_expectation_failures(bench, plan, source_path, options, runtime);
-        if !diagnostics.is_empty() {
-            summary.status = ScriptBenchStatus::Failed;
-            summary.diagnostics.extend(diagnostics);
-        }
-    } else {
-        summary.sections = sections;
-        if summary
+        .collect();
+    let has_status = |status| {
+        summary
             .sections
             .iter()
-            .any(|section| section.status == ScriptBenchSectionStatus::Skipped)
-        {
-            summary.status = ScriptBenchStatus::Skipped;
+            .any(|section| section.status == status)
+    };
+    if has_status(ScriptBenchSectionStatus::Measured)
+        && !has_status(ScriptBenchSectionStatus::Failed)
+    {
+        summary.status = ScriptBenchStatus::Measured;
+        if let Err(error) = evaluate_bench_assertions(
+            bench,
+            &mut summary.sections,
+            plan,
+            source_path,
+            options,
+            runtime,
+        ) {
+            summary.status = ScriptBenchStatus::Failed;
+            summary.diagnostics.push(error);
+        }
+    }
+    for section in &summary.sections {
+        if section.status == ScriptBenchSectionStatus::Failed {
+            summary.status = ScriptBenchStatus::Failed;
+            summary
+                .diagnostics
+                .extend(section.diagnostics.iter().cloned());
         }
     }
     summary
 }
 
-fn bench_expectation_failures(
+fn evaluate_bench_assertions(
     bench: &ScriptBench,
+    summaries: &mut [ScriptBenchSectionRunSummary],
     plan: &RuntimePlan,
     source_path: &Path,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
-) -> Vec<String> {
-    let assertions = bench
+) -> Result<(), ScriptDiagnostic> {
+    // Reports retain declaration order, including repeated assert sections.
+    let mut assertions = bench
         .sections
         .iter()
-        .filter(|section| section.name == "assert")
-        .collect::<Vec<_>>();
-    if assertions.is_empty() {
-        return Vec::new();
+        .zip(summaries)
+        .filter(|(section, _)| section.name == "assert")
+        .peekable();
+    if assertions.peek().is_none() {
+        return Ok(());
     }
-    let Some(flow) = bench.sections.iter().find_map(bench_goto_flow) else {
-        return vec![
-            "bench assertions require a runnable `measure { goto @flow.id }` section".to_owned(),
-        ];
-    };
-    let flow = match plan.resolve_flow_target_value(&flow) {
-        Ok(flow) => flow,
-        Err(error) => {
-            return vec![format!(
-                "bench assertion `goto` target `{flow}` cannot be resolved: {error}"
-            )];
-        }
-    };
-    match bench_entry_for_flow(plan, &flow) {
-        Ok(_) => {}
-        Err(error) => return vec![error],
-    };
+    let flow = bench
+        .sections
+        .iter()
+        .find_map(bench_goto_flow)
+        .ok_or_else(|| {
+            ScriptIssue::MissingMeasuredFlow
+                .report("bench assertions require a runnable `measure { goto @flow.id }` section")
+        })?;
+    let (flow, _) = ScriptContext::Bench.resolve(plan, &flow)?;
     let invocation =
-        match seal_resolved_flow_invocation(plan.clone(), flow.clone(), &options.values) {
-            Ok(invocation) => invocation,
-            Err(_) => return vec!["bench assertion Flow inputs failed typed admission".to_owned()],
-        };
+        seal_resolved_flow_invocation(plan.clone(), flow, &options.values).map_err(|_| {
+            ScriptIssue::FlowInputs.report("bench assertion Flow inputs failed typed admission")
+        })?;
     let frames = run_runtime_flow_steps(
         invocation,
         NativeRunHost {
@@ -211,97 +209,84 @@ fn bench_expectation_failures(
             pure_config: runtime.pure_config,
         },
         runtime.execution_diagnostics,
-    );
-    let Ok(frames) = frames else {
-        return vec!["native adapter registration failed".to_owned()];
-    };
-    if !matches!(frames.final_status, FlowFiberStatus::Done(_)) {
-        return vec![format!(
-            "bench assertion execution did not complete: {}",
-            frames
-                .final_status
-                .status_label(FlowStatusLabelStyle::Compact)
-        )];
+    )
+    .map_err(|_| ScriptIssue::EntryStart.report("bench assertion failed to produce a trace"))?;
+    match &frames.final_status {
+        FlowFiberStatus::Done(_) => {}
+        FlowFiberStatus::Failed(reason) => {
+            return Err(ScriptIssue::Runtime {
+                diagnostic: Box::new(reason.clone()),
+            }
+            .report(format!("bench assertion execution failed: {reason}")));
+        }
+        status => {
+            return Err(ScriptIssue::StepLimit {
+                step_limit: options.steps,
+            }
+            .report(format!(
+                "bench assertion execution did not complete: {}",
+                status.status_label(FlowStatusLabelStyle::Compact)
+            )));
+        }
     }
-    assertions
-        .into_iter()
-        .flat_map(|section| bench_assertion_failures(section, &frames.steps, runtime.file_roots))
-        .collect()
+    let observations = RuntimeExpectationView::new(&frames.steps, Some(runtime.file_roots));
+    for (section, summary) in assertions {
+        if let Err(error) = bench_assertion_expectation(section)
+            .and_then(|expectation| evaluate_runtime_expectation(expectation, &observations))
+        {
+            summary.status = ScriptBenchSectionStatus::Failed;
+            summary.diagnostics.push(error);
+        }
+    }
+    Ok(())
 }
 
-fn bench_assertion_failures(
+fn bench_assertion_expectation(
     section: &BenchSection,
-    frames: &[RuntimeStepRunSummary],
-    file_roots: &NativeFileRoots,
-) -> Vec<String> {
-    match bench_assertion_expectation(section) {
-        Ok(expectation) => evaluate_runtime_expectation(
-            expectation,
-            &RuntimeExpectationView::with_file_roots(frames, file_roots),
-        )
-        .err()
-        .map(|failure| format!("bench assert failed: {failure}"))
-        .into_iter()
-        .collect(),
-        Err(failure) => vec![failure],
-    }
-}
-
-fn bench_assertion_expectation(section: &BenchSection) -> Result<&ScriptExpectation, String> {
+) -> Result<&ScriptExpectation, ScriptDiagnostic> {
     let commands = script_commands(&section.body)
         .into_iter()
         .filter(|command| !matches!(command, ScriptCommand::Scope { .. }))
         .collect::<Vec<_>>();
-    let [command] = commands.as_slice() else {
-        return Err(format!(
-            "bench assert must contain exactly one typed expectation; found `{}`",
+    let [ScriptCommand::Expectation { expectation }] = commands.as_slice() else {
+        return Err(ScriptIssue::InvalidAssertion.report(format!(
+            "bench assert must contain exactly one typed expectation, found `{}`",
             section.text
-        ));
-    };
-    let ScriptCommand::Expectation { expectation } = *command else {
-        return Err(format!(
-            "bench assert must contain exactly one typed expectation; found `{}`",
-            section.text
-        ));
+        )));
     };
     Ok(expectation)
 }
 
-fn bench_pure_helper_name(section: &BenchSection) -> Option<String> {
+fn bench_pure_helper_name(section: &BenchSection) -> Option<&str> {
     let [ScriptCommand::Pure { helper }] = section.body.as_slice() else {
         return None;
     };
-    Some(helper.clone())
+    Some(helper)
 }
 
-fn run_bench_section(
+fn measure_bench_section(
     section: &BenchSection,
-    target: &arcweft_lang_hir::item::HirBenchExecutionTarget,
+    validated: ScriptBenchSectionRunSummary,
     plan: &RuntimePlan,
     source_path: &Path,
     options: &ScriptBenchOptions,
     runtime: BenchRuntimeContext<'_>,
 ) -> ScriptBenchSectionRunSummary {
-    let validated = validate_bench_section(section, target);
-    if section.name != "measure" || validated.status != ScriptBenchSectionStatus::Validated {
-        return validated;
-    }
     let iterations = match (options.iterations, section.iterations) {
         (Some(iterations), _) => iterations.get(),
         (None, None) => 1,
         (None, Some(iterations)) => match usize::try_from(iterations.get()) {
             Ok(iterations) => iterations,
             Err(_) => {
-                return ScriptBenchSectionRunSummary::new(
-                    &section.name,
-                    ScriptBenchSectionStatus::Failed,
-                    vec!["authored iteration count exceeds the platform limit".to_owned()],
+                return validated.failed(
+                    ScriptIssue::IterationLimit
+                        .report("authored iteration count exceeds the platform limit"),
                 );
             }
         },
     };
     if let Some(helper) = bench_pure_helper_name(section) {
-        return super::pure::run(section, &helper, validated, iterations, options, runtime);
+        return super::pure::run(section, helper, validated, iterations, options, runtime);
     }
     let Some(flow) = bench_goto_flow(section) else {
         return validated;
@@ -328,49 +313,22 @@ fn run_bench_flow_section(
     runtime: BenchRuntimeContext<'_>,
     validated: ScriptBenchSectionRunSummary,
 ) -> ScriptBenchSectionRunSummary {
-    let flow = match plan.resolve_flow_target_value(flow) {
-        Ok(flow) => flow,
-        Err(error) => {
-            let mut summary = validated;
-            summary.status = ScriptBenchSectionStatus::Failed;
-            summary.diagnostics.push(format!(
-                "bench measure `goto` target `{flow}` cannot be resolved: {error}"
-            ));
-            return summary;
-        }
-    };
-    match bench_entry_for_flow(plan, &flow) {
-        Ok(_) => {}
-        Err(error) => {
-            let mut summary = validated;
-            summary.status = ScriptBenchSectionStatus::Failed;
-            summary.diagnostics.push(error);
-            return summary;
-        }
+    let (flow, _) = match ScriptContext::Bench.resolve(plan, flow) {
+        Ok(binding) => binding,
+        Err(error) => return validated.failed(error),
     };
     let mut samples = match RuntimeBenchSamples::try_with_capacity(iterations) {
         Ok(samples) => samples,
         Err(error) => {
-            return ScriptBenchSectionRunSummary::new(
-                &section.name,
-                ScriptBenchSectionStatus::Failed,
-                vec![format!(
-                    "could not reserve samples for {iterations} iterations: {error}"
-                )],
-            );
+            return validated.failed(ScriptIssue::SampleCapacity { iterations }.report(format!(
+                "could not reserve samples for {iterations} iterations: {error}"
+            )));
         }
     };
-    let invocation =
-        match seal_resolved_flow_invocation(plan.clone(), flow.clone(), &options.values) {
-            Ok(invocation) => invocation,
-            Err(_) => {
-                return ScriptBenchSectionRunSummary::new(
-                    &section.name,
-                    ScriptBenchSectionStatus::Failed,
-                    vec!["bench Flow inputs failed typed admission".to_owned()],
-                );
-            }
-        };
+    let Ok(invocation) = seal_resolved_flow_invocation(plan.clone(), flow, &options.values) else {
+        return validated
+            .failed(ScriptIssue::FlowInputs.report("bench Flow inputs failed typed admission"));
+    };
     let executor_template = RuntimeExecutorTemplate::new(
         invocation,
         options.executor,
@@ -381,13 +339,7 @@ fn run_bench_flow_section(
         Some(runtime.bundle_assets.artifact.bundle()),
     ) {
         Ok(pure) => pure,
-        Err(error) => {
-            return ScriptBenchSectionRunSummary::new(
-                &section.name,
-                ScriptBenchSectionStatus::Failed,
-                vec![error],
-            );
-        }
+        Err(error) => return validated.failed(ScriptIssue::BackendSetup.report(error)),
     };
     for (phase, count) in [
         (BenchPhase::Warmup, options.warmup),
@@ -398,10 +350,9 @@ fn run_bench_flow_section(
             let executor = match executor_template.instantiate() {
                 Ok(executor) => executor,
                 Err(error) => {
-                    return ScriptBenchSectionRunSummary::new(
-                        &section.name,
-                        ScriptBenchSectionStatus::Failed,
-                        vec![format!("failed to start bench entry: {error}")],
+                    return validated.failed(
+                        ScriptIssue::EntryStart
+                            .report(format!("failed to start bench entry: {error}")),
                     );
                 }
             };
@@ -424,14 +375,7 @@ fn run_bench_flow_section(
             );
             let trace = match trace {
                 Ok(trace) => trace,
-                Err(error) => {
-                    let number = iteration + 1;
-                    return ScriptBenchSectionRunSummary::new(
-                        &section.name,
-                        ScriptBenchSectionStatus::Failed,
-                        vec![format!("{phase} iteration {number} failed: {error}")],
-                    );
-                }
+                Err(error) => return validated.failed(error.into_diagnostic(phase, iteration + 1)),
             };
             let elapsed_ns = started.elapsed().as_nanos();
             if matches!(phase, BenchPhase::Warmup) {
@@ -456,29 +400,4 @@ fn run_bench_flow_section(
             deterministic: samples.deterministic_summary(),
         },
     )
-}
-
-fn bench_entry_for_flow(
-    plan: &RuntimePlan,
-    flow: &FlowRuntimeId,
-) -> Result<EntryRuntimeId, String> {
-    let matching_entries = plan
-        .entries()
-        .iter()
-        .filter(|entry| {
-            entry.kind == RuntimeEntryKind::Bench
-                && matches!(
-                    &entry.target,
-                    RuntimeEntryTarget::Flow(target) | RuntimeEntryTarget::Controller(target)
-                        if target == flow
-                )
-        })
-        .collect::<Vec<_>>();
-    let [entry] = matching_entries.as_slice() else {
-        return Err(format!(
-            "bench target `{}` must be bound by exactly one `entry bench` declaration",
-            flow.public_label()
-        ));
-    };
-    Ok(entry.id.clone())
 }

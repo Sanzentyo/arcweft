@@ -1,0 +1,17 @@
+entry cli @entry.main { goto @flow.main }
+
+flow main() -> bool {
+    // 1 + 2^-8 is exact in binary16. It is halfway between two bfloat16 values.
+    let sample = 1.00390625f64
+    let half = std.f64.to_f16(sample)
+    let weight = std.f64.to_bf16(sample)
+    let difference = std.f16.to_f32(half) - std.bf16.to_f32(weight)
+
+    // The next binary128 number above 1 has the lowest fraction bit set.
+    let terms: Vec<f128> = [1f128, std.f128.epsilon]
+    let next = terms.sum()
+    let bits: u128 = std.f128.to_bits(next)
+
+    let precise = bits == 0x3fff_0000_0000_0000_0000_0000_0000_0001u128
+    return difference == 0.00390625f32 && precise && std.f128.to_f64(next) == 1f64
+}

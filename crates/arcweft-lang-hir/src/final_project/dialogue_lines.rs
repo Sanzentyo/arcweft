@@ -282,8 +282,6 @@ pub enum DialogueLineProjectFatal {
         expected: Box<SourceDocumentIdentity>,
         actual: Box<SourceDocumentIdentity>,
     },
-    #[error("dialogue line candidate source order is not canonical in module {module:?}")]
-    InvalidSourceOrder { module: HirModuleKey },
     #[error("dialogue line candidate expression does not belong to module {module:?}")]
     ForeignExpression {
         module: Box<HirModuleKey>,
@@ -296,7 +294,13 @@ pub enum DialogueLineProjectFatal {
     #[error("selected dialogue-line site topology is inconsistent for {expression:?}")]
     SelectionTopologyMismatch { expression: ExprId },
     #[error(transparent)]
-    Build(#[from] crate::line_identity::DialogueLineBuildFatal),
+    Build(Box<crate::line_identity::DialogueLineBuildFatal>),
+}
+
+impl From<crate::line_identity::DialogueLineBuildFatal> for DialogueLineProjectFatal {
+    fn from(error: crate::line_identity::DialogueLineBuildFatal) -> Self {
+        Self::Build(Box::new(error))
+    }
 }
 
 /// Materializes and accepts only dialogue sites whose semantic application is

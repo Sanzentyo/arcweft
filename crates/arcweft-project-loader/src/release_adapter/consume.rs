@@ -1,7 +1,6 @@
 use super::trust::{ReleaseTrustEvidence, ReleaseTrustEvidenceKind, inspect_release_trust};
 use crate::cache::external_payload::{
-    ExternalPayloadCacheFetchError, ExternalPayloadCacheFetchReport,
-    fetch_external_payload_bytes_to_cache,
+    ExternalPayloadCacheFetchError, ExternalPayloadCacheFetchReport, fetch_carrier,
 };
 use arcweft_bundle::release::{
     archive::{
@@ -38,20 +37,72 @@ pub struct ReleasePayloadInspectionResult {
     pub descriptor_id: String,
     pub required: bool,
     pub residency: String,
+    #[serde(flatten)]
     pub state: ReleasePayloadInspectionState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fetch_report: Option<ExternalPayloadCacheFetchReport>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// An inspection result carries evidence only for the state that produced it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReleasePayloadInspectionState {
     MetadataOnly,
-    Verified,
-    MissingBytes,
-    Invalid,
+    Verified {
+        fetch_report: Box<ExternalPayloadCacheFetchReport>,
+    },
+    MissingBytes {
+        message: String,
+    },
+    Invalid {
+        reason: ReleasePayloadRejection,
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReleasePayloadRejection {
+    ByteLengthMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    DigestMismatch {
+        expected: arcweft_bundle::container::BundleDigest,
+        actual: arcweft_bundle::container::BundleDigest,
+    },
+    DecodeCompressedPayload,
+    InvalidCarrier,
+}
+
+impl ReleasePayloadRejection {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::ByteLengthMismatch { .. } => "external_payload_size_mismatch",
+            Self::DigestMismatch { .. } => "external_payload_digest_mismatch",
+            Self::DecodeCompressedPayload | Self::InvalidCarrier => "external_payload_invalid",
+        }
+    }
+}
+
+impl From<ExternalPayloadCacheFetchError> for ReleasePayloadInspectionState {
+    fn from(error: ExternalPayloadCacheFetchError) -> Self {
+        let message = error.to_string();
+        let ExternalPayloadCacheFetchError::Archive(source) = error else {
+            return Self::MissingBytes { message };
+        };
+        let reason = match source {
+            AwfrArchiveError::ByteLengthMismatch {
+                expected, actual, ..
+            } => ReleasePayloadRejection::ByteLengthMismatch { expected, actual },
+            AwfrArchiveError::DigestMismatch {
+                expected, actual, ..
+            } => ReleasePayloadRejection::DigestMismatch { expected, actual },
+            AwfrArchiveError::DecodeCompressedPayload { .. } => {
+                ReleasePayloadRejection::DecodeCompressedPayload
+            }
+            _ => ReleasePayloadRejection::InvalidCarrier,
+        };
+        Self::Invalid { reason, message }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -85,7 +136,15 @@ pub fn verify_release_archive(
     let payloads = archive
         .external_payloads
         .iter()
-        .map(|carrier| inspect_payload(archive_path, cache_root, carrier, payload_mode))
+        .map(|carrier| {
+            inspect_payload(
+                archive_path,
+                cache_root,
+                carrier,
+                &archive.release_manifest.fetch_policy,
+                payload_mode,
+            )
+        })
         .collect::<Vec<_>>();
     let mut trust = inspect_release_trust(archive_path, &archive, policy);
     trust.extend(signing.iter().map(|result| signing_trust_evidence(*result)));
@@ -146,52 +205,25 @@ fn inspect_payload(
     archive_path: &Path,
     cache_root: &Path,
     carrier: &ExternalPayloadCarrier,
+    policy: &arcweft_bundle::release::ReleaseFetchPolicy,
     payload_mode: ExternalPayloadMaterializationMode,
 ) -> ReleasePayloadInspectionResult {
-    if !carrier.requires_payload_bytes(payload_mode) {
-        return payload_result(
-            carrier,
-            ReleasePayloadInspectionState::MetadataOnly,
-            None,
-            None,
-        );
-    }
-
-    match fetch_external_payload_bytes_to_cache(
-        archive_path,
-        carrier.bundle_content_root,
-        carrier.descriptor_id,
-        cache_root,
-    ) {
-        Ok(fetched) => payload_result(
-            carrier,
-            ReleasePayloadInspectionState::Verified,
-            Some(fetched.report),
-            None,
-        ),
-        Err(error) => payload_result(
-            carrier,
-            payload_error_state(&error),
-            None,
-            Some(error.to_string()),
-        ),
-    }
-}
-
-fn payload_result(
-    carrier: &ExternalPayloadCarrier,
-    state: ReleasePayloadInspectionState,
-    fetch_report: Option<ExternalPayloadCacheFetchReport>,
-    message: Option<String>,
-) -> ReleasePayloadInspectionResult {
+    let state = if carrier.requires_payload_bytes(payload_mode) {
+        match fetch_carrier(archive_path, carrier, policy, cache_root) {
+            Ok(fetched) => ReleasePayloadInspectionState::Verified {
+                fetch_report: Box::new(fetched.report),
+            },
+            Err(error) => error.into(),
+        }
+    } else {
+        ReleasePayloadInspectionState::MetadataOnly
+    };
     ReleasePayloadInspectionResult {
         bundle_content_root: carrier.bundle_content_root.to_string(),
         descriptor_id: carrier.descriptor_id.to_string(),
         required: carrier.required,
         residency: format!("{:?}", carrier.residency),
         state,
-        fetch_report,
-        message,
     }
 }
 
@@ -219,7 +251,8 @@ fn signing_state_is_success(result: SigningInspectionResult) -> bool {
 fn payload_state_is_success(result: &ReleasePayloadInspectionResult) -> bool {
     matches!(
         result.state,
-        ReleasePayloadInspectionState::MetadataOnly | ReleasePayloadInspectionState::Verified
+        ReleasePayloadInspectionState::MetadataOnly
+            | ReleasePayloadInspectionState::Verified { .. }
     )
 }
 
@@ -257,55 +290,24 @@ fn signing_trust_evidence(result: SigningInspectionResult) -> ReleaseTrustEviden
 
 fn payload_trust_evidence(result: &ReleasePayloadInspectionResult) -> ReleaseTrustEvidence {
     let subject = format!("{}:{}", result.bundle_content_root, result.descriptor_id);
-    match result.state {
-        ReleasePayloadInspectionState::MetadataOnly => ReleaseTrustEvidence::passed(
-            ReleaseTrustEvidenceKind::ExternalPayload,
-            "external_payload_metadata_only",
-            subject,
-        ),
-        ReleasePayloadInspectionState::Verified => ReleaseTrustEvidence::passed(
-            ReleaseTrustEvidenceKind::ExternalPayload,
-            "external_payload_verified",
-            subject,
-        ),
-        ReleasePayloadInspectionState::MissingBytes => ReleaseTrustEvidence::recoverable_miss(
-            ReleaseTrustEvidenceKind::ExternalPayload,
-            "external_payload_missing",
-            subject,
-            result
-                .message
-                .clone()
-                .unwrap_or_else(|| "payload bytes are missing".to_owned()),
-        ),
-        ReleasePayloadInspectionState::Invalid => {
-            let message = result
-                .message
-                .clone()
-                .unwrap_or_else(|| "payload bytes are invalid".to_owned());
-            let code = if message.contains("byte length mismatch") {
-                "external_payload_size_mismatch"
-            } else if message.contains("digest mismatch") {
-                "external_payload_digest_mismatch"
-            } else {
-                "external_payload_invalid"
-            };
-            ReleaseTrustEvidence::hard_failure(
-                ReleaseTrustEvidenceKind::ExternalPayload,
-                code,
+    let kind = ReleaseTrustEvidenceKind::ExternalPayload;
+    match &result.state {
+        ReleasePayloadInspectionState::MetadataOnly => {
+            ReleaseTrustEvidence::passed(kind, "external_payload_metadata_only", subject)
+        }
+        ReleasePayloadInspectionState::Verified { .. } => {
+            ReleaseTrustEvidence::passed(kind, "external_payload_verified", subject)
+        }
+        ReleasePayloadInspectionState::MissingBytes { message } => {
+            ReleaseTrustEvidence::recoverable_miss(
+                kind,
+                "external_payload_missing",
                 subject,
                 message,
             )
         }
-    }
-}
-
-fn payload_error_state(error: &ExternalPayloadCacheFetchError) -> ReleasePayloadInspectionState {
-    match error {
-        ExternalPayloadCacheFetchError::Archive(
-            AwfrArchiveError::ByteLengthMismatch { .. }
-            | AwfrArchiveError::DigestMismatch { .. }
-            | AwfrArchiveError::DecodeCompressedPayload { .. },
-        ) => ReleasePayloadInspectionState::Invalid,
-        _ => ReleasePayloadInspectionState::MissingBytes,
+        ReleasePayloadInspectionState::Invalid { reason, message } => {
+            ReleaseTrustEvidence::hard_failure(kind, reason.code(), subject, message)
+        }
     }
 }

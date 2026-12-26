@@ -120,7 +120,7 @@ pub(super) struct PresentationScopeGrant {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimePresentationScopeSnapshot {
-    #[serde(with = "super::bank_rows")]
+    #[serde(with = "crate::ordered_rows")]
     pub(super) grants: BTreeMap<RuntimePresentationBankId, PresentationScopeGrant>,
 }
 

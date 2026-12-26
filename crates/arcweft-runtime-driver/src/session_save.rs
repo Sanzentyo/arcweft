@@ -202,25 +202,19 @@ impl BundleSessionSavePayload {
         program: &AwbcProductProgram,
         view_program: &AwbcProductProgram,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, BundleSessionSaveError> {
         let program_owner = &RuntimeProgramOwner::Awbc(program.program_arc());
         let mut admission = program
             .retained_value_admission(arcweft_core::entry::RuntimeSchemaLimits::engine_default());
-        snapshot
-            .runtime
-            .admit_metadata(&mut admission)
-            .map_err(|error| error.to_string())?;
-        view_program
-            .admit_retained_roots(&mut admission, |admission| {
-                snapshot.view_runtime.admit_resources(admission)
-            })
-            .map_err(|error| error.to_string())?;
-        snapshot
-            .admit_executor(program_owner, &mut admission)
-            .map_err(|error| error.to_string())?;
+        snapshot.runtime.admit_metadata(&mut admission)?;
+        view_program.admit_retained_roots(&mut admission, |admission| {
+            snapshot.view_runtime.admit_resources(admission)
+        })?;
+        snapshot.admit_executor(program_owner, &mut admission)?;
         snapshot
             .presentation
-            .admit_retained(&mut admission, dialogue_schema)?;
+            .admit_retained(&mut admission, dialogue_schema)
+            .map_err(|message| BundleSessionSaveError::Presentation { message })?;
         Ok(Self {
             generation: snapshot.generation.clone(),
             active_locale: snapshot.active_locale.clone(),
@@ -233,21 +227,25 @@ impl BundleSessionSavePayload {
                     &snapshot.executor.state,
                     program,
                 )
-                .map_err(|error| error.to_string())?,
+                .map_err(ArcweftRuntimeExecutorSnapshotError::from)?,
             },
-            presentation: snapshot.presentation.clone().try_map_frames(|frame| {
-                if dialogue_schema.is_some() && frame.effective.admitted().is_none() {
-                    return Err(
-                        "session display frame has no generation-admitted CharacterDialogue"
-                            .to_owned(),
-                    );
-                }
-                arcweft_text_model::LineDisplayFrameSnapshot::from_live(
-                    &frame,
-                    Some(program_owner),
-                    dialogue_schema,
-                )
-            })?,
+            presentation: snapshot
+                .presentation
+                .clone()
+                .try_map_frames(|frame| {
+                    if dialogue_schema.is_some() && frame.effective.admitted().is_none() {
+                        return Err(
+                            "session display frame has no generation-admitted CharacterDialogue"
+                                .to_owned(),
+                        );
+                    }
+                    arcweft_text_model::LineDisplayFrameSnapshot::from_live(
+                        &frame,
+                        Some(program_owner),
+                        dialogue_schema,
+                    )
+                })
+                .map_err(|message| BundleSessionSaveError::Presentation { message })?,
             view_virtualization: snapshot.view_virtualization.clone(),
             view_runtime: BundleViewRuntimeSaveSnapshot::from_live(
                 &snapshot.view_runtime,
@@ -291,18 +289,10 @@ impl BundleSessionBoundSavePayload {
         admission: &mut arcweft_core::value::RuntimeRetainedValueAdmission,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
     ) -> Result<(), BundleSessionSaveError> {
-        self.runtime
-            .admit_metadata(admission)
-            .map_err(|error| BundleSessionSaveError::Decode {
-                message: error.to_string(),
-            })?;
-        view_program
-            .admit_retained_roots(admission, |admission| {
-                self.view_runtime.admit_resources(admission)
-            })
-            .map_err(|error| BundleSessionSaveError::Decode {
-                message: error.to_string(),
-            })?;
+        self.runtime.admit_metadata(admission)?;
+        view_program.admit_retained_roots(admission, |admission| {
+            self.view_runtime.admit_resources(admission)
+        })?;
         self.admit_executor(program_owner, admission)?;
         self.presentation
             .try_visit_frames(|frame| frame.admit_retained_metadata(admission))
@@ -317,7 +307,7 @@ impl BundleSessionBoundSavePayload {
         program_owner: &RuntimeProgramOwner,
         view_program: &AwbcProductProgram,
         dialogue_schema: Option<&arcweft_dialogue::CharacterDialogueRuntimeSchema>,
-    ) -> Result<BundleSessionSnapshot, String> {
+    ) -> Result<BundleSessionSnapshot, BundleSessionSaveError> {
         Ok(BundleSessionSnapshot {
             generation: self.generation,
             active_locale: self.active_locale,
@@ -328,16 +318,19 @@ impl BundleSessionBoundSavePayload {
                 generation: self.executor.generation,
                 state: self.executor.state,
             },
-            presentation: self.presentation.try_map_frames(|frame| {
-                let frame = frame.into_live(Some(program_owner), dialogue_schema)?;
-                if dialogue_schema.is_some() && frame.effective.admitted().is_none() {
-                    return Err(
-                        "session display frame has no generation-admitted CharacterDialogue"
-                            .to_owned(),
-                    );
-                }
-                Ok(frame)
-            })?,
+            presentation: self
+                .presentation
+                .try_map_frames(|frame| {
+                    let frame = frame.into_live(Some(program_owner), dialogue_schema)?;
+                    if dialogue_schema.is_some() && frame.effective.admitted().is_none() {
+                        return Err(
+                            "session display frame has no generation-admitted CharacterDialogue"
+                                .to_owned(),
+                        );
+                    }
+                    Ok(frame)
+                })
+                .map_err(|message| BundleSessionSaveError::Presentation { message })?,
             view_virtualization: self.view_virtualization,
             view_runtime: self
                 .view_runtime
@@ -588,6 +581,8 @@ impl std::fmt::Display for BundleSessionPendingBlocker {
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum BundleSessionSaveError {
+    #[error("session snapshot value failed admission: {0}")]
+    RetainedValue(#[source] Box<arcweft_core::value::AwbcRuntimeValueSnapshotError>),
     #[error("the hosted session has a direct call without a retained response")]
     UnansweredHostCalls,
     #[error("bundle session save point is not quiescent: {blockers:?}")]
@@ -624,7 +619,9 @@ pub enum BundleSessionSaveError {
     CharacterPresentation { message: String },
     #[error("invalid Fx runtime snapshot in session save: {diagnostic:?}")]
     Fx { diagnostic: Box<FxDiagnostic> },
-    #[error("invalid Product AWBC fiber snapshot in session save: {message}")]
+    #[error("host rejected the dispatch journal: {message}")]
+    DispatchRejected { message: String },
+    #[error("invalid fiber snapshot in session save: {message}")]
     Fiber { message: String },
     #[error("invalid root-state session snapshot: {message}")]
     Root { message: String },
@@ -646,6 +643,12 @@ pub enum BundleSessionSaveError {
     Decode { message: String },
 }
 
+impl From<arcweft_core::value::AwbcRuntimeValueSnapshotError> for BundleSessionSaveError {
+    fn from(source: arcweft_core::value::AwbcRuntimeValueSnapshotError) -> Self {
+        Self::RetainedValue(Box::new(source))
+    }
+}
+
 impl From<ArcweftRuntimeExecutorSnapshotError> for BundleSessionSaveError {
     fn from(error: ArcweftRuntimeExecutorSnapshotError) -> Self {
         match error {
@@ -658,8 +661,14 @@ impl From<ArcweftRuntimeExecutorSnapshotError> for BundleSessionSaveError {
             ArcweftRuntimeExecutorSnapshotError::NeedsQuiescence { needs } => {
                 Self::NeedsQuiescence { needs }
             }
+            ArcweftRuntimeExecutorSnapshotError::RetainedValue(source) => {
+                Self::RetainedValue(source)
+            }
             ArcweftRuntimeExecutorSnapshotError::ProductAwbc { message }
             | ArcweftRuntimeExecutorSnapshotError::Native { message } => Self::Fiber { message },
+            ArcweftRuntimeExecutorSnapshotError::DispatchRejected { message } => {
+                Self::DispatchRejected { message }
+            }
             ArcweftRuntimeExecutorSnapshotError::Root { message } => Self::Root { message },
         }
     }
@@ -696,6 +705,15 @@ pub(crate) fn validate_presentation_runtime_status(
     snapshot: &BundlePresentationSnapshot,
     status: &FlowFiberStatus,
 ) -> Result<(), BundleSessionSaveError> {
+    let expected = match status {
+        FlowFiberStatus::Choice(state) => state.options(),
+        _ => &[],
+    };
+    if snapshot.choices != expected {
+        return Err(BundleSessionSaveError::Presentation {
+            message: "saved choice options differ from the current runtime occurrence".into(),
+        });
+    }
     match status {
         FlowFiberStatus::Dialogue(dialogue_status)
             if dialogue_status.waiting_presentation_activation().is_some() =>

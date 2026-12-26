@@ -17,6 +17,7 @@ use arcweft_dialogue::{
     },
 };
 use arcweft_id::TextKey;
+use arcweft_id::VirtualPathSpace;
 use arcweft_lang_hir::symbol::{CallablePackageId, ProjectSymbolWorldId};
 use arcweft_lang_sema::{env::TypeCheckEnv, registration::ProjectRegistrationFacts};
 use arcweft_lang_syntax::{incremental::SyntaxDatabase, parser::ParseOptions};
@@ -395,12 +396,9 @@ source = "src/main.arcw"
         },
     )
     .expect("profile resolves");
-    let artifact = compile_bundle_for_selection(
-        &selection,
-        vec![BundleVirtualFileSpace::Asset],
-        &mut Vec::new(),
-    )
-    .expect("profile bundle compiles");
+    let artifact =
+        compile_bundle_for_selection(&selection, vec![VirtualPathSpace::Asset], &mut Vec::new())
+            .expect("profile bundle compiles");
     assert_eq!(artifact.bundle.character_packages.len(), 1);
     assert_eq!(
         artifact.bundle.character_packages[0].character,
@@ -483,7 +481,7 @@ source = "src/main.arcw"
     .expect("profile without the Character unit resolves");
     let without_character = compile_bundle_for_selection(
         &without_character,
-        vec![BundleVirtualFileSpace::Asset],
+        vec![VirtualPathSpace::Asset],
         &mut Vec::new(),
     )
     .expect("unselected Character layers stay outside the project image catalog");
@@ -574,6 +572,7 @@ fn bundle_hydrates_default_view_localization_from_matching_content_text_key() {
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         RuntimeLineId::from_runtime_line_value("say.localization.display").unwrap(),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.opening.dream").expect("text key"),
         &template,
         test_character_plan(),
@@ -618,7 +617,7 @@ fn sample_image_virtual_file(path: &str) -> BundleVirtualFile {
     )
     .expect("sample image asset is readable");
     BundleVirtualFile {
-        space: BundleVirtualFileSpace::Asset,
+        space: VirtualPathSpace::Asset,
         path: path.to_owned(),
         bytes,
     }
@@ -684,7 +683,7 @@ flow main() -> String { return "done" }
 
     let artifact = compile_bundle_for_selection(
         &selection,
-        vec![BundleVirtualFileSpace::Asset, BundleVirtualFileSpace::Save],
+        vec![VirtualPathSpace::Asset, VirtualPathSpace::Save],
         &mut phases,
     )
     .expect("project bundle uses schema-one roots");
@@ -693,7 +692,7 @@ flow main() -> String { return "done" }
         artifact
             .bundle
             .virtual_file(&BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "bg/room.png".to_owned(),
             })
             .is_some()
@@ -702,7 +701,7 @@ flow main() -> String { return "done" }
         artifact
             .bundle
             .virtual_file(&BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Save,
+                space: VirtualPathSpace::Save,
                 path: "slot.txt".to_owned(),
             })
             .is_some()
@@ -711,7 +710,7 @@ flow main() -> String { return "done" }
         artifact
             .bundle
             .virtual_file(&BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Save,
+                space: VirtualPathSpace::Save,
                 path: "source-only.txt".to_owned(),
             })
             .is_none()

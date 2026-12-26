@@ -18,15 +18,24 @@ DotRelativeId:= '@' DotRun Ident ('.' Ident)*
 DotRun       := '.'+
 SuperRelativeId := '@super' ('.' 'super')* '.' Ident ('.' Ident)*
 String       := '"' ... '"'
-RawString    := 'r' '#'* '"' RawText '"' '#'* 
-Newline      := '\n'
-Comment      := '//' TextToEndOfLine
-DocComment   := '///' MarkdownTextToEndOfLine
+RawString    := 'r' '#'* '"' RawText '"' '#'*
+Newline      := '\r\n' | '\n' | '\r'
+Comment      := '//' TextToEndOfLine | '/*' BlockCommentText '*/'
+DocComment   := ('///' | '//!') MarkdownTextToEndOfLine
+              | '/**' BlockCommentText '*/' | '/*!' BlockCommentText '*/'
 Attribute    := '#[' AttributePath AttributeArgs? ']'
 ```
 
-`@` is reserved for entity references. `#` appears only as part of the `#[...]`
-attribute opener; it is not a comment introducer and not an entity-ref sigil.
+`@` introduces entity references. `#` occurs in raw-string delimiters and
+attribute openers such as `#[...]` and `#![...]`. A raw string ends at a quote
+followed by the number of hashes specified by the opening delimiter.
+A block comment ends at the first `*/`. Its newlines remain visible to
+line-sensitive grammar. To split an initializer after `=` across a block
+comment containing a newline, open parentheses before the comment.
+A document with an unclosed block comment is invalid. Its diagnostic
+points to the missing terminator at the end of the file and identifies
+the opening delimiter.
+
 `///` forms Markdown documentation comments; consecutive `///` lines attach to
 the next documentable declaration or field. Scenario operations such as
 background changes are ordinary effectful function calls, not `@` commands.
@@ -34,9 +43,23 @@ background changes are ordinary effectful function calls, not `@` commands.
 Regular `.arcw` and `.awfagent` project documents contain declarations at the
 top level. Dialogue, choice, control-flow, and ordinary statements belong
 inside an owning declaration such as `flow` or `fn`. Unrecognized top-level
-text is generic recovery only and never lowers or executes. Interactive REPL
-statement fragments are a separate parser entrypoint; Arcweft does not define
-a second project-file script dialect.
+text is generic recovery only and never lowers or executes.
+
+An interactive cell uses the function body grammar without enclosing braces.
+The parser consumes the complete statement sequence and optional final expression.
+A direct final return ends the body. Returns inside nested expressions do not
+end the outer body. A semicolon terminates a statement at its own nesting level.
+In an indented suite a semicolon can separate items on the same line.
+Semicolons in child suites stay with their inner statements.
+When the last expression is missing, trailing whitespace or a closed comment
+still leaves the cell incomplete.
+
+Completion reports the innermost unfinished construct. A raw string needs a
+closing quote followed by the same number of hashes as its opener. A block
+comment needs `*/`. An earlier syntax error makes the fragment invalid even if
+the final token could be continued. A declaration cell must parse as a document
+with at least one item. The REPL checks these boundaries before generating its
+controller.
 
 `RelativeId` is accepted only in ID-bearing contexts such as dialogue line IDs,
 choice IDs, option IDs, and text-key overrides. ID-bearing contexts may also
@@ -46,8 +69,8 @@ also accepted in declaration ID positions whose family is known from the
 declaration keyword, such as `flow @.opening`, `flow @flow:.opening`, and
 `character @.alice` in generated or identity-diagnostic source. Empty
 declaration markers `@.` and `@family:.` are likewise an elaborated/diagnostic
-surface when a declaration name follows them; hand-authored characters use
-`pub character alice { display = "Alice" }`.
+surface when a declaration name follows them. A Character can give its local
+name separately, as in `pub character @character.alice アリス { display = "アリス" }`.
 These normalize to the declaration family, and named flow declarations without
 an explicit ID use the same implicit ID as `@.name`. It is
 not a general entity reference; write `goto @flow.opening.next` or the
@@ -100,23 +123,34 @@ later sequence slices define their execution and coherence rules.
 ```text
 BoolLiteral      := 'true' | 'false'
 UnitLiteral      := '()'
-IntLiteral       := DecimalInt | HexInt | OctInt | BinInt
+IntLiteral       := (Digits | HexInt | OctInt | BinInt) ('_'? IntSuffix)?
+Digits           := DecimalDigit ('_'? DecimalDigit)*
+HexInt           := ('0x' | '0X') HexDigit ('_'? HexDigit)*
+OctInt           := ('0o' | '0O') OctDigit ('_'? OctDigit)*
+BinInt           := ('0b' | '0B') BinDigit ('_'? BinDigit)*
+Exponent         := ('e' | 'E') ('+' | '-')? Digits
 IntSuffix        := 'i8' | 'i16' | 'i32' | 'i64' | 'i128'
                   | 'u8' | 'u16' | 'u32' | 'u64' | 'u128'
                   | 'isize' | 'usize'
-FloatLiteral     := Digits '.' Digits? Exponent? FloatSuffix?
+FloatLiteral     := Digits '.' Digits Exponent? FloatSuffix?
                   | Digits Exponent FloatSuffix?
-FloatSuffix      := 'f32' | 'f64'
-UnitNumber       := Number UnitSuffix
+                  | Digits FloatSuffix
+FloatSuffix      := 'f16' | 'bf16' | 'f32' | 'f64' | 'f128'
+UnitNumber       := Digits ('.' Digits)? Exponent? UnitSuffix
 UnitSuffix       := 'ns' | 'us' | 'ms' | 's' | 'min' | 'h'
                   | '%' | 'px' | 'pt' | 'em' | 'rem' | 'vw' | 'vh'
                   | 'deg' | 'rad' | 'turn'
                   | 'db' | 'lufs' | 'bpm' | 'bars'
 ```
 
-Examples:
+Match a complete [numeric suffix](literals-and-primitives.md#numeric-literals)
+when the next letter could also introduce a radix or an exponent. Thus
+`0bf16` uses the decimal coefficient `0` and the suffix `bf16`. In `0xbf16`,
+all four digits belong to the hexadecimal integer. The unit in `2em` is
+`em`, while `2e3em` has both an exponent and that unit.
+A decimal point and an exponent marker each require digits after them.
 
-```arcw
+```arcw design
 10i32
 2.0f32
 100pt
@@ -136,7 +170,7 @@ such as closure bodies. There are no concrete `int`, `uint`, `float`, or
 ## Module items
 
 ```text
-Source       := ModuleDecl? UseDecl* Item*
+Source       := InnerAttr* ModuleDecl? UseDecl* Item*
 ModuleDecl   := 'mod' ModulePath
 UseDecl      := Visibility? 'use' ModulePath ('.' UseTree)?
 Visibility   := 'pub'?
@@ -147,26 +181,57 @@ ItemDecl     :=
     FlowDecl
   | FunctionDecl
   | EntryDecl
+  | CharacterDecl
   | ViewDecl
   | ProofDecl
   | TypeDecl
+CharacterDecl := Visibility? 'character' (IdentPath | CharacterPublicId IdentPath?) CharacterBody
+CharacterPublicId := '@character.' IdentPath | '@.' IdentPath | '@character:.' IdentPath
+CharacterBody := '{' ('display' '=' Expr)? '}'
 OuterAttr    := '#[' AttrPath AttrArgs? ']'
 InnerAttr    := '#![' AttrPath AttrArgs? ']'
 AttrPath     := Ident ('.' Ident)*
-AttrArgs     := '(' AttrToken* ')'
+AttrArgs     := CallArgs
 ```
 
 Outer attributes attach to the following item. They are not standalone module
 items. Inner attributes attach to the source file or enclosing block when that
 surface exists. Source-file inner attributes must appear in the source header,
 before documentation comments, outer attributes, `mod`/`use` declarations, and
-items; misplaced inner attributes are diagnostics and are not applied
-retroactively. `#[allow(...)]` controls lint suppression; `#[generated]` and
-`#![generated(...)]` mark generated or fully elaborated source and do not by
-themselves silence unrelated diagnostics.
+items. Misplaced inner attributes produce diagnostics and do not apply
+retroactively.
+
+Both scopes recognize two single-segment lint directives.
+
+- `allow` takes one or more positional lint names or stable codes. For
+  example, `#[allow(id::flow_module_mismatch, AWF0101)]` applies to one item,
+  and `#![allow(AWF0002)]` applies throughout the file. A selector is a
+  complete path. An unknown selector produces `syntax.attribute.unknown_lint`.
+  An invalid argument produces `syntax.attribute.lint_argument`. Neither
+  applies a partial list. No selector suppresses a binding error.
+- `generated` marks elaborated source. It accepts a marker or provenance
+  metadata, e.g. `#[generated]`, `#[generated(tool)]` or
+  `#![generated(tool = "arcw")]`. Arguments are unrooted paths or literals, optionally
+  named with distinct keys. A repeated key produces
+  `syntax.attribute.duplicate_key`. Generated source still receives
+  unrelated diagnostics.
+
+Directives keep their declaration order and source arguments. They do not
+introduce value references. Other attributes, including qualified attribute
+paths, keep their expression arguments and normal name resolution.
+
 Inner and outer attributes inside flow bodies are currently diagnostics rather
 than statement syntax; future block-scope attribute surfaces must add explicit
 AST attachment instead of falling through as raw statements.
+
+Ordinary function and Flow headers can carry [executable conditions](contracts.md).
+Omitting the mode selects `check`. Only an `ensures` expression introduces
+`result` and the entry snapshot expression `old(expr)`.
+
+```text
+ContractCondition := ('requires' | 'ensures') ContractMode? Expr
+ContractMode      := 'check' | 'debug' | 'prove' | 'document'
+```
 
 Proofs use the ordinary outer-attribute surface and a typed proof body:
 
@@ -289,7 +354,7 @@ surface. Hand-written flows should use `flow opening(...)`. The fully elaborated
 roundtrips, but hand-written source reports `style::redundant_decl_identity`
 unless it is covered by `#[allow(style::redundant_decl_identity)]` or
 `#[generated]`. A mismatch such as `flow @flow.opening start(...)` reports
-`identity.decl_binding_mismatch`; it is not a style warning.
+`identity::decl_binding_mismatch` even if the item has a lint directive.
 
 Entity declarations follow the same principle. In declaration headers, the
 keyword supplies the default entity family, so authored code should omit that
@@ -332,8 +397,9 @@ LineOption     := 'id' '=' (EntityRef | RelativeId | FamilyRelativeEntityRef)
 DialogueText   := TextUntilLineEnd | Newline IndentedText
 DialogueContent:= (Text | PointAction | ContentApplication | Interpolation)*
 PointAction   := '[' PointActionName PointActionArgs? ']'
-ContentApplication := '#' ContentPath CallArgs '[' DialogueContent ']'
-Interpolation := '#[' Expr ']'
+ContentApplication := '#' ContentPath CallArgs ('[' DialogueContent ']')?
+Interpolation := '#[' Expr ']' | '#' InterpolationPath
+InterpolationPath := Ident (('.' | '::') Ident)*
 LinePlanAttach := 'with' Block
                 | 'with' ':' Newline IndentedItems
                 | 'with' ':' LinePlanItem
@@ -374,9 +440,11 @@ and timeout. Entering a Thread body does not inherit that call-only context.
 and `on mark(@.name) { ... }`; unknown line-plan fence kinds, mismatched close
 fences, and missing close fences are parser diagnostics. Flat `=== line ... ===`
 / `=== scope ... ===` / `=== thread ... ===` fences are dialogue authoring
-sugar and lower to the corresponding canonical line, scope, or task block. A
-bare `{ ... }` after a dialogue content block is an unnamed `scope` statement,
-not a line plan.
+sugar and lower to the corresponding canonical line, scope, or task block.
+A bare `{ ... }` after dialogue content starts an unnamed `scope` statement.
+A `with` continuation belongs to the immediately preceding dialogue.
+The parser decides this ownership within one logical statement, so a later
+bracket expression and its body leave earlier statements intact.
 
 In generic expression parsing, `target[expr]` is always an index/postfix
 expression. Dialogue content brackets are recognized only in dialogue-capable
@@ -387,7 +455,8 @@ to be a dialogue callee.
 
 ```text
 ChoiceExpr  := 'choice' ChoiceId? ChoiceBody ChoicePlan?
-ChoiceBody  := '{' ChoiceItem* '}' | ':' Newline IndentedItems
+ChoiceBody  := '{' ChoiceItem* ChoiceFallback? '}' | ':' Newline IndentedChoiceItems
+ChoiceFallback := 'else' '->' EntityRef
 ChoiceItem  := LetStmt | IfExpr | MatchExpr | ForStmt | OptionItem | OptionForSugar | ChoiceArm
 
 OptionItem  := 'option' OptionId OptionBody
@@ -415,9 +484,24 @@ ChoiceArmAction := '->' EntityRef | '=>' Expr
 ChoicePlan := 'with' Block | 'with' ':' Newline IndentedItems
 ```
 
-`choice` displays a choice view and may also be used as an expression. A choice body is a lexical scope. `option` creates an option candidate. Inline arm `if` is enabled-state sugar; wrapping an option in a block `if` controls whether the option exists. `visible = expr` controls rendering. `view { ... }` is propagated to rendering, accessibility, test, and Agent observation.
+A choice body is a lexical scope. Evaluate its candidates in source order.
+An outer `if` selects the candidate group to visit. Skip the conditions of
+unvisited groups. For each visited option, `visible` controls rendering and
+`enabled` controls selection. Both default to true. Inline `if` sets
+`enabled`. A disabled row remains visible and accessible.
 
-`-> target` is sugar for `select { goto target }`. `=> value` is sugar for `select { out value }`.
+Use at most one `else -> @flow.name` as the last item of the outer body. It
+transfers control immediately when no option is both visible and enabled.
+An `else { ... }` still belongs to the preceding `if`. The same distinction
+applies to an indented body. An empty body or a statically impossible menu
+without a fallback is an error. If computed conditions leave no eligible
+option and no fallback, execution fails before entering an input wait.
+
+`-> target` abbreviates `select { goto target }`. The value form
+`=> value` denotes `select { out value }`. The finite menu rules and
+the wider design for data-driven options are described in
+[Choice option state and value form](scenario-surface-syntax.md#choice-option-state-and-value-form).
+
 Compact choice arms use only static option IDs because their syntax must be
 stable enough for localization and registry extraction. Full `option ... { }`
 blocks may use an expression ID for dynamic data-driven choices, or the
@@ -429,14 +513,15 @@ Relative option IDs resolve under the current choice ID.
 When the named scope path is empty, the scope segment is omitted from the
 normalized ID.
 
-Relative dialogue line IDs and text-key overrides resolve through the current
-flow, current speaker, and named scope path:
+Relative dialogue line IDs and text keys use the complete Flow ID and any
+named scopes. A change of speaker preserves both. The owner `flow.opening`
+and the relative suffix `@.greeting` give these coordinates.
 
 ```text
-id=@.suffix
-  -> @say.{flow}.{speaker}.{scope_path}.{suffix}
-  -> @say.{flow}.{speaker}.{suffix} when scope_path is empty
+id=@.greeting   -> @say.flow.opening.greeting
+omitted text key -> @text.flow.opening.greeting
 ```
+
 
 ```text
 scope dream { choice @.first { @.listen "聞いてみる" -> @flow.alice_intro } }
@@ -475,13 +560,34 @@ parser declaration.
 ## Types
 
 ```text
-Type        := TypeChoice
-TypeChoice  := TypeAtom ('|' TypeAtom)+ | TypeAtom
-TypeAtom    := NeverType | ConstInt | TypePath | GenericType | BorrowType | SliceType
-GenericType := TypePath '<' Type (',' Type)* ','? '>'
-BorrowType  := '&' Lifetime? Type
-SliceType   := '[' Type ']'
+Type           := (FunctionInput '->' Type | TypeChoice) EffectRow?
+FunctionInput  := '(' Type (',' Type)* ')' | TypeChoice
+EffectRow      := 'effects' '{' (EffectLabel (',' EffectLabel)* ','?)? '}'
+TypeChoice     := TypeAtom ('|' TypeAtom)*
+TypeAtom       := NeverType | ConstInt | TypePath | GenericType | ProjectionType
+                | BorrowType | SliceType | TupleType | '(' Type ')'
+GenericType    := TypePath '::'? '<' TraitBoundArg (',' TraitBoundArg)* ','? '>'
+BorrowType     := '&' Lifetime? 'mut'? TypeAtom
+SliceType      := '[' Type ']'
+TupleType      := '(' Type ',' Type (',' Type)* ')'
 ```
+
+A reference binds before `|`, which binds before the right-associative
+function arrow. Thus `&A | B` has two alternatives and `&(A | B)` borrows
+the choice. A trailing effect row belongs to the enclosing function.
+A grouped function can also carry the row, as in `(A -> B) effects { io }`.
+See [functions and effect rows](functions-and-pipeline.md).
+
+Immediately before an arrow, `(A, B)` supplies two parameters. In a type
+position without that arrow it is a tuple. Grouping a tuple again does not
+create a single anonymous tuple parameter. In generic arguments,
+`Name = Type` declares an associated type constraint in a trait bound.
+
+The parser records each delimiter, separator and child span in the
+production that consumes it. Grouping widens the whole node span while the
+component spans retain their original tokens. In `((A,B),C)` the outer
+tuple has its closing parenthesis at byte 8 and the inner tuple at byte 5.
+The two commas belong to separate nodes.
 
 `A | B` is an anonymous sum whose alternatives are types, not variant rows.
 `Text(String) | Binary(Bytes)` is invalid; use `String | Bytes` when labels are
@@ -494,7 +600,6 @@ aliases to the same type.
 ```text
 FunctionDecl  := Visibility? 'fn' Ident GenericParams? ParamGroup+ ReturnType? WhereClause? Contract* Block
 GenericParams := '<' GenericParam (',' GenericParam)* ','? '>'
-GenericParam  := Lifetime | IdentPath
 ParamGroup    := '(' (Param (',' Param)* ','?)? ')'
 Param         := DocComment* Pattern ':' Type ParamDefault?
                | DocComment* Pattern ':' '...' Type
@@ -503,12 +608,14 @@ Param         := DocComment* Pattern ':' Type ParamDefault?
 ParamDefault  := '=' Expr
 ReturnType    := '->' Type
 WhereClause   := 'where' WherePredicate (',' WherePredicate)* ','?
-WherePredicate:= Type ':' Type ('+' Type)*
 ```
 
 Multiple `ParamGroup` entries are curried parameter groups and are preserved as
 separate syntax groups. Unexpected tokens after the return type or where clause
-are syntax errors.
+are syntax errors. The [trait and impl grammar](#trait-and-impl-substrate)
+defines `GenericParam` and `WherePredicate`. Diagnostics can refer to a
+complete parameter group, an individual parameter, its binding token or
+a single predicate independently.
 
 In an ordinary `fn`, `self: Type` declares one explicit extension receiver.
 The declaration may place it either as the first parameter of the first group
@@ -624,7 +731,14 @@ Item           := LetStmt | LetElseStmt | ExprStmt | ControlStmt | ScenarioStmt
 ExprStmt       := Expr (';')?
 ```
 
-Newlines separate statements. Semicolons are optional separators and explicit value-discard markers.
+Newlines separate complete statements. A leading `.` or `|>` can continue an
+expression on the next line. A [semicolon](semicolon-policy.md) separates
+statements on the same line and explicitly discards a final expression value.
+
+At a statement head, `signal` followed by the next significant token
+`(`, `[`, `.`, `?` or `::` starts an expression. The same rule applies at a
+block tail. A signal assignment such as `signal changed <- true` remains
+a statement, with a missing arrow diagnosed at the assignment site.
 
 ## If
 
@@ -714,7 +828,7 @@ RestPattern   := '..' Ident?
 
 Examples:
 
-```arcw
+```arcw design
 .Some(route)
 .Err(e)
 .ChoiceSelected { id }
@@ -737,6 +851,35 @@ BinaryOp    := '*' | '/' | '%' | '+' | '-' | '&' | ComparisonOp | 'in' | '&&' | 
 ComparisonOp:= '==' | '!=' | '>=' | '<=' | '>' | '<'
 RangeExpr   := Expr? ('..' | '..=') Expr?
 ```
+
+The following table goes from weakest to strongest. It follows the parser's
+[typed infix definitions](../../crates/arcweft-lang-syntax/src/expressions.rs).
+Infix operators associate to the left unless indicated otherwise.
+
+| Operators | Meaning |
+|---|---|
+| `=>` | Right-associative Boolean implication. A false premise skips the right operand. |
+| `\|>` | Apply the next function group or bind the current `^`. |
+| `\|\|` | Boolean OR. A true left operand skips the right operand. |
+| `&&` | Boolean AND. A false left operand skips the right operand. |
+| `==`, `!=` | Equality and inequality |
+| `<`, `<=`, `>`, `>=`, `in` | Ordering and membership |
+| `..`, `..=` | Ranges with an exclusive or inclusive end |
+| `&` | Typed merge |
+| `+`, `-` | Addition and subtraction |
+| `*`, `/`, `%` | Multiplication, division and remainder |
+| Prefix `!`, `-`, `&`, `&mut`, `*`, `try`, `await` | Apply to the next prefix or postfix expression |
+| Postfix `(…)`, `.field`, `[…]` | Call, select and index in source order |
+
+`try a + 1i32` groups as `(try a) + 1i32`. In `try await read(path)`,
+the call produces a Need, `await` removes one layer, and `try` propagates
+a residual to the enclosing compatible carrier boundary. A `match` arm's
+first `=>` separates its pattern and body. Inside an expression, including
+a contract predicate, `a => b => c` means `a => (b => c)`. A comparison
+has a Boolean result. Write `a < b && b < c` for two integer comparisons.
+
+Write `50%` for a percentage and `50 % n` for the remainder.
+The diagnostic on `10%3` suggests adding spaces around `%`.
 
 In infix position, `&` is the typed merge operator. Prefix `&` remains the
 shared or mutable borrow operator; Pratt position distinguishes the two

@@ -170,24 +170,31 @@ fn pending_order_arity_and_required_wire_field_are_checked_before_restore() {
     let owner = pending_owner();
     let mut saved = packet();
     saved.input_order = RuntimeInputOrder::canonical(3);
-    assert!(
-        saved
-            .into_live(&owner)
-            .unwrap_err()
-            .to_string()
-            .contains("input order has 3 slots, expected 4")
+    assert_eq!(
+        saved.into_live(&owner).unwrap_err(),
+        crate::value::AwbcRuntimeValueSnapshotError::InputOrder(
+            crate::value::RuntimeInputOrderError::Arity {
+                expected: 4,
+                actual: 3
+            }
+        )
     );
     let mut json = serde_json::to_value(packet()).unwrap();
     json.as_object_mut().unwrap().remove("input_order");
     assert!(serde_json::from_value::<RuntimeCallablePendingSnapshot>(json).is_err());
-    assert!(
-        RuntimeCallableValue::try_new_ordered(
-            owner,
-            RuntimeCallableStateId::from_zero_based(0).unwrap(),
-            [RuntimeValue::Bool(true), RuntimeValue::Bool(false)],
-            RuntimeInputOrder::canonical(1)
-        )
-        .is_err()
+    let error = RuntimeCallableValue::try_new_ordered(
+        owner,
+        RuntimeCallableStateId::from_zero_based(0).unwrap(),
+        [RuntimeValue::Bool(true), RuntimeValue::Bool(false)],
+        RuntimeInputOrder::canonical(1),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        RuntimeCallableValueError::InputOrder(crate::value::RuntimeInputOrderError::Arity {
+            expected: 2,
+            actual: 1
+        })
     );
 }
 
@@ -204,10 +211,11 @@ fn pending_presence_mask_is_checked_before_any_input_constructor() {
     ));
     snapshot.arguments[0] = Some(AwbcRuntimeValueSnapshot::Unit);
     let error = snapshot.into_live(&owner).unwrap_err();
-    assert!(
-        matches!(error, crate::value::AwbcRuntimeValueSnapshotError::Message { message }
-        if message.contains("input projection"))
-    );
+    assert!(matches!(
+        error,
+        crate::value::AwbcRuntimeValueSnapshotError::Callable(source)
+            if matches!(*source, RuntimeCallableValueError::InputProjection { state } if state == packet().state)
+    ));
 }
 
 #[test]
@@ -228,11 +236,11 @@ fn pending_expected_row_rejects_wrong_input_before_constructing_callable() {
     );
     let live = packet().into_live(&owner).unwrap();
     let foreign = pending_owner();
-    assert!(
-        matches!(RuntimeCallablePendingSnapshot::from_live(&live, &foreign),
-        Err(crate::value::AwbcRuntimeValueSnapshotError::Message { message })
-        if message.contains("another executable"))
-    );
+    assert!(matches!(
+        RuntimeCallablePendingSnapshot::from_live(&live, &foreign),
+        Err(crate::value::AwbcRuntimeValueSnapshotError::Callable(source))
+            if matches!(*source, RuntimeCallableValueError::ForeignProgram)
+    ));
 }
 
 #[test]

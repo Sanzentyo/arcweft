@@ -4,9 +4,8 @@ use arcweft_lang_syntax::attachment::node::FlowItemKind;
 use arcweft_lang_syntax::attachment::source_file::AttachedDelimiterState;
 use arcweft_lang_syntax::attachment::{
     AstNode, AttachedCallableParameterKind, AttachedFlowContractClause, AttachedFlowContractList,
-    AttachedFlowContractMode, AttachedFlowContractOperands, AttachedFlowIdSyntax,
-    AttachedFlowIdentity, AttachedFlowReturnSyntax, AttachedGenericParameter,
-    AttachedRequiredFlowBody,
+    AttachedFlowContractOperands, AttachedFlowIdSyntax, AttachedFlowIdentity,
+    AttachedFlowReturnSyntax, AttachedGenericParameter, AttachedRequiredFlowBody,
 };
 
 use crate::expr::{HirThreadFlowItem, HirThreadIssue};
@@ -522,7 +521,7 @@ impl StagedHirModuleTransaction<'_> {
                         self.lower_attached_expression(condition.expression(), scope)?;
                     (
                         HirFlowContractClause::Requires(HirContractCondition::new(
-                            lower_contract_mode(condition.mode()),
+                            HirContractMode::from(condition.mode()),
                             expression,
                         )),
                         vec![expression],
@@ -533,7 +532,7 @@ impl StagedHirModuleTransaction<'_> {
                         self.lower_attached_expression(condition.expression(), scope)?;
                     (
                         HirFlowContractClause::Ensures(HirContractCondition::new(
-                            lower_contract_mode(condition.mode()),
+                            HirContractMode::from(condition.mode()),
                             expression,
                         )),
                         vec![expression],
@@ -544,7 +543,7 @@ impl StagedHirModuleTransaction<'_> {
                         self.lower_attached_expression(condition.expression(), scope)?;
                     (
                         HirFlowContractClause::Invariant(HirContractCondition::new(
-                            lower_contract_mode(condition.mode()),
+                            HirContractMode::from(condition.mode()),
                             expression,
                         )),
                         vec![expression],
@@ -847,15 +846,6 @@ fn flow_id_matches_name(public_id: &HirIdRef, name: &HirName) -> bool {
         HirIdRef::FamilyRelative(relative) => relative.relative().suffix().as_str(),
     };
     suffix.rsplit('.').next() == Some(name.as_str())
-}
-
-const fn lower_contract_mode(mode: &AttachedFlowContractMode) -> HirContractMode {
-    match mode {
-        AttachedFlowContractMode::Default => HirContractMode::Default,
-        AttachedFlowContractMode::Prove(_) => HirContractMode::Prove,
-        AttachedFlowContractMode::Check(_) => HirContractMode::CheckRuntime,
-        AttachedFlowContractMode::Debug(_) => HirContractMode::DebugCheck,
-    }
 }
 
 fn flow_item_issue(

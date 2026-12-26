@@ -175,6 +175,16 @@ pub enum AwbcCodecError {
     },
 }
 
+impl super::schema::AwbcConstant {
+    /// Exact v1 payload of one pool row. Child IDs and string IDs are local
+    /// to the owning program, so this key must stay inside its interner.
+    pub fn canonical_payload(&self) -> Result<Vec<u8>, AwbcCodecError> {
+        let mut writer = Writer::with_capacity(20);
+        self.write_wire(&mut writer)?;
+        Ok(writer.into_bytes())
+    }
+}
+
 impl AwbcProgram {
     /// Encodes this program into the unique AWBC v1 byte representation.
     pub fn encode_canonical(&self) -> Result<Vec<u8>, AwbcCodecError> {

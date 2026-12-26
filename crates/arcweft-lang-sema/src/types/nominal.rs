@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::env::nominal::{AcceptedNominalId, OpenNominalRuleId};
 
-use super::{CanonicalEffects, StandardMapFamily, TypeEffectDomain, TypeKind};
+use super::{CanonicalEffects, StandardTransform, TransformOperation, TypeEffectDomain, TypeKind};
 
 /// Resolver-local evidence that a semantic type node has already failed.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -31,7 +31,7 @@ pub enum GenericParameterOwnerId {
 pub enum LanguageIntrinsicGenericOwner {
     OptionConstructor,
     ResultConstructor,
-    StandardMap(StandardMapFamily),
+    StandardTransform(StandardTransform),
     CollectionCollect,
     CollectionTraverse,
     FxExists,
@@ -54,18 +54,22 @@ pub enum LanguageIntrinsicGenericOwner {
 }
 
 impl LanguageIntrinsicGenericOwner {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 34] = [
         Self::OptionConstructor,
         Self::ResultConstructor,
-        Self::StandardMap(StandardMapFamily::Vec),
-        Self::StandardMap(StandardMapFamily::Seq),
-        Self::StandardMap(StandardMapFamily::Array),
-        Self::StandardMap(StandardMapFamily::Slice),
-        Self::StandardMap(StandardMapFamily::Option),
-        Self::StandardMap(StandardMapFamily::Result),
-        Self::StandardMap(StandardMapFamily::Need),
-        Self::StandardMap(StandardMapFamily::Parser),
-        Self::StandardMap(StandardMapFamily::Stream),
+        Self::StandardTransform(StandardTransform::Vec(TransformOperation::Map)),
+        Self::StandardTransform(StandardTransform::Seq(TransformOperation::Map)),
+        Self::StandardTransform(StandardTransform::Array(TransformOperation::Map)),
+        Self::StandardTransform(StandardTransform::Slice(TransformOperation::Map)),
+        Self::StandardTransform(StandardTransform::OptionMap),
+        Self::StandardTransform(StandardTransform::ResultMap),
+        Self::StandardTransform(StandardTransform::NeedMap),
+        Self::StandardTransform(StandardTransform::ParserMap),
+        Self::StandardTransform(StandardTransform::StreamMap),
+        Self::StandardTransform(StandardTransform::Vec(TransformOperation::Filter)),
+        Self::StandardTransform(StandardTransform::Seq(TransformOperation::Filter)),
+        Self::StandardTransform(StandardTransform::Array(TransformOperation::Filter)),
+        Self::StandardTransform(StandardTransform::Slice(TransformOperation::Filter)),
         Self::CollectionCollect,
         Self::CollectionTraverse,
         Self::FxExists,
@@ -92,7 +96,7 @@ impl LanguageIntrinsicGenericOwner {
         match self {
             Self::OptionConstructor => 0,
             Self::ResultConstructor => 1,
-            Self::StandardMap(family) => family.intrinsic_owner_tag(),
+            Self::StandardTransform(family) => family.intrinsic_owner_tag(),
             Self::CollectionCollect => 23,
             Self::CollectionTraverse => 25,
             Self::FxExists => 11,
@@ -137,7 +141,7 @@ impl LanguageIntrinsicGenericOwner {
             | Self::DialogueLinePlan
             | Self::NeedTimeout => (1, 0),
             Self::ResultConstructor | Self::CollectionTraverse => (2, 0),
-            Self::StandardMap(family) => family.generic_arity(),
+            Self::StandardTransform(family) => family.generic_arity(),
         }
     }
 
@@ -152,7 +156,7 @@ impl LanguageIntrinsicGenericOwner {
         match self {
             Self::OptionConstructor => "language.option-constructor",
             Self::ResultConstructor => "language.result-constructor",
-            Self::StandardMap(family) => family.intrinsic_owner_label(),
+            Self::StandardTransform(family) => family.intrinsic_owner_label(),
             Self::CollectionCollect => "language.collection-collect",
             Self::CollectionTraverse => "language.collection-traverse",
             Self::FxExists => "language.fx-exists",

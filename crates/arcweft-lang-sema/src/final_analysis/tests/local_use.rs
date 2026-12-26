@@ -113,19 +113,21 @@ fn registered_dialogue_observations_preserve_the_same_input_owner() {
     let report = analyze(&fixture(source, None)).expect("registered fields observe one View input");
     let roots = report
         .expressions()
-        .filter_map(|(owner, fact)| {
+        .filter(|&(_, fact)| {
             matches!(
                 fact.resolution(),
                 CheckedExpressionResolution::Select(CheckedSelectResolution::DialogueView { .. })
             )
-            .then(|| {
-                report
-                    .local_inspection_root(owner)
-                    .expect("checked local receiver")
-            })
+        })
+        .map(|(owner, _)| {
+            report
+                .local_inspection_root(owner)
+                .expect("checked local receiver")
         })
         .collect::<Vec<_>>();
-    assert_eq!(roots.len(), 4);
+    // Each display name has both a character and a name projection.
+    // Both content observations use a single root field.
+    assert_eq!(roots.len(), 6);
     assert!(roots.iter().all(|root| *root == roots[0]));
 }
 

@@ -137,8 +137,7 @@ fn executable(plan: &RuntimePlan) -> AwbcProgram {
             P::Never => A::Never,
             P::Unit => A::Unit,
             P::Bool => A::Bool,
-            P::F32 => A::F32,
-            P::F64 => A::F64,
+            P::Float(format) => A::Float(format),
             P::String => A::String,
             P::Color => A::Color,
             P::Char => A::Char,
@@ -296,12 +295,10 @@ fn original_awbc_type_relation_accepts_the_complete_algebra_in_a_different_row_o
         RuntimeTaskPlanSealLimits::default(),
         &mut work,
     );
-    let mut kinds = [false; 38];
-    for (ty, row) in plan.type_table().declarations_with_ids() {
-        kinds[row.projection().executable_semantic_kind() as usize] = true;
+    crate::plan::type_table::source_codec::tests::assert_complete_type_algebra(plan.type_table());
+    for (ty, _) in plan.type_table().declarations_with_ids() {
         relation.admit(ty, id(&plan, ty)).unwrap();
     }
-    assert!(kinds.into_iter().all(|kind| kind));
     assert_eq!(relation.seen.len(), plan.type_table().len());
 }
 

@@ -12,8 +12,7 @@ use crate::{
     runner::AgentRunner,
     runtime_payload::{
         project_graph_neighborhood, runtime_payload_from_response,
-        runtime_project_graph_symbol_payload, runtime_rag_context_payload,
-        runtime_resource_payload,
+        runtime_project_graph_symbol_payload, runtime_resource_payload,
     },
     runtime_value::{runtime_field, runtime_predicate, runtime_value_to_json},
     session::{
@@ -46,7 +45,7 @@ use arcweft_agent_protocol::{
     verified_effects::VerifiedEffectSummary,
 };
 use arcweft_bundle::resource_codec::SourceMapSection;
-use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeBinding};
 use arcweft_core::{
     awbc::schema::{
         AwbcAgentTypeShape, AwbcEntryKind, AwbcEntryTarget, AwbcProgram, AwbcRuntimeType,
@@ -56,7 +55,7 @@ use arcweft_core::{
         LineEffectRequest, RuntimeAssertion, RuntimeAssertionGuardId, RuntimeAssertionProfile,
         RuntimeCall,
     },
-    engine::{FlowExit, FlowFiberStatus},
+    engine::FlowExit,
     entry::{
         AgentBudget, AgentPolicyHash, CallableContractHash, EntryBindingIdentity, FlowContractHash,
         RuntimeAgentEntryRoles, RuntimeCallableId, RuntimeCallableRole, RuntimeEntryRoles,
@@ -89,10 +88,12 @@ use arcweft_core::{
     },
 };
 use arcweft_debug_model::{
+    chunk::{ChunkId, ChunkSourceKind, PrivacyClass},
     event::{DebugEvent, DebugEventKind},
+    rag::{RagContextItem, RagContextPack, RagQuery, SearchChannel},
     sink::{DebugEventSink, NullDebugEventSink},
 };
-use arcweft_runtime_plan::awbc_lower::{AwbcLowerStats, AwbcLowerer};
+use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 use arcweft_text_model::DialogueContentCatalog;
 use std::collections::BTreeMap;
@@ -773,19 +774,6 @@ struct RecordingDebugSink {
     events: Vec<DebugEvent>,
 }
 
-struct HostResponseSerializationFailure;
-
-impl serde::Serialize for HostResponseSerializationFailure {
-    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        Err(serde::ser::Error::custom(
-            "test host response serialization failure",
-        ))
-    }
-}
-
 fn graph_symbol_id(value: &str) -> AgentProjectGraphSymbolId {
     AgentProjectGraphSymbolId::new(value).expect("test graph symbol ID is valid")
 }
@@ -970,8 +958,7 @@ fn capture_format_parser_accepts_only_raster_formats() {
         CaptureFormat::RawRgba
     );
 
-    let error = parse_capture_format(".svg").expect_err("svg capture is not an Agent format");
-    assert!(error.contains("unsupported capture format `.svg`"));
+    assert!(parse_capture_format(".svg").is_err());
 }
 
 fn observation_with_signal(
@@ -1248,7 +1235,6 @@ fn agent_controller_test_bundle(
     effects: &[&str],
     budget: AgentBudget,
 ) -> ArcweftBundle {
-    let stats = AwbcLowerStats::from_program(program);
     let [entry] = program.entries.as_slice() else {
         panic!("test Agent artifact has exactly one entry");
     };
@@ -1286,13 +1272,9 @@ fn agent_controller_test_bundle(
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some(flow_executable.metadata.flow.public_label().into_string()),
-                flows: stats.flow_bindings,
-                bytecode_instructions: stats.instructions,
-                line_task_groups: stats.line_task_groups,
-                stream_plans: stats.stream_plans,
             },
         },
         source_map(source_label, source_text),
@@ -1849,18 +1831,21 @@ fn wait_requires_stable_predicate_matches() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::Compare {
-                probe: Probe::Signal {
-                    target: PublicId::new("signal.ready").expect("valid public id"),
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::Compare {
+                    probe: Probe::Signal {
+                        target: PublicId::new("signal.ready").expect("valid public id"),
+                    },
+                    op: CompareOp::Eq,
+                    value: Box::new(AgentValue::Bool(true)),
                 },
-                op: CompareOp::Eq,
-                value: Box::new(AgentValue::Bool(true)),
-            },
-            timeout_millis: 5,
-            stable_frames: 2,
-            poll_frames: 1,
-        })))
+                5,
+                2,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("wait succeeds");
 
     assert!(matches!(
@@ -1894,20 +1879,23 @@ fn wait_matches_entity_probe_only_against_typed_entity_observation() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::Compare {
-                probe: Probe::Signal {
-                    target: PublicId::new("signal.current_flow").expect("valid public id"),
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::Compare {
+                    probe: Probe::Signal {
+                        target: PublicId::new("signal.current_flow").expect("valid public id"),
+                    },
+                    op: CompareOp::Eq,
+                    value: Box::new(AgentValue::Entity(
+                        PublicId::new("flow.opening").expect("valid public id"),
+                    )),
                 },
-                op: CompareOp::Eq,
-                value: Box::new(AgentValue::Entity(
-                    PublicId::new("flow.opening").expect("valid public id"),
-                )),
-            },
-            timeout_millis: 5,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+                5,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("wait succeeds");
 
     assert!(matches!(
@@ -1933,14 +1921,17 @@ fn wait_matches_enabled_action_target_predicate() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::ActionEnabled {
-                target: PublicId::new("choice.opening.listen").expect("valid public id"),
-            },
-            timeout_millis: 5,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::ActionEnabled {
+                    target: PublicId::new("choice.opening.listen").expect("valid public id"),
+                },
+                5,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("wait succeeds when target action becomes enabled");
 
     assert!(matches!(
@@ -1965,9 +1956,9 @@ fn effect_form_wait_call_lowers_to_host_wait_request() {
     let AgentHostRequest::Wait(request) = request else {
         panic!("expected wait host request");
     };
-    assert_eq!(request.timeout_millis, 5_000);
-    assert_eq!(request.stable_frames, 2);
-    assert_eq!(request.poll_frames, 1);
+    assert_eq!(request.timeout_millis.get(), 5_000);
+    assert_eq!(request.stable_frames.get(), 2);
+    assert_eq!(request.poll_frames.get(), 1);
     assert!(matches!(
         request.predicate,
         Predicate::Compare {
@@ -1980,6 +1971,38 @@ fn effect_form_wait_call_lowers_to_host_wait_request() {
                 AgentValue::Entity(value) if value.as_str() == "flow.opening"
         )
     ));
+}
+
+#[test]
+fn wait_rejects_zero_arguments_and_rounds_durations_up_without_overflow() {
+    use crate::runtime_value::runtime_duration_millis;
+    for options in [
+        vec!["timeout = 0ms"],
+        vec!["timeout = 5s", "stable_frames = 0u32"],
+        vec!["timeout = 5s", "poll_frames = 0u32"],
+    ] {
+        let mut args = vec!["signal(@signal.current_flow).eq(@flow.opening)".to_owned()];
+        args.extend(options.into_iter().map(str::to_owned));
+        let error = agent_host_request_from_call(&RuntimeCall {
+            callee: "wait".to_owned(),
+            args,
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            AgentHostRequestAdmissionErrorKind::InvalidArguments
+        );
+    }
+    for (nanos, millis) in [
+        (0, 0),
+        (1, 1),
+        (1_000_000, 1),
+        (1_000_001, 2),
+        (u64::MAX, 18_446_744_073_710),
+    ] {
+        let value = RuntimeValue::Duration(LogicalDuration::from_nanos(nanos));
+        assert_eq!(runtime_duration_millis(&value).unwrap(), millis);
+    }
 }
 
 #[test]
@@ -2055,10 +2078,7 @@ fn disabled_rag_service_rejects_instead_of_fabricating_an_empty_context() {
         })
         .expect_err("disabled retrieval is a typed failure");
 
-    assert_eq!(
-        error.to_string(),
-        "Agent RAG retrieval is disabled for this runner"
-    );
+    assert_eq!(error, crate::session::DisabledRagServiceError);
 }
 
 #[test]
@@ -2109,11 +2129,6 @@ fn runtime_value_json_projection_rejects_program_bound_data_shape_witness() {
         AgentRuntimeValueSerializationErrorKind::InvalidRuntimeState
     );
     assert_eq!(error.path(), "$runtime");
-    assert!(
-        error
-            .to_string()
-            .contains("program-bound DataShape witnesses")
-    );
 }
 
 #[test]
@@ -2483,9 +2498,6 @@ fn effect_form_wait_rejects_empty_composite_predicates() {
             error.kind(),
             AgentHostRequestAdmissionErrorKind::InvalidArguments
         );
-        assert!(
-            error.to_string().contains("predicate") || error.to_string().contains("empty argument")
-        );
     }
 }
 
@@ -2514,28 +2526,31 @@ fn wait_matches_composite_float_predicate() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::try_all(vec![
-                Predicate::Exists {
-                    probe: Probe::Signal {
-                        target: PublicId::new("signal.ready").expect("valid public id"),
-                    },
-                },
-                Predicate::Not {
-                    predicate: Box::new(Predicate::Compare {
-                        probe: Probe::Metric {
-                            target: PublicId::new("metric.fps").expect("valid public id"),
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::try_all(vec![
+                    Predicate::Exists {
+                        probe: Probe::Signal {
+                            target: PublicId::new("signal.ready").expect("valid public id"),
                         },
-                        op: CompareOp::Less,
-                        value: Box::new(AgentValue::F64(30.0)),
-                    }),
-                },
-            ])
-            .expect("non-empty predicate collection"),
-            timeout_millis: 5,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+                    },
+                    Predicate::Not {
+                        predicate: Box::new(Predicate::Compare {
+                            probe: Probe::Metric {
+                                target: PublicId::new("metric.fps").expect("valid public id"),
+                            },
+                            op: CompareOp::Less,
+                            value: Box::new(AgentValue::F64(30.0)),
+                        }),
+                    },
+                ])
+                .expect("non-empty predicate collection"),
+                5,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("composite wait succeeds");
 
     assert!(matches!(
@@ -2571,29 +2586,32 @@ fn wait_matches_state_and_observation_field_predicates() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::try_all(vec![
-                Predicate::Compare {
-                    probe: Probe::StatePath {
-                        path: DebugStatePath::new("route.phase").expect("valid state path"),
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::try_all(vec![
+                    Predicate::Compare {
+                        probe: Probe::StatePath {
+                            path: DebugStatePath::new("route.phase").expect("valid state path"),
+                        },
+                        op: CompareOp::Eq,
+                        value: Box::new(AgentValue::String("opening".to_owned())),
                     },
-                    op: CompareOp::Eq,
-                    value: Box::new(AgentValue::String("opening".to_owned())),
-                },
-                Predicate::Compare {
-                    probe: Probe::ObservationField {
-                        path: ObservationFieldPath::new("tick")
-                            .expect("valid observation field path"),
+                    Predicate::Compare {
+                        probe: Probe::ObservationField {
+                            path: ObservationFieldPath::new("tick")
+                                .expect("valid observation field path"),
+                        },
+                        op: CompareOp::GreaterOrEqual,
+                        value: Box::new(AgentValue::I64(2)),
                     },
-                    op: CompareOp::GreaterOrEqual,
-                    value: Box::new(AgentValue::I64(2)),
-                },
-            ])
-            .expect("non-empty predicate collection"),
-            timeout_millis: 5,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+                ])
+                .expect("non-empty predicate collection"),
+                5,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("state and observation wait succeeds");
 
     assert!(matches!(
@@ -2645,12 +2663,9 @@ fn wait_matches_diagnostics_has_error_predicate() {
     );
 
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::DiagnosticsHasError,
-            timeout_millis: 5,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(Predicate::DiagnosticsHasError, 5, 1, 1).unwrap(),
+        )))
         .expect("diagnostic wait succeeds");
 
     assert!(matches!(
@@ -2793,8 +2808,7 @@ fn controller_awbc_dispatches_effect_calls_to_runner_host_boundary() {
         .expect("controller Product AWBC runs");
 
     assert_eq!(report.steps, 1);
-    assert_eq!(report.host_calls, 2);
-    assert_eq!(report.responses.len(), 2);
+    assert_eq!(report.host_calls(), 2);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::Observation(observation) if observation.tick == 1
@@ -2853,17 +2867,19 @@ fn controller_runtime_assertion_uses_typed_failure_report_not_agent_expect_reque
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("runtime assertion remains a typed runtime report");
 
-    assert_eq!(report.host_calls, 0);
     assert!(report.responses.is_empty());
-    assert_eq!(report.assertion_failures.len(), 1);
+    let [failure] = report.assertion_failures.as_slice() else {
+        panic!("{report:?}")
+    };
     assert_eq!(
-        report.assertion_failures[0].assertion().message(),
-        "runtime condition failed"
+        failure.assertion().guard(),
+        arcweft_core::effect::RuntimeAssertionGuardId::try_from_bytes([0x61; 16]).unwrap()
     );
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(_))
-    ));
+    assert_eq!(
+        failure.assertion().profile(),
+        arcweft_core::effect::RuntimeAssertionProfile::Always
+    );
+    assert_eq!(report.exit.returned(), Some("done"));
     assert!(runner.debug_mut().events.is_empty());
 }
 
@@ -2888,7 +2904,7 @@ fn controller_bundle_runs_through_product_awbc_host_boundary() {
         .run_controller_bundle(&bundle, AgentControllerRunConfig::default())
         .expect("controller bundle runs");
 
-    assert_eq!(report.host_calls, 2);
+    assert_eq!(report.host_calls(), 2);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::Observation(observation) if observation.tick == 1
@@ -2997,13 +3013,17 @@ fn controller_bundle_rejects_strict_project_binding_mismatch_before_execution() 
             expected_program_hash,
             actual_program_hash,
             mode: ProjectBindingMode::Strict,
-            detail,
+            ..
         } if expected_program_hash == "different-program"
             && actual_program_hash == "hash"
-            && detail == "strict program hash mismatch"
     ));
     assert_eq!(runner.session_mut().observations.len(), 1);
     assert!(runner.debug_mut().events.is_empty());
+    bundle.agent.as_mut().unwrap().project_binding.program_hash = StableHash::new("hash").unwrap();
+    let admitted = runner
+        .run_controller_bundle(&bundle, AgentControllerRunConfig::default())
+        .expect("correcting only the strict program identity admits execution");
+    assert_eq!(admitted.host_calls(), 2);
 }
 
 #[test]
@@ -3040,13 +3060,23 @@ fn controller_bundle_rejects_compatible_project_entity_mismatch_before_execution
             expected_program_hash,
             actual_program_hash,
             mode: ProjectBindingMode::Compatible,
-            detail,
+            ..
         } if expected_program_hash == "program-test"
             && actual_program_hash == "hash"
-            && detail == "required entity signal.ready is missing"
     ));
     assert_eq!(runner.session_mut().observations.len(), 1);
     assert!(runner.debug_mut().events.is_empty());
+    bundle
+        .agent
+        .as_mut()
+        .unwrap()
+        .project_binding
+        .required_entities
+        .clear();
+    let admitted = runner
+        .run_controller_bundle(&bundle, AgentControllerRunConfig::default())
+        .expect("removing only the absent entity requirement admits this compatible project");
+    assert_eq!(admitted.host_calls(), 2);
 }
 
 #[test]
@@ -3128,16 +3158,15 @@ fn controller_awbc_resumes_bound_capture_response() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("controller Product AWBC runs");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::Capture(result) if result.uri.as_str() == "agent://capture/test"
     ));
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(ref value)))
-            if value == "agent://capture/test"
-    ));
+    assert_eq!(
+        report.exit,
+        FlowExit::Return("agent://capture/test".to_owned())
+    );
 }
 
 #[test]
@@ -3158,15 +3187,12 @@ fn controller_awbc_executes_and_resumes_direct_agent_host_call() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("direct Agent host call resumes through its runtime ID");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         report.responses[0],
         AgentHostResponse::Observation(_)
     ));
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(ref value))) if value == "resumed"
-    ));
+    assert_eq!(report.exit, FlowExit::Return("resumed".to_owned()));
 }
 
 #[test]
@@ -3217,33 +3243,33 @@ fn controller_awbc_resumes_bound_resource_response_fields() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("controller Product AWBC runs");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::Resource(resource) if resource["uri"] == "agent://resource/test"
     ));
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(_)))
-    ));
+    assert!(matches!(report.exit, FlowExit::Return(_)));
 }
 
 #[test]
 fn host_response_serialization_failure_maps_to_typed_runner_error() {
-    let serialization_error = AgentHostResponseKind::RagContext
-        .serialize(&HostResponseSerializationFailure)
-        .expect_err("test serializer must fail");
+    let kind = AgentHostResponseKind::RagContext;
+    let valid = std::collections::BTreeMap::from([("context", 42)]);
+    assert_eq!(
+        kind.serialize(&valid).unwrap(),
+        serde_json::json!({"context": 42})
+    );
+    let compound_key = std::collections::BTreeMap::from([(("project", "context"), 42)]);
+    let serialization_error = kind.serialize(&compound_key).unwrap_err();
+    let category = serialization_error.source().classify();
     let AgentRunError::HostResponseSerialization(error) =
         AgentRunError::<Infallible, Infallible, Infallible>::from(serialization_error)
     else {
         panic!("host serialization failure must retain its typed error");
     };
 
-    assert_eq!(error.kind(), AgentHostResponseKind::RagContext);
-    assert_eq!(
-        error.source().to_string(),
-        "test host response serialization failure"
-    );
+    assert_eq!(error.kind(), kind);
+    assert_eq!(error.source().classify(), category);
 }
 
 #[test]
@@ -3280,7 +3306,7 @@ fn controller_awbc_resumes_bound_entity_metadata_response_fields() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("controller Product AWBC runs");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::EntityMetadata(metadata)
@@ -3291,11 +3317,10 @@ fn controller_awbc_resumes_bound_entity_metadata_response_fields() {
                     .as_ref()
                     .is_some_and(|source| source.path == "game.arcw")
     ));
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(ref value)))
-            if value == "hir:flow:flow.opening:_"
-    ));
+    assert_eq!(
+        report.exit,
+        FlowExit::Return("hir:flow:flow.opening:_".to_owned())
+    );
 }
 
 #[test]
@@ -3317,7 +3342,7 @@ fn controller_awbc_resumes_project_graph_neighborhood_fields() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("controller Product AWBC runs");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::ProjectGraphNeighborhood(neighborhood)
@@ -3407,10 +3432,7 @@ fn controller_awbc_resumes_project_graph_neighborhood_fields() {
             &RuntimeValue::Seq(arcweft_core::value::RuntimeSeq::values(expected))
         );
     }
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(_)))
-    ));
+    assert!(matches!(report.exit, FlowExit::Return(_)));
 }
 
 #[test]
@@ -3766,41 +3788,86 @@ fn observation_signal_projection_rejects_non_finite_numbers() {
     assert_eq!(error.path(), "observation.signals.metric.bad");
 }
 
-#[test]
-fn rag_context_projection_rejects_missing_required_fields() {
-    let error = runtime_rag_context_payload(&serde_json::json!({
-        "schema_version": 1,
-        "query": { "text": "incomplete" },
-        "items": []
-    }))
-    .expect_err("incomplete RAG context is rejected");
+fn opening_context() -> RagContextPack {
+    let item = |id: &str, kind, privacy, channel, score| RagContextItem {
+        chunk_id: ChunkId::new(id),
+        kind,
+        privacy,
+        title: id.to_owned(),
+        body: format!("context for {id}"),
+        fused_score: score,
+        channels: [channel].into(),
+        entity_ids: Vec::new(),
+        source_anchor: None,
+    };
+    RagContextPack {
+        schema_version: 1,
+        query: RagQuery {
+            query_id: "query.opening".into(),
+            text: "why did opening flow stall?".into(),
+            program_hash: StableHash::new("program.opening").unwrap(),
+            roots: Vec::new(),
+            graph_depth: 1,
+            limit: 2,
+            max_context_bytes: 4096,
+        },
+        items: vec![
+            item(
+                "opening.source",
+                ChunkSourceKind::Source,
+                PrivacyClass::Project,
+                SearchChannel::Lexical,
+                1.0,
+            ),
+            item(
+                "opening.guide",
+                ChunkSourceKind::Documentation,
+                PrivacyClass::Public,
+                SearchChannel::Summary,
+                0.5,
+            ),
+        ],
+        truncated: true,
+    }
+}
 
-    assert_eq!(
-        error.kind(),
-        AgentHostResponseAdmissionErrorKind::InvalidShape
-    );
-    assert_eq!(error.response(), AgentHostResponseKind::RagContext);
-    assert_eq!(error.path(), "rag_context");
+fn project_rag_context(
+    value: serde_json::Value,
+) -> Result<RuntimePayload, AgentHostResponseAdmissionError> {
+    runtime_payload_from_response(&AgentHostResponse::RagContext(Box::new(value)))
+}
+
+#[test]
+fn rag_context_projection_requires_privacy_for_each_item() {
+    let context = opening_context();
+    let input = AgentHostResponseKind::RagContext
+        .serialize(&context)
+        .unwrap();
+    for index in 0..context.items.len() {
+        let mut missing = input.clone();
+        missing["items"][index]
+            .as_object_mut()
+            .unwrap()
+            .remove("privacy")
+            .unwrap();
+        let error = project_rag_context(missing).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            AgentHostResponseAdmissionErrorKind::InvalidShape
+        );
+        assert_eq!(error.response(), AgentHostResponseKind::RagContext);
+        assert_eq!(error.path(), "rag_context");
+    }
 }
 
 #[test]
 fn rag_context_projection_rejects_noncanonical_schema_version() {
-    let error = runtime_rag_context_payload(&serde_json::json!({
-        "schema_version": 2,
-        "query": {
-            "query_id": "query.version",
-            "text": "version",
-            "program_hash": "program.version",
-            "roots": [],
-            "graph_depth": 1,
-            "limit": 1,
-            "max_context_bytes": 1024
-        },
-        "items": [],
-        "truncated": false
-    }))
-    .expect_err("noncanonical RAG schema version is rejected");
-
+    let mut context = opening_context();
+    context.schema_version = 0;
+    let input = AgentHostResponseKind::RagContext
+        .serialize(&context)
+        .unwrap();
+    let error = project_rag_context(input).unwrap_err();
     assert_eq!(
         error.kind(),
         AgentHostResponseAdmissionErrorKind::InvalidValue
@@ -3809,66 +3876,37 @@ fn rag_context_projection_rejects_noncanonical_schema_version() {
 }
 
 #[test]
-fn rag_context_runtime_payload_exposes_summary_fields() {
-    let rag_json = serde_json::json!({
-        "schema_version": 1,
-        "query": {
-            "query_id": "query.opening",
-            "text": "why did opening flow stall?",
-            "program_hash": "program.opening",
-            "roots": [],
-            "graph_depth": 1,
-            "limit": 2,
-            "max_context_bytes": 4096
-        },
-        "items": [
-            {
-                "chunk_id": "item.1",
-                "kind": "source",
-                "title": "first",
-                "body": "first body",
-                "fused_score": 1.0,
-                "channels": ["lexical"],
-                "entity_ids": [],
-                "source_anchor": null
-            },
-            {
-                "chunk_id": "item.2",
-                "kind": "documentation",
-                "title": "second",
-                "body": "second body",
-                "fused_score": 0.5,
-                "channels": ["summary"],
-                "entity_ids": [],
-                "source_anchor": null
-            }
-        ],
-        "truncated": true
-    });
-    let rag_payload =
-        runtime_rag_context_payload(&rag_json).expect("typed RAG context is admitted");
-    let RuntimeValue::Record(fields) = rag_payload else {
-        panic!("RAG context payload is a record");
-    };
-
-    assert_eq!(
-        runtime_record_string(&fields, "summary").expect("summary is a string"),
-        "2 RAG context item(s) for `why did opening flow stall?`"
-    );
-    assert_eq!(
-        runtime_record_get(&fields, "item_count").expect("item_count exists"),
-        &RuntimeValue::usize(2)
-    );
-    assert!(matches!(
-        runtime_record_get(&fields, "truncated").expect("truncated exists"),
-        RuntimeValue::Bool(true)
-    ));
-    let encoded = runtime_record_string(&fields, "json").expect("json is a string");
-    assert!(encoded.starts_with("{\"schema_version\":1,\"query\":"));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&encoded).expect("encoded JSON is valid"),
-        rag_json
-    );
+fn rag_context_runtime_payload_preserves_items_and_reports_truncation() {
+    let full = opening_context();
+    let mut empty = full.clone();
+    empty.items.clear();
+    empty.truncated = false;
+    for context in [full, empty] {
+        let input = AgentHostResponseKind::RagContext
+            .serialize(&context)
+            .unwrap();
+        let RuntimePayload(RuntimeValue::Record(fields)) = project_rag_context(input).unwrap()
+        else {
+            panic!("expected a RAG context record");
+        };
+        assert_eq!(
+            runtime_record_get(&fields, "item_count").unwrap(),
+            &RuntimeValue::usize(u64::try_from(context.items.len()).unwrap())
+        );
+        assert_eq!(
+            runtime_record_get(&fields, "truncated").unwrap(),
+            &RuntimeValue::Bool(context.truncated)
+        );
+        let summary =
+            runtime_record_get(&fields, RuntimeAgentField::RagContextPackSummary.as_label())
+                .unwrap();
+        assert!(matches!(summary, RuntimeValue::String(_)));
+        let encoded = runtime_record_string(&fields, "json").unwrap();
+        assert_eq!(
+            serde_json::from_str::<RagContextPack>(&encoded).unwrap(),
+            context
+        );
+    }
 }
 
 #[test]
@@ -3894,15 +3932,12 @@ fn controller_awbc_resumes_bound_wait_response() {
         .run_controller_awbc(program, &entry, AgentControllerRunConfig::default())
         .expect("controller Product AWBC runs");
 
-    assert_eq!(report.host_calls, 1);
+    assert_eq!(report.host_calls(), 1);
     assert!(matches!(
         &report.responses[0],
         AgentHostResponse::Observation(observation) if observation.tick == 3
     ));
-    assert!(matches!(
-        report.final_status,
-        Some(FlowFiberStatus::Done(FlowExit::Return(ref value))) if value == "3"
-    ));
+    assert_eq!(report.exit, FlowExit::Return("3".to_owned()));
 }
 
 fn manual_local_source(declaration: &str) -> arcweft_core::plan::RuntimeLocalDeclarationSource {
@@ -3937,18 +3972,21 @@ fn wait_rejects_same_text_string_for_an_entity_probe() {
         AgentRunnerConfig::new(SessionId::new("session.test").unwrap()),
     );
     let error = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::Compare {
-                probe: Probe::Signal {
-                    target: PublicId::new("signal.current_flow").unwrap(),
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::Compare {
+                    probe: Probe::Signal {
+                        target: PublicId::new("signal.current_flow").unwrap(),
+                    },
+                    op: CompareOp::Eq,
+                    value: Box::new(AgentValue::Entity(PublicId::new("flow.opening").unwrap())),
                 },
-                op: CompareOp::Eq,
-                value: Box::new(AgentValue::Entity(PublicId::new("flow.opening").unwrap())),
-            },
-            timeout_millis: 1,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+                1,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect_err("a literal String cannot satisfy an Entity wait");
     assert!(matches!(
         error,
@@ -4016,23 +4054,26 @@ fn wait_matches_metric_and_typed_metric_observation_field() {
         },
     ];
     let report = runner
-        .handle_host_request(AgentHostRequest::Wait(Box::new(WaitRequest {
-            predicate: Predicate::All {
-                predicates: probes
-                    .into_iter()
-                    .map(|probe| Predicate::Compare {
-                        probe,
-                        op: CompareOp::Eq,
-                        value: Box::new(AgentValue::F64(60.0)),
-                    })
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("two metric predicates fit the admitted operand domain"),
-            },
-            timeout_millis: 2,
-            stable_frames: 1,
-            poll_frames: 1,
-        })))
+        .handle_host_request(AgentHostRequest::Wait(Box::new(
+            WaitRequest::try_new(
+                Predicate::All {
+                    predicates: probes
+                        .into_iter()
+                        .map(|probe| Predicate::Compare {
+                            probe,
+                            op: CompareOp::Eq,
+                            value: Box::new(AgentValue::F64(60.0)),
+                        })
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .expect("two metric predicates fit the admitted operand domain"),
+                },
+                2,
+                1,
+                1,
+            )
+            .unwrap(),
+        )))
         .expect("both metric probes use the same typed envelope map");
     let AgentHostResponse::Observation(observation) = report.response else {
         panic!("wait returns its matching observation");

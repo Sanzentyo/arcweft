@@ -3,6 +3,7 @@
 use arcweft_character::id::CharacterId;
 use arcweft_core::pattern::{
     RuntimeOpaqueTypeOwner, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
+    RuntimeSemanticTypeTag,
 };
 use arcweft_core::value::RuntimeCharacterDialogueProducerId;
 
@@ -94,7 +95,7 @@ impl CharacterDialogueType {
         &self,
         encoder: &mut RuntimeSemanticTypeIdentityEncoder,
     ) {
-        encoder.write_tag(69);
+        encoder.write_tag(RuntimeSemanticTypeTag::CharacterDialogue);
         match self.character() {
             CharacterDialogueCharacterType::Exact(character) => {
                 encoder.write_u8(0);

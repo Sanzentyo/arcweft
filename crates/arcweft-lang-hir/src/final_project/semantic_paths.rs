@@ -78,12 +78,15 @@ pub enum HirDeclarationAttachedContentRootRole {
 pub enum HirDeclarationContractRootRole {
     Requires {
         ordinal: u32,
+        mode: crate::item::HirContractMode,
     },
     Ensures {
         ordinal: u32,
+        mode: crate::item::HirContractMode,
     },
     Invariant {
         ordinal: u32,
+        mode: crate::item::HirContractMode,
     },
     Assume,
     Reads {
@@ -601,9 +604,10 @@ impl HirControlTransferRow {
             HirControlTransferResolutionError::UnresolvedTarget { statement, kind } => {
                 (statement, kind)
             }
-            HirControlTransferResolutionError::BreakValueRequiresLoopExpression { statement } => {
-                (statement, HirControlTransferKind::Break)
-            }
+            HirControlTransferResolutionError::BreakValueRequiresLoopExpression {
+                statement,
+                ..
+            } => (statement, HirControlTransferKind::Break),
             HirControlTransferResolutionError::InvalidScopeChain { .. }
             | HirControlTransferResolutionError::InvalidOutputApplication { .. } => return None,
         };
@@ -1902,6 +1906,8 @@ impl HirCaptureEvaluationIndex {
 pub enum HirExpressionCallableBoundary {
     ExplicitClosure,
     ImplicitArgument,
+    /// The written right operand of an implicit application owns its holes.
+    ImplicitCallee,
 }
 
 impl HirExpressionCallableBoundary {
@@ -1949,9 +1955,16 @@ pub struct HirExpressionUseRow {
     capture_access: CaptureAccess,
     callable_boundary: Option<HirExpressionCallableBoundary>,
     placeholder: Option<HirPlaceholderKind>,
+    unsuffixed_numeric: bool,
 }
 
 impl HirExpressionUseRow {
+    /// This subtree consists entirely of unsuffixed integer or floating-point
+    /// literals, negation and arithmetic. No names or calls can fix a width.
+    pub const fn is_unsuffixed_numeric(&self) -> bool {
+        self.unsuffixed_numeric
+    }
+
     /// Exact statement edge owning this expression, independently of the
     /// enclosing expression region used for capture and placeholder lookup.
     pub const fn statement_parent(&self) -> Option<(StmtId, HirStatementChildRole)> {
@@ -2189,28 +2202,46 @@ impl HirExpressionUseIndex {
     /// A composed argument with an open placeholder is its own expression
     /// region. A bare placeholder in an argument slot belongs to the call's
     /// enclosing expression. Unrelated call arguments stay in the body.
-    fn seal_implicit_argument_boundaries(
+    fn seal_implicit_callable_boundaries(
+        module: &HirModule,
         rows: &mut [HirExpressionUseRow],
         by_expression: &BTreeMap<ExprId, u32>,
     ) -> Result<(), HirSemanticPathError> {
         let mut open = vec![false; rows.len()];
         for index in (0..rows.len()).rev() {
-            let row = &mut rows[index];
+            let (ancestors, tail) = rows.split_at_mut(index);
+            let row = &mut tail[0];
             if row.callable_boundary == Some(HirExpressionCallableBoundary::ExplicitClosure) {
                 continue;
             }
             let bare = row.placeholder == Some(HirPlaceholderKind::PartialApplication);
-            if open[index] && row.is_argument() && !bare {
+            if !bare && !open[index] {
+                continue;
+            }
+            let Some(parent) = row.parent_expression() else {
+                continue;
+            };
+            let parent_index = by_expression
+                .get(&parent)
+                .map(|ordinal| *ordinal as usize)
+                .filter(|&i| i < index)
+                .ok_or(HirSemanticPathError::InvalidOwnedPath)?;
+            if row.is_argument() && !bare {
                 row.callable_boundary = Some(HirExpressionCallableBoundary::ImplicitArgument);
-            } else if (bare || open[index])
-                && let Some(parent) = row.parent_expression()
+            } else if row.parent_role() == Some(&HirExpressionChildRole::Callee)
+                && let Some(HirExpressionUseParent::Direct {
+                    parent: pipe,
+                    role: HirExpressionChildRole::PipeRight,
+                }) = ancestors[parent_index].parent()
+                && let HirExprKind::Pipe(pipe) = module
+                    .resolve_expr(*pipe)
+                    .map_err(|_| HirSemanticPathError::UnresolvedOwner)?
+                    .kind()
+                && pipe.implicit_application() == Some(parent)
             {
-                let parent = by_expression
-                    .get(&parent)
-                    .map(|parent| *parent as usize)
-                    .filter(|parent| *parent < index)
-                    .ok_or(HirSemanticPathError::InvalidOwnedPath)?;
-                open[parent] = true;
+                row.callable_boundary = Some(HirExpressionCallableBoundary::ImplicitCallee);
+            } else {
+                open[parent_index] = true;
             }
         }
         Ok(())
@@ -2283,6 +2314,11 @@ impl HirExpressionUseIndex {
                 return Ok(current == candidate_root
                     || row.callable_boundary()
                         != Some(HirExpressionCallableBoundary::ExplicitClosure));
+            }
+            if row.callable_boundary() == Some(HirExpressionCallableBoundary::ImplicitCallee)
+                && is_implicit_callable(current)
+            {
+                return Ok(false);
             }
             if current != candidate_root {
                 match row.callable_boundary() {
@@ -2461,6 +2497,42 @@ impl HirExpressionUseIndex {
 }
 
 impl HirDeclarationContractRoot {
+    pub const fn condition_site(&self) -> Option<crate::item::ContractSite> {
+        use crate::item::{ContractPhase, ContractSite};
+        let (phase, ordinal, mode) = match self.role {
+            HirDeclarationContractRootRole::Requires { ordinal, mode } => {
+                (ContractPhase::Requires, ordinal, mode)
+            }
+            HirDeclarationContractRootRole::Ensures { ordinal, mode } => {
+                (ContractPhase::Ensures, ordinal, mode)
+            }
+            HirDeclarationContractRootRole::Invariant { ordinal, mode } => {
+                (ContractPhase::Invariant, ordinal, mode)
+            }
+            _ => return None,
+        };
+        Some(ContractSite {
+            phase,
+            ordinal,
+            mode,
+        })
+    }
+
+    /// Runtime candidates enter the invocation partition. Proof-only and
+    /// documentary expressions retain their own typed source paths.
+    pub const fn runtime_condition(&self) -> Option<ExprId> {
+        use crate::item::HirContractMode;
+        let Some(site) = self.condition_site() else {
+            return None;
+        };
+        match site.mode {
+            HirContractMode::Default
+            | HirContractMode::CheckRuntime
+            | HirContractMode::DebugCheck => Some(self.child),
+            HirContractMode::DocumentOnly | HirContractMode::Prove => None,
+        }
+    }
+
     pub const fn role(&self) -> HirDeclarationContractRootRole {
         self.role
     }
@@ -3173,7 +3245,7 @@ pub enum HirControlTransferResolutionError {
         kind: HirControlTransferKind,
     },
     #[error("break statement {statement:?} with a value requires a loop expression target")]
-    BreakValueRequiresLoopExpression { statement: StmtId },
+    BreakValueRequiresLoopExpression { statement: StmtId, target: StmtId },
     #[error("control-transfer statement {statement:?} has an invalid lexical scope chain")]
     InvalidScopeChain { statement: StmtId },
     #[error("out statement {statement:?} has an invalid line-plan application target")]
@@ -3859,16 +3931,41 @@ fn declaration_contract_roots(
     match owner {
         HirCallableSourceOwner::Item => match item.kind() {
             HirItemKind::Function(function) => {
-                let mut roots = expression_contract_roots(function.requires(), function.ensures())?;
+                let mut roots = expression_contract_roots(
+                    function.requires().iter().copied(),
+                    function.ensures().iter().copied(),
+                )?;
                 roots.extend(effect_contract_roots(function.effect_clauses())?);
                 Ok(roots)
             }
-            HirItemKind::Predicate(predicate) => {
-                expression_contract_roots(predicate.requires(), predicate.ensures())
-            }
-            HirItemKind::Proof(proof) => {
-                expression_contract_roots(proof.requires(), proof.ensures())
-            }
+            HirItemKind::Predicate(predicate) => expression_contract_roots(
+                predicate.requires().iter().map(|expr| {
+                    crate::item::HirContractCondition::new(
+                        crate::item::HirContractMode::Prove,
+                        *expr,
+                    )
+                }),
+                predicate.ensures().iter().map(|expr| {
+                    crate::item::HirContractCondition::new(
+                        crate::item::HirContractMode::Prove,
+                        *expr,
+                    )
+                }),
+            ),
+            HirItemKind::Proof(proof) => expression_contract_roots(
+                proof.requires().iter().map(|expr| {
+                    crate::item::HirContractCondition::new(
+                        crate::item::HirContractMode::Prove,
+                        *expr,
+                    )
+                }),
+                proof.ensures().iter().map(|expr| {
+                    crate::item::HirContractCondition::new(
+                        crate::item::HirContractMode::Prove,
+                        *expr,
+                    )
+                }),
+            ),
             HirItemKind::Flow(flow) => flow_contract_roots(flow.contracts()),
             _ => Ok(Vec::new()),
         },
@@ -3932,24 +4029,26 @@ fn effect_contract_roots(
 }
 
 fn expression_contract_roots(
-    requires: &[ExprId],
-    ensures: &[ExprId],
+    requires: impl ExactSizeIterator<Item = crate::item::HirContractCondition>,
+    ensures: impl ExactSizeIterator<Item = crate::item::HirContractCondition>,
 ) -> Result<Vec<HirDeclarationContractRoot>, HirSemanticPathError> {
     let mut roots = Vec::with_capacity(requires.len() + ensures.len());
-    for (ordinal, expression) in requires.iter().copied().enumerate() {
+    for (ordinal, expression) in requires.enumerate() {
         roots.push(HirDeclarationContractRoot {
             role: HirDeclarationContractRootRole::Requires {
                 ordinal: checked_ordinal(ordinal)?,
+                mode: expression.mode(),
             },
-            child: expression,
+            child: expression.expression(),
         });
     }
-    for (ordinal, expression) in ensures.iter().copied().enumerate() {
+    for (ordinal, expression) in ensures.enumerate() {
         roots.push(HirDeclarationContractRoot {
             role: HirDeclarationContractRootRole::Ensures {
                 ordinal: checked_ordinal(ordinal)?,
+                mode: expression.mode(),
             },
-            child: expression,
+            child: expression.expression(),
         });
     }
     Ok(roots)
@@ -3988,19 +4087,28 @@ fn flow_contract_roots(
                 }
                 crate::item::HirFlowContractClause::Requires(condition) => {
                     roots.push(HirDeclarationContractRoot {
-                        role: HirDeclarationContractRootRole::Requires { ordinal: clause },
+                        role: HirDeclarationContractRootRole::Requires {
+                            ordinal: clause,
+                            mode: condition.mode(),
+                        },
                         child: condition.expression(),
                     });
                 }
                 crate::item::HirFlowContractClause::Ensures(condition) => {
                     roots.push(HirDeclarationContractRoot {
-                        role: HirDeclarationContractRootRole::Ensures { ordinal: clause },
+                        role: HirDeclarationContractRootRole::Ensures {
+                            ordinal: clause,
+                            mode: condition.mode(),
+                        },
                         child: condition.expression(),
                     });
                 }
                 crate::item::HirFlowContractClause::Invariant(condition) => {
                     roots.push(HirDeclarationContractRoot {
-                        role: HirDeclarationContractRootRole::Invariant { ordinal: clause },
+                        role: HirDeclarationContractRootRole::Invariant {
+                            ordinal: clause,
+                            mode: condition.mode(),
+                        },
                         child: condition.expression(),
                     });
                 }
@@ -4226,7 +4334,7 @@ fn append_item_prefix_roots(
     owner: HirItemAttributeOwner,
 ) -> Result<(), HirSemanticPathError> {
     for (attribute, value) in prefix.attributes().iter().enumerate() {
-        for (argument_ordinal, argument) in value.arguments().iter().enumerate() {
+        for (argument_ordinal, argument) in value.value_arguments().iter().enumerate() {
             let role = if matches!(argument.value_state(), HirCallValue::Missing { .. }) {
                 HirDeclarationItemRootRole::Recovery {
                     owner: HirItemRecoveryRootOwner::Attribute {
@@ -5155,7 +5263,8 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                 return Err(HirSemanticPathError::InvalidOwnedPath);
             }
         }
-        HirExpressionUseIndex::seal_implicit_argument_boundaries(
+        HirExpressionUseIndex::seal_implicit_callable_boundaries(
+            self.module,
             &mut expression_use_rows,
             &expression_uses_by_id,
         )?;
@@ -5580,6 +5689,7 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                     capture_access: access,
                     callable_boundary,
                     placeholder,
+                    unsuffixed_numeric: false,
                 },
             )
             .is_some()
@@ -5873,10 +5983,38 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
         self.walk_expression_direct_children(owner, path, hops, owning_parent, access, projection)?;
         let selection_edges =
             self.record_selection_edges(owner, path, owning_parent, projection)?;
+        // Child rows are complete here. Record this structural fact once so
+        // a long chain of binary expressions needs no repeated tree scans.
+        let numeric_child = |child| {
+            self.expression_uses
+                .get(&child)
+                .map(HirExpressionUseRow::is_unsuffixed_numeric)
+                .ok_or(HirSemanticPathError::InvalidOwnedPath)
+        };
+        let unsuffixed_numeric = match kind {
+            HirExprKind::Literal(
+                crate::leaf::HirLiteral::Integer(crate::leaf::HirIntegerLiteral::Value {
+                    suffix: None,
+                    ..
+                })
+                | crate::leaf::HirLiteral::Float(crate::leaf::HirFloatLiteral::Value {
+                    explicit_format: None,
+                    ..
+                }),
+            ) => true,
+            HirExprKind::Unary(unary) if unary.operator() == crate::expr::HirUnaryOp::Negate => {
+                numeric_child(unary.operand())?
+            }
+            HirExprKind::Binary(binary) if binary.operator().is_arithmetic() => {
+                numeric_child(binary.left())? && numeric_child(binary.right())?
+            }
+            _ => false,
+        };
         let Some(row) = self.expression_uses.get_mut(&owner) else {
             return Err(HirSemanticPathError::InvalidOwnedPath);
         };
         row.subtree_end_ordinal = self.next_source_ordinal;
+        row.unsuffixed_numeric = unsuffixed_numeric;
         self.selection_edges.insert(owner, selection_edges);
         self.active_expressions.remove(&owner);
         Ok(())
@@ -6023,10 +6161,13 @@ impl<'module> HirProjectEvaluationTopologyBuilder<'module> {
                     HirControlTransferKind::Break,
                     label.as_ref(),
                 )?;
-                if value.is_some() && family != HirLoopTargetFamily::LoopExpression {
+                if value.is_some()
+                    && let Some(target) = body_owner.statement_owner()
+                {
                     return Err(
                         HirControlTransferResolutionError::BreakValueRequiresLoopExpression {
                             statement,
+                            target,
                         }
                         .into(),
                     );

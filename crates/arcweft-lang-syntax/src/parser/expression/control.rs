@@ -6,7 +6,7 @@ use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
 
 use super::{
     CompletedNode, completed_slot, emit_expression, emit_expression_node, emit_missing_expression,
-    expression_slot,
+    expression_slot, find_expression_boundary,
 };
 use crate::expressions::{
     ExpressionComponentRole, ExpressionProjection, PendingExpressionComponent,
@@ -14,12 +14,12 @@ use crate::expressions::{
     SyntaxMatchArmProjection, SyntaxMatchBodyTerminator, SyntaxMatchProjection,
     SyntaxRequiredTokenState,
 };
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::name::SyntaxName;
 use crate::parser::cursor::DocumentParser;
 use crate::parser::pattern::emit_pattern;
 use crate::parser::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     find_matching_close, first_significant, trimmed_end,
 };
 use crate::parser::statement::emit_braced_block;
@@ -380,7 +380,7 @@ pub(super) fn emit_match_expression(
         return CompletedNode { start_event };
     }
 
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let matched_close =
         find_matching_close(parser, parser.cursor(), "{").filter(|close| *close < end);
     let close = matched_close.unwrap_or(end).min(end);
@@ -409,15 +409,14 @@ pub(super) fn emit_match_expression(
     let terminator = if matched_close.is_some() {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.expression.missing_match_close",
         );
         SyntaxMatchBodyTerminator::Closed
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         SyntaxMatchBodyTerminator::RecoveredMissingClose
@@ -546,46 +545,11 @@ fn emit_match_arm(
 }
 
 fn match_arm_value_end(parser: &DocumentParser<'_, '_>, close: usize) -> usize {
-    let mut depth = 0_usize;
-    for index in parser.cursor()..close {
-        let Some(token) = parser.token_at(index) else {
-            break;
-        };
-        let text = parser.text_of(token);
-        if depth == 0 && (text == "," || token.kind() == SyntaxKind::NewlineToken || text == "}") {
-            return trimmed_end(parser, parser.cursor(), index);
-        }
-        match text {
-            "(" | "[" | "{" => depth += 1,
-            ")" | "]" | "}" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    trimmed_end(parser, parser.cursor(), close)
-}
-
-fn find_expression_boundary(
-    parser: &DocumentParser<'_, '_>,
-    start: usize,
-    end: usize,
-    boundaries: &[&str],
-) -> usize {
-    let mut depth = 0_usize;
-    for index in start..end {
-        let Some(token) = parser.token_at(index) else {
-            return index;
-        };
-        let text = parser.text_of(token);
-        if depth == 0 && boundaries.contains(&text) {
-            return index;
-        }
-        match text {
-            "(" | "[" | "{" => depth += 1,
-            ")" | "]" | "}" => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    end
+    let start = parser.cursor();
+    let end = super::boundary::find_boundary_by(parser, start, close, |_, kind, text| {
+        matches!(text, "," | "}") || kind == SyntaxKind::NewlineToken
+    });
+    trimmed_end(parser, start, end)
 }
 
 fn emit_block(parser: &mut DocumentParser<'_, '_>, role: SyntaxRole) -> CompletedNode {

@@ -10,20 +10,15 @@ use crate::plan::{
     RuntimePlanTypeDeclaration, RuntimePlanTypeProjection, RuntimePureInputType,
     RuntimePureOutputType,
 };
-use crate::pure::{
-    RuntimeCallBackend, RuntimeExternalCallContext, RuntimeI64Args, VmRuntimePureCallBackend,
-};
+use crate::pure::{RuntimeCallBackend, RuntimeExternalCallContext, RuntimeI64Args};
 use crate::runtime_id::RuntimeLocalDeclarationId;
 use crate::value::RuntimeBinaryOp;
+use crate::value::RuntimeReductionValue;
 use crate::value::{
     RuntimeAgentExpr, RuntimeAgentValue, RuntimeCallArgumentMode, RuntimeCallTarget,
-    RuntimeExprKind, RuntimeFieldProjection, RuntimeIntrinsic, evaluate_core_iterator_intrinsic,
+    RuntimeExprKind, RuntimeFieldProjection, RuntimeIntrinsic,
 };
 use crate::value::{RuntimeLocalBinding, RuntimeNominalRecordExpr};
-use crate::value::{
-    RuntimeReductionValue, evaluate_capacity_intrinsic, evaluate_core_range_intrinsic,
-    evaluate_index_intrinsic, evaluate_std_float_intrinsic, evaluate_string_intrinsic,
-};
 use std::sync::Arc;
 
 mod callable;
@@ -94,11 +89,12 @@ impl Engine {
         Ok(Some(bindings))
     }
 
+    #[cfg(test)]
     pub(super) fn evaluate_expr(
         &mut self,
         expr: &RuntimeExpr,
     ) -> Result<RuntimeValue, RuntimeEvalError> {
-        let mut pure_backend = VmRuntimePureCallBackend::default();
+        let mut pure_backend = crate::pure::VmRuntimePureCallBackend::default();
         self.evaluate_expr_with_backend(expr, &mut pure_backend)
     }
 
@@ -1420,16 +1416,25 @@ impl Engine {
 
     pub(super) fn fail_eval(
         &mut self,
-        error: impl std::fmt::Display,
+        error: impl Into<RuntimeDiagnostic>,
         output: &mut RuntimeStepOutput,
     ) {
-        let message = error.to_string();
-        self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
+        let diagnostic = error.into();
         if !matches!(self.fiber.owner, super::FlowFiberOwner::FlowDefer { .. })
             && !self.fiber.frame.has_scope_defer_work()
         {
-            output.diagnostics.push(RuntimeDiagnostic::new(message));
+            output.diagnostics.push(diagnostic.clone());
         }
+        self.fiber.frame.status = FlowFiberStatus::Failed(diagnostic);
+    }
+
+    pub(super) fn fail_immediately(
+        &mut self,
+        diagnostic: RuntimeDiagnostic,
+        output: &mut RuntimeStepOutput,
+    ) {
+        output.diagnostics.push(diagnostic.clone());
+        self.fiber.frame.status = FlowFiberStatus::Failed(diagnostic);
     }
 }
 
@@ -1463,39 +1468,9 @@ pub(crate) fn evaluate_runtime_call(
         return call.evaluate_in_context(external_context, &args);
     }
     if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = crate::value::evaluate_ownership_intrinsic(intrinsic, &mut args)?
+        && let Some(value) = intrinsic.evaluate_values(&mut args)?
     {
         return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = crate::value::evaluate_collection_intrinsic(intrinsic, &mut args)?
-    {
-        return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = evaluate_std_float_intrinsic(intrinsic, &args)?
-    {
-        return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = evaluate_string_intrinsic(intrinsic, &args)?
-    {
-        return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = evaluate_capacity_intrinsic(intrinsic, &args)?
-    {
-        return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = evaluate_index_intrinsic(intrinsic, &args)?
-    {
-        return Ok(value);
-    }
-    if let Some(intrinsic) = callee.as_intrinsic()
-        && let Some(value) = evaluate_core_iterator_intrinsic(intrinsic, &mut args)
-    {
-        return value;
     }
     if let RuntimeCallTarget::External(call) = callee
         && call.requires_binding_projection()
@@ -1517,51 +1492,8 @@ fn evaluate_runtime_call_after_intrinsics(
     external_context: &RuntimeExternalCallContext,
     pure_backend: &mut impl RuntimeCallBackend,
 ) -> Result<RuntimeValue, RuntimeEvalError> {
-    match (callee.as_intrinsic(), args) {
-        (Some(RuntimeIntrinsic::Add), [RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)]) => {
-            evaluate_binary(
-                RuntimeValue::Int(*lhs),
-                RuntimeBinaryOp::Add,
-                RuntimeValue::Int(*rhs),
-            )
-        }
-        (Some(RuntimeIntrinsic::CoreRange), _) => evaluate_core_range_intrinsic(args),
-        (
-            Some(RuntimeIntrinsic::MathMatmulF32),
-            [RuntimeValue::MatrixF32(lhs), RuntimeValue::MatrixF32(rhs)],
-        ) => pure_backend
-            .call_math_matmul_f32(lhs, rhs)
-            .map(RuntimeValue::matrix_f32),
-        (
-            Some(RuntimeIntrinsic::MathMatrixAddF32),
-            [RuntimeValue::MatrixF32(lhs), RuntimeValue::MatrixF32(rhs)],
-        ) => pure_backend
-            .call_math_matrix_add_f32(lhs, rhs)
-            .map(RuntimeValue::matrix_f32),
-        (
-            Some(RuntimeIntrinsic::MathTensorAddF32),
-            [RuntimeValue::TensorF32(lhs), RuntimeValue::TensorF32(rhs)],
-        ) => pure_backend
-            .call_math_tensor_add_f32(lhs, rhs)
-            .map(RuntimeValue::tensor_f32),
-        (
-            Some(RuntimeIntrinsic::MathMatmulF64),
-            [RuntimeValue::MatrixF64(lhs), RuntimeValue::MatrixF64(rhs)],
-        ) => pure_backend
-            .call_math_matmul_f64(lhs, rhs)
-            .map(RuntimeValue::matrix_f64),
-        (
-            Some(RuntimeIntrinsic::MathMatrixAddF64),
-            [RuntimeValue::MatrixF64(lhs), RuntimeValue::MatrixF64(rhs)],
-        ) => pure_backend
-            .call_math_matrix_add_f64(lhs, rhs)
-            .map(RuntimeValue::matrix_f64),
-        (
-            Some(RuntimeIntrinsic::MathTensorAddF64),
-            [RuntimeValue::TensorF64(lhs), RuntimeValue::TensorF64(rhs)],
-        ) => pure_backend
-            .call_math_tensor_add_f64(lhs, rhs)
-            .map(RuntimeValue::tensor_f64),
+    match callee.as_intrinsic() {
+        Some(RuntimeIntrinsic::Math(id)) => id.evaluate(args, pure_backend),
         _ => pure_backend
             .call_external(external_context, callee, args)
             .unwrap_or_else(|| {

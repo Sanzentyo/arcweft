@@ -3,39 +3,44 @@
 use super::super::super::cursor::DocumentParser;
 use super::super::super::expression::{emit_entity_reference, emit_expression};
 use super::super::super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     emit_required_punctuation, find_matching_close_before, find_statement_terminator, trimmed_end,
 };
 use super::super::indentation::bump_trivia_before;
 use super::super::{
-    emit_braced_thread_flow_block_until, emit_item_expression, emit_statement_with_role,
-    top_level_operator,
+    emit_braced_thread_flow_block_until, emit_statement_with_role, top_level_operator,
 };
 use super::{
     emit_missing_body, emit_missing_expression, emit_missing_token_diagnostic, emit_recovery,
     finish_choice_delimited_body,
 };
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
-pub(super) fn is_choice_option_field_head(
-    _kind: Option<SyntaxKind>,
-    spelling: Option<&str>,
-) -> bool {
-    spelling.is_some_and(|spelling| {
-        matches!(
-            spelling,
-            "label"
-                | "id"
-                | "value"
-                | "visible"
-                | "enabled"
-                | "order"
-                | "hotkey"
-                | "view"
-                | "select"
-                | "let"
-        )
-    })
+// Indentation and field parsing must recognize exactly the same heads.
+pub(super) enum OptionFieldHead {
+    Label,
+    Assignment(SyntaxKind),
+    View,
+    Select,
+    Let,
+}
+
+impl OptionFieldHead {
+    pub(super) fn parse(spelling: &str) -> Option<Self> {
+        Some(match spelling {
+            "label" => Self::Label,
+            "id" => Self::Assignment(SyntaxKind::ChoiceIdField),
+            "value" => Self::Assignment(SyntaxKind::ChoiceValueField),
+            "visible" => Self::Assignment(SyntaxKind::ChoiceVisibleField),
+            "enabled" => Self::Assignment(SyntaxKind::ChoiceEnabledField),
+            "order" => Self::Assignment(SyntaxKind::ChoiceOrderField),
+            "hotkey" => Self::Assignment(SyntaxKind::ChoiceHotkeyField),
+            "view" => Self::View,
+            "select" => Self::Select,
+            "let" => Self::Let,
+            _ => return None,
+        })
+    }
 }
 
 pub(super) fn emit_choice_option_field(
@@ -44,64 +49,23 @@ pub(super) fn emit_choice_option_field(
     item_kind: SyntaxKind,
     ordinal: u32,
 ) {
-    match parser.current_text() {
-        Some("label") => emit_choice_label_field(parser, end, item_kind, ordinal),
-        Some("id") => {
-            emit_choice_assignment_field(
-                parser,
-                end,
-                item_kind,
-                ordinal,
-                SyntaxKind::ChoiceIdField,
-            );
+    match parser.current_text().and_then(OptionFieldHead::parse) {
+        Some(OptionFieldHead::Label) => emit_choice_label_field(parser, end, ordinal),
+        Some(OptionFieldHead::Assignment(kind)) => {
+            emit_choice_assignment_field(parser, end, ordinal, kind);
         }
-        Some("value") => emit_choice_assignment_field(
-            parser,
-            end,
-            item_kind,
-            ordinal,
-            SyntaxKind::ChoiceValueField,
-        ),
-        Some("visible") => emit_choice_assignment_field(
-            parser,
-            end,
-            item_kind,
-            ordinal,
-            SyntaxKind::ChoiceVisibleField,
-        ),
-        Some("enabled") => emit_choice_assignment_field(
-            parser,
-            end,
-            item_kind,
-            ordinal,
-            SyntaxKind::ChoiceEnabledField,
-        ),
-        Some("order") => emit_choice_assignment_field(
-            parser,
-            end,
-            item_kind,
-            ordinal,
-            SyntaxKind::ChoiceOrderField,
-        ),
-        Some("hotkey") => emit_choice_assignment_field(
-            parser,
-            end,
-            item_kind,
-            ordinal,
-            SyntaxKind::ChoiceHotkeyField,
-        ),
-        Some("view") => emit_choice_view_field(parser, end, item_kind, ordinal),
-        Some("select") => emit_choice_select_field(parser, end, item_kind, ordinal),
-        Some("let") => {
+        Some(OptionFieldHead::View) => emit_choice_view_field(parser, end, ordinal),
+        Some(OptionFieldHead::Select) => emit_choice_select_field(parser, end, item_kind, ordinal),
+        Some(OptionFieldHead::Let) => {
             emit_statement_with_role(
                 parser,
-                end,
+                super::super::StatementEnd::Boundary(end),
                 item_kind,
                 SyntaxRole::ChoiceOptionField(ordinal),
                 super::super::StatementBodyContext::Ordinary,
             );
         }
-        _ => emit_recovery(
+        None => emit_recovery(
             parser,
             end,
             SyntaxRole::ChoiceOptionField(ordinal),
@@ -114,7 +78,6 @@ pub(super) fn emit_choice_option_field(
 fn emit_choice_assignment_field(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
-    item_kind: SyntaxKind,
     ordinal: u32,
     kind: SyntaxKind,
 ) {
@@ -123,24 +86,18 @@ fn emit_choice_assignment_field(
     bump_trivia_before(parser, end);
     emit_required_punctuation(
         parser,
-        SyntaxKind::EqualsNode,
+        FixedPunctuation::EQUALS,
         SyntaxRole::Equals,
-        "=",
         "syntax.choice.field_missing_equals",
         "Choice option field requires `=`",
     );
     bump_trivia_before(parser, end);
-    emit_item_expression(parser, end, SyntaxRole::Value, item_kind);
+    emit_expression(parser, end, SyntaxRole::Value);
     bump_until(parser, end);
     parser.finish();
 }
 
-fn emit_choice_label_field(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    item_kind: SyntaxKind,
-    ordinal: u32,
-) {
+fn emit_choice_label_field(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal: u32) {
     parser.start(
         SyntaxKind::ChoiceLabelField,
         SyntaxRole::ChoiceOptionField(ordinal),
@@ -148,7 +105,7 @@ fn emit_choice_label_field(
     parser.bump();
     bump_trivia_before(parser, end);
     if parser.at("(") {
-        emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+        emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
         bump_trivia_before(parser, end);
         if parser.at("id") {
             parser.bump();
@@ -184,14 +141,13 @@ fn emit_choice_label_field(
         if parser.at(")") {
             emit_close_delimiter(
                 parser,
-                SyntaxKind::CloseParenNode,
-                ")",
+                FixedPunctuation::CLOSE_PAREN,
                 "syntax.choice.label_missing_close",
             );
         } else {
-            emit_missing_delimiter(
+            emit_missing_punctuation_node(
                 parser,
-                SyntaxKind::CloseParenNode,
+                FixedPunctuation::CLOSE_PAREN,
                 SyntaxRole::CloseDelimiter,
             );
         }
@@ -199,24 +155,18 @@ fn emit_choice_label_field(
     }
     emit_required_punctuation(
         parser,
-        SyntaxKind::EqualsNode,
+        FixedPunctuation::EQUALS,
         SyntaxRole::Equals,
-        "=",
         "syntax.choice.label_missing_equals",
         "Choice label requires `=`",
     );
     bump_trivia_before(parser, end);
-    emit_item_expression(parser, end, SyntaxRole::Value, item_kind);
+    emit_expression(parser, end, SyntaxRole::Value);
     bump_until(parser, end);
     parser.finish();
 }
 
-fn emit_choice_view_field(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    item_kind: SyntaxKind,
-    ordinal: u32,
-) {
+fn emit_choice_view_field(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal: u32) {
     parser.start(
         SyntaxKind::ChoiceViewField,
         SyntaxRole::ChoiceOptionField(ordinal),
@@ -224,7 +174,7 @@ fn emit_choice_view_field(
     parser.bump();
     bump_trivia_before(parser, end);
     if parser.at("{") {
-        emit_choice_view_body(parser, end, item_kind);
+        emit_choice_view_body(parser, end);
     } else {
         emit_missing_body(
             parser,
@@ -237,9 +187,9 @@ fn emit_choice_view_field(
     parser.finish();
 }
 
-fn emit_choice_view_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
+fn emit_choice_view_body(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.start(SyntaxKind::ChoiceViewBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
     while parser.cursor() < close {
@@ -261,14 +211,13 @@ fn emit_choice_view_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_k
         bump_until(parser, equals);
         emit_required_punctuation(
             parser,
-            SyntaxKind::EqualsNode,
+            FixedPunctuation::EQUALS,
             SyntaxRole::Equals,
-            "=",
             "syntax.choice.view_field_missing_equals",
             "Choice view field requires `=`",
         );
         bump_trivia_before(parser, significant_end);
-        emit_item_expression(parser, significant_end, SyntaxRole::Value, item_kind);
+        emit_expression(parser, significant_end, SyntaxRole::Value);
         bump_until(parser, significant_end);
         parser.finish();
         let consumed_end = if terminator.is_some_and(|(_, semicolon)| semicolon) {

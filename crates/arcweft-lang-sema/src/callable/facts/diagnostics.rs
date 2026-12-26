@@ -9,7 +9,6 @@ use arcweft_source::{Diagnostic, DiagnosticLabel, DiagnosticSeverity};
 use super::{
     CallAnalysisOutcome, CallableDiagnostic, CallableDiagnosticCode, CallableDiagnosticSeverity,
     CallableDiagnosticSubject, CallableLimits, CallableQueryLimitError, SemanticSignatureError,
-    UnknownCallKind,
 };
 
 impl CallAnalysisOutcome {
@@ -25,12 +24,6 @@ impl CallAnalysisOutcome {
             Self::Ambiguous(_) => CallableDiagnosticCode::AmbiguousOverload,
             Self::Rejected(_) => CallableDiagnosticCode::NoViableSignature,
             Self::NonCallable(_) => CallableDiagnosticCode::NonCallableTarget,
-            Self::Missing(evidence) => match evidence.kind() {
-                UnknownCallKind::Method => CallableDiagnosticCode::UnknownMethod,
-                UnknownCallKind::Free | UnknownCallKind::AssociatedType => {
-                    CallableDiagnosticCode::UnknownCallable
-                }
-            },
         };
         if limits.max_diagnostics() == 0 {
             return Err(CallableQueryLimitError::Diagnostics {
@@ -83,8 +76,6 @@ impl CallableDiagnosticCode {
     /// Stable source-diagnostic code shared by every presentation consumer.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::UnknownCallable => "sema.call.unknown_callable",
-            Self::UnknownMethod => "sema.call.unknown_method",
             Self::NonCallableTarget => "sema.call.non_callable_target",
             Self::UnknownFxConstructor => "sema.call.unknown_fx_constructor",
             Self::InvalidFxPath => "sema.call.invalid_fx_path",
@@ -115,8 +106,6 @@ impl CallableDiagnosticCode {
 
     const fn message(self) -> &'static str {
         match self {
-            Self::UnknownCallable => "no callable declaration resolves this call",
-            Self::UnknownMethod => "no method resolves this call",
             Self::NonCallableTarget => "the called expression does not have a callable type",
             Self::UnknownFxConstructor => "the Fx constructor is unknown",
             Self::InvalidFxPath => "the Fx constructor path is invalid",

@@ -160,6 +160,31 @@ fn ordinary_function_attachment_owns_curried_parameters_contracts_and_block_only
 }
 
 #[test]
+fn callable_contracts_keep_mode_and_keyword_token_spans_in_source_order() {
+    use crate::attachment::AttachedContractMode;
+    let source = concat!(
+        "fn next(value: i32) -> i32\n",
+        "requires check value > 0\n",
+        "requires value < 10\n",
+        "ensures prove result > value\n",
+        "{ value + 1 }\n",
+    );
+    let snapshot = attach(source);
+    let attached = function(&snapshot).semantics().unwrap();
+    let [first, implicit, last] = attached.contracts() else {
+        panic!("expected two preconditions and one postcondition");
+    };
+    let text = |span: &arcweft_source::SourceSpan| &source[span.range().as_range()];
+    assert!(matches!(first.mode(), AttachedContractMode::Check(span) if text(span) == "check"));
+    assert_eq!(implicit.mode(), &AttachedContractMode::Default);
+    assert!(matches!(last.mode(), AttachedContractMode::Prove(span) if text(span) == "prove"));
+    assert_eq!(text(first.keyword_source_span()), "requires");
+    assert_eq!(text(last.keyword_source_span()), "ensures");
+    assert_eq!(implicit.family_ordinal(), 1);
+    assert_eq!((last.source_ordinal(), last.family_ordinal()), (2, 0));
+}
+
+#[test]
 fn ordinary_function_attachment_owns_the_dedicated_content_parameter() {
     let required = attach("fn required(value: String)[body: InlineContent] -> Unit { body }\n");
     let required = function(&required).semantics().unwrap();

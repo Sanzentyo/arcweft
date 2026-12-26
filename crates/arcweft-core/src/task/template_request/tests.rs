@@ -1,9 +1,7 @@
 use super::*;
 use crate::task::AssetRequest;
-use crate::value::{
-    RuntimeBundleAssetResourceId, RuntimeEntityReference, RuntimeVirtualPathSpace,
-    runtime_sequence_values,
-};
+use crate::value::{RuntimeBundleAssetResourceId, RuntimeEntityReference, runtime_sequence_values};
+use arcweft_id::VirtualPathSpace;
 use arcweft_id::{DeclarationIdentityFamily, PublicId};
 
 fn text(value: &str) -> RuntimeValue {
@@ -11,7 +9,9 @@ fn text(value: &str) -> RuntimeValue {
 }
 
 fn path() -> RuntimeValue {
-    RuntimeVirtualPath::new(RuntimeVirtualPathSpace::Save, "fixture.txt").into_value()
+    RuntimeVirtualPath::try_new(VirtualPathSpace::Save, "fixture.txt")
+        .unwrap()
+        .into_value()
 }
 
 fn catalog(family: DeclarationIdentityFamily, id: &str) -> RuntimeValue {

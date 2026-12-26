@@ -747,7 +747,12 @@ fn assert_body_capture_geometry(
     assert_eq!(image.composition, AgentImageComposition::MaskAttachment);
     assert_eq!(image.content_pixels, Some(pixels));
     assert_eq!(
-        bytes.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(),
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] != 0)
+            .count(),
         usize::try_from(pixels).unwrap()
     );
     arcweft_agent_protocol::image::AgentImageMetadata::decode_json(

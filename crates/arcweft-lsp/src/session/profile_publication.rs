@@ -393,8 +393,14 @@ impl ArcweftLspSession {
             && let Ok(candidate) =
                 AcceptedProfileCandidate::try_from_unchanged_project(&previous, overlays.clone())
         {
-            let _ = self.replace_profile_candidate(&profile, &previous, candidate, requests);
-            return;
+            // Undo can restore identical bytes after the parser advanced past
+            // the accepted revision. Rebuild from live overlays in that case.
+            match self.replace_profile_candidate(&profile, &previous, candidate, requests) {
+                Err(AcceptedPublicationError::ParsedSourceAuthority(
+                    crate::documents::ParsedSourceAdoptionError::StaleSyntaxSnapshot { .. },
+                )) => {}
+                Ok(_) | Err(_) => return,
+            }
         }
         let registered = register_profile_environment_with_overlays(
             self.documents.syntax_database_mut(),

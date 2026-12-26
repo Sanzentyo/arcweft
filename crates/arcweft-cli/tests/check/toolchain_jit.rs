@@ -1147,180 +1147,74 @@ fn toolchain_profile_math_tensor_add_auto_wgpu_reuse_argv() -> serde_json::Value
     ])
 }
 
+fn run_jit_check(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    seed: u64,
+) -> serde_json::Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .args(["jit", "check"])
+        .args(args)
+        .args([
+            "--json",
+            "--iterations",
+            "4",
+            "--warmup",
+            "1",
+            "--samples",
+            "2",
+            "--input-seed",
+        ])
+        .arg(seed.to_string())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    portable_report(&output, &std::env::temp_dir())
+}
+
 #[test]
-fn jit_check_json_can_compare_julia_baseline_without_absolute_source() {
-    if !julia_is_available() {
-        return;
+fn jit_check_json_matches_vm_for_every_builtin_workload() {
+    let julia = julia_is_available();
+    for (case, helper, bindings, seed) in [
+        (None, "score", &["base", "bonus"][..], 7),
+        (
+            Some("branch-mix"),
+            "branch_mix",
+            &["base", "bonus", "scale", "offset"][..],
+            11,
+        ),
+        (
+            Some("four-input-mix"),
+            "four_input_mix",
+            &["a", "b", "c", "d"][..],
+            13,
+        ),
+        (
+            Some("accumulation-mix"),
+            "accumulation_mix",
+            &["a", "b", "c", "d"][..],
+            19,
+        ),
+        (Some("let-chain"), "let_chain", &["a", "b", "c"][..], 17),
+    ] {
+        let args = case.map(|case| ["--case", case]);
+        let report = run_jit_check(args.into_iter().flatten(), seed);
+        assert_jit_check_json(&report, helper, "builtin", bindings, seed);
+        if julia && matches!(case, None | Some("branch-mix")) {
+            let baseline = run_jit_check(args.into_iter().flatten().chain(["--julia"]), seed);
+            assert_jit_check_json(&baseline, helper, "builtin", bindings, seed);
+            assert_eq!(baseline["deterministic"], report["deterministic"]);
+            assert_julia_baseline_json(&baseline);
+        }
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--json")
-        .arg("--julia")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("7")
-        .output()
-        .expect("arcw jit check runs with Julia baseline");
-
-    assert!(
-        output.status.success(),
-        "jit check with Julia baseline should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(&stdout, "score", "builtin", &["base", "bonus"], 7);
-    assert_julia_baseline_json(&stdout);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "jit check Julia JSON must not record absolute temp paths: {stdout}"
-    );
-}
-
-#[test]
-fn jit_check_json_measures_branch_mix_case_with_julia_baseline() {
-    if !julia_is_available() {
-        return;
-    }
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--case")
-        .arg("branch-mix")
-        .arg("--json")
-        .arg("--julia")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("11")
-        .output()
-        .expect("arcw jit check branch-mix runs with Julia baseline");
-
-    assert!(
-        output.status.success(),
-        "branch-mix jit check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(
-        &stdout,
-        "branch_mix",
-        "builtin",
-        &["base", "bonus", "scale", "offset"],
-        11,
-    );
-    assert_julia_baseline_json(&stdout);
-}
-
-#[test]
-fn jit_check_json_measures_four_input_mix_case() {
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--case")
-        .arg("four-input-mix")
-        .arg("--json")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("13")
-        .output()
-        .expect("arcw jit check four-input-mix runs");
-
-    assert!(
-        output.status.success(),
-        "four-input-mix jit check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(
-        &stdout,
-        "four_input_mix",
-        "builtin",
-        &["a", "b", "c", "d"],
-        13,
-    );
-}
-
-#[test]
-fn jit_check_json_measures_accumulation_mix_case() {
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--case")
-        .arg("accumulation-mix")
-        .arg("--json")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("19")
-        .output()
-        .expect("arcw jit check accumulation-mix runs");
-
-    assert!(
-        output.status.success(),
-        "accumulation-mix jit check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(
-        &stdout,
-        "accumulation_mix",
-        "builtin",
-        &["a", "b", "c", "d"],
-        19,
-    );
-}
-
-#[test]
-fn jit_check_json_measures_let_chain_case() {
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--case")
-        .arg("let-chain")
-        .arg("--json")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("17")
-        .output()
-        .expect("arcw jit check let-chain runs");
-
-    assert!(
-        output.status.success(),
-        "let-chain jit check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(&stdout, "let_chain", "builtin", &["a", "b", "c"], 17);
 }
 
 #[test]
 fn jit_check_json_uses_source_pure_helper() {
-    let path = temp_arcw(
-        "jit-pure-helper",
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("score.arcw");
+    fs::write(
+        &source,
         r"
 fn score(base: i64, bonus: i64, scale: i64) -> i64 effects {} {
     let boosted = bonus + 2
@@ -1329,37 +1223,17 @@ fn score(base: i64, bonus: i64, scale: i64) -> i64 effects {} {
     return if base >= 3 { adjusted + scale } else { scale }
 }
 ",
+    )
+    .unwrap();
+    let report = run_jit_check(
+        [
+            source.as_os_str(),
+            OsStr::new("--helper"),
+            OsStr::new("score"),
+        ],
+        3,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg(&path)
-        .arg("--helper")
-        .arg("score")
-        .arg("--json")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("3")
-        .output()
-        .expect("arcw jit check source helper runs");
-    fs::remove_file(&path).expect("remove temp pure helper");
-
-    assert!(
-        output.status.success(),
-        "jit source check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(&stdout, "score", "source", &["base", "bonus", "scale"], 3);
-    assert!(
-        !stdout.contains(&std::env::temp_dir().display().to_string()),
-        "jit check JSON must not record absolute temp paths: {stdout}"
-    );
+    assert_jit_check_json(&report, "score", "source", &["base", "bonus", "scale"], 3);
 }
 
 const RUNTIME_PURE_JIT_SOURCE: &str = r"
@@ -1397,7 +1271,6 @@ fn run_json_uses_jit_for_runtime_pure_calls_without_arg_vec_allocation() {
         .arg("2")
         .output()
         .expect("arcw run executes runtime pure JIT source");
-    fs::remove_file(&path).expect("remove temp runtime pure helper");
 
     assert!(
         output.status.success(),
@@ -1406,7 +1279,7 @@ fn run_json_uses_jit_for_runtime_pure_calls_without_arg_vec_allocation() {
     );
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("run output is structured JSON");
-    assert_eq!(json["final_status"], "done Return(\"18\")");
+    assert_eq!(json["return_value"], "18");
     let steps = json["steps"]
         .as_array()
         .expect("run output includes the runtime step deltas");
@@ -1478,7 +1351,7 @@ fn run_json_retains_original_budget_and_one_op_scalar_continuations() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(json["final_status"], "done Return(\"18\")");
+            assert_eq!(json["return_value"], "18");
             let steps = json["steps"].as_array().expect("actual step deltas");
             assert!(
                 steps.len() > 1,
@@ -1518,7 +1391,6 @@ fn run_json_retains_original_budget_and_one_op_scalar_continuations() {
             }
         }
     }
-    fs::remove_file(path).expect("remove original bounded source");
 }
 #[test]
 fn run_json_can_record_aot_object_artifact_stats_when_requested() {
@@ -1550,7 +1422,6 @@ flow main() -> i32 effects {} {
         .arg("--pure-object-artifacts")
         .output()
         .expect("arcw run executes runtime pure AOT source");
-    fs::remove_file(&path).expect("remove temp runtime pure helper");
 
     assert!(
         output.status.success(),
@@ -1559,7 +1430,7 @@ flow main() -> i32 effects {} {
     );
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("run output is structured JSON");
-    assert_eq!(json["final_status"], "done Return(\"18\")");
+    assert_eq!(json["return_value"], "18");
     assert_eq!(json["executor_stats"]["pure_config"]["backend"], "aot");
     assert_eq!(
         json["executor_stats"]["pure_config"]["emit_object_artifacts"],
@@ -1622,7 +1493,7 @@ fn run_json_uses_jit_for_for_loop_pure_calls_without_arg_vec_allocation() {
     );
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("run output is structured JSON");
-    assert_eq!(json["final_status"], "done Return(\"done\")");
+    assert_eq!(json["return_value"], "done");
     let steps = json["steps"]
         .as_array()
         .expect("run output includes the runtime step deltas");
@@ -1672,7 +1543,7 @@ fn run_json_retains_original_for_loop_one_op_budget_and_workload() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(json["final_status"], "done Return(\"done\")", "{json}");
+            assert_eq!(json["return_value"], "done", "{json}");
             let steps = json["steps"].as_array().expect("actual step deltas");
             assert!(steps.len() > 1 && steps.len() <= 32, "{json}");
             for step in steps {
@@ -1696,12 +1567,11 @@ fn run_json_retains_original_for_loop_one_op_budget_and_workload() {
             assert_eq!(pure_counter("result_bytes_copied"), 0);
         }
     }
-    fs::remove_file(path).expect("remove original bounded for-loop source");
 }
 
 mod standalone_pure_batch_owner_tests {
     use arcweft_core::pure::{RuntimePureCallBackend, RuntimePureFunctionRef};
-    use arcweft_core::step::RuntimeStepBudget;
+    use arcweft_core::step::{RuntimeStepBudget, RuntimeTrapCode};
     use arcweft_core::value::RuntimeEvalError;
     use arcweft_runtime_accelerator::{RuntimePureAccelerator, RuntimePureBackendMode};
 
@@ -1730,8 +1600,46 @@ fn score(base: i64, unused: i64) -> i64 effects {} {
 }
 ";
 
+    const MODES: [RuntimePureBackendMode; 4] = [
+        RuntimePureBackendMode::Vm,
+        RuntimePureBackendMode::Aot,
+        RuntimePureBackendMode::Jit,
+        RuntimePureBackendMode::Auto,
+    ];
+
+    #[track_caller]
+    fn assert_budget_stops_before_first_result(
+        backend: &mut RuntimePureAccelerator,
+        function: RuntimePureFunctionRef<'_>,
+        max_ops: usize,
+    ) {
+        backend.reset_runtime_counters();
+        let mut out = [91, 92, 93];
+        let result = backend.call_i64_flat_batch_invocations(
+            function,
+            &[1, 40, 2, 30, 3, 20],
+            2,
+            &mut out,
+            RuntimeStepBudget { max_ops },
+        );
+        assert_eq!(
+            result,
+            Err(RuntimeEvalError::PureBudgetExhausted {
+                name: function.name.to_owned(),
+                max_ops,
+            })
+        );
+        assert_eq!(out, [91, 92, 93]);
+        let stats = backend.stats();
+        assert_eq!(stats.pure_calls, 1);
+        assert_eq!(stats.vm_calls, 1);
+        assert_eq!(stats.aot_calls, 0);
+        assert_eq!(stats.jit_calls, 0);
+        assert_eq!(stats.result_bytes_copied, 0);
+    }
+
     #[test]
-    fn standalone_batch_original_control_cost_bounds_vm_aot_jit_auto_before_completion() {
+    fn standalone_batch_requires_the_full_control_budget_for_each_result() {
         let selected = selected(DIRECT);
         let program = selected.program();
         let function =
@@ -1740,12 +1648,7 @@ fn score(base: i64, unused: i64) -> i64 effects {} {
         assert!(function.body.is_executable());
         let cost = function.total_numeric_completion_control_ops().unwrap();
         assert!(cost > 0);
-        for mode in [
-            RuntimePureBackendMode::Vm,
-            RuntimePureBackendMode::Aot,
-            RuntimePureBackendMode::Jit,
-            RuntimePureBackendMode::Auto,
-        ] {
+        for mode in MODES {
             let mut backend = RuntimePureAccelerator::new(mode, program.plan());
             let mut complete = [-1_i64; 3];
             backend
@@ -1767,32 +1670,12 @@ fn score(base: i64, unused: i64) -> i64 effects {} {
                     assert_eq!(backend.stats().aot_calls + backend.stats().jit_calls, 3,)
                 }
             }
-            backend.reset_runtime_counters();
-            let mut denied = [91, 92, 93];
-            let error = backend
-                .call_i64_flat_batch_invocations(
-                    function,
-                    &[1, 40, 2, 30, 3, 20],
-                    2,
-                    &mut denied,
-                    RuntimeStepBudget { max_ops: cost - 1 },
-                )
-                .unwrap_err();
-            assert!(
-                matches!(error, RuntimeEvalError::UnsupportedPure { ref reason, .. }
-                if reason.contains("exhausted its explicit"))
-            );
-            assert_eq!(denied, [91, 92, 93]);
-            assert_eq!(backend.stats().pure_calls, 1);
-            assert_eq!(backend.stats().vm_calls, 1);
-            assert_eq!(backend.stats().aot_calls, 0);
-            assert_eq!(backend.stats().jit_calls, 0);
-            assert_eq!(backend.stats().result_bytes_copied, 0);
+            assert_budget_stops_before_first_result(&mut backend, function, cost - 1);
         }
     }
 
     #[test]
-    fn standalone_batch_nested_control_uses_bounded_vm_on_explicit_aot_auto_decline() {
+    fn standalone_batch_nested_control_uses_bounded_vm_for_every_backend() {
         let selected = selected(NESTED);
         let program = selected.program();
         let function =
@@ -1800,11 +1683,7 @@ fn score(base: i64, unused: i64) -> i64 effects {} {
                 .unwrap();
         assert!(function.body.is_executable());
         assert_eq!(function.total_numeric_completion_control_ops(), None);
-        for mode in [
-            RuntimePureBackendMode::Vm,
-            RuntimePureBackendMode::Aot,
-            RuntimePureBackendMode::Auto,
-        ] {
+        for mode in MODES {
             let mut backend = RuntimePureAccelerator::new(mode, program.plan());
             let mut out = [0_i64; 3];
             backend
@@ -1821,29 +1700,12 @@ fn score(base: i64, unused: i64) -> i64 effects {} {
             assert_eq!(backend.stats().vm_calls, 3);
             assert_eq!(backend.stats().aot_calls, 0);
             assert_eq!(backend.stats().jit_calls, 0);
-            backend.reset_runtime_counters();
-            let error = backend
-                .call_i64_flat_batch_invocations(
-                    function,
-                    &[1, 40, 2, 30, 3, 20],
-                    2,
-                    &mut out,
-                    RuntimeStepBudget { max_ops: 0 },
-                )
-                .unwrap_err();
-            assert!(
-                matches!(error, RuntimeEvalError::UnsupportedPure { ref reason, .. }
-                if reason.contains("exhausted its explicit 0-operation budget"))
-            );
-            assert_eq!(out, [45, 36, 27]);
-            assert_eq!(backend.stats().pure_calls, 1);
-            assert_eq!(backend.stats().vm_calls, 1);
-            assert_eq!(backend.stats().result_bytes_copied, 0);
+            assert_budget_stops_before_first_result(&mut backend, function, 0);
         }
     }
 
     #[test]
-    fn standalone_batch_mapping_fault_preserves_completed_prefix_without_native_retry() {
+    fn standalone_batch_division_by_zero_preserves_the_completed_prefix_without_retry() {
         let selected = selected(
             r"
 fn score(base: i64, divisor: i64) -> i64 effects {} { return base / divisor }
@@ -1855,40 +1717,26 @@ fn score(base: i64, divisor: i64) -> i64 effects {} { return base / divisor }
                 .unwrap();
         assert_eq!(function.total_numeric_completion_control_ops(), None);
         let budget = RuntimeStepBudget { max_ops: 64 };
-        let request = arcweft_core::pure::PureFunctionRequest::try_new(
-            std::sync::Arc::clone(program.plan()),
-            function.id(),
-            [
-                arcweft_core::value::RuntimeValue::i64(8),
-                arcweft_core::value::RuntimeValue::i64(0),
-            ],
-        )
-        .unwrap();
-        let expected = arcweft_core::pure::VmPureFunctionBackend
-            .evaluate_invocation(&request, budget)
-            .unwrap_err();
-        assert!(
-            matches!(&expected, RuntimeEvalError::UnsupportedPure { reason, .. }
-            if reason.contains("division by zero"))
-        );
-        for mode in [
-            RuntimePureBackendMode::Vm,
-            RuntimePureBackendMode::Aot,
-            RuntimePureBackendMode::Jit,
-            RuntimePureBackendMode::Auto,
-        ] {
+        for mode in MODES {
             let mut backend = RuntimePureAccelerator::new(mode, program.plan());
             let mut out = [91_i64, 92, 93];
             let error = backend
                 .call_i64_flat_batch_invocations(function, &[9, 3, 8, 0, 7, 1], 2, &mut out, budget)
                 .unwrap_err();
-            assert_eq!(error, expected);
+            let RuntimeEvalError::PureInvocationFailed { name, source } = error else {
+                panic!("expected a failed invocation for {mode:?}, got {error:?}");
+            };
+            assert_eq!(name, function.name);
+            assert_eq!(source.trap_code(), Some(RuntimeTrapCode::DivisionByZero));
             assert_eq!(out, [3, 92, 93]);
             assert_eq!(backend.stats().pure_calls, 2);
             assert_eq!(backend.stats().vm_calls, 2);
             assert_eq!(backend.stats().aot_calls, 0);
             assert_eq!(backend.stats().jit_calls, 0);
-            assert_eq!(backend.stats().result_bytes_copied, 8);
+            assert_eq!(
+                backend.stats().result_bytes_copied,
+                std::mem::size_of::<i64>()
+            );
         }
     }
 
@@ -1909,18 +1757,27 @@ fn score(base: i64, divisor: i64) -> i64 effects {} { return base / divisor }
         let mut backend =
             RuntimePureAccelerator::new(RuntimePureBackendMode::Vm, first.program().plan());
         let mut out = [91_i64; 1];
-        assert!(matches!(backend.call_i64_flat_batch_invocations(
-            foreign, &[1, 40], 2, &mut out, RuntimeStepBudget { max_ops: 64 },
-        ), Err(RuntimeEvalError::UnsupportedPure { reason, .. })
-            if reason == "standalone batch belongs to another admitted plan"));
+        let budget = RuntimeStepBudget { max_ops: 64 };
+        assert!(matches!(
+            backend.call_i64_flat_batch_invocations(foreign, &[1, 40], 2, &mut out, budget),
+            Err(RuntimeEvalError::ForeignBatchPlan { .. })
+        ));
         assert_eq!(out, [91]);
         assert_eq!(backend.stats().pure_calls, 0);
-        assert!(matches!(backend.call_i64_flat_batch_invocations(
-            function, &[1], 1, &mut out, RuntimeStepBudget { max_ops: 64 },
-        ), Err(RuntimeEvalError::UnsupportedPure { reason, .. })
-            if reason == "standalone batch requires the complete direct i64 function ABI"));
+        assert_eq!(
+            backend.call_i64_flat_batch_invocations(function, &[1], 1, &mut out, budget),
+            Err(RuntimeEvalError::FunctionArgumentCount {
+                expected: 2,
+                found: 1
+            })
+        );
         assert_eq!(out, [91]);
         assert_eq!(backend.stats().pure_calls, 0);
+        backend
+            .call_i64_flat_batch_invocations(function, &[1, 40], 2, &mut out, budget)
+            .unwrap();
+        assert_eq!(out, [45]);
+        assert_eq!(backend.stats().pure_calls, 1);
     }
 
     #[test]
@@ -2680,6 +2537,55 @@ flow main() -> String { return "ok" }
             }
         }
     }
+    fn joined_return_steps(
+        path: &std::path::Path,
+        entry: &str,
+        executor: &str,
+    ) -> Vec<serde_json::Value> {
+        let probe = std::process::Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("run")
+            .arg(path)
+            .args([
+                "--entry",
+                entry,
+                "--mode",
+                "one-op",
+                "--max-ops",
+                "64",
+                "--steps",
+                "128",
+                "--executor",
+                executor,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(probe.status.success(), "{probe:?}");
+        let mut report: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["return_value"], "done");
+        let steps =
+            serde_json::from_value::<Vec<serde_json::Value>>(report["steps"].take()).unwrap();
+        let mut returns = steps.iter().enumerate().flat_map(|(index, step)| {
+            step["flow_events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["kind"] == "return")
+                .map(move |event| (index, event))
+        });
+        let (completed, event) = returns.next().expect("parent must return");
+        assert!(returns.next().is_none());
+        assert_eq!(event["value"], "done");
+        assert_eq!(steps[completed]["stats"]["child_fibers"], 0);
+        assert!(
+            steps[..completed]
+                .iter()
+                .any(|step| step["stats"]["child_fibers"].as_u64().unwrap() > 0)
+        );
+        steps
+    }
+
     #[test]
     fn pending_joined_source_work_keeps_the_original_scalar_return_continuation() {
         let path = super::temp_arcw(
@@ -2716,67 +2622,12 @@ flow linear() -> String effects { control.spawn } {
 "#,
         );
         for executor in ["bytecode-vm", "aot"] {
-            let probe = std::process::Command::new(env!("CARGO_BIN_EXE_arcw"))
-                .arg("run")
-                .arg(&path)
-                .args([
-                    "--entry",
-                    "entry.cli.scalar_join",
-                    "--mode",
-                    "one-op",
-                    "--max-ops",
-                    "64",
-                    "--steps",
-                    "128",
-                    "--executor",
-                    executor,
-                    "--json",
-                ])
-                .output()
-                .expect("bounded source probe observes the real joined child");
-            assert!(
-                probe.status.success(),
-                "{}",
-                String::from_utf8_lossy(&probe.stderr)
-            );
-            let observed: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
-            assert!(
-                observed["steps"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|step| step["stats"]["child_fibers"].as_u64().unwrap() > 0),
-                "the actual source must publish and schedule its joined child: {observed}"
-            );
-            let scalar_step = observed["steps"]
-                .as_array()
-                .unwrap()
+            let steps = joined_return_steps(&path, "entry.cli.scalar_join", executor);
+            let scalar = steps
                 .iter()
                 .find(|step| step["stats"]["pure"]["pure_calls"].as_u64() == Some(1))
-                .expect("the OneOp probe observes the actual scalar call");
-            assert!(
-                scalar_step["stats"]["child_fibers"].as_u64().unwrap() > 0,
-                "the scalar call itself must retain joined source work: {observed}"
-            );
-            let mut returned = false;
-            for step in observed["steps"].as_array().unwrap() {
-                if step["flow_events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|event| event == "return done")
-                {
-                    assert_eq!(
-                        step["stats"]["child_fibers"], 0,
-                        "the actual parent Return event must wait for all joined children: {observed}"
-                    );
-                    returned = true;
-                }
-            }
-            assert!(
-                returned,
-                "the bounded OneOp probe must observe the actual parent return event: {observed}"
-            );
+                .expect("the scalar call has a distinct step");
+            assert!(scalar["stats"]["child_fibers"].as_u64().unwrap() > 0);
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_arcw"))
                 .arg("run")
                 .arg(&path)
@@ -2803,7 +2654,7 @@ flow linear() -> String effects { control.spawn } {
                 String::from_utf8_lossy(&output.stderr)
             );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(json["final_status"], "done Return(\"done\")");
+            assert_eq!(json["return_value"], "done");
             if executor == "aot" {
                 assert_eq!(json["executor"], "aot");
                 assert!(
@@ -2849,57 +2700,7 @@ flow linear() -> String effects {} { return "done" }
 "#,
         );
         for executor in ["bytecode-vm", "aot"] {
-            let probe = std::process::Command::new(env!("CARGO_BIN_EXE_arcw"))
-                .arg("run")
-                .arg(&path)
-                .args([
-                    "--entry",
-                    "entry.cli.linear_join",
-                    "--mode",
-                    "one-op",
-                    "--max-ops",
-                    "64",
-                    "--steps",
-                    "128",
-                    "--executor",
-                    executor,
-                    "--json",
-                ])
-                .output()
-                .expect("bounded source probe observes the real joined child");
-            assert!(
-                probe.status.success(),
-                "{}",
-                String::from_utf8_lossy(&probe.stderr)
-            );
-            let observed: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
-            assert!(
-                observed["steps"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|step| step["stats"]["child_fibers"].as_u64().unwrap() > 0),
-                "the actual source must publish and schedule its joined child: {observed}"
-            );
-            let mut returned = false;
-            for step in observed["steps"].as_array().unwrap() {
-                if step["flow_events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|event| event == "return done")
-                {
-                    assert_eq!(
-                        step["stats"]["child_fibers"], 0,
-                        "the actual parent Return event must wait for all joined children: {observed}"
-                    );
-                    returned = true;
-                }
-            }
-            assert!(
-                returned,
-                "the bounded OneOp probe must observe the actual parent return event: {observed}"
-            );
+            joined_return_steps(&path, "entry.cli.linear_join", executor);
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_arcw"))
                 .arg("run")
                 .arg(&path)
@@ -2924,7 +2725,7 @@ flow linear() -> String effects {} { return "done" }
                 String::from_utf8_lossy(&output.stderr)
             );
             let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(json["final_status"], "done Return(\"done\")");
+            assert_eq!(json["return_value"], "done");
             if executor == "aot" {
                 assert_eq!(json["executor"], "aot");
                 assert!(

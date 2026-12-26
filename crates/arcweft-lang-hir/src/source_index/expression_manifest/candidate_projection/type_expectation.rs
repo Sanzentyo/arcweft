@@ -564,7 +564,7 @@ impl CandidateValidationCursor<'_, '_> {
             || metadata.origin() != &HirOrigin::Synthetic(key)
             || metadata.source_site() != &expected.source_site
             || payload.scope() != scope
-            || self.source_index_has_typed_owner(SyntheticOwner::Type(id))
+            || self.source_index.has_typed_owner(SyntheticOwner::Type(id))
             || !self
                 .expected
                 .provenance

@@ -84,6 +84,7 @@ fn image_resource() -> AgentResource {
             severity: arcweft_agent_protocol::diagnostic::AgentDiagnosticSeverity::Info,
             source: Some("image".into()),
             code: Some("FRAME_SELECTED".into()),
+            capture_scope: None,
             effect_id: None,
             message: "selected frame 1".into(),
         });

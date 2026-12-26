@@ -1,4 +1,4 @@
-use super::agent::{AgentHitTestOptions, AgentMcpOptions, AgentObserveOptions, AgentReplOptions};
+use super::agent::{AgentHitTestOptions, AgentMcpOptions, AgentObserveArgs, AgentReplOptions};
 use super::bundle::{BundleOptions, PatchBundleOptions, RunBundleOptions};
 use super::cache::CacheCommand;
 use super::debug::DebugCommand;
@@ -28,10 +28,17 @@ pub(super) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum CliCommand {
+    /// Creates a playable story in a new directory.
+    New(super::new_project::NewProject),
     /// Checks the package selected by `arcw.toml`.
     Check(ProjectCheckOptions),
     /// Compiles one `.arcw` source directly without package discovery.
     Compile(CompileOptions),
+    /// Stabilize dialogue IDs and export checked translation data.
+    Locale {
+        #[command(subcommand)]
+        command: super::locale::LocaleCommand,
+    },
     Import {
         #[command(subcommand)]
         command: ImportCommand,
@@ -85,7 +92,7 @@ pub(super) enum CliCommand {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum AgentCommand {
-    Observe(Box<AgentObserveOptions>),
+    Observe(Box<AgentObserveArgs>),
     HitTest(Box<AgentHitTestOptions>),
     Mcp(Box<AgentMcpOptions>),
     Repl(Box<AgentReplOptions>),

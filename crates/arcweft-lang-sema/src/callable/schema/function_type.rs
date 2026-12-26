@@ -599,6 +599,7 @@ impl CallableSignatureSchema {
     /// Retains the declaration's original type/const/effect inventory and a
     /// live terminal scheme application without requesting its body. The result
     /// is unquantified preparation, never a checked function-value witness.
+    #[cfg(test)]
     pub(crate) fn prepare_function_type_from_position<C: TypeProjectionControl>(
         &self,
         position: CallableParameterCoordinate,

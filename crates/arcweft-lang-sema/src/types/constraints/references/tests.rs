@@ -73,8 +73,13 @@ fn vector_components_open_and_complete_through_the_lower_constraint_authority() 
             vector(dimensions, TypeKind::GenericParam(component.clone()))
         );
         let solution = {
-            path.bindings =
-                context.fixture_bindings([(value, opened_vector), (component, TypeKind::F32)]);
+            path.bindings = context.fixture_bindings([
+                (value, opened_vector),
+                (
+                    component,
+                    TypeKind::Float(arcweft_primitives::float::FloatFormat::F32),
+                ),
+            ]);
             path.const_bindings = BTreeMap::new();
             TypeConstraintSolution::complete_fixture_application(
                 &path,
@@ -88,7 +93,13 @@ fn vector_components_open_and_complete_through_the_lower_constraint_authority() 
             .bindings()
             .find(|(key, _)| key.value() == &parameter(0).into())
             .expect("completed vector binding");
-        assert_eq!(value.value(), &vector(dimensions, TypeKind::F32));
+        assert_eq!(
+            value.value(),
+            &vector(
+                dimensions,
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+            )
+        );
         assert!(value.semantic_identity_digest().is_ok());
     }
 }

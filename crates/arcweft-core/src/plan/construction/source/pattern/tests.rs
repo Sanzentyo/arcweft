@@ -2,7 +2,7 @@ use super::*;
 
 mod admission;
 use crate::entry::schema::RuntimeSchemaLimits;
-use crate::pattern::{RuntimeSemanticTypeId, match_runtime_pattern};
+use crate::pattern::{RuntimeSemanticTypeId, match_runtime_pattern_owned};
 use crate::plan::declaration_sources::{
     RuntimePlanDeclarationSourceBytes, RuntimePlanDeclarationSourceLimits,
 };
@@ -251,7 +251,7 @@ fn original_pattern_sources_cover_every_kind_and_preserve_coordinates_order_and_
         seed(
             ENTITY,
             K::Entity(RuntimeEntityReference::StructuralFlow(
-                crate::plan::FlowRuntimeId::from_runtime_contract("main.child", "公開名").unwrap(),
+                crate::plan::FlowRuntimeId::fixture_with_label("main.child", "公開名").unwrap(),
             )),
         )
     });
@@ -397,7 +397,7 @@ fn source_patterns_keep_deep_or_without_consuming_structural_binding_depth() {
     let plan = source.builder.finish().unwrap();
     for value in [false, true] {
         assert!(
-            match_runtime_pattern(&plan, &decoded, &RuntimeValue::Bool(value))
+            match_runtime_pattern_owned(&plan, &decoded, RuntimeValue::Bool(value), None)
                 .unwrap()
                 .is_some()
         );

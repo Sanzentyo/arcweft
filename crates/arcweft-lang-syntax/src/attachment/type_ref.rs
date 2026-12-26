@@ -67,6 +67,12 @@ impl AttachedTypeChild {
     pub const fn node(&self) -> &AttachedTypeRefNode {
         &self.node
     }
+
+    /// Returns the structural step and its child without cloning the source path.
+    #[must_use]
+    pub fn into_parts(self) -> (TypeRefNodeStep, AttachedTypeRefNode) {
+        (self.step, self.node)
+    }
 }
 
 /// Typed semantic projection retained by one attached type identity.
@@ -179,9 +185,8 @@ impl AttachedTypeRefNode {
     pub fn components(&self) -> Vec<AttachedTypeComponent> {
         self.authored
             .source()
-            .components()
+            .components_at(&self.path)
             .iter()
-            .filter(|component| component.owner() == &self.path)
             .map(|component| AttachedTypeComponent {
                 role: component.role(),
                 source: self.syntax.source_span_for_text_range(*component.range()),

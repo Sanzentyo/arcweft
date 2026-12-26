@@ -48,10 +48,9 @@ impl HirStyleItem {
         let Some(reference) = reference.as_resolved() else {
             return finish(
                 HirRetainedPublicId::Recovered(HirRetainedPublicIdIssue::RecoveredReference(
-                    reference
+                    *reference
                         .recovery()
-                        .ok_or(HirInvariantFailure::InvalidArenaCommit)?
-                        .clone(),
+                        .ok_or(HirInvariantFailure::InvalidArenaCommit)?,
                 )),
                 HirRetainedName::Invalid,
             );

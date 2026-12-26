@@ -38,7 +38,7 @@ pub(crate) fn reduce_literal_expression(
             };
             reduce_literal(literal, kind, true)
         }
-        HirExprKind::Unary(_) | _ => Err(CompileTimeScalarReductionError::WrongHir),
+        _ => Err(CompileTimeScalarReductionError::WrongHir),
     }
 }
 
@@ -61,19 +61,7 @@ pub(crate) fn reduce_color_argument(
     else {
         return Err(CompileTimeScalarReductionError::WrongBuiltinCall);
     };
-    let argument = module
-        .resolve_expr(*value)
-        .map_err(|_| CompileTimeScalarReductionError::WrongHir)?;
-    let HirExprKind::Literal(HirLiteral::String(HirStringLiteral::Value(value))) = argument.kind()
-    else {
-        return Err(CompileTimeScalarReductionError::WrongLiteral);
-    };
-    if value.len() > MAX_PROXY_VALUE_BYTES {
-        return Err(CompileTimeScalarReductionError::OutOfRange);
-    }
-    crate::checked_rich_text::parse_color(value)
-        .map(CheckedCompileTimeScalar::Color)
-        .map_err(|_| CompileTimeScalarReductionError::WrongLiteral)
+    reduce_literal_expression(module, *value, &CheckedCompileTimeScalarKind::Color)
 }
 
 pub(crate) fn reduce_enum_value(
@@ -235,7 +223,11 @@ fn reduce_literal(
             HirLiteral::Duration(HirDurationLiteral::Value(value)),
             CheckedCompileTimeScalarKind::Duration,
         ) if !negative => {
-            let nanos = limbs_to_u64(value.semantic_value().nanoseconds().limbs_le())
+            let nanos = value
+                .semantic_value()
+                .nanoseconds()
+                .to_u128()
+                .and_then(|nanos| u64::try_from(nanos).ok())
                 .ok_or(CompileTimeScalarReductionError::Overflow)?;
             if nanos % 1_000_000 != 0 {
                 return Err(CompileTimeScalarReductionError::PrecisionLoss);
@@ -268,6 +260,17 @@ fn reduce_literal(
         }
         (
             HirLiteral::String(HirStringLiteral::Value(value)),
+            CheckedCompileTimeScalarKind::Color,
+        ) if !negative => {
+            if value.len() > MAX_PROXY_VALUE_BYTES {
+                return Err(CompileTimeScalarReductionError::OutOfRange);
+            }
+            crate::checked_rich_text::parse_color_literal(value)
+                .map(CheckedCompileTimeScalar::Color)
+                .map_err(|_| CompileTimeScalarReductionError::WrongLiteral)
+        }
+        (
+            HirLiteral::String(HirStringLiteral::Value(value)),
             CheckedCompileTimeScalarKind::FontFamily,
         ) if !negative
             && !value.is_empty()
@@ -290,31 +293,35 @@ fn reduce_literal(
             HirLiteral::String(HirStringLiteral::Value(_)),
             CheckedCompileTimeScalarKind::PublicId | CheckedCompileTimeScalarKind::Text,
         ) => Err(CompileTimeScalarReductionError::OutOfRange),
-        (HirLiteral::String(HirStringLiteral::Value(_)), _)
-        | (HirLiteral::Character(_), _)
-        | (HirLiteral::Integer(HirIntegerLiteral::Invalid(_)), _)
-        | (HirLiteral::Float(HirFloatLiteral::Invalid(_)), _)
-        | (HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(_)), _)
-        | (HirLiteral::Duration(HirDurationLiteral::Invalid(_)), _) => {
-            Err(CompileTimeScalarReductionError::WrongLiteral)
-        }
+        (
+            HirLiteral::String(HirStringLiteral::Value(_))
+            | HirLiteral::Character(_)
+            | HirLiteral::Integer(HirIntegerLiteral::Invalid(_))
+            | HirLiteral::Float(HirFloatLiteral::Invalid(_))
+            | HirLiteral::UnitNumber(HirUnitNumberLiteral::Invalid(_))
+            | HirLiteral::Duration(HirDurationLiteral::Invalid(_)),
+            _,
+        ) => Err(CompileTimeScalarReductionError::WrongLiteral),
         _ if negative => Err(CompileTimeScalarReductionError::WrongSign),
         _ => Err(CompileTimeScalarReductionError::WrongLiteral),
     }
 }
 
 fn unsigned_i64(value: &HirBigUint) -> Result<i64, CompileTimeScalarReductionError> {
-    i64::try_from(limbs_to_u64(value.limbs_le()).ok_or(CompileTimeScalarReductionError::Overflow)?)
-        .map_err(|_| CompileTimeScalarReductionError::Overflow)
+    signed_i64(value, false)
 }
 
 fn signed_i64(value: &HirBigUint, negative: bool) -> Result<i64, CompileTimeScalarReductionError> {
-    let value = limbs_to_u64(value.limbs_le()).ok_or(CompileTimeScalarReductionError::Overflow)?;
+    let magnitude = value
+        .to_u128()
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or(CompileTimeScalarReductionError::Overflow)?;
     if negative {
-        i64::try_from(-i128::from(value)).map_err(|_| CompileTimeScalarReductionError::Overflow)
+        0_i64.checked_sub_unsigned(magnitude)
     } else {
-        i64::try_from(value).map_err(|_| CompileTimeScalarReductionError::Overflow)
+        i64::try_from(magnitude).ok()
     }
+    .ok_or(CompileTimeScalarReductionError::Overflow)
 }
 
 fn checked_signed_milli(value: i64) -> Result<i32, CompileTimeScalarReductionError> {
@@ -341,13 +348,4 @@ fn checked_ratio(value: i64) -> Result<CheckedCompileTimeScalar, CompileTimeScal
         )
         .ok_or(CompileTimeScalarReductionError::OutOfRange)?,
     ))
-}
-
-fn limbs_to_u64(limbs: &[u32]) -> Option<u64> {
-    match limbs {
-        [] => Some(0),
-        [low] => Some(u64::from(*low)),
-        [low, high] => Some(u64::from(*low) | (u64::from(*high) << 32)),
-        _ => None,
-    }
 }

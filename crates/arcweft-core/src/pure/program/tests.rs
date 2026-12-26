@@ -158,7 +158,6 @@ fn nested_pure_program_external_calls_retain_the_selected_locale() {
 #[test]
 fn borrowed_program_inputs_reject_nested_affine_values_before_execution() {
     use crate::pattern::{RuntimeOpaqueTypeOwner, RuntimeOpaqueTypeProducerId};
-    use crate::task::NeedId;
 
     let boolean = RuntimeSemanticTypeId::from_bytes([37; 32]);
     let owner = RuntimeOpaqueTypeOwner::exact(

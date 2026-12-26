@@ -2,8 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Mul};
 use thiserror::Error;
 
-pub use arcweft_manifest_model::{RuntimeDenseNumericType, RuntimeFloatWidth};
+pub use arcweft_manifest_model::{FloatFormat, RuntimeDenseNumericType};
 
+mod intrinsic;
+pub(crate) use intrinsic::ScalarMath;
+pub use intrinsic::{MathCallableId, RuntimeMathCallBackend};
 mod dense_numeric_payload;
 pub use dense_numeric_payload::{
     RuntimeDenseNumericElements, RuntimeDenseNumericPayload, RuntimeDenseNumericPayloadError,
@@ -85,6 +88,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for DenseMatrix<T> {
     }
 }
 
+pub type DenseMatrixF16 = DenseMatrix<crate::value::F16>;
+pub type DenseMatrixBF16 = DenseMatrix<crate::value::BF16>;
+pub type DenseMatrixF128 = DenseMatrix<crate::value::F128>;
 pub type DenseMatrixF32 = DenseMatrix<f32>;
 pub type DenseMatrixF64 = DenseMatrix<f64>;
 
@@ -107,8 +113,8 @@ impl<T> DenseMatrix<T> {
         self.shape.cols()
     }
 
-    pub fn values(&self) -> &[T] {
-        &self.values
+    pub const fn values(&self) -> &[T] {
+        self.values.as_slice()
     }
 
     pub fn values_mut(&mut self) -> &mut [T] {
@@ -210,8 +216,8 @@ impl TensorShape {
         Ok(Self { dims })
     }
 
-    pub fn dims(&self) -> &[usize] {
-        &self.dims
+    pub const fn dims(&self) -> &[usize] {
+        self.dims.as_slice()
     }
 
     pub fn rank(&self) -> usize {
@@ -272,6 +278,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for DenseTensor<T> {
     }
 }
 
+pub type DenseTensorF16 = DenseTensor<crate::value::F16>;
+pub type DenseTensorBF16 = DenseTensor<crate::value::BF16>;
+pub type DenseTensorF128 = DenseTensor<crate::value::F128>;
 pub type DenseTensorF32 = DenseTensor<f32>;
 pub type DenseTensorF64 = DenseTensor<f64>;
 
@@ -300,12 +309,12 @@ impl<T> DenseTensor<T> {
         }
     }
 
-    pub fn shape(&self) -> &TensorShape {
+    pub const fn shape(&self) -> &TensorShape {
         &self.shape
     }
 
-    pub fn values(&self) -> &[T] {
-        &self.values
+    pub const fn values(&self) -> &[T] {
+        self.values.as_slice()
     }
 
     pub fn values_mut(&mut self) -> &mut [T] {

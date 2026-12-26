@@ -49,11 +49,11 @@ use arcweft_presentation::{
 use arcweft_rich_text_schema::RichTextCallableSchemaDigest;
 use arcweft_source::{SourceDocumentIdentity, SourceSpan};
 
-use crate::types::{SemanticTypeDigest, StandardMapFamily, TypeKind};
+use crate::types::{SemanticTypeDigest, StandardTransform, TypeKind};
 
 use super::{
-    BuiltinIdentityError, CallableIdentityError, CallableIndexKind, CallableLimits,
-    CallablePathError, CallableScalarError, CallableScalarKind, PRODUCTION_CALLABLE_LIMITS,
+    CallableIdentityError, CallableIndexKind, CallableLimits, CallablePathError,
+    CallableScalarError, CallableScalarKind, PRODUCTION_CALLABLE_LIMITS,
     RegisteredCallableCatalogDigest,
 };
 
@@ -397,7 +397,7 @@ pub struct EnvironmentCallableDigest([u8; 32]);
 impl Ord for EnvironmentCallableId {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.canonical_identity_bytes()
-            .cmp(&other.canonical_identity_bytes())
+            .cmp(other.canonical_identity_bytes())
     }
 }
 
@@ -450,7 +450,7 @@ impl EnvironmentCallableId {
     pub fn semantic_digest(&self) -> EnvironmentCallableDigest {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"arcweft.environment-callable-id.v1\0");
-        hasher.update(&self.canonical_identity_bytes());
+        hasher.update(self.canonical_identity_bytes());
         EnvironmentCallableDigest(*hasher.finalize().as_bytes())
     }
 }
@@ -514,77 +514,10 @@ pub enum VectorDimensions {
     Three,
     Four,
 }
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum MathCallableId {
-    MatMulF32,
-    MatrixAddF32,
-    MatMulF64,
-    MatrixAddF64,
-    TensorAddF32,
-    TensorAddF64,
-}
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum FloatWidth {
-    F32,
-    F64,
-}
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum StdFloatOperation {
-    Abs,
-    Floor,
-    Ceil,
-    Round,
-    Trunc,
-    Fract,
-    Sqrt,
-    Sin,
-    Cos,
-    Tan,
-    Exp,
-    Exp2,
-    Ln,
-    Log2,
-    Log10,
-    Powf,
-    Atan2,
-    MulAdd,
-    IsNan,
-    IsInfinite,
-    IsFinite,
-    IsSignPositive,
-    IsSignNegative,
-    ToBits,
-    FromBits,
-    ToF32,
-    ToF64,
-}
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct StdFloatCallableId {
-    width: FloatWidth,
-    operation: StdFloatOperation,
-}
-
-impl StdFloatCallableId {
-    pub fn try_new(
-        width: FloatWidth,
-        operation: StdFloatOperation,
-    ) -> Result<Self, BuiltinIdentityError> {
-        if matches!(
-            (width, operation),
-            (FloatWidth::F32, StdFloatOperation::ToF32)
-                | (FloatWidth::F64, StdFloatOperation::ToF64)
-        ) {
-            return Err(BuiltinIdentityError::UnsupportedConversion { width, operation });
-        }
-        Ok(Self { width, operation })
-    }
-    pub const fn width(self) -> FloatWidth {
-        self.width
-    }
-    pub const fn operation(self) -> StdFloatOperation {
-        self.operation
-    }
-}
+pub use arcweft_core::math::MathCallableId;
+pub use arcweft_primitives::float::{
+    FloatBits as StdFloatConstant, FloatFormat, StdFloatCallableId, StdFloatOperation,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CapabilityCallableId {
@@ -628,6 +561,11 @@ impl ActionCallableId {
 
 impl BuiltinCallableId {
     pub fn resolve(path: &CallablePath) -> Option<Self> {
+        if let [namespace, member] = path.segments()
+            && namespace.as_str() == "math"
+        {
+            return MathCallableId::from_member(member.as_str()).map(Self::Math);
+        }
         let direct = [
             (&["fallback"][..], Self::InlineFailureFallback),
             (
@@ -664,30 +602,6 @@ impl BuiltinCallableId {
                 },
             ),
             (
-                &["math", "matmul_f32"][..],
-                Self::Math(MathCallableId::MatMulF32),
-            ),
-            (
-                &["math", "matrix_add_f32"][..],
-                Self::Math(MathCallableId::MatrixAddF32),
-            ),
-            (
-                &["math", "matmul_f64"][..],
-                Self::Math(MathCallableId::MatMulF64),
-            ),
-            (
-                &["math", "matrix_add_f64"][..],
-                Self::Math(MathCallableId::MatrixAddF64),
-            ),
-            (
-                &["math", "tensor_add_f32"][..],
-                Self::Math(MathCallableId::TensorAddF32),
-            ),
-            (
-                &["math", "tensor_add_f64"][..],
-                Self::Math(MathCallableId::TensorAddF64),
-            ),
-            (
                 &["event", "emit"][..],
                 Self::Capability(CapabilityCallableId::EventEmit),
             ),
@@ -698,56 +612,35 @@ impl BuiltinCallableId {
         {
             return Some(id);
         }
-        resolve_std_float(path)
-            .or_else(|| ReductionConstructorKind::resolve(path).map(BuiltinCallableId::Reduction))
+        match StdFloatMember::resolve(path) {
+            Some(StdFloatMember::Callable(id)) => Some(Self::StdFloat(id)),
+            Some(StdFloatMember::Constant(_)) => None,
+            None => ReductionConstructorKind::resolve(path).map(Self::Reduction),
+        }
     }
 }
 
-fn resolve_std_float(path: &CallablePath) -> Option<BuiltinCallableId> {
-    let [std, width, operation] = path.segments() else {
-        return None;
-    };
-    if std.as_str() != "std" {
-        return None;
+/// Functions and constants are members of the same width-qualified module.
+pub(crate) enum StdFloatMember {
+    Callable(StdFloatCallableId),
+    Constant(StdFloatConstant),
+}
+
+impl StdFloatMember {
+    pub(crate) fn resolve(path: &CallablePath) -> Option<Self> {
+        let [std, width, operation] = path.segments() else {
+            return None;
+        };
+        if std.as_str() != "std" {
+            return None;
+        }
+        let width = FloatFormat::parse(width.as_str())?;
+        if let Some(bits) = StdFloatConstant::constant(width, operation.as_str()) {
+            return Some(Self::Constant(bits));
+        }
+        let member = StdFloatOperation::parse(operation.as_str())?;
+        StdFloatCallableId::new(width, member).map(Self::Callable)
     }
-    let width = match width.as_str() {
-        "f32" => FloatWidth::F32,
-        "f64" => FloatWidth::F64,
-        _ => return None,
-    };
-    let operation = match operation.as_str() {
-        "abs" => StdFloatOperation::Abs,
-        "floor" => StdFloatOperation::Floor,
-        "ceil" => StdFloatOperation::Ceil,
-        "round" => StdFloatOperation::Round,
-        "trunc" => StdFloatOperation::Trunc,
-        "fract" => StdFloatOperation::Fract,
-        "sqrt" => StdFloatOperation::Sqrt,
-        "sin" => StdFloatOperation::Sin,
-        "cos" => StdFloatOperation::Cos,
-        "tan" => StdFloatOperation::Tan,
-        "exp" => StdFloatOperation::Exp,
-        "exp2" => StdFloatOperation::Exp2,
-        "ln" => StdFloatOperation::Ln,
-        "log2" => StdFloatOperation::Log2,
-        "log10" => StdFloatOperation::Log10,
-        "powf" => StdFloatOperation::Powf,
-        "atan2" => StdFloatOperation::Atan2,
-        "mul_add" => StdFloatOperation::MulAdd,
-        "is_nan" => StdFloatOperation::IsNan,
-        "is_infinite" => StdFloatOperation::IsInfinite,
-        "is_finite" => StdFloatOperation::IsFinite,
-        "is_sign_positive" => StdFloatOperation::IsSignPositive,
-        "is_sign_negative" => StdFloatOperation::IsSignNegative,
-        "to_bits" => StdFloatOperation::ToBits,
-        "from_bits" => StdFloatOperation::FromBits,
-        "to_f32" => StdFloatOperation::ToF32,
-        "to_f64" => StdFloatOperation::ToF64,
-        _ => return None,
-    };
-    StdFloatCallableId::try_new(width, operation)
-        .ok()
-        .map(BuiltinCallableId::StdFloat)
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -961,27 +854,14 @@ impl FunctionValueSignatureId {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum CollectionMethodId {
     Len,
-    Filter,
-    Sum,
+    Sum(arcweft_primitives::SumAccumulator),
     Contains,
     Collect { item: TypeKind },
     Traverse { source: TypeKind },
     Parallel { traversal: TypeKind },
 }
 
-impl CollectionMethodId {
-    pub fn resolve(method: &CallableName) -> Option<Self> {
-        match method.as_str() {
-            "len" => Some(Self::Len),
-            "filter" => Some(Self::Filter),
-            "sum" => Some(Self::Sum),
-            "contains" => Some(Self::Contains),
-            _ => None,
-        }
-    }
-}
-
-impl StandardMapFamily {
+impl StandardTransform {
     pub(crate) fn overload(self) -> CallableOverloadIndex {
         CallableOverloadIndex::try_from_usize(usize::from(self.ordinal()))
             .expect("closed standard map overloads are representable")
@@ -1433,7 +1313,7 @@ impl Ord for CheckedCallableDeclaration {
                 (Self::Detached(left), Self::Detached(right)) => left.cmp(right),
                 (Self::Environment(left), Self::Environment(right)) => left
                     .canonical_identity_bytes()
-                    .cmp(&right.canonical_identity_bytes()),
+                    .cmp(right.canonical_identity_bytes()),
                 (Self::Standard(left), Self::Standard(right)) => left.cmp(right),
                 _ => std::cmp::Ordering::Equal,
             })
@@ -1699,7 +1579,7 @@ impl CheckedCallableDigestEncoder {
             }
             CheckedCallableDeclaration::Environment(declaration) => {
                 self.byte(4);
-                self.hasher.update(&declaration.canonical_identity_bytes());
+                self.hasher.update(declaration.canonical_identity_bytes());
             }
             CheckedCallableDeclaration::Standard(declaration) => {
                 self.byte(5);

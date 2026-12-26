@@ -223,10 +223,13 @@ fn line_registry_save_roundtrips_under_its_original_activation_and_effect() {
         serde_json::to_value(activation(1)).unwrap();
     let error = restore(foreign_activation).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("registry row requires its original executable and activation"),
-        "{error}"
+        matches!(
+            error,
+            RuntimeDialogueRegistrySnapshotError::Value(AwbcRuntimeValueSnapshotError::Registry(
+                crate::effect::RuntimeRegistryError::ForeignSource
+            ))
+        ),
+        "{error:?}"
     );
 
     let mut foreign_effect = wire;
@@ -234,10 +237,13 @@ fn line_registry_save_roundtrips_under_its_original_activation_and_effect() {
         serde_json::json!(1);
     let error = restore(foreign_effect).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("registry row differs from its original write"),
-        "{error}"
+        matches!(
+            error,
+            RuntimeDialogueRegistrySnapshotError::Value(AwbcRuntimeValueSnapshotError::Registry(
+                crate::effect::RuntimeRegistryError::WriteMismatch
+            ))
+        ),
+        "{error:?}"
     );
 
     let mut transaction = restored.begin_transaction(&id).unwrap();

@@ -24,50 +24,26 @@ pub(super) struct Template<'a> {
 pub(super) struct Effect<'a> {
     pub(super) site: RuntimeDialogueEffectSiteId,
     pub(super) trigger: RuntimeDialogueContentEffectTrigger,
-    pub(super) captures: &'a [u8],
+    captures: &'a [[u8; 4]],
+}
+
+impl Effect<'_> {
+    pub(super) fn capture_types(&self) -> impl ExactSizeIterator<Item = RuntimePlanTypeId> + '_ {
+        self.captures.iter().map(|&raw| {
+            let ordinal = std::num::NonZeroU32::new(u32::from_le_bytes(raw))
+                .expect("effect validated each capture coordinate");
+            RuntimePlanTypeId::from_accepted_ordinal(ordinal)
+        })
+    }
 }
 pub(super) struct Attempt<'a> {
     pub(super) template: RuntimeDialogueContentTemplateId,
     pub(super) operands: &'a [u8],
     pub(super) operand_count: usize,
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimeContentDeclarationSourceLimits,
-}
+pub(super) type Cursor<'a> =
+    super::super::SourceCursor<'a, Error, RuntimeContentDeclarationSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub(super) fn new(bytes: &'a [u8], limits: RuntimeContentDeclarationSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    fn slice(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(
-            self.slice(8)?.try_into().expect("source u64 width"),
-        ))
-    }
-    fn identity(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.slice(32)?.try_into().expect("source identity width"))
-    }
     fn count(&mut self, kind: &'static str, max: usize) -> Result<usize, Error> {
         let n = self.u32()? as usize;
         limit(kind, n, max)?;
@@ -95,7 +71,7 @@ impl<'a> Cursor<'a> {
     pub(super) fn header(
         &mut self,
     ) -> Result<(usize, Option<RuntimeDialogueContentTemplateId>), Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -118,7 +94,7 @@ impl<'a> Cursor<'a> {
         self.ordinal("template", index)?;
         let id = RuntimeDialogueContentTemplateId::from_zero_based(index)
             .expect("checked template ordinal");
-        let digest = RuntimeDialogueContentTemplateDigest::from_bytes(self.identity()?);
+        let digest = RuntimeDialogueContentTemplateDigest::from_bytes(self.fixed::<32>()?);
         let slot_count = self.count("slots", self.limits.elements as usize)?;
         let start = self.offset;
         for slot in 0..slot_count {
@@ -149,7 +125,7 @@ impl<'a> Cursor<'a> {
             kind: "slot role",
             tag,
         })?;
-        let semantic_type = RuntimeSemanticTypeId::from_bytes(self.identity()?);
+        let semantic_type = RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
         Ok(RuntimeDialogueContentSlotSeed {
             slot,
             role,
@@ -172,15 +148,15 @@ impl<'a> Cursor<'a> {
                 });
             }
         };
-        let captures = self.count("captures", self.limits.elements as usize)?;
-        let start = self.offset;
-        for _ in 0..captures {
-            self.ty()?;
+        let count = self.count("captures", self.limits.elements as usize)?;
+        let captures = self.words(count)?;
+        for &raw in captures {
+            reference("type", u32::from_le_bytes(raw), self.limits.type_count)?;
         }
         Ok(Effect {
             site,
             trigger,
-            captures: &self.bytes[start..self.offset],
+            captures,
         })
     }
     pub(super) fn attempt_count(&mut self) -> Result<usize, Error> {
@@ -211,11 +187,5 @@ impl<'a> Cursor<'a> {
             tag,
         })?;
         Ok((parameter, self.ty()?))
-    }
-    pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing);
-        }
-        Ok(())
     }
 }

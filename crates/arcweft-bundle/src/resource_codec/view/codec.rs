@@ -556,14 +556,14 @@ impl ViewProgramResource {
                                     ))?;
                             result_types.push((usize::from(argument.ordinal), result));
                         }
-                        if let Some(contract) = target.parameter_contract {
-                            if !program.semantic_type_id(contract).is_some_and(|contract| {
+                        if let Some(contract) = target.parameter_contract
+                            && !program.semantic_type_id(contract).is_some_and(|contract| {
                                 program.parameter_contract_accepts_types(contract, result_types)
-                            }) {
-                                return Err(SectionCodecError::NonCanonicalTable(
-                                    "view_call_argument_contract",
-                                ));
-                            }
+                            })
+                        {
+                            return Err(SectionCodecError::NonCanonicalTable(
+                                "view_call_argument_contract",
+                            ));
                         }
                     }
                     ViewProgramInstruction::Match {

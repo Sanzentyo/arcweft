@@ -30,11 +30,21 @@ pub struct AuthoredIdRef {
     segments: Box<[AuthoredIdSegment]>,
 }
 
+/// The lexical prefix stays distinct from the normalized reference root.
+/// In particular, `@...x` and `@super.super.x` resolve to the same parent.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SyntaxIdRefPrefix {
+    Implicit,
+    Absolute { delimited: bool },
+    DotRun,
+    FamilyDotRun,
+    Super,
+}
+
 /// Source shape used to validate an entity reference's exact component map.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SyntaxIdRefShape {
-    absolute_marker: bool,
-    family: bool,
+    prefix: SyntaxIdRefPrefix,
     parent_depth: usize,
     segment_count: u32,
 }
@@ -115,25 +125,31 @@ impl AuthoredIdRef {
 
 impl SyntaxIdRefShape {
     pub(crate) const fn new(
-        absolute_marker: bool,
-        family: bool,
+        prefix: SyntaxIdRefPrefix,
         parent_depth: usize,
         segment_count: u32,
     ) -> Self {
         Self {
-            absolute_marker,
-            family,
+            prefix,
             parent_depth,
             segment_count,
         }
     }
 
+    pub(crate) const fn implicit(segment_count: u32) -> Self {
+        Self::new(SyntaxIdRefPrefix::Implicit, 0, segment_count)
+    }
+
+    pub const fn prefix(self) -> SyntaxIdRefPrefix {
+        self.prefix
+    }
+
     pub const fn has_absolute_marker(self) -> bool {
-        self.absolute_marker
+        matches!(self.prefix, SyntaxIdRefPrefix::Absolute { .. })
     }
 
     pub const fn has_family(self) -> bool {
-        self.family
+        matches!(self.prefix, SyntaxIdRefPrefix::FamilyDotRun)
     }
 
     pub const fn parent_depth(self) -> usize {

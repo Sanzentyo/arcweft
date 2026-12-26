@@ -224,7 +224,7 @@ fn shared_original_type_and_const_aliases_are_unified_without_overwriting_either
     assert_eq!(forest.products.len(), 1);
     let product = &forest.products[0];
     assert_eq!(product.members.len(), 2);
-    let solutions = product.result.as_ref().ok().expect("one joint MGU exists");
+    let solutions = product.result.as_ref().expect("one joint MGU exists");
     assert_eq!(solutions.len(), 1);
     let solved = &solutions[0];
     assert!(Arc::ptr_eq(&solved.branch.lineage, &product.members));
@@ -529,7 +529,6 @@ fn shared_ambient_frames_transport_under_own_binders_across_different_scope_shap
     let solution = &product
         .result
         .as_ref()
-        .ok()
         .expect("same original ambient binder")[0];
     assert_eq!(
         solution
@@ -796,7 +795,6 @@ fn another_original_binding_can_resolve_a_nonprincipal_effect_relation_before_co
     let solution = &forest.products[0]
         .result
         .as_ref()
-        .ok()
         .expect("joint effect inference is principal")[0];
     assert_eq!(
         solution.effects.row(&effect_keys[0]).map(|row| row.value()),
@@ -1015,7 +1013,6 @@ fn joint_inference_retains_an_imported_owner_frame_absent_from_the_receiving_ori
     let solutions = forest.products[0]
         .result
         .as_ref()
-        .ok()
         .expect("the exact imported owner authorizes this dependency");
     assert_eq!(solutions.len(), 1);
     assert_eq!(forest.products[0].scope.shape().binders().len(), 1);

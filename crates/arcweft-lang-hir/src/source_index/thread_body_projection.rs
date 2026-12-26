@@ -849,17 +849,7 @@ impl HirSourceIndex {
         let Some(expected_component_count) = body.items().len().checked_add(1) else {
             return false;
         };
-        self.requirements
-            .keys()
-            .filter(|query| matches!(query, HirSourceQuery::ThreadBody { owner: candidate, .. } if *candidate == owner))
-            .count()
-            == expected_component_count
-            && self
-                .components
-                .keys()
-                .filter(|query| matches!(query, HirSourceQuery::ThreadBody { owner: candidate, .. } if *candidate == owner))
-                .count()
-                == expected_component_count
+        self.body_row_counts_match(owner, expected_component_count)
     }
 
     fn missing_thread_body_manifest_matches(
@@ -978,17 +968,7 @@ impl HirSourceIndex {
         else {
             return false;
         };
-        self.requirements
-            .keys()
-            .filter(|query| matches!(query, HirSourceQuery::ThreadBody { owner: candidate, .. } if *candidate == owner))
-            .count()
-            == expected_component_count
-            && self
-                .components
-                .keys()
-                .filter(|query| matches!(query, HirSourceQuery::ThreadBody { owner: candidate, .. } if *candidate == owner))
-                .count()
-                == expected_component_count
+        self.body_row_counts_match(owner, expected_component_count)
     }
 
     fn thread_body_component_matches(

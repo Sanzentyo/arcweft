@@ -166,6 +166,12 @@ fn pending_flow_transfer_survives_its_original_budget_yield() {
     .unwrap();
     let restored = image.into_live_for_program(&owner).unwrap();
     assert_eq!(restored.status, FiberStatus::Suspended);
+    let checkpoint =
+        crate::awbc::fiber::InstructionRollback::from_admitted_live(&fiber, &owner).unwrap();
+    assert_eq!(
+        checkpoint.into_admitted_live_for_program(&owner).unwrap(),
+        restored
+    );
     assert!(restored.pending_flow_transfer.is_some());
     restored.validate_for_program(program).unwrap();
 }
@@ -218,7 +224,9 @@ fn pending_flow_transfer_preserves_its_shared_copy_proof_work_failure() {
     let pending = fiber.pending_flow_transfer.as_ref().unwrap();
     let mut exact =
         ValueResourceAdmission::live(crate::entry::RuntimeSchemaLimits::engine_default());
-    pending.validate_retained(&program, &mut exact).unwrap();
+    pending
+        .validate_retained(program.resume_validation(), &mut exact)
+        .unwrap();
     let needed = exact.work().consumed();
     assert!(needed > 0);
     let mut limited = ValueResourceAdmission::live(crate::entry::RuntimeSchemaLimits {
@@ -226,7 +234,7 @@ fn pending_flow_transfer_preserves_its_shared_copy_proof_work_failure() {
         ..crate::entry::RuntimeSchemaLimits::engine_default()
     });
     let failure = pending
-        .validate_retained(&program, &mut limited)
+        .validate_retained(program.resume_validation(), &mut limited)
         .unwrap_err();
     assert!(limited.work().failure().is_some());
     assert!(

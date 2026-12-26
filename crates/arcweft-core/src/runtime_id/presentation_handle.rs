@@ -256,7 +256,7 @@ mod tests {
         let mut identities = std::collections::BTreeSet::new();
         for resource in PresentationResourceKind::ALL {
             let selected = RuntimePresentationHandleToken::from_issued(
-                token.artifact().clone(),
+                *token.artifact(),
                 resource,
                 token.execution(),
                 token.fiber(),
@@ -273,7 +273,7 @@ mod tests {
         assert_ne!(
             token,
             RuntimePresentationHandleToken::from_issued(
-                token.artifact().clone(),
+                *token.artifact(),
                 token.resource(),
                 ExecutionInstanceId::from_allocated(NonZeroU64::new(4).unwrap()),
                 token.fiber(),

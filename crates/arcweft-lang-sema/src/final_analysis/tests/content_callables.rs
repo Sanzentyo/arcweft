@@ -277,10 +277,10 @@ flow @flow.root root {{
     }
 }
 
-fn selected_fmt_parameter<'a>(
-    application: &'a CheckedCallApplication,
+fn selected_fmt_parameter(
+    application: &CheckedCallApplication,
     parameter: FmtParameterId,
-) -> Option<&'a CheckedCallExecutionSource> {
+) -> Option<&CheckedCallExecutionSource> {
     let index = CallableParameterIndex::try_from_usize(parameter.index()).ok()?;
     let coordinate = CallableParameterCoordinate::new(application.core().current_group(), index);
     application

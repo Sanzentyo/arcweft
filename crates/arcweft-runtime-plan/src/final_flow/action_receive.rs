@@ -14,7 +14,7 @@ impl FinalFlowLowerer<'_> {
         call: &RuntimeResolvedCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let (channel_type, payload) = call.action_receive().ok_or_else(|| {
             RuntimePlanLowerError::new("Action receive has no checked channel contract")
         })?;
@@ -76,7 +76,7 @@ impl FinalFlowLowerer<'_> {
             policy: TaskPolicy::AlwaysStart,
             debug_label: "source Action receive".into(),
         };
-        let mut ops = vec![
+        let ops = vec![
             RuntimeFlowOpSeed::Let {
                 pattern: bind_seed(channel_type, channel.clone()),
                 expr: source,
@@ -106,10 +106,9 @@ impl FinalFlowLowerer<'_> {
                 },
             },
         ];
-        ops.extend(self.apply_value_continuation(
+        Ok(FlowSequence::from(ops).then(self.schedule_continuation(
             local_seed(need, need_local, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
-        Ok(ops)
+        )))
     }
 }

@@ -15,14 +15,18 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "active_content_root": "48b2dcb0084e60cbf1ce756e9bc0f91fb133382da4fc905f7a437bcd05c8159e",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -33,7 +37,6 @@
     "patch_report": {
       "state": "idle",
       "source": null,
-      "message": "idle",
       "compatibility": null
     },
     "direct_image_probe": {
@@ -53,9 +56,8 @@
       "kind": "applied",
       "generation": 1,
       "compatibility": "code-compatible",
-      "content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
-      "rejection_source": null,
-      "rejection_message": null
+      "content_root": "a41c5103f27876955929280c69f0faff44afa0e826e8d3e905be7aa07fcf617d",
+      "rejection_source": null
     }
   ],
   "after_commit": {
@@ -73,17 +75,27 @@
       "active_generation": 1,
       "current_fiber_generation": 1,
       "retired_generation_count": 0,
-      "active_content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
+      "active_content_root": "a41c5103f27876955929280c69f0faff44afa0e826e8d3e905be7aa07fcf617d",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
+        "line": {
+          "path": {
+            "segments": [
+              "opening"
+            ]
+          }
+        },
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -91,7 +103,6 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-compatible"
     },
     "direct_image_probe": {
@@ -121,17 +132,27 @@
       "active_generation": 1,
       "current_fiber_generation": 1,
       "retired_generation_count": 0,
-      "active_content_root": "dbdf958d5f8d39b3b19222ae4758aa892e3d1c5f512913d03d11a205057b0b6c",
+      "active_content_root": "a41c5103f27876955929280c69f0faff44afa0e826e8d3e905be7aa07fcf617d",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
+        "line": {
+          "path": {
+            "segments": [
+              "opening"
+            ]
+          }
+        },
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -139,7 +160,6 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-compatible"
     },
     "direct_image_probe": {
@@ -154,14 +174,7 @@
       ]
     }
   },
-  "observations": [
-    {
-      "key": "expected_catalog_rgba",
-      "value": "[0, 0, 255, 255]"
-    },
-    {
-      "key": "new_foreground_generation",
-      "value": "1"
-    }
-  ]
+  "new_foreground": {
+    "generation": 1
+  }
 }

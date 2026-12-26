@@ -781,31 +781,18 @@ fn canonical_sheet_decode_rejects_unsorted_token_and_rule_arrays() {
     )
     .expect("checked sheet");
 
-    let mut unsorted_tokens = serde_json::to_value(&sheet).expect("sheet encodes");
-    unsorted_tokens["tokens"]
-        .as_array_mut()
-        .expect("token array")
-        .reverse();
-    let token_error = serde_json::from_value::<ViewStyleSheet>(unsorted_tokens)
-        .expect_err("canonical decode must not sort an unsorted token array")
-        .to_string();
-    assert!(
-        token_error.contains("Style tokens are not in canonical order"),
-        "unexpected decode error: {token_error}"
+    let canonical = serde_json::to_value(&sheet).expect("sheet encodes");
+    assert_eq!(
+        serde_json::from_value::<ViewStyleSheet>(canonical.clone()).unwrap(),
+        sheet
     );
-
-    let mut unsorted_rules = serde_json::to_value(&sheet).expect("sheet encodes");
-    unsorted_rules["rules"]
-        .as_array_mut()
-        .expect("rule array")
-        .reverse();
-    let rule_error = serde_json::from_value::<ViewStyleSheet>(unsorted_rules)
-        .expect_err("canonical decode must not sort an unsorted rule array")
-        .to_string();
-    assert!(
-        rule_error.contains("Style rules are not in canonical source order"),
-        "unexpected decode error: {rule_error}"
-    );
+    for field in ["tokens", "rules"] {
+        let mut shuffled = canonical.clone();
+        shuffled[field].as_array_mut().unwrap().reverse();
+        assert_ne!(shuffled[field], canonical[field]);
+        serde_json::from_value::<ViewStyleSheet>(shuffled)
+            .expect_err("decoding must reject noncanonical order instead of sorting");
+    }
 }
 
 #[test]

@@ -197,6 +197,15 @@ pub(super) fn runtime_scalar_text(value: &RuntimeValue) -> Option<String> {
         RuntimeValue::Bool(value) => Some(value.to_string()),
         RuntimeValue::Int(value) => Some(value.label()),
         RuntimeValue::UInt(value) => Some(value.label()),
+        RuntimeValue::F16(value) if value.is_finite() => {
+            Some(arcweft_core::value::format_f16(*value))
+        }
+        RuntimeValue::BF16(value) if value.is_finite() => {
+            Some(arcweft_core::value::format_bf16(*value))
+        }
+        RuntimeValue::F128(value) if value.is_finite() => {
+            Some(arcweft_core::value::format_f128(*value))
+        }
         RuntimeValue::F32(value) if value.is_finite() => Some(value.to_string()),
         RuntimeValue::F64(value) if value.is_finite() => Some(value.to_string()),
         RuntimeValue::String(value) => Some(value.clone()),
@@ -209,12 +218,12 @@ pub(super) fn runtime_scalar_text(value: &RuntimeValue) -> Option<String> {
         }
         RuntimeValue::Unit
         | RuntimeValue::Progress(_)
+        | RuntimeValue::F16(_)
+        | RuntimeValue::BF16(_)
+        | RuntimeValue::F128(_)
         | RuntimeValue::F32(_)
         | RuntimeValue::F64(_)
-        | RuntimeValue::MatrixF32(_)
-        | RuntimeValue::MatrixF64(_)
-        | RuntimeValue::TensorF32(_)
-        | RuntimeValue::TensorF64(_)
+        | RuntimeValue::DenseNumeric(_)
         | RuntimeValue::Range(_)
         | RuntimeValue::Iterator(_)
         | RuntimeValue::Tuple(_)
@@ -328,12 +337,12 @@ fn runtime_type_name(value: &RuntimeValue) -> &'static str {
         RuntimeValue::Bool(_) => "bool",
         RuntimeValue::Int(value) => signed_int_type_name(*value),
         RuntimeValue::UInt(_) => "unsigned integer",
+        RuntimeValue::F16(_) => "f16",
+        RuntimeValue::BF16(_) => "bf16",
+        RuntimeValue::F128(_) => "f128",
         RuntimeValue::F32(_) => "f32",
         RuntimeValue::F64(_) => "f64",
-        RuntimeValue::MatrixF32(_) => "matrix<f32>",
-        RuntimeValue::MatrixF64(_) => "matrix<f64>",
-        RuntimeValue::TensorF32(_) => "tensor<f32>",
-        RuntimeValue::TensorF64(_) => "tensor<f64>",
+        RuntimeValue::DenseNumeric(value) => value.ty().source_label(),
         RuntimeValue::String(_) => "string",
         RuntimeValue::Char(_) => "char",
         RuntimeValue::Duration(_) => "duration",

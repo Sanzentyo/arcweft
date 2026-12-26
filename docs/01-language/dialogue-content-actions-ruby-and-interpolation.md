@@ -33,7 +33,7 @@ Related:
 
 The following forms enable dialogue-text mode:
 
-```arcw
+```arcw fragment narration
 alice: おはよう。[p]
 
 alice:
@@ -83,7 +83,7 @@ Arcweft has several authored forms in dialogue text:
 | `[p]`, `[l]`, `[r]` | short built-in control actions |
 | `[voice ...]`, `[face ...]`, `[pose ...]`, `[show ...]`, `[hide ...]`, `[move ...]`, `[scale ...]`, `[rotate ...]`, `[anim ...]`, `[shake ...]`, `[signal ...]` | typed host actions |
 | `[mark @.name]` | explicit zero-width line-local marker for `with` handlers and waits |
-| `#[expr]`, `#[fmt(...)]` | pure content interpolation |
+| `#[expr]`, `#[fmt(...)]`, `#name`, `#profile.name` | pure content interpolation |
 | `#strong()[...]`, `#em()[...]`, `#color(rgb("..."))[...]`, `#font("...")[...]`, `#size(36pt)[...]` | direct typed style calls |
 | `#style(.selector, named=...)[...]`, `#layout(.selector, named=...)[...]`, `#transform(.selector, named=...)[...]` | typed selector calls |
 | `#ruby("reading")[base]`, `#raw()[literal]`, `#object(id=@.id, type=Type)[body]`, `#fx(wave(...))[...]` | typed content and presentation calls |
@@ -91,7 +91,7 @@ Arcweft has several authored forms in dialogue text:
 
 Double brackets are not dialogue content actions:
 
-```arcw
+```arcw module
 /// [[flow.alice_intro]] is a documentation/RAG link, not dialogue markup.
 ```
 
@@ -135,7 +135,7 @@ Body-bearing presentation is always a typed content call. Selectors and enum
 values are dot-prefixed, vectors use `vec2(...)`, public IDs use `@`-form, and
 every zero-argument call keeps its `()`:
 
-```arcw
+```arcw design
 alice: #strong()[強調]、#em()[斜体]、#color(rgb("#a8b5ff"))[夜]。[p]
 alice: #font("Yu Gothic")[游ゴシック]、#size(36pt)[大きな語]。[p]
 alice: #style(.oblique, angle=12deg)[斜体角度][p]
@@ -187,7 +187,7 @@ layout authority.
 Ruby typography belongs to the selected presentation style/default authority;
 it is not a body-bearing inferred selector. Use the typed ruby call for content:
 
-```arcw
+```arcw fragment dialogue
 alice: #layout(.ruby_over, ruby_size=11px, ruby_gap=1px, ruby_overhang=4px, ruby_collision_gap=3px)[|[夢](ゆめ)][p]
 ```
 
@@ -202,7 +202,7 @@ profile rather than in a character declaration.
 One ordinary `#[fx]` function defines a typed, reusable presentation treatment.
 Static text style and animated transforms use the same immutable `Fx` graph:
 
-```arcw
+```arcw design
 #[fx]
 pub fn warning(
     accent: Color = rgb("#ff4050"),
@@ -237,7 +237,7 @@ Dialogue-inline arguments must be closed values. Arbitrary state expressions
 inside a line would destabilize localization, line caching, replay, and
 tooling, so dynamic presentation belongs on a View-side `RichText(...)` value:
 
-```arcw
+```arcw design
 RichText(message)
     .fx(warning(accent = state.warning_color))
 ```
@@ -255,7 +255,7 @@ reusable presentation-effect grammar.
 
 ## Wait and newline actions
 
-```arcw
+```arcw fragment dialogue
 alice: おはよう。[l]今日はいい天気だね。[p]
 ```
 
@@ -275,13 +275,13 @@ continues.
 
 Line break:
 
-```arcw
+```arcw fragment dialogue
 alice: 1行目[r]2行目[p]
 ```
 
 Timed wait:
 
-```arcw
+```arcw fragment dialogue
 alice: えっと……[w time=500ms]なんでもない。[p]
 ```
 
@@ -297,7 +297,7 @@ adjacent `[l]` or `[p]` when a wait is also required. When `[l]` follows, the
 next stage retains the post-clear display rather than reconstructing text
 removed before the marker.
 
-```arcw
+```arcw fragment dialogue
 alice: 前の表示。[clear]ここから表示を作り直す。[p]
 ```
 
@@ -307,7 +307,7 @@ characters per second with at most three decimal places. Missing, malformed,
 out-of-range, and over-precise rates are compile-time errors. The modifier
 remains active until a later speed/reset boundary or the end of the line.
 
-```arcw
+```arcw design
 alice: 通常。[speed slow]ゆっくり。[speed 56]速く。[reset]通常。[p]
 ```
 
@@ -326,19 +326,19 @@ source.
 
 ### ASCII explicit ruby
 
-```arcw
+```arcw fragment dialogue
 alice: 今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 ```
 
 ### Natural Japanese ruby
 
-```arcw
+```arcw fragment dialogue
 alice: 今日は少しだけ、｜変な夢《へんなゆめ》を見たんだ。[p]
 ```
 
 ### Function/content form
 
-```arcw
+```arcw fragment dialogue
 alice()[
     今日は少しだけ、#ruby("へんなゆめ")[変な夢]を見たんだ。[p]
 ]
@@ -385,9 +385,19 @@ zh-CN = "preserve_optional"
 ## Pure interpolation with `DisplayText`
 
 `#[expr]` inserts the formatted representation of `expr`. The expression must
-implement `DisplayText`; there is no alternate delimiter for this operation.
+implement `DisplayText`. For a name or a path, `#name` and `#profile.name`
+have the same display semantics as `#[name]` and `#[profile.name]`.
 
-```arcw
+Use brackets next to Japanese prose. In `#名前さん` the entire `名前さん` is
+one identifier, even when a local named `名前` is visible. Write
+`#[名前]さん` to append the honorific. A space, a line ending, a punctuation
+mark such as `。`, and the opening bracket of a point action such as `[p]`
+end the shorthand and stay in the dialogue. A dot or `::` continues a path
+only when followed by an identifier. A call such as `#strong()[text]`
+has a content result. Use `#[format_score(score)]` to format the result
+of a pure expression instead.
+
+```arcw fragment dialogue
 narrator()[
     #[player_name]は鍵を手に入れた。[p]
 ]
@@ -395,7 +405,7 @@ narrator()[
 
 If formatting needs options, use `fmt(...)` explicitly:
 
-```arcw
+```arcw fragment dialogue
 narrator()[
     スコアは#[fmt(score, style="number", on_error=InlineFailure.fallback("?"))]点です。[p]
 ]
@@ -403,7 +413,7 @@ narrator()[
 
 The display trait is:
 
-```arcw
+```arcw module
 pub trait DisplayText {
     fn display_text(self, ctx: DisplayContext) -> Result<Content, DisplayError>
 }
@@ -415,7 +425,7 @@ selected `DisplayText` implementation. `Option<T>` is admitted only through
 explicit `fmt(...)` when `T` has a scalar or project display witness; `None`
 uses the `none` text or selected inline failure policy:
 
-```arcw
+```arcw design
 #[fmt(state.nickname, none="名無し", on_error=InlineFailure.fallback("名無し"))]
 ```
 
@@ -436,7 +446,7 @@ where an `InlineFailure` value is expected. For ordinary display text, prefer a
 default policy on the line, preset, or character instead of repeating policy
 arguments on every `fmt(...)` call:
 
-```arcw
+```arcw design
 let alice_text = alice(inline_error=InlineFailure.fallback("?"))
 alice_text: #[fmt(score, style="number")]点[p]
 alice: #[fmt(score, style="number", on_error=InlineFailure.fallback("?"))]点[p]
@@ -464,7 +474,7 @@ Pure interpolation cannot emit commands, mutate state, play audio, or trigger st
 
 `#[expr]` is runtime expression interpolation. `{name}` is a localization placeholder.
 
-```arcw
+```arcw design
 narrator(args={ player_name = state.player_name })[
     {player_name}は鍵を手に入れた。[p]
 ]
@@ -486,7 +496,7 @@ Translation import checks that required placeholders are present and well-typed.
 
 Use `[call]` for a dialogue-safe function:
 
-```arcw
+```arcw fragment portrait
 alice: まぶしい……[call flash(color=rgb("#ffffff"), time=90ms)][p]
 ```
 
@@ -497,7 +507,7 @@ segment and no parent traversal. Malformed selectors and missing point-action
 payloads retain typed recovery and their authored source components for
 diagnostics. They cannot issue executable actions or entries in the mark catalog.
 
-```arcw
+```arcw design
 alice: 変な夢[mark @.keyword][p]
 with:
     on mark(@.keyword):
@@ -546,7 +556,7 @@ Inside dialogue text mode, special characters can be escaped:
 
 Raw span:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     #raw()[これは[p]をタグとして解釈しない。]
 ]
@@ -554,7 +564,7 @@ alice()[
 
 Raw block:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     #raw()[
     ここでは複数行にわたりタグを解釈しない。
@@ -575,7 +585,7 @@ and limited to 256 UTF-8 bytes. `FontFamily.named(name)` constructs a named
 family from a runtime `String`; the consuming style applies the same name limits.
 The renderer resolves requested families through its font system.
 
-```arcw
+```arcw fragment dialogue
 alice: #font(serif)[Serif text][p]
 alice: #font("Noto Sans JP")[日本語フォント指定][p]
 alice: #color(rgb("#a8b5ff"))[夜]、#strong()[本当に]変だった。[p]
@@ -584,7 +594,7 @@ alice: #color(rgb("#a8b5ff"))[夜]、#strong()[本当に]変だった。[p]
 Line-level presentation style can set the base font for the whole line. Inline
 `#font(...)` calls override that base font only for their span:
 
-```arcw
+```arcw fragment dialogue
 alice(rich_text=text_style(font=monospace)): 全体は monospace。#font(serif)[ここだけ serif][p]
 
 let alice_serif = alice(rich_text=text_style(font=serif, color=rgb("#f7e8ff")))
@@ -599,7 +609,7 @@ Character declarations own identity/display only. Default colors are defined in
 the selected dialogue View/style or profile, and dialogue lines inherit them
 through that presentation authority.
 
-```arcw
+```arcw module
 pub character alice {
     display = "Alice"
 }
@@ -642,7 +652,7 @@ line endings.
 
 Values used by dialogue interpolation should be defined in the surrounding flow scope or inside a pure `#[...]` expression. Line-plan variables are for cues and cancellation, not for text interpolation that has already been parsed as content.
 
-```arcw
+```arcw fragment dialogue
 let emphasis_color = rgb("#a8b5ff")
 
 alice()[
@@ -652,7 +662,7 @@ alice()[
 
 For cue-local values, use the line plan:
 
-```arcw
+```arcw design
 alice()[
     夢を見た。[p]
 ]

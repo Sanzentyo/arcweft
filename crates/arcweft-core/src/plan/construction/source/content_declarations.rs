@@ -44,10 +44,9 @@ pub(in crate::plan) enum RuntimeContentDeclarationSourceError {
     },
     #[error("content declaration source arithmetic overflow")]
     Arithmetic,
-    #[error("content declaration source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("content declaration source has trailing bytes")]
-    Trailing,
+    #[error("content declaration source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("unknown content declaration source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("content declaration source {kind} ordinal {actual} differs from {expected}")]
@@ -202,17 +201,17 @@ impl<'a> PreparedRuntimeContentDeclarationSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(bytes, limits);
             let (templates, _) = cursor.header()?;
             let mut counts = Counts::new(limits);
             for index in 0..templates {
                 let row = cursor.template(index)?;
                 counts.template(row.slot_count, row.effect_count)?;
-                let mut effects = Cursor::new(row.effects, limits);
+                let mut effects = Cursor::with_limits(row.effects, limits);
                 for effect in 0..row.effect_count {
                     let effect = effects.effect(effect)?;
-                    counts.captures(effect.captures.len() / 4)?;
+                    counts.captures(effect.capture_types().len())?;
                 }
                 effects.finish()?;
             }
@@ -242,7 +241,7 @@ impl<'a> PreparedRuntimeContentDeclarationSources<'a> {
     ) -> Result<Box<[RuntimeFormatAttemptSeedId]>, Error> {
         source.meter.status()?;
         let result = (|| {
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             for (kind, expected, actual) in [
                 ("type", self.limits.type_count, source.builder.types.len()),
                 (
@@ -264,7 +263,7 @@ impl<'a> PreparedRuntimeContentDeclarationSources<'a> {
                     });
                 }
             }
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let (templates, plain) = cursor.header()?;
             for index in 0..templates {
                 let row = cursor.template(index)?;
@@ -283,7 +282,7 @@ impl<'a> PreparedRuntimeContentDeclarationSources<'a> {
             let mut handles = Vec::with_capacity(attempts);
             for index in 0..attempts {
                 let row = cursor.attempt(index, templates)?;
-                let mut inputs = Cursor::new(row.operands, self.limits);
+                let mut inputs = Cursor::with_limits(row.operands, self.limits);
                 let mut operands = Vec::with_capacity(row.operand_count);
                 for _ in 0..row.operand_count {
                     let (parameter, ty) = inputs.operand()?;
@@ -315,33 +314,30 @@ impl RuntimePlanSourceConstruction {
         row: &cursor::Template<'_>,
         limits: RuntimeContentDeclarationSourceLimits,
     ) -> Result<RuntimeDialogueContentTemplateManifestSeed, Error> {
-        let mut slots = Cursor::new(row.slots, limits);
+        let mut slots = Cursor::with_limits(row.slots, limits);
         let mut slot_seeds = Vec::with_capacity(row.slot_count);
         for index in 0..row.slot_count {
             slot_seeds.push(slots.slot(index)?);
         }
         slots.finish()?;
-        let mut effects = Cursor::new(row.effects, limits);
+        let mut effects = Cursor::with_limits(row.effects, limits);
         let mut effect_seeds = Vec::with_capacity(row.effect_count);
         for index in 0..row.effect_count {
             let effect = effects.effect(index)?;
-            let mut captures = Vec::with_capacity(effect.captures.len() / 4);
-            let mut types = Cursor::new(effect.captures, limits);
-            for _ in 0..effect.captures.len() / 4 {
-                let ty = types.ty()?;
-                captures.push(
+            let captures = effect
+                .capture_types()
+                .map(|ty| {
                     self.builder
                         .types
                         .get(ty)
                         .expect("preflighted original capture type")
-                        .semantic_identity(),
-                );
-            }
-            types.finish()?;
+                        .semantic_identity()
+                })
+                .collect();
             effect_seeds.push(RuntimeDialogueContentEffectSlotSeed {
                 site: effect.site,
                 trigger: effect.trigger,
-                capture_types: captures.into_boxed_slice(),
+                capture_types: captures,
             });
         }
         effects.finish()?;
@@ -371,14 +367,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .ok()
-            .and_then(|n| n.checked_mul(3))
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

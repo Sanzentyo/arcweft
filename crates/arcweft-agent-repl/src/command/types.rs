@@ -1,4 +1,7 @@
 use arcweft_agent_protocol::protocol::{ObservationEnvelope, ObserveRequest};
+use arcweft_agent_runner::session::AgentObservationSource;
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 
 use crate::{
     ReplBaseChangeOutcome, ReplBindingEvidence, ReplCapabilityReport, ReplCellId, ReplCellInput,
@@ -8,8 +11,9 @@ use crate::{
 };
 
 /// Stable per-dispatch id assigned before a command is executed.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ReplCommandId(u64);
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct ReplCommandId(NonZeroU64);
 
 /// Background request id returned by a seq05.3-capable sink.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -156,7 +160,8 @@ pub enum ReplCommandEffect {
 }
 
 /// Read-only trace policy for command adapters.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReplTracePolicy {
     #[default]
     ReadWrite,
@@ -174,7 +179,8 @@ pub enum ReplCommandStatus {
 }
 
 /// Diagnostic severity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReplCommandDiagnosticSeverity {
     Info,
     Warning,
@@ -182,7 +188,8 @@ pub enum ReplCommandDiagnosticSeverity {
 }
 
 /// Stable diagnostic code for command parse/dispatch errors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReplCommandDiagnosticCode {
     EmptyCommand,
     UnknownCommand,
@@ -191,6 +198,7 @@ pub enum ReplCommandDiagnosticCode {
     UnexpectedArgument,
     ReadOnlyTraceRejected,
     HostUnavailable,
+    MissingEvidence,
     HostError,
     ProjectLoaderUnavailable,
     ProjectLoaderError,
@@ -200,7 +208,7 @@ pub enum ReplCommandDiagnosticCode {
 }
 
 /// One typed command diagnostic.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct ReplCommandDiagnostic {
     pub severity: ReplCommandDiagnosticSeverity,
     pub code: ReplCommandDiagnosticCode,
@@ -400,15 +408,29 @@ pub enum ReplBackgroundRequest {
     },
 }
 
+impl Default for ReplCommandId {
+    fn default() -> Self {
+        Self(NonZeroU64::MIN)
+    }
+}
+
+impl TryFrom<u64> for ReplCommandId {
+    type Error = std::num::TryFromIntError;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        NonZeroU64::try_from(value).map(Self)
+    }
+}
+
 impl ReplCommandId {
     #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
+    pub const fn from_zero_based(index: u64) -> Self {
+        Self(NonZeroU64::MIN.saturating_add(index))
     }
 
     #[must_use]
     pub const fn as_u64(self) -> u64 {
-        self.0
+        self.0.get()
     }
 
     #[must_use]
@@ -458,14 +480,16 @@ impl ReplCommand {
     }
 
     #[must_use]
-    pub const fn effect(&self) -> ReplCommandEffect {
+    pub const fn effect(&self, source: AgentObservationSource) -> ReplCommandEffect {
         match self {
-            Self::Observe(_) | Self::Step(_) => ReplCommandEffect::HostRead,
-            Self::Tasks(_)
-            | Self::Cells(_)
-            | Self::Capabilities(_)
-            | Self::Generations(_)
-            | Self::Help(_) => ReplCommandEffect::ReadOnly,
+            Self::Observe(_) | Self::Step(_) => match source {
+                AgentObservationSource::Live => ReplCommandEffect::HostMutation,
+                AgentObservationSource::TraceReplay => ReplCommandEffect::HostRead,
+            },
+            Self::Tasks(_) => ReplCommandEffect::HostRead,
+            Self::Cells(_) | Self::Capabilities(_) | Self::Generations(_) | Self::Help(_) => {
+                ReplCommandEffect::ReadOnly
+            }
             Self::Load(_) | Self::Reload(_) | Self::Undo(_) | Self::Reset(_) => {
                 ReplCommandEffect::SessionMutation
             }
@@ -499,7 +523,56 @@ impl From<ReplResetOutcome> for ReplResetSummary {
     }
 }
 
+impl ReplCommandStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Queued => "queued",
+            Self::Rejected => "rejected",
+            Self::Error => "error",
+            Self::ExitRequested => "exit_requested",
+        }
+    }
+    #[must_use]
+    pub const fn is_error(self) -> bool {
+        matches!(self, Self::Rejected | Self::Error)
+    }
+}
+
+impl ReplTaskStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl ReplCommandDiagnosticSeverity {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
 impl ReplTracePolicy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadWrite => "read_write",
+            Self::ReadOnlyTrace => "read_only_trace",
+        }
+    }
+
     #[must_use]
     pub const fn permits_command(self, effect: ReplCommandEffect) -> bool {
         match self {
@@ -509,6 +582,21 @@ impl ReplTracePolicy {
                 ReplCommandEffect::ReadOnly | ReplCommandEffect::HostRead | ReplCommandEffect::Exit
             ),
         }
+    }
+
+    /// Report a prohibited command before invoking a host or registering work.
+    #[must_use]
+    pub fn command_rejection(
+        self,
+        name: &str,
+        effect: ReplCommandEffect,
+    ) -> Option<ReplCommandDiagnostic> {
+        (!self.permits_command(effect)).then(|| {
+            ReplCommandDiagnostic::error(
+                ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
+                format!("read-only trace mode rejects mutating command `{name}`"),
+            )
+        })
     }
 
     #[must_use]
@@ -528,6 +616,7 @@ impl ReplCommandDiagnosticCode {
             Self::UnexpectedArgument => "unexpected_argument",
             Self::ReadOnlyTraceRejected => "read_only_trace_rejected",
             Self::HostUnavailable => "host_unavailable",
+            Self::MissingEvidence => "missing_evidence",
             Self::HostError => "host_error",
             Self::ProjectLoaderUnavailable => "project_loader_unavailable",
             Self::ProjectLoaderError => "project_loader_error",

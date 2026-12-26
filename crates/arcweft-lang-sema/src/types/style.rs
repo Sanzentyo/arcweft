@@ -34,6 +34,17 @@ impl StyleNumericType {
         }
     }
 
+    pub(crate) const fn input_help(self) -> &'static str {
+        match self {
+            Self::Integer => "use an integer without a suffix, such as `2`",
+            Self::Ratio => "use a ratio from 0 to 1 or a percentage, such as `0.5` or `50%`",
+            Self::Scalar => "use a nonnegative number without a suffix, such as `1.5`",
+            Self::Length => "use an unquoted length in pixels, such as `30px`",
+            Self::Angle => "give the angle in deg, rad or turn, such as `90deg`",
+            Self::FontWeight => "use an integer font weight, such as `400`",
+        }
+    }
+
     pub(crate) const fn maximum_magnitude(self) -> u32 {
         match self {
             Self::Integer | Self::Length | Self::Angle => 1 << 31,

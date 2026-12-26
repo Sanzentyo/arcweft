@@ -40,16 +40,13 @@ pub(in crate::plan) enum RuntimeAudioCommandSourceError {
     },
     #[error("audio-command source arithmetic overflow")]
     Arithmetic,
-    #[error("audio-command source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("audio-command source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("audio-command source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("audio-command source metadata is invalid: {0}")]
     Metadata(#[from] arcweft_interaction_model::audio::AudioValueError),
     #[error("audio-command source expression is invalid: {0}")]
     Expression(#[from] RuntimeExpressionSourceError),
-    #[error("audio-command source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeAudioCommandSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -69,12 +66,7 @@ impl Error {
         error
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeAudioCommandSourceLimits,
     footprint: Footprint,
@@ -160,7 +152,7 @@ impl<'a> PreparedRuntimeAudioCommandSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut cursor = cursor::Cursor::new(bytes);
             let command = cursor.command()?;
             cursor.finish()?;
@@ -200,7 +192,7 @@ impl<'a> PreparedRuntimeAudioCommandSource<'a> {
         source.meter.status()?;
         let result = (|| {
             handles.validate(source, self.limits.expression)?;
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             let mut cursor = cursor::Cursor::new(self.bytes);
             let command = cursor.command()?;
             cursor.finish()?;
@@ -229,14 +221,5 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, n: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(n)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

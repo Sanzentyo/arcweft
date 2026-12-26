@@ -24,7 +24,7 @@ impl Captures<'_> {
         meter: &mut TaskSemanticMeter,
     ) -> Result<(), Error> {
         counts.captures(self.count)?;
-        let mut cursor = Cursor::new(self.bytes, counts.limits);
+        let mut cursor = Cursor::with_limits(self.bytes, counts.limits);
         for _ in 0..self.count {
             let bytes = cursor.frame()?;
             let child = RuntimeExpr::preflight_sources(
@@ -54,11 +54,11 @@ pub(super) struct Line<'a> {
     count: usize,
 }
 impl Line<'_> {
-    pub fn materialize(
+    pub(super) fn materialize(
         &self,
         limits: RuntimeContentPlanSourceLimits,
     ) -> Result<RuntimeLineId, Error> {
-        let mut cursor = Cursor::new(self.segments, limits);
+        let mut cursor = Cursor::with_limits(self.segments, limits);
         let mut segments = Vec::with_capacity(self.count);
         for index in 0..self.count {
             segments.push(
@@ -89,20 +89,20 @@ pub(super) struct Row<'a> {
     pub group: Option<u32>,
 }
 impl Row<'_> {
-    pub fn preflight(
+    pub(super) fn preflight(
         &self,
         counts: &mut Counts,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
     ) -> Result<(), Error> {
         counts.line(self.line.count)?;
-        let mut line = Cursor::new(self.line.segments, counts.limits);
+        let mut line = Cursor::with_limits(self.line.segments, counts.limits);
         for _ in 0..self.line.count {
             counts.text(line.text()?.len(), 3)?;
         }
         line.finish()?;
         counts.values(self.value_count)?;
-        let mut values = Cursor::new(self.values, counts.limits);
+        let mut values = Cursor::with_limits(self.values, counts.limits);
         for index in 0..self.value_count {
             values
                 .value(index)?
@@ -111,7 +111,7 @@ impl Row<'_> {
         }
         values.finish()?;
         counts.effects(self.effect_count)?;
-        let mut effects = Cursor::new(self.effects, counts.limits);
+        let mut effects = Cursor::with_limits(self.effects, counts.limits);
         for index in 0..self.effect_count {
             effects
                 .effect(index)?
@@ -120,56 +120,25 @@ impl Row<'_> {
         }
         effects.finish()?;
         counts.marks(self.mark_count)?;
-        let mut marks = Cursor::new(self.marks, counts.limits);
+        let mut marks = Cursor::with_limits(self.marks, counts.limits);
         for index in 0..self.mark_count {
             counts.text(marks.mark(index)?.len(), 1)?;
         }
         marks.finish()
     }
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-    limits: RuntimeContentPlanSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimeContentPlanSourceLimits>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8], limits: RuntimeContentPlanSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    pub fn invalid(&self, kind: &'static str) -> Error {
+    pub(super) fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
     }
-    pub fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    pub fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    pub fn count(&mut self) -> Result<usize, Error> {
+    pub(super) fn count(&mut self) -> Result<usize, Error> {
         Ok(self.u32()? as usize)
     }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.count()?;
-        self.raw(n)
-    }
-    pub fn text(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
     }
     fn ordinal(&mut self, expected: usize) -> Result<(), Error> {
@@ -178,7 +147,7 @@ impl<'a> Cursor<'a> {
         }
         Ok(())
     }
-    pub fn header(&mut self) -> Result<usize, Error> {
+    pub(super) fn header(&mut self) -> Result<usize, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -200,7 +169,7 @@ impl<'a> Cursor<'a> {
             count,
         })
     }
-    pub fn value(&mut self, index: usize) -> Result<Value<'a>, Error> {
+    pub(super) fn value(&mut self, index: usize) -> Result<Value<'a>, Error> {
         self.ordinal(index)?;
         let slot = RuntimeDialogueValueSlotId::from_zero_based(index).ok_or(Error::Arithmetic)?;
         let role = RuntimeDialogueValueRole::from_encoded(self.byte()?)
@@ -214,7 +183,7 @@ impl<'a> Cursor<'a> {
             captures: self.captures()?,
         })
     }
-    pub fn effect(&mut self, index: usize) -> Result<Effect<'a>, Error> {
+    pub(super) fn effect(&mut self, index: usize) -> Result<Effect<'a>, Error> {
         self.ordinal(index)?;
         let site = RuntimeDialogueEffectSiteId::from_zero_based(index).ok_or(Error::Arithmetic)?;
         let state = self.u32()?;
@@ -225,11 +194,11 @@ impl<'a> Cursor<'a> {
             captures: self.captures()?,
         })
     }
-    pub fn mark(&mut self, index: usize) -> Result<&'a str, Error> {
+    pub(super) fn mark(&mut self, index: usize) -> Result<&'a str, Error> {
         self.ordinal(index)?;
         self.text()
     }
-    pub fn row(&mut self) -> Result<Row<'a>, Error> {
+    pub(super) fn row(&mut self) -> Result<Row<'a>, Error> {
         let count = self.count()?;
         if count == 0 {
             return Err(self.invalid("empty Line path"));
@@ -254,9 +223,7 @@ impl<'a> Cursor<'a> {
         );
         let template = RuntimeDialogueContentTemplateKey::new(
             id,
-            RuntimeDialogueContentTemplateDigest::from_bytes(
-                self.raw(32)?.try_into().expect("source digest width"),
-            ),
+            RuntimeDialogueContentTemplateDigest::from_bytes(self.fixed::<32>()?),
         );
         let value_count = self.count()?;
         let start = self.offset;
@@ -299,13 +266,5 @@ impl<'a> Cursor<'a> {
             mark_count,
             group,
         })
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

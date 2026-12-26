@@ -478,9 +478,9 @@ flow main() -> i64 {
     let error = product
         .replace_admitted_program_preserving_state(replacement)
         .unwrap_err();
-    assert!(
-        error.to_string().contains("original executable generation"),
-        "{error}"
+    assert_eq!(
+        error,
+        arcweft_core::awbc::product_step::AwbcProductStepBuildError::TimeoutGeneration
     );
     assert_eq!(product.snapshot().unwrap(), original_snapshot);
     let saved = serde_json::from_slice(&checkpoint).unwrap();
@@ -713,9 +713,14 @@ flow main() -> i64 {
     let Err(error) = AwbcProductStepExecutor::for_entry(changed, AwbcEntryId(0), 64) else {
         panic!("an expected-key assertion must select its original occurrence");
     };
-    assert!(
-        error.to_string().contains("moved original occurrence"),
-        "{error}"
+    assert_eq!(
+        error,
+        arcweft_core::awbc::product_step::AwbcProductStepBuildError::TimeoutSource(Box::new(
+            arcweft_core::plan::RuntimeAwbcTimeoutSourceError::Position {
+                expected: 1,
+                actual: 0
+            }
+        ))
     );
 }
 

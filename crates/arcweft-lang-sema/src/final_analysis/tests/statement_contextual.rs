@@ -126,10 +126,10 @@ fn find_select(fixture: &Fixture) -> (StmtId, HirSelectStmt) {
         .expect("fixture Select statement")
 }
 
-fn checked_trigger<'a>(
-    report: &'a FinalSemanticAnalysis,
+fn checked_trigger(
+    report: &FinalSemanticAnalysis,
     owner: StmtId,
-) -> &'a crate::final_analysis::CheckedTrigger {
+) -> &crate::final_analysis::CheckedTrigger {
     match report
         .statement(owner)
         .expect("checked Trigger statement")
@@ -140,10 +140,10 @@ fn checked_trigger<'a>(
     }
 }
 
-fn checked_select<'a>(
-    report: &'a FinalSemanticAnalysis,
+fn checked_select(
+    report: &FinalSemanticAnalysis,
     owner: StmtId,
-) -> &'a crate::final_analysis::CheckedSelectStatement {
+) -> &crate::final_analysis::CheckedSelectStatement {
     match report
         .statement(owner)
         .expect("checked Select statement")
@@ -1019,8 +1019,7 @@ fn p17_select_branches_retain_source_order_and_checked_branch_evidence() {
     let expected_event = report
         .checked_entries()
         .entries()
-        .filter_map(crate::entry::CheckedEntryBinding::stateful)
-        .next()
+        .find_map(crate::entry::CheckedEntryBinding::stateful)
         .expect("stateful Entry")
         .event()
         .semantic_type();

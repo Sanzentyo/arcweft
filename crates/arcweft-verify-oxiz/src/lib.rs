@@ -5,8 +5,8 @@
 //! problem through `OxiZ` and normalizes the result.
 
 use arcweft_verify::smt::{
-    ProofExpr, SMT_PROOF_WORK_LIMIT, SmtBackend, SmtCheck, SmtError, SmtLogic, SmtOutcome,
-    SmtProblem, SmtSort, SmtSymbolId,
+    Predicate, ProofExpr, SmtBackend, SmtCheck, SmtError, SmtLogic, SmtOutcome, SmtProblem,
+    SmtSort, SmtSymbolId,
 };
 use oxiz_core::ast::TermId;
 use oxiz_core::smtlib::parse_term;
@@ -14,10 +14,7 @@ use oxiz_solver::{Context, SolverResult};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
-mod affine_bounds;
 mod model;
-mod theory_cases;
-use theory_cases::{Predicate, TheoryCases};
 
 /// Errors specific to the `OxiZ` adapter.
 #[derive(Debug, Error)]
@@ -56,30 +53,24 @@ impl OxizBackend {
         // OxiZ can return a model that violates a common arithmetic constraint
         // when a disjunction is in the same context. Give its theory solver
         // each exact conjunctive case, and prove the query only if all close.
-        let mut cases = TheoryCases::new(&solver_problem.assertions, &solver_problem.symbols);
-        let mut remaining = SMT_PROOF_WORK_LIMIT;
         let mut unknown = None;
-        loop {
-            match cases.next(&mut remaining) {
-                Ok(Some(case)) => {
-                    let checked = check_conjunction(&solver_problem, &case)?;
-                    match checked.outcome {
-                        SmtOutcome::Sat => return Ok(checked),
-                        SmtOutcome::Unknown => unknown = Some(checked),
-                        SmtOutcome::Unsat => {}
-                    }
+        for case in solver_problem.open_cases() {
+            let case = match case {
+                Ok(case) => case,
+                Err(limit) => {
+                    return Ok(
+                        SmtCheck::new(SmtOutcome::Unknown).with_raw_output(limit.to_string())
+                    );
                 }
-                Ok(None) => {
-                    return Ok(unknown.unwrap_or_else(|| {
-                        SmtCheck::new(SmtOutcome::Unsat).with_raw_output("unsat")
-                    }));
-                }
-                Err(()) => {
-                    return Ok(SmtCheck::new(SmtOutcome::Unknown)
-                        .with_raw_output("arithmetic proof case work limit reached"));
-                }
+            };
+            let checked = check_conjunction(&solver_problem, &case)?;
+            match checked.outcome {
+                SmtOutcome::Sat => return Ok(checked),
+                SmtOutcome::Unknown => unknown = Some(checked),
+                SmtOutcome::Unsat => {}
             }
         }
+        Ok(unknown.unwrap_or_else(|| SmtCheck::new(SmtOutcome::Unsat).with_raw_output("unsat")))
     }
 }
 
@@ -87,9 +78,6 @@ fn check_conjunction(
     problem: &SmtProblem,
     assertions: &[Predicate<'_>],
 ) -> Result<SmtCheck, OxizAdapterError> {
-    if affine_bounds::contradicts(assertions) {
-        return Ok(SmtCheck::new(SmtOutcome::Unsat).with_raw_output("unsat"));
-    }
     if assertions
         .iter()
         .any(|predicate| has_wide_integer(predicate.expression))
@@ -236,7 +224,7 @@ fn lower_expr(
     symbols: &BTreeMap<SmtSymbolId, TermId>,
     expr: &ProofExpr,
 ) -> Result<TermId, String> {
-    if let Some(value) = affine_bounds::constant_comparison(Predicate::new(expr, false)) {
+    if let Some(value) = Predicate::new(expr, false).constant_comparison() {
         return Ok(context.terms.mk_bool(value));
     }
     Ok(match expr {

@@ -60,7 +60,7 @@ impl TryFrom<(StyleNumericType, &HirLiteral)> for CheckedStyleNumber {
                 StyleNumericType::Ratio | StyleNumericType::Scalar,
                 HirLiteral::Float(HirFloatLiteral::Value {
                     decimal,
-                    explicit_width: None,
+                    explicit_format: None,
                 }),
             ) => u32::try_from(decimal.to_scaled_i64(3, 1, false)?).map_err(|_| OutOfRange)?,
             (

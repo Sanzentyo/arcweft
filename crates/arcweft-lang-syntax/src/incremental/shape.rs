@@ -59,26 +59,21 @@ impl GrammarShapeNode {
         let syntax_nodes = grammar_nodes_for_paths(&root, &identity_paths)
             .ok_or(GrammarShapeError::InvalidEventPath)?;
         let missing_expected = MissingExpectedByOwner::from_build(build);
-        let mut drafts = Vec::<GrammarShapeDraft>::with_capacity(entries.len());
-        let mut ancestors = Vec::<usize>::new();
-
+        // The index is in preorder. Finish each open ancestor as soon as
+        // the next entry leaves its subtree, keeping sibling order intact.
+        let mut ancestors = Vec::<GrammarShapeDraft>::new();
         for entry in entries {
-            while ancestors.last().is_some_and(|&candidate| {
-                !strict_path_prefix(drafts[candidate].path.elements(), entry.path().elements())
+            while ancestors.last().is_some_and(|parent| {
+                !strict_path_prefix(parent.path.elements(), entry.path().elements())
             }) {
-                ancestors.pop();
-            }
-            let parent = ancestors.last().copied();
-            if parent.is_none() && !drafts.is_empty() {
-                return Err(GrammarShapeError::InvalidParentOrder);
+                GrammarShapeDraft::finish_child(&mut ancestors)?;
             }
             let syntax = syntax_nodes
                 .get(entry.path())
                 .ok_or(GrammarShapeError::InvalidEventPath)?;
             let own_non_trivia_digest = own_token_digest(syntax, entry.path(), &identity_paths)?;
             let recovery_class = recovery_class(&missing_expected, entry.kind(), entry.path());
-            let index = drafts.len();
-            drafts.push(GrammarShapeDraft {
+            ancestors.push(GrammarShapeDraft {
                 path: entry.path().clone(),
                 kind: entry.kind(),
                 role: entry.role(),
@@ -86,13 +81,14 @@ impl GrammarShapeNode {
                 recovery_class,
                 children: Vec::new(),
             });
-            if let Some(parent) = parent {
-                drafts[parent].children.push(index);
-            }
-            ancestors.push(index);
         }
-
-        build_grammar_shape(0, &drafts)
+        while ancestors.len() > 1 {
+            GrammarShapeDraft::finish_child(&mut ancestors)?;
+        }
+        Ok(ancestors
+            .pop()
+            .ok_or(GrammarShapeError::MissingRoot)?
+            .finish())
     }
 
     pub(super) const fn path(&self) -> &GrammarEventPath {
@@ -115,25 +111,32 @@ impl GrammarShapeNode {
         &self.digest
     }
 
+    pub(super) fn preorder(&self) -> impl Iterator<Item = &Self> {
+        let mut pending = Vec::new();
+        std::iter::successors(Some(self), move |node| {
+            pending.extend(node.children.iter().rev());
+            pending.pop()
+        })
+    }
+
     pub(super) fn exactly_equals(&self, other: &Self) -> bool {
-        self.own == other.own
-            && self.children.len() == other.children.len()
-            && self
-                .children
-                .iter()
-                .zip(&other.children)
-                .all(|(left, right)| left.exactly_equals(right))
+        // Arity disambiguates trees with the same preorder of node labels.
+        fn signature(node: &GrammarShapeNode) -> (&GrammarOwnShape, usize) {
+            (node.own(), node.children.len())
+        }
+        self.preorder()
+            .map(signature)
+            .eq(other.preorder().map(signature))
     }
 }
 
-#[derive(Clone, Debug)]
 struct GrammarShapeDraft {
     path: GrammarEventPath,
     kind: GrammarKind,
     role: GrammarRole,
     own_non_trivia_digest: [u8; 16],
     recovery_class: RecoveryClass,
-    children: Vec<usize>,
+    children: Vec<GrammarShapeNode>,
 }
 
 struct MissingExpectedByOwner<'build> {
@@ -154,49 +157,51 @@ impl<'build> MissingExpectedByOwner<'build> {
     }
 }
 
-fn build_grammar_shape(
-    index: usize,
-    drafts: &[GrammarShapeDraft],
-) -> Result<GrammarShapeNode, GrammarShapeError> {
-    let draft = drafts
-        .get(index)
-        .ok_or(GrammarShapeError::InvalidParentOrder)?;
-    let children = draft
-        .children
-        .iter()
-        .map(|&child| build_grammar_shape(child, drafts))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut child_roles = blake3::Hasher::new();
-    child_roles.update(b"arcweft-grammar-child-roles-v1\0");
-    for child in &children {
-        hash_u16(&mut child_roles, child.own.kind as u16);
-        hash_u16(&mut child_roles, role_class_tag(child.role_class()));
+impl GrammarShapeDraft {
+    fn finish_child(ancestors: &mut Vec<Self>) -> Result<(), GrammarShapeError> {
+        let child = ancestors
+            .pop()
+            .ok_or(GrammarShapeError::InvalidParentOrder)?;
+        let parent = ancestors
+            .last_mut()
+            .ok_or(GrammarShapeError::InvalidParentOrder)?;
+        parent.children.push(child.finish());
+        Ok(())
     }
-    let child_role_hash = child_roles.finalize();
-    let mut ordered_child_role_digest = [0_u8; 16];
-    ordered_child_role_digest.copy_from_slice(&child_role_hash.as_bytes()[..16]);
 
-    let own = GrammarOwnShape {
-        kind: draft.kind,
-        role: draft.role.class(),
-        own_non_trivia_digest: draft.own_non_trivia_digest,
-        ordered_child_role_digest,
-        recovery_class: draft.recovery_class,
-    };
-    let mut full = blake3::Hasher::new();
-    hash_grammar_own_shape(&mut full, &own);
-    for child in &children {
-        full.update(&child.digest);
+    fn finish(self) -> GrammarShapeNode {
+        let children = self.children;
+        let mut child_roles = blake3::Hasher::new();
+        child_roles.update(b"arcweft-grammar-child-roles-v1\0");
+        for child in &children {
+            hash_u16(&mut child_roles, child.own.kind as u16);
+            hash_u16(&mut child_roles, role_class_tag(child.role_class()));
+        }
+        let child_role_hash = child_roles.finalize();
+        let mut ordered_child_role_digest = [0_u8; 16];
+        ordered_child_role_digest.copy_from_slice(&child_role_hash.as_bytes()[..16]);
+
+        let own = GrammarOwnShape {
+            kind: self.kind,
+            role: self.role.class(),
+            own_non_trivia_digest: self.own_non_trivia_digest,
+            ordered_child_role_digest,
+            recovery_class: self.recovery_class,
+        };
+        let mut full = blake3::Hasher::new();
+        hash_grammar_own_shape(&mut full, &own);
+        for child in &children {
+            full.update(&child.digest);
+        }
+        let digest = *full.finalize().as_bytes();
+
+        GrammarShapeNode {
+            path: self.path,
+            own,
+            children,
+            digest,
+        }
     }
-    let digest = *full.finalize().as_bytes();
-
-    Ok(GrammarShapeNode {
-        path: draft.path.clone(),
-        own,
-        children,
-        digest,
-    })
 }
 
 fn own_token_digest(
@@ -224,14 +229,26 @@ fn hash_owned_tokens(
     identity_paths: &HashSet<GrammarEventPath>,
     hasher: &mut blake3::Hasher,
 ) -> Result<(), GrammarShapeError> {
-    for (index, element) in syntax.children_with_tokens().enumerate() {
+    let mut parents = Vec::new();
+    let mut children = syntax.children_with_tokens().enumerate();
+    loop {
+        let Some((index, element)) = children.next() else {
+            let Some(parent) = parents.pop() else {
+                return Ok(());
+            };
+            children = parent;
+            path.pop();
+            continue;
+        };
         let index = u32::try_from(index).map_err(|_| GrammarShapeError::ChildIndexExhausted)?;
-        path.push(index);
         match element {
             rowan::NodeOrToken::Node(child) => {
-                let child_path = GrammarEventPath::from_elements(path.clone().into_boxed_slice());
-                if !identity_paths.contains(&child_path) {
-                    hash_owned_tokens(&child, path.clone(), identity_paths, hasher)?;
+                path.push(index);
+                if identity_paths.contains(path.as_slice()) {
+                    path.pop();
+                } else {
+                    parents.push(children);
+                    children = child.children_with_tokens().enumerate();
                 }
             }
             rowan::NodeOrToken::Token(token) => {
@@ -241,9 +258,7 @@ fn hash_owned_tokens(
                 }
             }
         }
-        path.pop();
     }
-    Ok(())
 }
 
 fn recovery_class(

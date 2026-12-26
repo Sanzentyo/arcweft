@@ -1,35 +1,36 @@
 use crate::awbc::schema::AwbcTypeId;
 use crate::effect::LineEffectRequest;
 use crate::entry::RuntimeCallableExecutableCode;
-use crate::line_task::{ChildCancelPolicy, ChildJoinPolicy, LineTaskGroup, LineTaskWorkTag};
+use crate::line_task::{ChildCancelPolicy, ChildJoinPolicy, LineTaskWorkTag};
 use crate::observation::RuntimeObservationState;
 use crate::pattern::RuntimePattern;
-use crate::plan::code::RuntimeCodeOwner;
 use crate::plan::{
     EntryRuntimeId, FlowEvent, FlowOp, FlowRuntimeId, RuntimeEntryTarget,
     RuntimeFunctionInputSource, RuntimeFunctionSiteBody, RuntimePlan,
 };
 use crate::pure::{RuntimeCallBackend, VmRuntimePureCallBackend};
 use crate::root::{
-    RootCallableEvaluationError, RootEventInput, RootRuntime, RootRuntimeError,
-    RootStartupContract, RuntimeCommandEnvelope,
+    RootCallableEvaluationError, RootRuntime, RootRuntimeError, RootStartupContract,
+    RuntimeCommandEnvelope,
 };
 use crate::runtime_id::{DialogueActivationId, RuntimePersistentFiberId};
 use crate::runtime_id::{RuntimeFormatAttemptId, RuntimePlanTypeId};
 use crate::step::{
     RuntimeDiagnostic, RuntimeDiagnosticCategory, RuntimeStepInput, RuntimeStepMode,
-    RuntimeStepOptions, RuntimeStepOutput, RuntimeStepResult, RuntimeStepStats,
+    RuntimeStepOptions, RuntimeStepOutput, RuntimeStepProgress, RuntimeStepResult,
     RuntimeStepStopReason,
 };
 use crate::stream::{
     RuntimeStreamEvent, StreamMatchArm, StreamOp, StreamRuntimeId, StreamRuntimeState,
 };
+#[cfg(test)]
+use crate::task::TaskPolicy;
 use crate::task::{
-    CancelScopeId, GenerationId, NeedId, NeedProducerOwnedTaskEventDisposition,
-    NeedProducerRegistry, RuntimeNeedPublication, TaskCorrelation, TaskEvent, TaskEventKind,
-    TaskId, TaskKey, TaskPolicy, TaskPriority, TaskPublicationCursor, TaskSpec,
-    normalize_runtime_need_states,
+    GenerationId, NeedProducerOwnedTaskEventDisposition, NeedProducerRegistry,
+    RuntimeNeedPublication, TaskCorrelation, TaskEvent, TaskEventKind, TaskId,
+    TaskPublicationCursor, TaskSpec, normalize_runtime_need_states,
 };
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::{
     RuntimeCallableValue, RuntimeCallableZeroArgInvocationProof,
     RuntimeDialogueContentEffectBinding, RuntimeEnv, RuntimeEvalError, RuntimeExpr,
@@ -71,6 +72,7 @@ mod registry;
 mod rollback;
 mod root;
 mod save;
+pub use rollback::NativeSnapshotError;
 pub use save::{NativeEngineSaveError, NativeEngineSaveSnapshot};
 #[cfg(test)]
 mod root_initialization_tests;
@@ -170,12 +172,12 @@ pub struct Engine<
     task_request_quota_remaining: usize,
     #[serde(skip)]
     scalar_step_charge: Option<NativeScalarStepCharge>,
-    #[serde(with = "save::ordered_rows")]
+    #[serde(with = "crate::ordered_rows")]
     need_publications: BTreeMap<crate::task::TaskCorrelation, VecDeque<RuntimeNeedPublication<P>>>,
-    #[serde(with = "save::ordered_rows")]
+    #[serde(with = "crate::ordered_rows")]
     latest_need_publications:
         BTreeMap<crate::task::TaskCorrelation, crate::task::RuntimeNeedPublicationRollbackImage>,
-    #[serde(with = "save::ordered_rows")]
+    #[serde(with = "crate::ordered_rows")]
     need_publication_frontiers: BTreeMap<crate::task::TaskCorrelation, TaskPublicationCursor>,
     main_launch: NativeMainLaunch,
     root: Option<R>,
@@ -187,7 +189,7 @@ pub struct Engine<
     next_fiber_id: u64,
     next_scheduled_scope_sequence: u64,
     flow_defer_frontier: crate::scope::RuntimeDeferRegistrationFrontier,
-    #[serde(with = "save::ordered_rows")]
+    #[serde(with = "crate::ordered_rows")]
     dialogue_occurrences: BTreeMap<
         (
             RuntimePersistentFiberId,
@@ -207,6 +209,7 @@ pub struct Engine<
     pure_helper_i64_call_shapes: Vec<bool>,
     audio_epoch: u64,
     next_audio_sequence: u64,
+    next_choice_instance: crate::runtime_id::RuntimeIdCursor,
     next_host_call_sequence: u64,
 }
 
@@ -285,6 +288,7 @@ impl<N: Clone, R: Clone, F: Clone, Actions: Clone, Presentation: Clone, Program:
             pure_helper_i64_call_shapes: self.pure_helper_i64_call_shapes.clone(),
             audio_epoch: self.audio_epoch,
             next_audio_sequence: self.next_audio_sequence,
+            next_choice_instance: self.next_choice_instance,
             next_host_call_sequence: self.next_host_call_sequence,
         }
     }
@@ -402,6 +406,7 @@ impl FlowFiber {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn release_presentation_scope<V>(
         &mut self,
         ledger: &mut crate::presentation::resources::PresentationLedger<V>,
@@ -619,23 +624,21 @@ impl FlowFiber {
     fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FlowFiberRollbackImage, String> {
-        self.frame
-            .admit_owned_values(
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-                None,
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<FlowFiberRollbackImage, AwbcRuntimeValueSnapshotError> {
+        self.frame.admit_owned_values(
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+            None,
+        )?;
         self.snapshot_with_admitted_values(owner)
     }
 
     fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FlowFiberRollbackImage, String> {
+    ) -> Result<FlowFiberRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.snapshot_with_admitted_frame(&self.frame, owner)
     }
 
@@ -643,7 +646,7 @@ impl FlowFiber {
         &self,
         frame: &NativeFlowExecutionFrame,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FlowFiberRollbackImage, String> {
+    ) -> Result<FlowFiberRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(FlowFiberRollbackImage {
             frame: frame.snapshot_with_admitted_values(owner)?,
             id: self.id,
@@ -658,7 +661,7 @@ impl FlowFiber {
     fn from_rollback_image(
         image: FlowFiberRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         image.try_map_frame(|frame| {
             NativeFlowExecutionFrame::from_image_with_admitted_values(frame, owner)
         })
@@ -671,11 +674,14 @@ impl<V, P, O, C, A, S, G> NativeFlowExecutionFrame<V, P, O, C, A, S, G> {
         &self.program
     }
 
-    fn ensure_program_owner(&self, owner: &crate::task::RuntimeProgramOwner) -> Result<(), String> {
+    fn ensure_program_owner(
+        &self,
+        owner: &crate::task::RuntimeProgramOwner,
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         if self.program.same_program(owner) {
             Ok(())
         } else {
-            Err("execution frame belongs to a different original executable".into())
+            Err(NativeSnapshotError::ForeignFrameOwner.into())
         }
     }
 }
@@ -732,12 +738,9 @@ impl NativeFlowExecutionFrame {
                     Ok(views) => (Some(views), None),
                     Err(error) => (None, Some(error)),
                 },
-                crate::task::RuntimeProgramOwner::Awbc(_) => (
-                    None,
-                    Some(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: "native queued work has no original Plan executable".into(),
-                    }),
-                ),
+                crate::task::RuntimeProgramOwner::Awbc(_) => {
+                    (None, Some(NativeSnapshotError::MissingPlan.into()))
+                }
             };
             views
                 .into_iter()
@@ -761,22 +764,21 @@ impl NativeFlowExecutionFrame {
     fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativeFlowExecutionFrameRollbackImage, String> {
+    ) -> Result<NativeFlowExecutionFrameRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.admit_owned_values(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             ),
             None,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.snapshot_with_admitted_values(owner)
     }
 
     fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativeFlowExecutionFrameRollbackImage, String> {
+    ) -> Result<NativeFlowExecutionFrameRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.snapshot_detached_with_admitted_values(owner)
             .map(|frame| frame.bind_program(owner.clone()))
     }
@@ -784,7 +786,7 @@ impl NativeFlowExecutionFrame {
     fn snapshot_detached_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativeFlowExecutionFrameRollbackImage<()>, String> {
+    ) -> Result<NativeFlowExecutionFrameRollbackImage<()>, AwbcRuntimeValueSnapshotError> {
         self.ensure_program_owner(owner)?;
         Ok(NativeFlowExecutionFrameRollbackImage {
             program: (),
@@ -794,12 +796,12 @@ impl NativeFlowExecutionFrame {
                 .pending_ops
                 .iter()
                 .map(|op| NativePendingWorkRollbackImage::from_admitted_live(op, owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             control_stack: self
                 .control_stack
                 .iter()
                 .map(|entry| entry.inert_rollback_image(owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             await_observer: self
                 .await_observer
                 .as_ref()
@@ -816,7 +818,7 @@ impl NativeFlowExecutionFrame {
                 .stream_states
                 .iter()
                 .map(|(id, state)| Ok((id.clone(), state.snapshot_admitted(owner)?)))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             invocation_result: self
                 .invocation_result
                 .as_ref()
@@ -825,7 +827,6 @@ impl NativeFlowExecutionFrame {
                         value, owner,
                     )
                     .map(|snapshot| (*program, snapshot))
-                    .map_err(|error| error.to_string())
                 })
                 .transpose()?,
             selected_dialogue_result: self
@@ -835,7 +836,6 @@ impl NativeFlowExecutionFrame {
                     crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
                         value, owner,
                     )
-                    .map_err(|error| error.to_string())
                 })
                 .transpose()?,
             pending_child_line_operation: self
@@ -856,23 +856,21 @@ impl NativeFlowExecutionFrame {
     fn from_rollback_image(
         image: NativeFlowExecutionFrameRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_owned_values(
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-                None,
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_owned_values(
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+            None,
+        )?;
         Self::from_image_with_admitted_values(image, owner)
     }
 
     fn from_image_with_admitted_values(
         image: NativeFlowExecutionFrameRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         image.ensure_program_owner(owner)?;
         Ok(Self {
             program: image.program,
@@ -882,12 +880,12 @@ impl NativeFlowExecutionFrame {
                 .pending_ops
                 .into_iter()
                 .map(|op| op.into_admitted_live(owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             control_stack: image
                 .control_stack
                 .into_iter()
                 .map(|entry| FlowControlStackEntry::from_rollback_image(entry, owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             await_observer: image
                 .await_observer
                 .map(|state| {
@@ -901,23 +899,18 @@ impl NativeFlowExecutionFrame {
                 .stream_states
                 .into_iter()
                 .map(|(id, state)| Ok((id, StreamRuntimeState::from_rollback_image(state, owner)?)))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             invocation_result: image
                 .invocation_result
                 .map(|(root, value)| {
                     value
                         .into_admitted_runtime_value(owner)
                         .map(|value| (root, value))
-                        .map_err(|error| error.to_string())
                 })
                 .transpose()?,
             selected_dialogue_result: image
                 .selected_dialogue_result
-                .map(|saved| {
-                    saved
-                        .into_admitted_runtime_value(owner)
-                        .map_err(|error| error.to_string())
-                })
+                .map(|saved| saved.into_admitted_runtime_value(owner))
                 .transpose()?,
             pending_child_line_operation: image
                 .pending_child_line_operation
@@ -1372,7 +1365,7 @@ impl NativeFormatAttemptFrame {
     fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativeFormatAttemptRollbackImage, String> {
+    ) -> Result<NativeFormatAttemptRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(NativeFormatAttemptRollbackImage {
             attempt: self.attempt,
             context: self.context.clone(),
@@ -1386,38 +1379,42 @@ impl NativeFormatAttemptFrame {
                             crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
                                 value, owner,
                             )
-                            .map_err(|error| error.to_string())
                         })
                         .transpose()
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             first_recoverable: self.first_recoverable.clone(),
             next_operand: self.next_operand,
-            active: self
-                .active
-                .as_ref()
-                .map(
-                    |active| -> Result<NativeFormatOperandRollbackImage, String> {
-                        Ok(NativeFormatOperandRollbackImage {
-                            source: active.source.clone(),
-                            caller_pending_ops: active
-                                .caller_pending_ops
-                                .iter()
-                                .map(|op| {
-                                    NativePendingWorkRollbackImage::from_admitted_live(op, owner)
-                                })
-                                .collect::<Result<_, String>>()?,
-                        })
-                    },
-                )
-                .transpose()?,
+            active:
+                self.active
+                    .as_ref()
+                    .map(
+                        |active| -> Result<
+                            NativeFormatOperandRollbackImage,
+                            AwbcRuntimeValueSnapshotError,
+                        > {
+                            Ok(NativeFormatOperandRollbackImage {
+                                source: active.source.clone(),
+                                caller_pending_ops: active
+                                    .caller_pending_ops
+                                    .iter()
+                                    .map(|op| {
+                                        NativePendingWorkRollbackImage::from_admitted_live(
+                                            op, owner,
+                                        )
+                                    })
+                                    .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
+                            })
+                        },
+                    )
+                    .transpose()?,
         })
     }
 
     fn from_rollback_image(
         image: NativeFormatAttemptRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             attempt: image.attempt,
             context: image.context,
@@ -1426,28 +1423,26 @@ impl NativeFormatAttemptFrame {
                 .into_iter()
                 .map(|value| {
                     value
-                        .map(|saved| {
-                            saved
-                                .into_admitted_runtime_value(owner)
-                                .map_err(|error| error.to_string())
-                        })
+                        .map(|saved| saved.into_admitted_runtime_value(owner))
                         .transpose()
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             first_recoverable: image.first_recoverable,
             next_operand: image.next_operand,
             active: image
                 .active
-                .map(|active| -> Result<NativeFormatOperandFrame, String> {
-                    Ok(NativeFormatOperandFrame {
-                        source: active.source,
-                        caller_pending_ops: active
-                            .caller_pending_ops
-                            .into_iter()
-                            .map(|op| op.into_admitted_live(owner))
-                            .collect::<Result<_, String>>()?,
-                    })
-                })
+                .map(
+                    |active| -> Result<NativeFormatOperandFrame, AwbcRuntimeValueSnapshotError> {
+                        Ok(NativeFormatOperandFrame {
+                            source: active.source,
+                            caller_pending_ops: active
+                                .caller_pending_ops
+                                .into_iter()
+                                .map(|op| op.into_admitted_live(owner))
+                                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
+                        })
+                    },
+                )
                 .transpose()?,
         })
     }
@@ -1542,7 +1537,7 @@ impl FlowControlStackEntry {
     fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FlowControlStackEntryRollbackImage, String> {
+    ) -> Result<FlowControlStackEntryRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(match &self.kind {
             FlowControlStackEntryKind::FormatAttempt(frame) => {
                 FlowControlStackEntryRollbackImage::FormatAttempt(
@@ -1559,7 +1554,7 @@ impl FlowControlStackEntry {
                         .caller_pending_ops
                         .iter()
                         .map(|op| NativePendingWorkRollbackImage::from_admitted_live(op, owner))
-                        .collect::<Result<_, String>>()?,
+                        .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     continuation,
                 })
             }
@@ -1598,7 +1593,7 @@ impl FlowControlStackEntry {
     fn from_rollback_image(
         image: FlowControlStackEntryRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let kind = match image {
             FlowControlStackEntryRollbackImage::Scope {
                 origin,
@@ -1646,7 +1641,7 @@ impl FlowControlStackEntry {
                     caller_pending_ops: caller_pending_ops
                         .into_iter()
                         .map(|op| op.into_admitted_live(owner))
-                        .collect::<Result<_, String>>()?,
+                        .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     continuation,
                 })
             }
@@ -1745,13 +1740,10 @@ impl FunctionReturnContinuation {
     fn snapshot_with_admitted_packet(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FunctionReturnContinuationRollbackImage, String> {
+    ) -> Result<FunctionReturnContinuationRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(match self {
             Self::Expression => {
-                return Err(
-                    "a synchronous expression invocation has no suspended return continuation"
-                        .into(),
-                );
+                return Err(NativeSnapshotError::SynchronousInvocation.into());
             }
             Self::RootInitializer { entry } => {
                 FunctionReturnContinuationRollbackImage::RootInitializer {
@@ -1771,8 +1763,7 @@ impl FunctionReturnContinuation {
                 FunctionReturnContinuationRollbackImage::CallableDefault {
                     pending: crate::value::RuntimeCallablePendingSnapshot::from_live_admitted(
                         pending, owner,
-                    )
-                    .map_err(|error| error.to_string())?,
+                    )?,
                     source: source.clone(),
                 }
             }
@@ -1787,29 +1778,24 @@ impl FunctionReturnContinuation {
         image: FunctionReturnContinuationRollbackImage,
         site: crate::runtime_id::RuntimeFunctionSiteId,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_header_and_packet(
-                site,
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_header_and_packet(
+            site,
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+        )?;
         Self::from_image_with_admitted_packet(image, owner)
     }
 
     fn from_image_with_admitted_packet(
         image: FunctionReturnContinuationRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(match image {
             FunctionReturnContinuationRollbackImage::Expression => {
-                return Err(
-                    "a synchronous expression invocation cannot resume without its live evaluator"
-                        .into(),
-                );
+                return Err(NativeSnapshotError::SynchronousInvocation.into());
             }
             FunctionReturnContinuationRollbackImage::RootInitializer { entry } => {
                 Self::RootInitializer { entry }
@@ -1825,9 +1811,7 @@ impl FunctionReturnContinuation {
             }
             FunctionReturnContinuationRollbackImage::CallableDefault { pending, source } => {
                 Self::CallableDefault {
-                    pending: pending
-                        .into_live_admitted(owner)
-                        .map_err(|error| error.to_string())?,
+                    pending: pending.into_live_admitted(owner)?,
                     source,
                 }
             }
@@ -1911,7 +1895,7 @@ pub enum FlowFiberStatus<A = AwaitState, M = WaitingManyStatus, H = HostCallStat
     HostCall(H),
     Choice(C),
     Done(FlowExit),
-    Failed(String),
+    Failed(RuntimeDiagnostic),
 }
 
 type FlowFiberStatusRollbackImage = FlowFiberStatus<
@@ -1952,7 +1936,7 @@ impl FlowFiberStatus {
     fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<FlowFiberStatusRollbackImage, String> {
+    ) -> Result<FlowFiberStatusRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(match self {
             Self::Running => FlowFiberStatusRollbackImage::Running,
             Self::ActionWaiting(state) => {
@@ -1984,13 +1968,13 @@ impl FlowFiberStatus {
                 state
                     .continuation()
                     .cloned()
-                    .ok_or("observed HostCall has no Native continuation")?,
+                    .ok_or(NativeSnapshotError::MissingHostCall)?,
             ),
             Self::Choice(state) => FlowFiberStatusRollbackImage::Choice(
                 state
                     .continuation()
                     .cloned()
-                    .ok_or("observed Choice has no Native continuation")?,
+                    .ok_or(NativeSnapshotError::MissingChoice)?,
             ),
             Self::Done(exit) => FlowFiberStatusRollbackImage::Done(exit.clone()),
             Self::Failed(message) => FlowFiberStatusRollbackImage::Failed(message.clone()),
@@ -2000,7 +1984,7 @@ impl FlowFiberStatus {
     fn from_image_with_admitted_values(
         image: FlowFiberStatusRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(match image {
             FlowFiberStatusRollbackImage::Running => Self::Running,
             FlowFiberStatusRollbackImage::ActionWaiting(state) => Self::ActionWaiting(state),
@@ -2040,7 +2024,7 @@ impl StreamRuntimeState {
     fn snapshot_admitted(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<StreamRuntimeStateRollbackImage, String> {
+    ) -> Result<StreamRuntimeStateRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(StreamRuntimeStateRollbackImage {
             id: self.id.clone(),
             queue: self
@@ -2051,9 +2035,8 @@ impl StreamRuntimeState {
                         value.value(),
                         owner,
                     )
-                    .map_err(|error| error.to_string())
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             closed: self.closed,
             emitted_count: self.emitted_count,
         })
@@ -2062,19 +2045,14 @@ impl StreamRuntimeState {
     fn from_rollback_image(
         image: StreamRuntimeStateRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             id: image.id,
             queue: image
                 .queue
                 .into_iter()
-                .map(|saved| {
-                    saved
-                        .into_admitted_runtime_value(owner)
-                        .map(RuntimePayload)
-                        .map_err(|error| error.to_string())
-                })
-                .collect::<Result<_, String>>()?,
+                .map(|saved| saved.into_admitted_runtime_value(owner).map(RuntimePayload))
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             closed: image.closed,
             emitted_count: image.emitted_count,
         })
@@ -2142,7 +2120,7 @@ impl AwaitState {
     fn inert_rollback_image(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<AwaitStateRollbackImage, String> {
+    ) -> Result<AwaitStateRollbackImage, AwbcRuntimeValueSnapshotError> {
         rollback::SuspendedValues::admit_suspended_values(
             self,
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
@@ -2150,43 +2128,38 @@ impl AwaitState {
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             ),
             None,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.snapshot_with_admitted_values(owner)
     }
 
     fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<AwaitStateRollbackImage, String> {
+    ) -> Result<AwaitStateRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(AwaitStateRollbackImage {
             source_context: self.source_context.clone(),
             source: self.source.clone(),
             handle: crate::task::RuntimeNeedHandleSaveSnapshot::from_live_admitted(
                 &self.handle,
                 Some(owner),
-            )
-            .map_err(|error| error.to_string())?,
+            )?,
             observed_through: self.observed_through,
             queued: self
                 .queued
                 .iter()
                 .map(|publication| publication.snapshot_admitted(owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
         })
     }
 
     fn from_image_with_admitted_values(
         image: AwaitStateRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(Self {
             source_context: image.source_context,
             source: image.source,
-            handle: image
-                .handle
-                .into_live_admitted(owner)
-                .map_err(|error| error.to_string())?,
+            handle: image.handle.into_live_admitted(owner)?,
             observed_through: image.observed_through,
             queued: image
                 .queued
@@ -2194,7 +2167,7 @@ impl AwaitState {
                 .map(|publication| {
                     RuntimeNeedPublication::from_admitted_rollback_image(publication, owner)
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
         })
     }
 }
@@ -2298,10 +2271,9 @@ impl AwaitManyState {
     fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<AwaitManyStateRollbackImage, String> {
+    ) -> Result<AwaitManyStateRollbackImage, AwbcRuntimeValueSnapshotError> {
         let image = |value: &RuntimeValue| {
             crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner)
-                .map_err(|error| error.to_string())
         };
         Ok(AwaitManyStateRollbackImage {
             source: self.source.clone(),
@@ -2309,14 +2281,13 @@ impl AwaitManyState {
             base: crate::task::RuntimeNeedHandleSaveSnapshot::from_live_admitted(
                 &self.base,
                 Some(owner),
-            )
-            .map_err(|error| error.to_string())?,
+            )?,
             captured: self.captured.iter().map(image).collect::<Result<_, _>>()?,
             items: self
                 .items
                 .iter()
                 .map(image)
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             next_index: self.next_index,
             in_flight: self
                 .in_flight
@@ -2328,11 +2299,10 @@ impl AwaitManyState {
                         handle: crate::task::RuntimeNeedHandleSaveSnapshot::from_live_admitted(
                             &flight.handle,
                             Some(owner),
-                        )
-                        .map_err(|error| error.to_string())?,
+                        )?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             results: self
                 .results
                 .iter()
@@ -2342,26 +2312,21 @@ impl AwaitManyState {
                         .map(|value| image(value.value()))
                         .transpose()
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
         })
     }
 
     fn from_image_with_admitted_values(
         image: AwaitManyStateRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let value = |saved: crate::value::AwbcRuntimeValueSnapshot| {
-            saved
-                .into_admitted_runtime_value(owner)
-                .map_err(|error| error.to_string())
+            saved.into_admitted_runtime_value(owner)
         };
         Ok(Self {
             source: image.source,
             source_context: image.source_context,
-            base: image
-                .base
-                .into_live_admitted(owner)
-                .map_err(|error| error.to_string())?,
+            base: image.base.into_live_admitted(owner)?,
             captured: image
                 .captured
                 .into_iter()
@@ -2371,7 +2336,7 @@ impl AwaitManyState {
                 .items
                 .into_iter()
                 .map(value)
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             next_index: image.next_index,
             in_flight: image
                 .in_flight
@@ -2380,13 +2345,10 @@ impl AwaitManyState {
                     Ok(AwaitManyInFlight {
                         index: flight.index,
                         observed_through: flight.observed_through,
-                        handle: flight
-                            .handle
-                            .into_live_admitted(owner)
-                            .map_err(|error| error.to_string())?,
+                        handle: flight.handle.into_live_admitted(owner)?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             results: image
                 .results
                 .into_iter()
@@ -2395,7 +2357,7 @@ impl AwaitManyState {
                         .map(|saved| value(saved).map(RuntimePayload))
                         .transpose()
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
         })
     }
 }
@@ -2428,36 +2390,8 @@ pub struct AwaitManyProgress {
     pub total: usize,
 }
 
-impl WaitingManyStatus {
-    fn runtime_status_label(&self) -> String {
-        match self {
-            Self::Native(state) => format!(
-                "waiting_many {} {}/{}",
-                state.base.correlation().task_id,
-                state.results.iter().filter(|value| value.is_some()).count(),
-                state.results.len()
-            ),
-            Self::Observed(progress) => format!(
-                "waiting_many {} {}/{}",
-                progress.task, progress.completed, progress.total
-            ),
-            Self::Program(state) => format!(
-                "waiting_many {} {}/{}",
-                state.base.correlation().task_id,
-                state
-                    .results
-                    .iter()
-                    .filter(|result| result.is_some())
-                    .count(),
-                state.results.len()
-            ),
-        }
-    }
-
-    fn debug_status_label(&self) -> String {
-        self.runtime_status_label()
-    }
-}
+mod status;
+pub use status::FlowStepState;
 
 /// Terminal flow result observed by the minimal runtime.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -2466,78 +2400,57 @@ pub enum FlowExit {
     Return(String),
 }
 
+/// Outcome of a bounded observation, independent of the presentation of a fiber.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowRunOutcome {
+    /// A budget boundary, wait or suspension. The invocation is still live.
+    Pending,
+    /// The invocation has reached its normal exit.
+    Completed,
+    /// The invocation ended in an execution failure.
+    Failed,
+}
+
 impl FlowFiberStatus {
-    pub fn status_label(&self, style: FlowStatusLabelStyle) -> String {
-        match style {
-            FlowStatusLabelStyle::Runtime => self.runtime_status_label(),
-            FlowStatusLabelStyle::Debug => self.debug_status_label(),
-            FlowStatusLabelStyle::Compact => self.compact_status_label(),
+    /// Authored Flow result, when this observation ends with an explicit return.
+    #[must_use]
+    pub fn returned(&self) -> Option<&str> {
+        match self {
+            Self::Done(exit) => exit.returned(),
+            _ => None,
         }
     }
 
-    fn runtime_status_label(&self) -> String {
+    /// Classifies the observation without serializing or cloning the execution state.
+    pub const fn outcome(&self) -> FlowRunOutcome {
         match self {
-            Self::Running => "running".to_owned(),
-            Self::ActionWaiting(_) => "action_waiting".to_owned(),
-            Self::DurationWaiting(wait) => {
-                format!("duration_waiting {}ns", wait.remaining().as_nanos())
-            }
-            Self::Dialogue(_) => "dialogue".to_owned(),
-            Self::NeedWaiting(state) => format!("need_waiting {}", state.handle.need_id()),
-            Self::WaitingMany(state) => state.runtime_status_label(),
-            Self::HostCall(state) => format!("host_call {}", state.id.0),
-            Self::Choice(state) => {
-                format!("choice {}", state.id().unwrap_or("-"))
-            }
-            Self::Done(exit) => exit.runtime_status_label(),
-            Self::Failed(message) => format!("failed {message}"),
-        }
-    }
-
-    fn debug_status_label(&self) -> String {
-        match self {
-            Self::Running => "running".to_owned(),
-            Self::ActionWaiting(_) => "action_waiting".to_owned(),
-            Self::DurationWaiting(wait) => {
-                format!("duration_waiting {}ns", wait.remaining().as_nanos())
-            }
-            Self::Dialogue(_) => "dialogue".to_owned(),
-            Self::NeedWaiting(state) => format!("need_waiting {}", state.handle.need_id()),
-            Self::WaitingMany(state) => state.debug_status_label(),
-            Self::HostCall(state) => format!("host_call {}", state.id.0),
-            Self::Choice(state) => {
-                format!("choice {}", state.id().unwrap_or("-"))
-            }
-            Self::Done(exit) => format!("done {exit:?}"),
-            Self::Failed(message) => format!("failed {message}"),
-        }
-    }
-
-    fn compact_status_label(&self) -> String {
-        match self {
-            Self::Running => "running".to_owned(),
-            Self::ActionWaiting(_) => "action_waiting".to_owned(),
-            Self::DurationWaiting(_) => "duration_waiting".to_owned(),
-            Self::Dialogue(_) => "dialogue".to_owned(),
-            Self::NeedWaiting(_) => "need_waiting".to_owned(),
-            Self::WaitingMany(_) => "waiting_many".to_owned(),
-            Self::HostCall(_) => "host_call".to_owned(),
-            Self::Choice(_) => "choice".to_owned(),
-            Self::Done(exit) => exit.compact_status_label(),
-            Self::Failed(message) => format!("failed:{message}"),
+            Self::Done(_) => FlowRunOutcome::Completed,
+            Self::Failed(_) => FlowRunOutcome::Failed,
+            Self::Running
+            | Self::ActionWaiting(_)
+            | Self::DurationWaiting(_)
+            | Self::Dialogue(_)
+            | Self::NeedWaiting(_)
+            | Self::WaitingMany(_)
+            | Self::HostCall(_)
+            | Self::Choice(_) => FlowRunOutcome::Pending,
         }
     }
 }
 
 impl FlowExit {
-    fn runtime_status_label(&self) -> String {
+    /// The explicit Flow return value, independent of its display label.
+    #[must_use]
+    pub fn returned(&self) -> Option<&str> {
         match self {
-            Self::Done => "done".to_owned(),
-            Self::Return(value) => format!("done return {value}"),
+            Self::Done => None,
+            Self::Return(value) => Some(value),
         }
     }
 
-    fn compact_status_label(&self) -> String {
+    #[must_use]
+    pub fn status_label(&self) -> String {
         match self {
             Self::Done => "done".to_owned(),
             Self::Return(value) => format!("done return {value}"),
@@ -2583,7 +2496,9 @@ fn pure_helper_i64_call_shapes(plan: &RuntimePlan) -> Vec<bool> {
 }
 
 impl Engine {
-    fn inert_rollback_image(&self) -> Result<NativeEngineRollbackImage, String> {
+    fn inert_rollback_image(
+        &self,
+    ) -> Result<NativeEngineRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.inert_rollback_image_with_dialogue(
             None,
             crate::entry::RuntimeSchemaLimits::engine_default(),
@@ -2600,7 +2515,7 @@ impl Engine {
             NativeEngineRollbackImage,
             crate::value::RuntimeRetainedValueAdmission,
         ),
-        String,
+        AwbcRuntimeValueSnapshotError,
     > {
         let inline = self.inline_dialogue_execution();
         let suspended = inline.suspended_frame();
@@ -2613,8 +2528,7 @@ impl Engine {
         let owner = crate::task::RuntimeProgramOwner::Plan(Arc::clone(&self.plan));
         let mut admission =
             crate::value::RuntimeRetainedValueAdmission::for_program(owner.clone(), limits);
-        self.admit_live_fiber_values(&mut admission, None, transaction)
-            .map_err(|error| error.to_string())?;
+        self.admit_live_fiber_values(&mut admission, None, transaction)?;
         let dialogue_activations = self.dialogue_activations.inert_rollback_image(
             &owner,
             &mut admission,
@@ -2628,20 +2542,13 @@ impl Engine {
             plan: Arc::clone(&self.plan),
             format_context: self.format_context.clone(),
             generation: self.generation,
-            need_producers: self
-                .need_producers
-                .snapshot_admitted(&owner)
-                .map_err(|error| error.to_string())?,
-            actions: self
-                .actions
-                .snapshot_admitted(&owner)
-                .map_err(|error| error.to_string())?,
+            need_producers: self.need_producers.snapshot_admitted(&owner)?,
+            actions: self.actions.snapshot_admitted(&owner)?,
             presentation: self
                 .presentation
                 .as_ref()
                 .map(|ledger| ledger.snapshot_admitted())
-                .transpose()
-                .map_err(|error| error.to_string())?,
+                .transpose()?,
             task_request_quota_remaining: self.task_request_quota_remaining,
             scalar_step_charge: self.scalar_step_charge,
             need_publications: self
@@ -2649,14 +2556,14 @@ impl Engine {
                 .iter()
                 .map(|(need, queue)| {
                     Ok((
-                        need.clone(),
+                        *need,
                         queue
                             .iter()
                             .map(publication_image)
-                            .collect::<Result<_, String>>()?,
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     ))
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             latest_need_publications: self.latest_need_publications.clone(),
             need_publication_frontiers: self.need_publication_frontiers.clone(),
             main_launch: self.main_launch.clone(),
@@ -2677,7 +2584,7 @@ impl Engine {
                 .child_fibers
                 .iter()
                 .map(|child| child.snapshot_with_admitted_values(&owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             next_fiber_id: self.next_fiber_id,
             next_scheduled_scope_sequence: self.next_scheduled_scope_sequence,
             flow_defer_frontier: self.flow_defer_frontier,
@@ -2690,6 +2597,7 @@ impl Engine {
             pure_helper_i64_call_shapes: self.pure_helper_i64_call_shapes.clone(),
             audio_epoch: self.audio_epoch,
             next_audio_sequence: self.next_audio_sequence,
+            next_choice_instance: self.next_choice_instance,
             next_host_call_sequence: self.next_host_call_sequence,
         };
         Ok((image, admission))
@@ -2698,7 +2606,7 @@ impl Engine {
     fn from_rollback_image(
         image: NativeEngineRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         image
             .dialogue_activations
             .validate_parent_allocations(image.next_fiber_id)?;
@@ -2714,7 +2622,7 @@ impl Engine {
         image: NativeEngineRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
         policy: crate::task::NeedProducerRestorePolicy,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let (dialogue_activations, inline_order) =
             dialogue::DialogueActivationStore::from_admitted_rollback_image(
                 image.dialogue_activations,
@@ -2730,15 +2638,11 @@ impl Engine {
                 owner,
                 policy,
             )?,
-            actions: image
-                .actions
-                .into_live_admitted(owner)
-                .map_err(|error| error.to_string())?,
+            actions: image.actions.into_live_admitted(owner)?,
             presentation: image
                 .presentation
                 .map(|ledger| ledger.into_admitted_live(owner))
-                .transpose()
-                .map_err(|error| error.to_string())?,
+                .transpose()?,
             task_request_quota_remaining: image.task_request_quota_remaining,
             scalar_step_charge: image.scalar_step_charge,
             need_publications: image
@@ -2755,10 +2659,10 @@ impl Engine {
                                     owner,
                                 )
                             })
-                            .collect::<Result<_, String>>()?,
+                            .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
                     ))
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             latest_need_publications: image.latest_need_publications,
             need_publication_frontiers: image.need_publication_frontiers,
             main_launch: image.main_launch,
@@ -2775,7 +2679,7 @@ impl Engine {
                 .child_fibers
                 .into_iter()
                 .map(|child| FlowFiber::from_rollback_image(child, owner))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             next_fiber_id: image.next_fiber_id,
             next_scheduled_scope_sequence: image.next_scheduled_scope_sequence,
             flow_defer_frontier: image.flow_defer_frontier,
@@ -2788,11 +2692,12 @@ impl Engine {
             pure_helper_i64_call_shapes: image.pure_helper_i64_call_shapes,
             audio_epoch: image.audio_epoch,
             next_audio_sequence: image.next_audio_sequence,
+            next_choice_instance: image.next_choice_instance,
             next_host_call_sequence: image.next_host_call_sequence,
         };
         restored
             .restore_inline_dialogues(&inline_order)
-            .map_err(|error| error.to_string())?;
+            .map_err(crate::line_task::RuntimeDialogueRegistrySnapshotError::from)?;
         Ok(restored)
     }
 
@@ -2999,6 +2904,7 @@ impl Engine {
             pure_helper_i64_call_shapes,
             audio_epoch: 0,
             next_audio_sequence: 0,
+            next_choice_instance: crate::runtime_id::RuntimeIdCursor::initial(),
             next_host_call_sequence: 0,
         }
     }
@@ -3388,15 +3294,19 @@ impl Engine {
         Ok(())
     }
 
-    pub fn acknowledge_root_commands(
+    pub(crate) fn publish_root_commands(
         &mut self,
-        accepted: &[RuntimeCommandEnvelope],
-    ) -> Result<(), RootRuntimeError> {
-        match self.root.as_mut() {
-            Some(root) => root.acknowledge_published_commands(accepted),
-            None if accepted.is_empty() => Ok(()),
-            None => Err(RootRuntimeError::CommandAcknowledgementMismatch),
-        }
+        commands: &[RuntimeCommandEnvelope],
+        starts: Vec<crate::step::RuntimeHostCallStart>,
+    ) -> Result<Vec<crate::step::RuntimeHostCallRequest>, crate::root::RootCommandDispatchError>
+    {
+        RootRuntime::publish_commands(
+            self.root.as_mut(),
+            commands,
+            starts,
+            self.generation,
+            &mut self.need_producers,
+        )
     }
 
     pub const fn fiber(&self) -> &FlowFiber {
@@ -3432,11 +3342,7 @@ impl Engine {
         &mut self,
         start: crate::step::RuntimeHostCallStart,
     ) -> Result<crate::step::RuntimeHostCallRequest, crate::task::NeedProducerAdmissionError> {
-        crate::step::RuntimeHostCallRequest::admit_start(
-            start,
-            self.generation,
-            &mut self.need_producers,
-        )
+        start.admit(self.generation, &mut self.need_producers)
     }
 
     fn latch_need_publications(
@@ -3456,11 +3362,13 @@ impl Engine {
                     Ok(false) => continue,
                     Err(error) => {
                         let message = format!("invalid Need publication: {error}");
-                        self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                        output.diagnostics.push(RuntimeDiagnostic::categorized(
-                            RuntimeDiagnosticCategory::Host,
-                            message,
-                        ));
+                        self.fail_immediately(
+                            RuntimeDiagnostic::categorized(
+                                RuntimeDiagnosticCategory::Host,
+                                message,
+                            ),
+                            output,
+                        );
                         return events;
                     }
                 }
@@ -3504,11 +3412,10 @@ impl Engine {
                 Err(error) => {
                     let (reason, _rejected_event) = error.into_parts();
                     let message = format!("invalid Need task publication: {reason}");
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Host,
-                        message,
-                    ));
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                        output,
+                    );
                     return remaining;
                 }
             }
@@ -3532,12 +3439,12 @@ impl Engine {
             Arc::clone(&self.plan),
         )) {
             Ok(image) => image,
-            Err(message) => {
-                self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    RuntimeDiagnosticCategory::Host,
-                    message,
-                ));
+            Err(error) => {
+                let message = error.to_string();
+                self.fail_immediately(
+                    RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                    output,
+                );
                 return false;
             }
         };
@@ -3548,15 +3455,12 @@ impl Engine {
                     if self.latest_need_publications.get(&need) == Some(&image) {
                         return true;
                     }
-                    let message = format!(
-                        "Need {need:?} received conflicting publications at {:?}",
-                        cursor
+                    let message =
+                        format!("Need {need:?} received conflicting publications at {cursor:?}");
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                        output,
                     );
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Host,
-                        message,
-                    ));
                     return false;
                 }
                 Some(std::cmp::Ordering::Less) => {}
@@ -3564,17 +3468,16 @@ impl Engine {
                     let message = format!(
                         "Need {need:?} changed publication authority between external state and a local task"
                     );
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Host,
-                        message,
-                    ));
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                        output,
+                    );
                     return false;
                 }
             }
         }
-        self.need_publication_frontiers.insert(need.clone(), cursor);
-        self.latest_need_publications.insert(need.clone(), image);
+        self.need_publication_frontiers.insert(need, cursor);
+        self.latest_need_publications.insert(need, image);
         self.need_publications
             .entry(need)
             .or_default()
@@ -3599,10 +3502,11 @@ impl Engine {
     ) -> RuntimeStepResult {
         let mut output = RuntimeStepOutput::default();
         self.task_request_quota_remaining = options.max_new_task_requests;
-        let mut executed_ops = 0;
-        let pure_stats_before = pure_backend.stats();
-        let pending_ops_before = self.pending_ops_len();
-        let root_events_in = input.root_events.len();
+        let mut progress = RuntimeStepProgress::begin(
+            self.pending_ops_len(),
+            input.root_events.len(),
+            pure_backend.stats(),
+        );
         if let Some(error) = input
             .task_events
             .iter()
@@ -3621,25 +3525,16 @@ impl Engine {
             })
         {
             let message = error.to_string();
-            self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Host,
-                message,
-            ));
-            let stats = RuntimeStepStats {
-                pending_ops_before,
-                pending_ops_after: self.pending_ops_len(),
-                child_fibers: self.child_fibers.len(),
-                root_events_in,
-                task_events_in: input.task_events.len(),
-                diagnostics: output.diagnostics.len(),
-                ..RuntimeStepStats::default()
-            };
-            return self.step_result(output, options, stats);
+            self.fail_immediately(
+                RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                &mut output,
+            );
+            progress.task_events_in = input.task_events.len();
+            return self.step_result(output, options, progress, pure_backend.stats());
         }
         let deferred_root_events = std::mem::take(&mut input.deferred_root_events);
         let need_states = normalize_runtime_need_states(std::mem::take(&mut input.need_states));
-        let need_states_in = need_states.len();
+        progress.need_states_in = need_states.len();
         output
             .requests
             .root_events_next_step
@@ -3657,7 +3552,7 @@ impl Engine {
         ) {
             Ok(receipt) => receipt,
             Err(error) => {
-                let activation = error.activation().cloned();
+                let activation = error.activation().copied();
                 let source = error.into_source();
                 if let Some(activation) = activation.filter(|activation| {
                     matches!(
@@ -3672,27 +3567,15 @@ impl Engine {
                         Err(begin_error) => self.fail_eval(begin_error, &mut output),
                     }
                 } else {
-                    let message = source.to_string();
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Input,
-                        message.clone(),
-                    ));
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message);
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(
+                            RuntimeDiagnosticCategory::Input,
+                            source.to_string(),
+                        ),
+                        &mut output,
+                    );
                 }
-                let stats = RuntimeStepStats {
-                    executed_ops,
-                    pending_ops_before,
-                    pending_ops_after: self.pending_ops_len(),
-                    child_fibers: self.child_fibers.len(),
-                    pure: pure_backend.stats().saturating_delta(pure_stats_before),
-                    root_events_in,
-                    root_transitions: output.root_transitions.len(),
-                    root_commands: output.root_commands.len(),
-                    root_events_deferred: output.requests.root_events_next_step.len(),
-                    diagnostics: output.diagnostics.len(),
-                    ..RuntimeStepStats::default()
-                };
-                return self.step_result(output, options, stats);
+                return self.step_result(output, options, progress, pure_backend.stats());
             }
         };
         for diagnostic in dialogue_ingress.into_diagnostics() {
@@ -3702,20 +3585,18 @@ impl Engine {
             ));
         }
         self.latch_duration_waits(input.dt);
-        if !self.run_root_phase(std::mem::take(&mut input.root_events), &mut output) {
-            let stats = RuntimeStepStats {
-                executed_ops,
-                pending_ops_before,
-                pending_ops_after: self.pending_ops_len(),
-                child_fibers: self.child_fibers.len(),
-                pure: pure_backend.stats().saturating_delta(pure_stats_before),
-                root_events_in,
-                root_transitions: output.root_transitions.len(),
-                root_commands: output.root_commands.len(),
-                diagnostics: output.diagnostics.len(),
-                ..RuntimeStepStats::default()
-            };
-            return self.step_result(output, options, stats);
+        if let Err(refusal) = output.admit_root_events(
+            self.root.as_mut(),
+            std::mem::take(&mut input.root_events),
+            crate::program_types::RuntimeProgramTypes::Plan(&self.plan),
+        ) {
+            if let crate::step::RootStepRefusal::Failed(message) = refusal {
+                self.fiber.frame.status = FlowFiberStatus::Failed(RuntimeDiagnostic::categorized(
+                    RuntimeDiagnosticCategory::Internal,
+                    message,
+                ));
+            }
+            return self.step_result(output, options, progress, pure_backend.stats());
         }
         let events = match self
             .need_producers
@@ -3730,13 +3611,8 @@ impl Engine {
                 Vec::new()
             }
         };
-        let task_events_in = events.len();
-        output.diagnostics.extend(events.iter().map(|event| {
-            RuntimeDiagnostic::new(format!(
-                "task {} sequence {} delivered",
-                event.correlation.task_id, event.cursor.sequence.0
-            ))
-        }));
+        progress.task_events_in = events.len();
+        output.record_task_deliveries(&events);
         let events = self.latch_need_publications(need_states, events, &mut output);
         self.latch_host_call_results(&mut input, &mut output);
         let local_work =
@@ -3755,30 +3631,29 @@ impl Engine {
             Ok(replays) => output.requests.program_task_completions.extend(replays),
             Err(error) => {
                 let message = error.to_string();
-                self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    RuntimeDiagnosticCategory::Host,
-                    message,
-                ));
+                self.fail_immediately(
+                    RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                    &mut output,
+                );
             }
         }
         self.step_stream_plans(&mut output, pure_backend);
 
         loop {
-            while executed_ops < options.budget.max_ops {
+            while progress.executed_ops < options.budget.max_ops {
                 if !self.prepare_root_reducer(&mut output) || !self.can_attempt_runtime_op() {
                     break;
                 }
                 let consumed = self
                     .try_step_numeric_map_control(
-                        options.budget.max_ops - executed_ops,
+                        options.budget.max_ops - progress.executed_ops,
                         options.mode,
                         &mut output,
                         pure_backend,
                     )
                     .or_else(|| {
                         self.try_step_numeric_map_span(
-                            options.budget.max_ops - executed_ops,
+                            options.budget.max_ops - progress.executed_ops,
                             options.mode,
                             &mut output,
                             pure_backend,
@@ -3787,7 +3662,7 @@ impl Engine {
                     .unwrap_or_else(|| {
                         let (_, control_ops) = self.with_scalar_operation_budget(
                             options.mode,
-                            options.budget.max_ops - executed_ops - 1,
+                            options.budget.max_ops - progress.executed_ops - 1,
                             |engine| {
                                 engine.step_runtime_op(
                                     &mut input,
@@ -3799,8 +3674,8 @@ impl Engine {
                         );
                         1 + control_ops
                     });
-                executed_ops += consumed;
-                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                progress.executed_ops += consumed;
+                if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                     break;
                 }
             }
@@ -3810,29 +3685,12 @@ impl Engine {
             if let Err(error) = self.need_producers.finish_timeout_step(step) {
                 self.fail_eval(error, &mut output);
             }
-            if self.should_return_to_host(options.mode, &output, executed_ops) {
+            if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                 break;
             }
         }
         self.record_observations(&output.effects.line);
-        let stats = RuntimeStepStats {
-            executed_ops,
-            pending_ops_before,
-            pending_ops_after: self.pending_ops_len(),
-            child_fibers: self.child_fibers.len(),
-            pure: pure_backend.stats().saturating_delta(pure_stats_before),
-            task_events_in,
-            need_states_in,
-            root_events_in,
-            root_transitions: output.root_transitions.len(),
-            root_commands: output.root_commands.len(),
-            root_events_deferred: output.requests.root_events_next_step.len(),
-            stream_events_emitted: output.effects.stream_events.len(),
-            line_effects: output.effects.line.len(),
-            audio_commands: output.requests.audio.len(),
-            diagnostics: output.diagnostics.len(),
-        };
-        self.step_result(output, options, stats)
+        self.step_result(output, options, progress, pure_backend.stats())
     }
 
     /// Carries the owning driver's remaining budget through the existing
@@ -3857,55 +3715,6 @@ impl Engine {
             .take()
             .map_or(0, |charge| charge.charged);
         (result, charged)
-    }
-    fn run_root_phase(
-        &mut self,
-        events: Vec<RootEventInput>,
-        output: &mut RuntimeStepOutput,
-    ) -> bool {
-        let Some(root) = self.root.as_mut() else {
-            if events.is_empty() {
-                return true;
-            }
-            let message = "non-stateful runtime entry cannot accept root events".to_owned();
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Input,
-                message,
-            ));
-            return false;
-        };
-        let result = if root.active().pending_command_count() != 0 {
-            Err(RootRuntimeError::PendingCommandsAwaitingDispatch)
-        } else {
-            root.ingress(
-                events,
-                crate::program_types::RuntimeProgramTypes::Plan(&self.plan),
-            )
-        };
-        match result {
-            Ok(()) => true,
-            Err(error) => {
-                let step_input_rejection = matches!(
-                    &error,
-                    RootRuntimeError::InvalidEvent(_)
-                        | RootRuntimeError::EventQueueLimit { .. }
-                        | RootRuntimeError::TransitionSequenceExhausted
-                );
-                let category = if step_input_rejection {
-                    RuntimeDiagnosticCategory::Input
-                } else {
-                    RuntimeDiagnosticCategory::Internal
-                };
-                let message = error.to_string();
-                output
-                    .diagnostics
-                    .push(RuntimeDiagnostic::categorized(category, message.clone()));
-                if !step_input_rejection {
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message);
-                }
-                false
-            }
-        }
     }
 
     fn can_attempt_runtime_op(&self) -> bool {
@@ -4248,7 +4057,7 @@ impl Engine {
         Ok(NativePreparedDialogueEffectCallback {
             type_instantiation: declaration.type_instantiation.clone(),
             key: crate::runtime_id::RuntimeDialogueEffectCallbackActivationId::new(
-                activation.clone(),
+                *activation,
                 site,
             ),
             ordinal,
@@ -4579,7 +4388,7 @@ impl Engine {
             captures,
             request_cancellation,
         )?;
-        let activation_id = transaction.activation().clone();
+        let activation_id = *transaction.activation();
         let mut batch = NativeLineTaskExecutionBatch {
             child_fibers: VecDeque::new(),
             closing_existing: BTreeSet::new(),
@@ -4970,7 +4779,7 @@ impl Engine {
                         drop(frame);
                         if let Err(root_error) = self.finish_root_reduction(
                             &entry,
-                            Err(RootCallableEvaluationError::new(error.clone())),
+                            Err(RootCallableEvaluationError::new(error.to_string())),
                             output,
                         ) {
                             output.diagnostics.push(RuntimeDiagnostic::categorized(
@@ -5125,7 +4934,7 @@ impl Engine {
         }
         if let FlowFiberOwner::RootReducer { entry } = &owner {
             let failure = match &child.frame.status {
-                FlowFiberStatus::Failed(message) => Some(message.clone()),
+                FlowFiberStatus::Failed(diagnostic) => Some(diagnostic.message.clone()),
                 FlowFiberStatus::Done(_) | FlowFiberStatus::ActionWaiting(_)
                     if self
                         .root
@@ -5143,12 +4952,17 @@ impl Engine {
                     Err(RootCallableEvaluationError::new(message)),
                     output,
                 )
-                .map_err(|message| dialogue::DialogueExecutionError::ChildFailed { message })?;
+                .map_err(|message| {
+                    dialogue::DialogueExecutionError::ChildFailed {
+                        failure: message.into(),
+                    }
+                })?;
             } else if !matches!(child.frame.status, FlowFiberStatus::Done(_)) {
                 self.child_fibers.push_front(child);
             }
             if let Some(failure) = self.root.as_ref().and_then(RootRuntime::failure) {
-                self.fiber.frame.status = FlowFiberStatus::Failed(failure.to_string());
+                self.fiber.frame.status =
+                    FlowFiberStatus::Failed(RuntimeDiagnostic::new(failure.to_string()));
             }
             return Ok(true);
         }
@@ -5253,7 +5067,7 @@ impl Engine {
                 FlowFiberLaunch::Program { task, .. } => {
                     Some(self.program_task_launch(*task).cloned().ok_or_else(|| {
                         dialogue::DialogueExecutionError::ChildFailed {
-                            message: "retiring program task differs from its executing launch"
+                            failure: "retiring program task differs from its executing launch"
                                 .into(),
                         }
                     })?)
@@ -5270,7 +5084,7 @@ impl Engine {
                         Some((NativeInvocationRoot::Task(result), _)) if *result == launch.handle().correlation)
                     {
                         return Err(dialogue::DialogueExecutionError::ChildFailed {
-                            message: "retiring program task has no matching owned body result"
+                            failure: "retiring program task has no matching owned body result"
                                 .into(),
                         });
                     }
@@ -5308,7 +5122,7 @@ impl Engine {
                             child.frame.invocation_result = retained;
                             self.child_fibers.push_front(child);
                             return Err(dialogue::DialogueExecutionError::ChildFailed {
-                                message: rejected.reason.to_string(),
+                                failure: rejected.reason.to_string().into(),
                             });
                         }
                     }
@@ -5341,12 +5155,12 @@ impl Engine {
                     }
                 }
             }
-            FlowFiberStatus::Failed(message) => {
+            FlowFiberStatus::Failed(diagnostic) => {
                 if let Some(launch) = completion_launch {
                     let failure = crate::task::RuntimeTaskFailure {
                         kind: crate::task::RuntimeTaskFailureKind::WorkerFailure,
                         diagnostic: crate::task::BoundedRuntimeDiagnostic::from_borrowed_message(
-                            &message,
+                            &diagnostic.message,
                         ),
                     };
                     let mut admission = crate::value::RuntimeRetainedValueAdmission::for_program(
@@ -5361,17 +5175,17 @@ impl Engine {
                         Ok(Some(report)) => output.requests.program_task_completions.push(report),
                         Ok(None) => (),
                         Err(rejected) => {
-                            child.frame.status = FlowFiberStatus::Failed(message);
+                            child.frame.status = FlowFiberStatus::Failed(diagnostic);
                             self.child_fibers.push_front(child);
                             return Err(dialogue::DialogueExecutionError::ChildFailed {
-                                message: rejected.reason.to_string(),
+                                failure: rejected.reason.to_string().into(),
                             });
                         }
                     }
                 }
                 let failed_activation = match &owner {
                     FlowFiberOwner::DialogueEffectCallback { activation, .. } => {
-                        Some(activation.dialogue().clone())
+                        Some(*activation.dialogue())
                     }
                     FlowFiberOwner::LineTask(owner)
                         if owner.join_policy == ChildJoinPolicy::Join
@@ -5380,7 +5194,7 @@ impl Engine {
                                 Some(defer::NativeDeferParent::Control { .. })
                             ) =>
                     {
-                        Some(owner.tag.activation_id().clone())
+                        Some(*owner.tag.activation_id())
                     }
                     FlowFiberOwner::Executor
                     | FlowFiberOwner::FlowDefer { .. }
@@ -5395,7 +5209,7 @@ impl Engine {
                             &owner,
                             child.parent,
                             &live_tokens,
-                            Some(&message),
+                            Some(&diagnostic),
                             output,
                         )?;
                     } else {
@@ -5418,7 +5232,9 @@ impl Engine {
                     let transaction = self.dialogue_activations.begin_transaction(&activation)?;
                     self.begin_dialogue_failure(
                         transaction,
-                        dialogue::DialogueExecutionError::ChildFailed { message },
+                        dialogue::DialogueExecutionError::ChildFailed {
+                            failure: diagnostic,
+                        },
                         output,
                     );
                 }
@@ -5433,7 +5249,7 @@ impl Engine {
         owner: &LineTaskFiberOwner,
         parent: Option<FlowFiberId>,
         live_tokens: &BTreeSet<crate::runtime_id::RuntimeLineHandleToken>,
-        failure: Option<&str>,
+        failure: Option<&RuntimeDiagnostic>,
         output: &mut RuntimeStepOutput,
     ) -> Result<(), dialogue::DialogueExecutionError> {
         use crate::line_task::{LineRuntimeError, LineTaskWork};
@@ -5507,7 +5323,7 @@ impl Engine {
                 )?;
                 defers.inflight = None;
                 if let Some(failure) = failure {
-                    defers.failure.get_or_insert_with(|| failure.to_owned());
+                    defers.record_first_failure(|| failure.to_owned());
                 }
             }
         }
@@ -5788,8 +5604,16 @@ impl Engine {
         &mut self,
         output: RuntimeStepOutput,
         options: RuntimeStepOptions,
-        stats: RuntimeStepStats,
+        progress: RuntimeStepProgress,
+        pure: crate::step::RuntimePureCallStats,
     ) -> RuntimeStepResult {
+        let stats = progress.finish(
+            &output,
+            self.pending_ops_len(),
+            self.child_fiber_count(),
+            pure,
+            crate::step::RuntimePureCallStats::default(),
+        );
         let stop_reason = self
             .hard_stop_reason(&output)
             .unwrap_or_else(|| Self::running_stop_reason(options, stats.executed_ops, &output));
@@ -6020,7 +5844,6 @@ mod rollback_tests {
     use crate::plan::RuntimePlanBuilder;
     use crate::task::{LogicalEpoch, RuntimeNeedState, TaskSequence};
     use arcweft_need::Need;
-    use std::num::NonZeroU32;
 
     #[test]
     fn await_observer_admits_the_whole_selection_before_moving_affine_ready() {
@@ -6327,7 +6150,7 @@ mod rollback_tests {
         let restored = NativeFlowExecutionFrame::from_rollback_image(image.clone(), &owner)
             .expect("the frame retains its executable after the engine is dropped");
         assert_eq!(restored, child.frame);
-        let mismatch = "execution frame belongs to a different original executable";
+        let mismatch = AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::ForeignFrameOwner);
         assert_eq!(
             NativeFlowExecutionFrame::from_rollback_image(image.clone(), &foreign).unwrap_err(),
             mismatch,
@@ -6358,9 +6181,11 @@ mod rollback_tests {
                 .unwrap_err(),
             mismatch,
         );
-        assert_ne!(
+        assert_eq!(
             child.frame.inert_rollback_image(&owner).unwrap_err(),
-            mismatch
+            AwbcRuntimeValueSnapshotError::from(
+                crate::plan::RuntimeLocalTypeContextError::UnknownLocal { local }
+            )
         );
         assert!(
             child.frame.env.get(local).is_some(),
@@ -6371,7 +6196,7 @@ mod rollback_tests {
     #[test]
     fn native_frame_program_rejection_is_sticky_in_the_shared_admission() {
         use crate::task::RuntimeProgramOwner;
-        use crate::value::{AwbcRuntimeValueSnapshotError, RuntimeRetainedValueAdmission};
+        use crate::value::RuntimeRetainedValueAdmission;
         let frame = NativeFlowExecutionFrame::new(RuntimeProgramOwner::Plan(Arc::new(
             RuntimePlanBuilder::new().finish().unwrap(),
         )));
@@ -6380,12 +6205,7 @@ mod rollback_tests {
         let limits = crate::entry::RuntimeSchemaLimits::engine_default();
         let mut admission = RuntimeRetainedValueAdmission::for_program(foreign.clone(), limits);
         let error = frame.admit_owned_values(&mut admission, None).unwrap_err();
-        assert_eq!(
-            error,
-            AwbcRuntimeValueSnapshotError::Message {
-                message: "execution frame belongs to a different original executable".into(),
-            },
-        );
+        assert_eq!(error, NativeSnapshotError::ForeignFrameOwner.into(),);
         let matching_frame = NativeFlowExecutionFrame::new(foreign);
         assert_eq!(
             matching_frame
@@ -6398,9 +6218,7 @@ mod rollback_tests {
         let mut standalone = RuntimeRetainedValueAdmission::standalone(limits);
         assert_eq!(
             frame.admit_owned_values(&mut standalone, None).unwrap_err(),
-            AwbcRuntimeValueSnapshotError::Message {
-                message: "execution frame requires its original executable".into(),
-            },
+            NativeSnapshotError::MissingFrameOwner.into(),
         );
     }
 
@@ -6419,40 +6237,39 @@ mod rollback_tests {
         );
         assert_eq!(
             Engine::from_rollback_image(image.clone(), &foreign).unwrap_err(),
-            "native rollback belongs to a different original executable",
+            NativeSnapshotError::ForeignPlan.into(),
         );
         let mut foreign_frame = image.clone();
         foreign_frame.fiber.frame.program = foreign.clone();
         assert_eq!(
             Engine::from_rollback_image(foreign_frame, &owner).unwrap_err(),
-            "execution frame belongs to a different original executable",
+            NativeSnapshotError::ForeignFrameOwner.into(),
         );
         let mut foreign_frame = Engine::from_rollback_image(image.clone(), &owner).unwrap();
         foreign_frame.fiber.frame.program = foreign.clone();
         assert_eq!(
             foreign_frame.inert_rollback_image().unwrap_err(),
-            "execution frame belongs to a different original executable",
+            NativeSnapshotError::ForeignFrameOwner.into(),
         );
         let mut malformed = image;
+        let site = crate::runtime_id::RuntimeFunctionSiteId::from_accepted_ordinal(
+            std::num::NonZeroU32::MIN,
+        );
         malformed.fiber.frame.invocation_result = Some((
-            NativeInvocationRoot::Function(
-                crate::runtime_id::RuntimeFunctionSiteId::from_accepted_ordinal(
-                    std::num::NonZeroU32::MIN,
-                ),
-            ),
+            NativeInvocationRoot::Function(site),
             crate::value::AwbcRuntimeValueSnapshot::from_runtime_value_for_program(
                 &RuntimeValue::Unit,
                 &owner,
             )
             .unwrap(),
         ));
-        assert_ne!(
+        assert_eq!(
             Engine::from_rollback_image(malformed.clone(), &owner).unwrap_err(),
-            "native rollback belongs to a different original executable",
+            NativeSnapshotError::InvalidFunction { site }.into(),
         );
         assert_eq!(
             Engine::from_rollback_image(malformed, &foreign).unwrap_err(),
-            "native rollback belongs to a different original executable",
+            NativeSnapshotError::ForeignPlan.into(),
         );
     }
 
@@ -6476,7 +6293,11 @@ mod rollback_tests {
         *correlation = foreign_correlation;
         assert_eq!(
             Engine::from_rollback_image(wrong_queue, owner).unwrap_err(),
-            "native queued publications are cross-correlation or unordered",
+            NativeSnapshotError::PublicationOwner {
+                expected: ready_correlation,
+                actual: foreign_correlation
+            }
+            .into(),
         );
         let Some(RuntimeNeedPublication::State { correlation, .. }) = engine
             .need_publications
@@ -6489,7 +6310,11 @@ mod rollback_tests {
         *correlation = foreign_correlation;
         assert_eq!(
             engine.inert_rollback_image().unwrap_err(),
-            "native queued publications are cross-correlation or unordered",
+            NativeSnapshotError::PublicationOwner {
+                expected: ready_correlation,
+                actual: foreign_correlation
+            }
+            .into(),
         );
         let Some(RuntimeNeedPublication::State { correlation, .. }) = engine
             .need_publications
@@ -6506,7 +6331,11 @@ mod rollback_tests {
             .remove(&ready_correlation);
         assert_eq!(
             Engine::from_rollback_image(missing_frontier, owner).unwrap_err(),
-            "native latest publications and frontiers differ",
+            NativeSnapshotError::PublicationCount {
+                latest: image.latest_need_publications.len(),
+                frontiers: image.need_publication_frontiers.len() - 1,
+            }
+            .into(),
         );
         assert_eq!(engine.inert_rollback_image().unwrap(), *image);
     }
@@ -6629,8 +6458,7 @@ mod rollback_tests {
         assert!(
             serde_json::from_value::<NativeEngineSaveSnapshot>(forged)
                 .unwrap_err()
-                .to_string()
-                .contains("saved map rows duplicate")
+                .is_data()
         );
     }
 
@@ -6705,9 +6533,24 @@ mod rollback_tests {
             &foreign_owner,
         )
         .expect_err("an equal-looking Plan cannot capture another native lease");
+        let crate::value::AwbcRuntimeValueSnapshotError::Observation { name, source } = error
+        else {
+            panic!("foreign capture must identify its observation");
+        };
+        assert_eq!(name, "signal.callback");
         assert_eq!(
-            error,
-            "observation 'signal.callback' cannot be saved: callable rollback image belongs to another program",
+            *source,
+            crate::value::AwbcRuntimeValueSnapshotError::Callable(Box::new(
+                crate::value::RuntimeCallableValueError::ForeignProgram,
+            ))
+        );
+        assert_eq!(
+            crate::observation::RuntimeObservationSaveSnapshot::from_live_for_program(
+                &restored.fiber.frame.observations,
+                &owner,
+            )
+            .unwrap(),
+            expected,
         );
     }
 }

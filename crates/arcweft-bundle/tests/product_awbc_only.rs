@@ -1,8 +1,9 @@
 use arcweft_bundle::resource_codec::SourceMapSection;
 use arcweft_bundle::{
     ArcweftBundle, BundleAwbcProgram, BundleCodecError, BundleFormat, BundleManifest,
-    BundleRuntimeSummary,
+    BundleRuntimeBinding,
 };
+use arcweft_core::awbc::codec::AwbcCodecError;
 use arcweft_core::awbc::schema::{
     AwbcBlock, AwbcBlockId, AwbcEffectSetId, AwbcEntry, AwbcEntryKind, AwbcEntryTarget,
     AwbcFlowBinding, AwbcFlowExecutable, AwbcFrameLayout, AwbcFrameLayoutId, AwbcFunction,
@@ -30,12 +31,21 @@ fn product_awbc_embeds_awbc_only_executable_section() {
 }
 
 #[test]
-fn product_awbc_malformed_reports_typed_diagnostic() {
-    let error = BundleAwbcProgram::decode_product_section(b"not-awbc")
-        .expect_err("malformed AWBC must be rejected");
+fn product_awbc_section_distinguishes_a_short_header_from_invalid_magic() {
+    let truncated = b"not-awbc";
+    assert!(
+        matches!(BundleAwbcProgram::decode_product_section(truncated),
+        Err(BundleCodecError::MalformedProductAwbcExecutable(AwbcCodecError::Truncated { offset })) if offset == truncated.len())
+    );
+    let mut bytes = BundleAwbcProgram::new(minimal_awbc_program())
+        .encode_product_section()
+        .unwrap();
+    bytes[0] ^= 1;
     assert!(matches!(
-        error,
-        BundleCodecError::MalformedProductAwbcExecutable { .. }
+        BundleAwbcProgram::decode_product_section(&bytes),
+        Err(BundleCodecError::MalformedProductAwbcExecutable(
+            AwbcCodecError::InvalidMagic
+        ))
     ));
 }
 
@@ -62,11 +72,11 @@ fn product_awbc_section_rejects_a_tampered_envelope_length() {
     let mut bytes = BundleAwbcProgram::new(minimal_awbc_program())
         .encode_product_section()
         .expect("canonical AWBC section encodes");
-    bytes[12] ^= 1;
-
-    assert!(matches!(
-        BundleAwbcProgram::decode_product_section(&bytes),
-        Err(BundleCodecError::MalformedProductAwbcExecutable { .. })
+    bytes.push(0);
+    assert!(matches!(BundleAwbcProgram::decode_product_section(&bytes),
+        Err(BundleCodecError::MalformedProductAwbcExecutable(AwbcCodecError::PayloadLengthMismatch {
+            declared, available,
+        })) if declared + 1 == available as u64
     ));
 }
 
@@ -80,14 +90,10 @@ fn minimal_bundle() -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
                     .expect("non-zero runtime artifact fingerprint"),
                 entry_flow: None,
-                flows: 0,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map("awbc-only.arcw", ""),

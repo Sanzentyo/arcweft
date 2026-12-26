@@ -191,7 +191,21 @@ fn authored_dialogue_typography_rejects_unconverted_units_and_wrong_types() {
                 .diagnostic()
                 .code()
                 .map(arcweft_source::DiagnosticCode::as_str),
-            Some("sema.final_analysis")
+            Some("sema.style.number"),
+            "{value}: {error:?}"
+        );
+        let span = diagnostic
+            .diagnostic()
+            .span()
+            .expect("exact rejected Style expression");
+        assert_eq!(&source[span.range().as_range()], value);
+        assert!(
+            matches!(error.semantic_error(), Some(
+            arcweft_lang_sema::final_analysis::FinalSemanticAnalysisError::InvalidStyleNumber {
+                expected: arcweft_lang_sema::types::StyleNumericType::Length, ..
+            }
+        )),
+            "{error:?}"
         );
     }
 }

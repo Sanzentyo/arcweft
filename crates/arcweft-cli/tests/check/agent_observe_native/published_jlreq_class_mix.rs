@@ -6,38 +6,50 @@ fn agent_observe_native_renderer_reports_keycap_strict_class_mix_geometry() {
 
 #[test]
 fn agent_observe_native_renderer_writes_keycap_strict_class_mix_raw_crops() {
-    assert_native_keycap_strict_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_keycap_strict_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_keycap_strict_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_keycap_strict_class_mix_raw_crop("vertical_lr", "object-id");
+    assert_native_keycap_strict_class_mix_raw_crop("vertical_rl", NativeCaptureCase::MASK);
+    assert_native_keycap_strict_class_mix_raw_crop("vertical_rl", NativeCaptureCase::OBJECT_ID);
+    assert_native_keycap_strict_class_mix_raw_crop("vertical_lr", NativeCaptureCase::MASK);
+    assert_native_keycap_strict_class_mix_raw_crop("vertical_lr", NativeCaptureCase::OBJECT_ID);
 }
 
 #[test]
 fn agent_observe_native_renderer_reports_published_jlreq_unit_symbol_class_mix_geometry() {
-    assert_native_published_jlreq_unit_symbol_class_mix_geometry("vertical_rl");
-    assert_native_published_jlreq_unit_symbol_class_mix_geometry("vertical_lr");
+    for writing_mode in ["vertical_rl", "vertical_lr"] {
+        for case in NativeUnitClassMixCase::SYMBOLS {
+            case.assert_geometry(writing_mode);
+        }
+    }
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_unit_symbol_class_mix_raw_crops() {
-    assert_native_published_jlreq_unit_symbol_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_unit_symbol_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_unit_symbol_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_unit_symbol_class_mix_raw_crop("vertical_lr", "object-id");
+    for writing_mode in ["vertical_rl", "vertical_lr"] {
+        for kind in [NativeCaptureCase::MASK, NativeCaptureCase::OBJECT_ID] {
+            for case in NativeUnitClassMixCase::SYMBOLS {
+                case.assert_capture(writing_mode, kind);
+            }
+        }
+    }
 }
 
 #[test]
 fn agent_observe_native_renderer_reports_published_jlreq_numeric_unit_class_mix_geometry() {
-    assert_native_published_jlreq_numeric_unit_class_mix_geometry("vertical_rl");
-    assert_native_published_jlreq_numeric_unit_class_mix_geometry("vertical_lr");
+    for writing_mode in ["vertical_rl", "vertical_lr"] {
+        for case in NativeUnitClassMixCase::NUMBERED {
+            case.assert_geometry(writing_mode);
+        }
+    }
 }
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_numeric_unit_class_mix_raw_crops() {
-    assert_native_published_jlreq_numeric_unit_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_numeric_unit_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_numeric_unit_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_numeric_unit_class_mix_raw_crop("vertical_lr", "object-id");
+    for writing_mode in ["vertical_rl", "vertical_lr"] {
+        for kind in [NativeCaptureCase::MASK, NativeCaptureCase::OBJECT_ID] {
+            for case in NativeUnitClassMixCase::NUMBERED {
+                case.assert_capture(writing_mode, kind);
+            }
+        }
+    }
 }
 
 #[test]
@@ -48,10 +60,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_numeric_separator_class
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_numeric_separator_class_mix_raw_crops() {
-    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_separator_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -64,15 +88,21 @@ fn agent_observe_native_renderer_reports_published_jlreq_prefixed_abbreviation_c
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_prefixed_abbreviation_class_mix_raw_crops()
 {
-    assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop("vertical_rl", "mask");
     assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop("vertical_lr", "mask");
+    assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -88,19 +118,19 @@ fn agent_observe_native_renderer_writes_published_jlreq_cent_prefixed_abbreviati
  {
     assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_rl",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_lr",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -118,22 +148,22 @@ fn agent_observe_native_renderer_writes_published_jlreq_yen_prefixed_abbreviatio
         assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
             "vertical_rl",
             label,
-            "mask",
+            NativeCaptureCase::MASK,
         );
         assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
             "vertical_rl",
             label,
-            "object-id",
+            NativeCaptureCase::OBJECT_ID,
         );
         assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
             "vertical_lr",
             label,
-            "mask",
+            NativeCaptureCase::MASK,
         );
         assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
             "vertical_lr",
             label,
-            "object-id",
+            NativeCaptureCase::OBJECT_ID,
         );
     }
 }
@@ -148,15 +178,21 @@ fn agent_observe_native_renderer_reports_published_jlreq_postfixed_abbreviation_
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_postfixed_abbreviation_class_mix_raw_crops()
 {
-    assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop("vertical_rl", "mask");
     assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop("vertical_lr", "mask");
+    assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -174,22 +210,22 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_abbreviation
         assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
             "vertical_rl",
             label,
-            "mask",
+            NativeCaptureCase::MASK,
         );
         assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
             "vertical_rl",
             label,
-            "object-id",
+            NativeCaptureCase::OBJECT_ID,
         );
         assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
             "vertical_lr",
             label,
-            "mask",
+            NativeCaptureCase::MASK,
         );
         assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
             "vertical_lr",
             label,
-            "object-id",
+            NativeCaptureCase::OBJECT_ID,
         );
     }
 }
@@ -202,10 +238,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_reference_mark_class_mi
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_reference_mark_class_mix_raw_crops() {
-    assert_native_published_jlreq_reference_mark_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_reference_mark_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_reference_mark_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_reference_mark_class_mix_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_reference_mark_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_reference_mark_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_reference_mark_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_reference_mark_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -220,19 +268,19 @@ fn agent_observe_native_renderer_writes_published_jlreq_parenthesized_reference_
  {
     assert_native_published_jlreq_parenthesized_reference_mark_class_mix_raw_crop(
         "vertical_rl",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_class_mix_raw_crop(
         "vertical_lr",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -244,10 +292,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_temperature_suffix_clas
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_temperature_suffix_class_mix_raw_crops() {
-    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -260,15 +320,21 @@ fn agent_observe_native_renderer_reports_published_jlreq_decomposed_temperature_
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_decomposed_temperature_class_mix_raw_crops()
 {
-    assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop("vertical_rl", "mask");
     assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop("vertical_lr", "mask");
+    assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -280,10 +346,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_subscript_object_class_
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_subscript_object_class_mix_raw_crops() {
-    assert_native_published_jlreq_subscript_object_class_mix_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_subscript_object_class_mix_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_subscript_object_class_mix_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_subscript_object_class_mix_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_subscript_object_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_subscript_object_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_subscript_object_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_subscript_object_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -296,15 +374,21 @@ fn agent_observe_native_renderer_reports_published_jlreq_greek_subscript_object_
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_greek_subscript_object_class_mix_raw_crops()
 {
-    assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop("vertical_rl", "mask");
     assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop("vertical_lr", "mask");
+    assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -320,19 +404,19 @@ fn agent_observe_native_renderer_writes_published_jlreq_greek_superscript_object
  {
     assert_native_published_jlreq_greek_superscript_object_class_mix_raw_crop(
         "vertical_rl",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_greek_superscript_object_class_mix_raw_crop(
         "vertical_rl",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_greek_superscript_object_class_mix_raw_crop(
         "vertical_lr",
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_greek_superscript_object_class_mix_raw_crop(
         "vertical_lr",
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -344,10 +428,10 @@ fn agent_observe_native_renderer_reports_strict_jlreq_style_split_geometry() {
 
 #[test]
 fn agent_observe_native_renderer_writes_strict_jlreq_style_split_raw_crops() {
-    assert_native_strict_jlreq_style_split_raw_crop("vertical_rl", "mask");
-    assert_native_strict_jlreq_style_split_raw_crop("vertical_rl", "object-id");
-    assert_native_strict_jlreq_style_split_raw_crop("vertical_lr", "mask");
-    assert_native_strict_jlreq_style_split_raw_crop("vertical_lr", "object-id");
+    assert_native_strict_jlreq_style_split_raw_crop("vertical_rl", NativeCaptureCase::MASK);
+    assert_native_strict_jlreq_style_split_raw_crop("vertical_rl", NativeCaptureCase::OBJECT_ID);
+    assert_native_strict_jlreq_style_split_raw_crop("vertical_lr", NativeCaptureCase::MASK);
+    assert_native_strict_jlreq_style_split_raw_crop("vertical_lr", NativeCaptureCase::OBJECT_ID);
 }
 
 #[test]
@@ -358,17 +442,25 @@ fn agent_observe_native_renderer_reports_published_jlreq_european_numeral_sequen
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_european_numeral_sequence_raw_crops() {
-    assert_native_published_jlreq_european_numeral_sequence_raw_crop("vertical_rl", false, "mask");
     assert_native_published_jlreq_european_numeral_sequence_raw_crop(
         "vertical_rl",
         false,
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_european_numeral_sequence_raw_crop("vertical_lr", true, "mask");
+    assert_native_published_jlreq_european_numeral_sequence_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_european_numeral_sequence_raw_crop(
         "vertical_lr",
         true,
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_european_numeral_sequence_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -380,10 +472,26 @@ fn agent_observe_native_renderer_reports_published_jlreq_numeric_separator_geome
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_numeric_separator_raw_crops() {
-    assert_native_published_jlreq_numeric_separator_raw_crop("vertical_rl", false, "mask");
-    assert_native_published_jlreq_numeric_separator_raw_crop("vertical_rl", false, "object-id");
-    assert_native_published_jlreq_numeric_separator_raw_crop("vertical_lr", true, "mask");
-    assert_native_published_jlreq_numeric_separator_raw_crop("vertical_lr", true, "object-id");
+    assert_native_published_jlreq_numeric_separator_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_separator_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_numeric_separator_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_separator_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -407,7 +515,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -422,7 +530,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -437,7 +545,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -452,7 +560,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -467,7 +575,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 5),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -482,7 +590,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 5),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -497,7 +605,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 5),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -512,7 +620,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_prefix_abbreviat
                 range: arcweft_text_model::RichTextRange::new(3, 5),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -571,7 +679,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_numeric_suffix_abbreviat
         for (writing_mode, next_column_moves_right) in
             [("vertical_rl", false), ("vertical_lr", true)]
         {
-            for capture_kind in ["mask", "object-id"] {
+            for capture_kind in [NativeCaptureCase::MASK, NativeCaptureCase::OBJECT_ID] {
                 assert_native_published_jlreq_numeric_abbreviation_raw_crop(
                     writing_mode,
                     next_column_moves_right,
@@ -601,7 +709,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -616,7 +724,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -631,7 +739,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -646,7 +754,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(3, 4),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -661,7 +769,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(6, 7),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_rl",
@@ -676,7 +784,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(6, 7),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -691,7 +799,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(6, 7),
             },
         ),
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_numeric_abbreviation_raw_crop(
         "vertical_lr",
@@ -706,7 +814,7 @@ fn agent_observe_native_renderer_writes_published_jlreq_ideographic_numeric_abbr
                 range: arcweft_text_model::RichTextRange::new(6, 7),
             },
         ),
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -718,10 +826,16 @@ fn agent_observe_native_renderer_reports_published_jlreq_reference_mark_geometry
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_reference_mark_raw_crops() {
-    assert_native_published_jlreq_reference_mark_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_reference_mark_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_reference_mark_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_reference_mark_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_reference_mark_raw_crop("vertical_rl", NativeCaptureCase::MASK);
+    assert_native_published_jlreq_reference_mark_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_reference_mark_raw_crop("vertical_lr", NativeCaptureCase::MASK);
+    assert_native_published_jlreq_reference_mark_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -735,22 +849,22 @@ fn agent_observe_native_renderer_writes_published_jlreq_parenthesized_reference_
     assert_native_published_jlreq_parenthesized_reference_mark_raw_crop(
         "vertical_rl",
         false,
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_raw_crop(
         "vertical_rl",
         false,
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_raw_crop(
         "vertical_lr",
         true,
-        "mask",
+        NativeCaptureCase::MASK,
     );
     assert_native_published_jlreq_parenthesized_reference_mark_raw_crop(
         "vertical_lr",
         true,
-        "object-id",
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -762,10 +876,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_latin_unit_geometry() {
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_latin_unit_raw_crops() {
-    assert_native_published_jlreq_latin_unit_raw_crop("vertical_rl", false, "mask");
-    assert_native_published_jlreq_latin_unit_raw_crop("vertical_rl", false, "object-id");
-    assert_native_published_jlreq_latin_unit_raw_crop("vertical_lr", true, "mask");
-    assert_native_published_jlreq_latin_unit_raw_crop("vertical_lr", true, "object-id");
+    assert_native_published_jlreq_latin_unit_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_latin_unit_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_latin_unit_raw_crop("vertical_lr", true, NativeCaptureCase::MASK);
+    assert_native_published_jlreq_latin_unit_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -776,10 +902,26 @@ fn agent_observe_native_renderer_reports_published_jlreq_western_word_geometry()
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_western_word_raw_crops() {
-    assert_native_published_jlreq_western_word_raw_crop("vertical_rl", false, "mask");
-    assert_native_published_jlreq_western_word_raw_crop("vertical_rl", false, "object-id");
-    assert_native_published_jlreq_western_word_raw_crop("vertical_lr", true, "mask");
-    assert_native_published_jlreq_western_word_raw_crop("vertical_lr", true, "object-id");
+    assert_native_published_jlreq_western_word_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_western_word_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_western_word_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_western_word_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -790,10 +932,26 @@ fn agent_observe_native_renderer_reports_published_jlreq_numeric_unit_geometry()
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_numeric_unit_raw_crops() {
-    assert_native_published_jlreq_numeric_unit_raw_crop("vertical_rl", false, "mask");
-    assert_native_published_jlreq_numeric_unit_raw_crop("vertical_rl", false, "object-id");
-    assert_native_published_jlreq_numeric_unit_raw_crop("vertical_lr", true, "mask");
-    assert_native_published_jlreq_numeric_unit_raw_crop("vertical_lr", true, "object-id");
+    assert_native_published_jlreq_numeric_unit_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_unit_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_numeric_unit_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_numeric_unit_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -804,17 +962,25 @@ fn agent_observe_native_renderer_reports_published_jlreq_hyphenated_western_word
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_hyphenated_western_word_raw_crops() {
-    assert_native_published_jlreq_hyphenated_western_word_raw_crop("vertical_rl", false, "mask");
     assert_native_published_jlreq_hyphenated_western_word_raw_crop(
         "vertical_rl",
         false,
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_hyphenated_western_word_raw_crop("vertical_lr", true, "mask");
+    assert_native_published_jlreq_hyphenated_western_word_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_hyphenated_western_word_raw_crop(
         "vertical_lr",
         true,
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_hyphenated_western_word_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -826,17 +992,25 @@ fn agent_observe_native_renderer_reports_published_jlreq_apostrophe_western_word
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_apostrophe_western_word_raw_crops() {
-    assert_native_published_jlreq_apostrophe_western_word_raw_crop("vertical_rl", false, "mask");
     assert_native_published_jlreq_apostrophe_western_word_raw_crop(
         "vertical_rl",
         false,
-        "object-id",
+        NativeCaptureCase::MASK,
     );
-    assert_native_published_jlreq_apostrophe_western_word_raw_crop("vertical_lr", true, "mask");
+    assert_native_published_jlreq_apostrophe_western_word_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
     assert_native_published_jlreq_apostrophe_western_word_raw_crop(
         "vertical_lr",
         true,
-        "object-id",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_apostrophe_western_word_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
     );
 }
 
@@ -848,10 +1022,22 @@ fn agent_observe_native_renderer_reports_published_jlreq_accented_latin_word_geo
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_accented_latin_word_raw_crops() {
-    assert_native_published_jlreq_accented_latin_word_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_accented_latin_word_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_accented_latin_word_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_accented_latin_word_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_accented_latin_word_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_accented_latin_word_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_accented_latin_word_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_accented_latin_word_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -862,10 +1048,16 @@ fn agent_observe_native_renderer_reports_published_jlreq_greek_latin_unit_geomet
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_greek_latin_unit_raw_crops() {
-    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_rl", "mask");
-    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_rl", "object-id");
-    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_lr", "mask");
-    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_lr", "object-id");
+    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_rl", NativeCaptureCase::MASK);
+    assert_native_published_jlreq_greek_latin_unit_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_greek_latin_unit_raw_crop("vertical_lr", NativeCaptureCase::MASK);
+    assert_native_published_jlreq_greek_latin_unit_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -876,10 +1068,26 @@ fn agent_observe_native_renderer_reports_published_jlreq_subscript_object_geomet
 
 #[test]
 fn agent_observe_native_renderer_writes_published_jlreq_subscript_object_raw_crops() {
-    assert_native_published_jlreq_subscript_object_raw_crop("vertical_rl", false, "mask");
-    assert_native_published_jlreq_subscript_object_raw_crop("vertical_rl", false, "object-id");
-    assert_native_published_jlreq_subscript_object_raw_crop("vertical_lr", true, "mask");
-    assert_native_published_jlreq_subscript_object_raw_crop("vertical_lr", true, "object-id");
+    assert_native_published_jlreq_subscript_object_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_subscript_object_raw_crop(
+        "vertical_rl",
+        false,
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_published_jlreq_subscript_object_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::MASK,
+    );
+    assert_native_published_jlreq_subscript_object_raw_crop(
+        "vertical_lr",
+        true,
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -890,10 +1098,16 @@ fn agent_observe_native_renderer_reports_strict_jlreq_ruby_text_combine_geometry
 
 #[test]
 fn agent_observe_native_renderer_writes_strict_jlreq_ruby_text_combine_raw_crops() {
-    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_rl", "mask");
-    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_rl", "object-id");
-    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_lr", "mask");
-    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_lr", "object-id");
+    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_rl", NativeCaptureCase::MASK);
+    assert_native_strict_jlreq_ruby_text_combine_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+    );
+    assert_native_strict_jlreq_ruby_text_combine_raw_crop("vertical_lr", NativeCaptureCase::MASK);
+    assert_native_strict_jlreq_ruby_text_combine_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+    );
 }
 
 #[test]
@@ -904,10 +1118,26 @@ fn agent_observe_native_renderer_reports_strict_jlreq_hard_break_segment_geometr
 
 #[test]
 fn agent_observe_native_renderer_writes_strict_jlreq_hard_break_segment_raw_crops() {
-    assert_native_strict_jlreq_hard_break_segment_raw_crop("vertical_rl", "mask", false);
-    assert_native_strict_jlreq_hard_break_segment_raw_crop("vertical_rl", "object-id", false);
-    assert_native_strict_jlreq_hard_break_segment_raw_crop("vertical_lr", "mask", true);
-    assert_native_strict_jlreq_hard_break_segment_raw_crop("vertical_lr", "object-id", true);
+    assert_native_strict_jlreq_hard_break_segment_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::MASK,
+        false,
+    );
+    assert_native_strict_jlreq_hard_break_segment_raw_crop(
+        "vertical_rl",
+        NativeCaptureCase::OBJECT_ID,
+        false,
+    );
+    assert_native_strict_jlreq_hard_break_segment_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::MASK,
+        true,
+    );
+    assert_native_strict_jlreq_hard_break_segment_raw_crop(
+        "vertical_lr",
+        NativeCaptureCase::OBJECT_ID,
+        true,
+    );
 }
 
 fn assert_native_strict_jlreq_paragraph_class_mix_geometry(
@@ -980,7 +1210,7 @@ fn observe_native_jlreq_paragraph_class_mix_fixture(
     writing_mode: &str,
     strictness: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-jlreq-paragraph-class-mix-{strictness}"),
         &format!(
             r#"
@@ -992,16 +1222,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json = observe_native_rich_text_layer_report_at_entry(&path, &entry);
-    fs::remove_file(&path).expect("remove temp JLREQ paragraph class-mix source");
-    json
+    observe_native_rich_text_layer_report(&path)
 }
 
-fn assert_native_strict_jlreq_paragraph_class_mix_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_strict_jlreq_paragraph_class_mix_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-strict-jlreq-paragraph-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -1014,85 +1245,23 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-strict-jlreq-paragraph-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 13,
-                    range: arcweft_text_model::RichTextRange::new(39, 42),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native strict JLREQ paragraph class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} strict JLREQ paragraph class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native strict JLREQ paragraph class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 13,
+                range: arcweft_text_model::RichTextRange::new(39, 42),
+            },
+        ))
+        .attachment(&raw_path, capture_kind);
 
     let opening = assert_native_strict_jlreq_paragraph_class_mix_attached_opening(&json);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], opening["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], opening["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], opening["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], opening["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(opening),
-            content_pixels,
-            &format!("{writing_mode} strict JLREQ paragraph class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(&raw_path).expect("read native strict JLREQ paragraph class-mix mask crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp strict JLREQ paragraph class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp strict JLREQ paragraph class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, opening, &raw_path);
 }
 
 fn assert_native_strict_jlreq_paragraph_class_mix_attached_opening(
@@ -1146,7 +1315,7 @@ fn assert_native_published_jlreq_plain_western_word_class_mix_geometry(writing_m
 fn observe_native_published_jlreq_plain_western_word_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-plain-western-word-class-mix"
         ),
@@ -1160,21 +1329,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ plain Western word class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_plain_western_word_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-plain-western-word-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -1187,83 +1352,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-plain-western-word-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Glyph { index: 8, range: arcweft_text_model::RichTextRange::new(20, 21) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ plain Western word class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ plain Western word class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ plain Western word class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Glyph {
+                index: 8,
+                range: arcweft_text_model::RichTextRange::new(20, 21),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let word_end =
         assert_native_published_jlreq_plain_western_word_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], word_end["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], word_end["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], word_end["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], word_end["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(word_end),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ plain Western word class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path)
-            .expect("read native published JLREQ plain Western word class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ plain Western word class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ plain Western word class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, word_end, &raw_path);
 }
 
 fn assert_native_published_jlreq_plain_western_word_class_mix_objects<'report>(
@@ -1323,7 +1430,7 @@ fn assert_native_published_jlreq_western_word_class_mix_geometry(writing_mode: &
 fn observe_native_published_jlreq_western_word_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-published-jlreq-western-word-class-mix"),
         &format!(
             r#"
@@ -1335,20 +1442,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ Western word class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_western_word_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-western-word-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -1361,89 +1465,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-western-word-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 7,
-                    range: arcweft_text_model::RichTextRange::new(21, 22),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native published JLREQ Western word class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ Western word class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ Western word class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 7,
+                range: arcweft_text_model::RichTextRange::new(21, 22),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let hyphen = assert_native_published_jlreq_western_word_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], hyphen["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], hyphen["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], hyphen["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], hyphen["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(hyphen),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ Western word class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(&raw_path).expect("read native published JLREQ Western word class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp published JLREQ Western word class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ Western word class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, hyphen, &raw_path);
 }
 
 fn assert_native_published_jlreq_western_word_class_mix_objects<'report>(
@@ -1530,7 +1569,7 @@ fn observe_native_published_jlreq_apostrophe_western_word_class_mix_fixture(
     writing_mode: &str,
     case: NativeApostropheWesternWordClassMixCase,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-apostrophe-western-word-class-mix-{}",
             case.label
@@ -1546,16 +1585,12 @@ flow @flow.main main {{
             case.text
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ apostrophe Western word class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_apostrophe_western_word_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     for case in native_published_jlreq_apostrophe_western_word_class_mix_cases() {
         assert_native_published_jlreq_apostrophe_western_word_class_mix_case_raw_crop(
@@ -1568,14 +1603,14 @@ fn assert_native_published_jlreq_apostrophe_western_word_class_mix_raw_crop(
 
 fn assert_native_published_jlreq_apostrophe_western_word_class_mix_case_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
     case: NativeApostropheWesternWordClassMixCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-apostrophe-western-word-class-mix-{}-{capture_kind}",
         case.label
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -1589,113 +1624,22 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-apostrophe-western-word-class-mix-{}-{capture_kind}.rgba",
         case.label
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, case.capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ apostrophe Western word class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ apostrophe Western word class-mix {} {capture_kind} crop should succeed, stderr: {}",
-        case.label,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ apostrophe Western word class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(case.capture_target)
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let apostrophe = assert_native_published_jlreq_apostrophe_western_word_class_mix_objects(
         &json,
         writing_mode,
         case,
     );
-    assert_native_published_jlreq_apostrophe_western_word_class_mix_crop_pixels(
-        &json,
-        apostrophe,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ apostrophe Western word class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ apostrophe Western word class-mix dir");
-}
-
-fn assert_native_published_jlreq_apostrophe_western_word_class_mix_crop_pixels(
-    json: &serde_json::Value,
-    apostrophe: &serde_json::Value,
-    raw_path: &Path,
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        apostrophe["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        apostrophe["bbox"]["y"]
-    );
-    assert_eq!(json["images"][0]["width"], apostrophe["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], apostrophe["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(apostrophe),
-            content_pixels,
-            &format!(
-                "{writing_mode} published JLREQ apostrophe Western word class-mix object-id crop"
-            ),
-        );
-    } else {
-        let bytes = fs::read(raw_path)
-            .expect("read native published JLREQ apostrophe Western word class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
+    capture_kind.assert_crop_with_transparency(&json, apostrophe, &raw_path);
 }
 
 fn assert_native_published_jlreq_apostrophe_western_word_class_mix_objects<'report>(
@@ -1836,7 +1780,7 @@ fn assert_native_published_jlreq_accented_latin_word_class_mix_geometry(writing_
 fn observe_native_published_jlreq_accented_latin_word_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-accented-latin-word-class-mix"
         ),
@@ -1850,21 +1794,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ accented Latin word class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_accented_latin_word_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-accented-latin-word-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -1877,100 +1817,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-accented-latin-word-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Glyph { index: 9, range: arcweft_text_model::RichTextRange::new(21, 23) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ accented Latin word class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ accented Latin word class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ accented Latin word class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Glyph {
+                index: 9,
+                range: arcweft_text_model::RichTextRange::new(21, 23),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let accented =
         assert_native_published_jlreq_accented_latin_word_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_accented_latin_word_class_mix_crop_pixels(
-        &json,
-        accented,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ accented Latin word class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ accented Latin word class-mix dir");
-}
-
-fn assert_native_published_jlreq_accented_latin_word_class_mix_crop_pixels(
-    json: &serde_json::Value,
-    accented: &serde_json::Value,
-    raw_path: &Path,
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    assert_eq!(json["images"][0]["crop_origin"]["x"], accented["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], accented["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], accented["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], accented["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(accented),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ accented Latin word class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(raw_path).expect("read native published JLREQ accented Latin class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
+    capture_kind.assert_crop_with_transparency(&json, accented, &raw_path);
 }
 
 fn assert_native_published_jlreq_accented_latin_word_class_mix_objects<'report>(
@@ -2037,7 +1902,7 @@ fn observe_native_published_jlreq_decomposed_accented_latin_word_class_mix_fixtu
     writing_mode: &str,
 ) -> serde_json::Value {
     let text = "天地春夏秋冬cafe\u{301}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-decomposed-accented-latin-word-class-mix"
         ),
@@ -2051,22 +1916,18 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ decomposed accented Latin word class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_decomposed_accented_latin_word_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-decomposed-accented-latin-word-class-mix-{capture_kind}"
     );
     let text = "天地春夏秋冬cafe\u{301}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2079,68 +1940,27 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-decomposed-accented-latin-word-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Glyph { index: 9, range: arcweft_text_model::RichTextRange::new(21, 24) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ decomposed accented Latin word class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ decomposed accented Latin word class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ decomposed accented Latin word class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Glyph {
+                index: 9,
+                range: arcweft_text_model::RichTextRange::new(21, 24),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let accented = assert_native_published_jlreq_decomposed_accented_latin_word_class_mix_objects(
         &json,
         writing_mode,
     );
-    assert_native_published_jlreq_accented_latin_word_class_mix_crop_pixels(
-        &json,
-        accented,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ decomposed accented Latin word class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ decomposed accented Latin word class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, accented, &raw_path);
 }
 
 fn assert_native_published_jlreq_decomposed_accented_latin_word_class_mix_objects<'report>(
@@ -2208,7 +2028,7 @@ fn assert_native_zwj_grapheme_strict_class_mix_geometry(writing_mode: &str) {
 
 fn observe_native_zwj_grapheme_strict_class_mix_fixture(writing_mode: &str) -> serde_json::Value {
     let text = "天地春夏秋冬👩‍💻人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-zwj-grapheme-strict-class-mix"),
         &format!(
             r#"
@@ -2220,17 +2040,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp ZWJ grapheme strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
-fn assert_native_zwj_grapheme_strict_class_mix_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_zwj_grapheme_strict_class_mix_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name =
         format!("agent-observe-native-{writing_mode}-zwj-grapheme-strict-class-mix-{capture_kind}");
     let text = "天地春夏秋冬👩‍💻人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2243,88 +2063,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-zwj-grapheme-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 29),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native ZWJ grapheme strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} ZWJ grapheme strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native ZWJ grapheme strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 29),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let cluster = assert_native_zwj_grapheme_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], cluster["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], cluster["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], cluster["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], cluster["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(cluster),
-            content_pixels,
-            &format!("{writing_mode} ZWJ grapheme strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native ZWJ grapheme strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp ZWJ grapheme strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp ZWJ grapheme strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, cluster, &raw_path);
 }
 
 fn assert_native_zwj_grapheme_strict_class_mix_objects<'report>(
@@ -2382,7 +2138,7 @@ fn observe_native_decomposed_kana_strict_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
     let text = "天地春夏秋冬か\u{3099}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-decomposed-kana-strict-class-mix"),
         &format!(
             r#"
@@ -2394,18 +2150,18 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp decomposed kana strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
-fn assert_native_decomposed_kana_strict_class_mix_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_decomposed_kana_strict_class_mix_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-decomposed-kana-strict-class-mix-{capture_kind}"
     );
     let text = "天地春夏秋冬か\u{3099}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2418,88 +2174,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-decomposed-kana-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 24),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native decomposed kana strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} decomposed kana strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native decomposed kana strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 24),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let kana = assert_native_decomposed_kana_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], kana["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], kana["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], kana["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], kana["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(kana),
-            content_pixels,
-            &format!("{writing_mode} decomposed kana strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native decomposed kana strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp decomposed kana strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp decomposed kana strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, kana, &raw_path);
 }
 
 fn assert_native_decomposed_kana_strict_class_mix_objects<'report>(
@@ -2557,7 +2249,7 @@ fn observe_native_variation_selector_strict_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
     let text = "天地春夏秋冬漢\u{fe00}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-variation-selector-strict-class-mix"),
         &format!(
             r#"
@@ -2569,21 +2261,18 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp variation selector strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_variation_selector_strict_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-variation-selector-strict-class-mix-{capture_kind}"
     );
     let text = "天地春夏秋冬漢\u{fe00}人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2596,89 +2285,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-variation-selector-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 24),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native variation selector strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} variation selector strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native variation selector strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 24),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let variant = assert_native_variation_selector_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], variant["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], variant["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], variant["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], variant["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(variant),
-            content_pixels,
-            &format!("{writing_mode} variation selector strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(&raw_path).expect("read native variation selector strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp variation selector strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp variation selector strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, variant, &raw_path);
 }
 
 fn assert_native_variation_selector_strict_class_mix_objects<'report>(
@@ -2734,7 +2358,7 @@ fn assert_native_emoji_modifier_strict_class_mix_geometry(writing_mode: &str) {
 
 fn observe_native_emoji_modifier_strict_class_mix_fixture(writing_mode: &str) -> serde_json::Value {
     let text = "天地春夏秋冬👍🏽人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-emoji-modifier-strict-class-mix"),
         &format!(
             r#"
@@ -2746,18 +2370,18 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp emoji modifier strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
-fn assert_native_emoji_modifier_strict_class_mix_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_emoji_modifier_strict_class_mix_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-emoji-modifier-strict-class-mix-{capture_kind}"
     );
     let text = "天地春夏秋冬👍🏽人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2770,88 +2394,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-emoji-modifier-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 26),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native emoji modifier strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} emoji modifier strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native emoji modifier strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 26),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let emoji = assert_native_emoji_modifier_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], emoji["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], emoji["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], emoji["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], emoji["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(emoji),
-            content_pixels,
-            &format!("{writing_mode} emoji modifier strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native emoji modifier strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp emoji modifier strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp emoji modifier strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, emoji, &raw_path);
 }
 
 fn assert_native_emoji_modifier_strict_class_mix_objects<'report>(
@@ -2909,7 +2469,7 @@ fn observe_native_regional_indicator_strict_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
     let text = "天地春夏秋冬🇯🇵人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-regional-indicator-strict-class-mix"),
         &format!(
             r#"
@@ -2921,21 +2481,18 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp regional indicator strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_regional_indicator_strict_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-regional-indicator-strict-class-mix-{capture_kind}"
     );
     let text = "天地春夏秋冬🇯🇵人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -2948,89 +2505,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-regional-indicator-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 26),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native regional indicator strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} regional indicator strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native regional indicator strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 26),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let flag = assert_native_regional_indicator_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], flag["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], flag["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], flag["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], flag["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(flag),
-            content_pixels,
-            &format!("{writing_mode} regional indicator strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(&raw_path).expect("read native regional indicator strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp regional indicator strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp regional indicator strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, flag, &raw_path);
 }
 
 fn assert_native_regional_indicator_strict_class_mix_objects<'report>(
@@ -3086,7 +2578,7 @@ fn assert_native_keycap_strict_class_mix_geometry(writing_mode: &str) {
 
 fn observe_native_keycap_strict_class_mix_fixture(writing_mode: &str) -> serde_json::Value {
     let text = "天地春夏秋冬1️⃣人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-keycap-strict-class-mix"),
         &format!(
             r#"
@@ -3098,17 +2590,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp keycap strict class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
-fn assert_native_keycap_strict_class_mix_raw_crop(writing_mode: &str, capture_kind: &str) {
+fn assert_native_keycap_strict_class_mix_raw_crop(
+    writing_mode: &str,
+    capture_kind: NativeCaptureCase,
+) {
     let fixture_name =
         format!("agent-observe-native-{writing_mode}-keycap-strict-class-mix-{capture_kind}");
     let text = "天地春夏秋冬1️⃣人。「川」あっいおーえ―中・外………終";
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -3121,88 +2613,24 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-keycap-strict-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 6,
-                    range: arcweft_text_model::RichTextRange::new(18, 25),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native keycap strict class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} keycap strict class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native keycap strict class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 25),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let keycap = assert_native_keycap_strict_class_mix_objects(&json, writing_mode);
-    assert_eq!(json["images"][0]["crop_origin"]["x"], keycap["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], keycap["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], keycap["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], keycap["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(keycap),
-            content_pixels,
-            &format!("{writing_mode} keycap strict class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path).expect("read native keycap strict class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp keycap strict class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp keycap strict class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, keycap, &raw_path);
 }
 
 fn assert_native_keycap_strict_class_mix_objects<'report>(
@@ -3242,590 +2670,146 @@ fn assert_native_keycap_strict_class_mix_objects<'report>(
     keycap
 }
 
-fn assert_native_published_jlreq_unit_symbol_class_mix_geometry(writing_mode: &str) {
-    for case in native_published_jlreq_unit_symbol_class_mix_cases() {
-        let json = observe_native_published_jlreq_unit_symbol_class_mix_fixture(writing_mode, case);
-        assert_native_rich_text_layer_image_has_content(&json);
-        assert_eq!(
-            first_text_run_presentation_layout(&json)["jlreq_strictness"],
-            "strict"
-        );
-        assert_eq!(
-            first_text_run_presentation_layout(&json)["writing_mode"],
-            writing_mode
-        );
-        assert_native_published_jlreq_unit_symbol_class_mix_objects(&json, writing_mode, case);
-    }
-}
-
-fn observe_native_published_jlreq_unit_symbol_class_mix_fixture(
-    writing_mode: &str,
-    case: NativeUnitSymbolClassMixCase,
-) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
-        &format!(
-            "agent-observe-native-{writing_mode}-published-jlreq-unit-symbol-class-mix-{}",
-            case.label
-        ),
-        &format!(
-            r#"
-pub character alice {{ display = "Alice" }}
-
-flow @flow.main main {{
-    alice: #layout(.{writing_mode}, jlreq=.strict)[{}][p]
-}}
-"#,
-            case.text
-        ),
-    );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ unit symbol class-mix source");
-    json
-}
-
-fn assert_native_published_jlreq_unit_symbol_class_mix_raw_crop(
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    for case in native_published_jlreq_unit_symbol_class_mix_cases() {
-        assert_native_published_jlreq_unit_symbol_class_mix_case_raw_crop(
-            writing_mode,
-            capture_kind,
-            case,
-        );
-    }
-}
-
-fn assert_native_published_jlreq_unit_symbol_class_mix_case_raw_crop(
-    writing_mode: &str,
-    capture_kind: &str,
-    case: NativeUnitSymbolClassMixCase,
-) {
-    let fixture_name = format!(
-        "agent-observe-native-{writing_mode}-published-jlreq-unit-symbol-class-mix-{}-{capture_kind}",
-        case.label
-    );
-    let (path, entry) = temp_main_cli_fixture(
-        &fixture_name,
-        &format!(
-            r#"
-pub character alice {{ display = "Alice" }}
-
-flow @flow.main main {{
-    alice: #layout(.{writing_mode}, jlreq=.strict)[{}][p]
-}}
-"#,
-            case.text
-        ),
-    );
-    let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
-        "native-{writing_mode}-published-jlreq-unit-symbol-class-mix-{}-{capture_kind}.rgba",
-        case.label
-    ));
-
-    let output = path
-        .text_capture_command_at_entry(&entry, case.capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native published JLREQ unit symbol class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ unit symbol class-mix {} {capture_kind} crop should succeed, stderr: {}",
-        case.label,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ unit symbol class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
-
-    let unit_end =
-        assert_native_published_jlreq_unit_symbol_class_mix_objects(&json, writing_mode, case);
-    assert_native_published_jlreq_unit_symbol_class_mix_crop_pixels(
-        &json,
-        unit_end,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-        case,
-    );
-
-    fs::remove_file(&path).expect("remove temp published JLREQ unit symbol class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ unit symbol class-mix dir");
-}
-
-fn assert_native_published_jlreq_unit_symbol_class_mix_crop_pixels(
-    json: &serde_json::Value,
-    target: &serde_json::Value,
-    raw_path: &Path,
-    writing_mode: &str,
-    capture_kind: &str,
-    case: NativeUnitSymbolClassMixCase,
-) {
-    assert_eq!(json["images"][0]["crop_origin"]["x"], target["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], target["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], target["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], target["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(target),
-            content_pixels,
-            &format!(
-                "{writing_mode} published JLREQ unit symbol class-mix {} object-id crop",
-                case.label
-            ),
-        );
-    } else {
-        let bytes =
-            fs::read(raw_path).expect("read native published JLREQ unit symbol class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-}
-
-fn assert_native_published_jlreq_unit_symbol_class_mix_objects<'report>(
-    json: &'report serde_json::Value,
-    writing_mode: &str,
-    case: NativeUnitSymbolClassMixCase,
-) -> &'report serde_json::Value {
-    let unit_text = format!("{}{}", case.first_unit, case.second_unit);
-    assert_atomic_sideways_word(
-        json,
-        &unit_text,
-        18,
-        case.second_unit_end,
-        &[
-            (case.first_unit, 18, case.first_unit_end),
-            (case.second_unit, case.first_unit_end, case.second_unit_end),
-        ],
-    );
-    let second_unit = find_rich_text_glyph_object(
-        json,
-        case.second_unit,
-        case.first_unit_end,
-        case.second_unit_end,
-    );
-
-    let person = find_rich_text_cluster_object(json, "人", case.second_unit_end, case.person_end);
-    let full_stop = find_rich_text_cluster_object(json, "。", case.person_end, case.full_stop_end);
-    let opening = find_rich_text_cluster_object(json, "「", case.full_stop_end, case.opening_end);
-    let river = find_rich_text_cluster_object(json, "川", case.opening_end, case.river_end);
-    assert_vertical_cluster_after(
-        person,
-        full_stop,
-        "strict paragraph class mix still keeps closing punctuation after a unit symbol",
-    );
-    assert_vertical_cluster_after(
-        full_stop,
-        opening,
-        "strict paragraph class mix still keeps adjacent closing/opening punctuation after a unit symbol",
-    );
-    assert_vertical_cluster_after(
-        opening,
-        river,
-        "strict paragraph class mix still keeps opening punctuation with its base after a unit symbol",
-    );
-    assert_rich_text_object_has_mask_capture(
-        second_unit,
-        &format!(
-            "{writing_mode} published JLREQ unit symbol class-mix {}",
-            case.label
-        ),
-    );
-    second_unit
-}
-
 #[derive(Clone, Copy)]
-struct NativeUnitSymbolClassMixCase {
+struct NativeUnitClassMixCase {
     label: &'static str,
     text: &'static str,
-    first_unit: &'static str,
-    second_unit: &'static str,
-    capture_target: NativeTextCaptureTarget,
-    first_unit_end: u64,
-    second_unit_end: u64,
-    person_end: u64,
-    full_stop_end: u64,
-    opening_end: u64,
-    river_end: u64,
+    number: Option<ClusterSample>,
+    symbols: [&'static str; 2],
+    second_glyph: usize,
 }
 
-const fn native_published_jlreq_unit_symbol_class_mix_cases() -> [NativeUnitSymbolClassMixCase; 2] {
-    [
-        NativeUnitSymbolClassMixCase {
-            label: "latin",
+impl NativeUnitClassMixCase {
+    const SYMBOLS: [Self; 2] = [
+        Self {
+            label: "unit-symbol-latin",
             text: "天地春夏秋冬kg人。「川」あっいおーえ―中・外………終",
-            first_unit: "k",
-            second_unit: "g",
-            capture_target: NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Glyph {
-                    index: 7,
-                    range: arcweft_text_model::RichTextRange::new(19, 20),
-                },
-            ),
-            first_unit_end: 19,
-            second_unit_end: 20,
-            person_end: 23,
-            full_stop_end: 26,
-            opening_end: 29,
-            river_end: 32,
+            number: None,
+            symbols: ["k", "g"],
+            second_glyph: 7,
         },
-        NativeUnitSymbolClassMixCase {
-            label: "greek-latin",
+        Self {
+            label: "unit-symbol-greek-latin",
             text: "天地春夏秋冬μm人。「川」あっいおーえ―中・外………終",
-            first_unit: "μ",
-            second_unit: "m",
-            capture_target: NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Glyph {
-                    index: 7,
-                    range: arcweft_text_model::RichTextRange::new(20, 21),
-                },
-            ),
-            first_unit_end: 20,
-            second_unit_end: 21,
-            person_end: 24,
-            full_stop_end: 27,
-            opening_end: 30,
-            river_end: 33,
+            number: None,
+            symbols: ["μ", "m"],
+            second_glyph: 7,
         },
-    ]
-}
-
-fn assert_native_published_jlreq_numeric_unit_class_mix_geometry(writing_mode: &str) {
-    for case in native_published_jlreq_numeric_unit_class_mix_cases() {
-        let json =
-            observe_native_published_jlreq_numeric_unit_class_mix_fixture(writing_mode, case);
-        assert_native_rich_text_layer_image_has_content(&json);
-        assert_eq!(
-            first_text_run_presentation_layout(&json)["jlreq_strictness"],
-            "strict"
-        );
-        assert_eq!(
-            first_text_run_presentation_layout(&json)["writing_mode"],
-            writing_mode
-        );
-        assert_native_published_jlreq_numeric_unit_class_mix_objects(&json, writing_mode, case);
-    }
-}
-
-fn observe_native_published_jlreq_numeric_unit_class_mix_fixture(
-    writing_mode: &str,
-    case: NativeNumericUnitClassMixCase,
-) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
-        &format!(
-            "agent-observe-native-{writing_mode}-published-jlreq-numeric-unit-class-mix-{}",
-            case.label
-        ),
-        &format!(
-            r#"
-pub character alice {{ display = "Alice" }}
-
-flow @flow.main main {{
-    alice: #layout(.{writing_mode}, jlreq=.strict)[{}][p]
-}}
-"#,
-            case.text
-        ),
-    );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ numeric unit class-mix source");
-    json
-}
-
-fn assert_native_published_jlreq_numeric_unit_class_mix_raw_crop(
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    for case in native_published_jlreq_numeric_unit_class_mix_cases() {
-        assert_native_published_jlreq_numeric_unit_class_mix_case_raw_crop(
-            writing_mode,
-            capture_kind,
-            case,
-        );
-    }
-}
-
-fn assert_native_published_jlreq_numeric_unit_class_mix_case_raw_crop(
-    writing_mode: &str,
-    capture_kind: &str,
-    case: NativeNumericUnitClassMixCase,
-) {
-    let fixture_name = format!(
-        "agent-observe-native-{writing_mode}-published-jlreq-numeric-unit-class-mix-{}-{capture_kind}",
-        case.label
-    );
-    let (path, entry) = temp_main_cli_fixture(
-        &fixture_name,
-        &format!(
-            r#"
-pub character alice {{ display = "Alice" }}
-
-flow @flow.main main {{
-    alice: #layout(.{writing_mode}, jlreq=.strict)[{}][p]
-}}
-"#,
-            case.text
-        ),
-    );
-    let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
-        "native-{writing_mode}-published-jlreq-numeric-unit-class-mix-{}-{capture_kind}.rgba",
-        case.label
-    ));
-
-    let output = path
-        .text_capture_command_at_entry(&entry, case.capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native published JLREQ numeric unit class-mix raw crop");
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ numeric unit class-mix {} {capture_kind} crop should succeed, stderr: {}",
-        case.label,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ numeric unit class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
-
-    let unit_end =
-        assert_native_published_jlreq_numeric_unit_class_mix_objects(&json, writing_mode, case);
-    assert_native_published_jlreq_numeric_unit_class_mix_crop_pixels(
-        &json,
-        unit_end,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-        case,
-    );
-
-    fs::remove_file(&path).expect("remove temp published JLREQ numeric unit class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ numeric unit class-mix dir");
-}
-
-fn assert_native_published_jlreq_numeric_unit_class_mix_crop_pixels(
-    json: &serde_json::Value,
-    target: &serde_json::Value,
-    raw_path: &Path,
-    writing_mode: &str,
-    capture_kind: &str,
-    case: NativeNumericUnitClassMixCase,
-) {
-    assert_eq!(json["images"][0]["crop_origin"]["x"], target["bbox"]["x"]);
-    assert_eq!(json["images"][0]["crop_origin"]["y"], target["bbox"]["y"]);
-    assert_eq!(json["images"][0]["width"], target["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], target["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(target),
-            content_pixels,
-            &format!(
-                "{writing_mode} published JLREQ numeric unit class-mix {} object-id crop",
-                case.label
-            ),
-        );
-    } else {
-        let bytes =
-            fs::read(raw_path).expect("read native published JLREQ numeric unit class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-}
-
-fn assert_native_published_jlreq_numeric_unit_class_mix_objects<'report>(
-    json: &'report serde_json::Value,
-    writing_mode: &str,
-    case: NativeNumericUnitClassMixCase,
-) -> &'report serde_json::Value {
-    let digit = find_rich_text_cluster_object(json, "3", 18, 19);
-    let unit_text = format!("{}{}", case.first_unit, case.second_unit);
-    let unit = assert_atomic_sideways_word(
-        json,
-        &unit_text,
-        19,
-        case.second_unit_end,
-        &[
-            (case.first_unit, 19, case.first_unit_end),
-            (case.second_unit, case.first_unit_end, case.second_unit_end),
-        ],
-    );
-    let second_unit = find_rich_text_glyph_object(
-        json,
-        case.second_unit,
-        case.first_unit_end,
-        case.second_unit_end,
-    );
-    assert_vertical_cluster_after(
-        digit,
-        unit,
-        "published JLREQ numeric unit class mix keeps first unit symbol with digit",
-    );
-
-    let person = find_rich_text_cluster_object(json, "人", case.second_unit_end, case.person_end);
-    let full_stop = find_rich_text_cluster_object(json, "。", case.person_end, case.full_stop_end);
-    let opening = find_rich_text_cluster_object(json, "「", case.full_stop_end, case.opening_end);
-    let river = find_rich_text_cluster_object(json, "川", case.opening_end, case.river_end);
-    assert_vertical_cluster_after(
-        person,
-        full_stop,
-        "strict paragraph class mix still keeps closing punctuation after a numeric unit",
-    );
-    assert_vertical_cluster_after(
-        full_stop,
-        opening,
-        "strict paragraph class mix still keeps adjacent closing/opening punctuation after a numeric unit",
-    );
-    assert_vertical_cluster_after(
-        opening,
-        river,
-        "strict paragraph class mix still keeps opening punctuation with its base after a numeric unit",
-    );
-    assert_rich_text_object_has_mask_capture(
-        second_unit,
-        &format!(
-            "{writing_mode} published JLREQ numeric unit class-mix {}",
-            case.label
-        ),
-    );
-    second_unit
-}
-
-#[derive(Clone, Copy)]
-struct NativeNumericUnitClassMixCase {
-    label: &'static str,
-    text: &'static str,
-    first_unit: &'static str,
-    second_unit: &'static str,
-    capture_target: NativeTextCaptureTarget,
-    first_unit_end: u64,
-    second_unit_end: u64,
-    person_end: u64,
-    full_stop_end: u64,
-    opening_end: u64,
-    river_end: u64,
-}
-
-const fn native_published_jlreq_numeric_unit_class_mix_cases() -> [NativeNumericUnitClassMixCase; 2]
-{
-    [
-        NativeNumericUnitClassMixCase {
-            label: "latin",
+    ];
+    const NUMBERED: [Self; 2] = [
+        Self {
+            label: "numeric-unit-latin",
             text: "天地春夏秋冬3kg人。「川」あっいおーえ―中・外………終",
-            first_unit: "k",
-            second_unit: "g",
-            capture_target: NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Glyph {
-                    index: 8,
-                    range: arcweft_text_model::RichTextRange::new(20, 21),
-                },
-            ),
-            first_unit_end: 20,
-            second_unit_end: 21,
-            person_end: 24,
-            full_stop_end: 27,
-            opening_end: 30,
-            river_end: 33,
+            number: Some(ClusterSample::at(18, "3")),
+            symbols: ["k", "g"],
+            second_glyph: 8,
         },
-        NativeNumericUnitClassMixCase {
-            label: "greek-latin",
+        Self {
+            label: "numeric-unit-greek-latin",
             text: "天地春夏秋冬3μm人。「川」あっいおーえ―中・外………終",
-            first_unit: "μ",
-            second_unit: "m",
-            capture_target: NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Glyph {
-                    index: 8,
-                    range: arcweft_text_model::RichTextRange::new(21, 22),
-                },
-            ),
-            first_unit_end: 21,
-            second_unit_end: 22,
-            person_end: 25,
-            full_stop_end: 28,
-            opening_end: 31,
-            river_end: 34,
+            number: Some(ClusterSample::at(18, "3")),
+            symbols: ["μ", "m"],
+            second_glyph: 8,
         },
-    ]
+    ];
+
+    fn fixture(self, writing_mode: &str) -> NativeCliFixture {
+        temp_native_cli_fixture(
+            &format!("agent-observe-native-{writing_mode}-jlreq-{}", self.label),
+            &format!(
+                r#"
+pub character alice {{ display = "Alice" }}
+
+flow @flow.main main {{
+    alice: #layout(.{writing_mode}, jlreq=.strict)[{}][p]
+}}
+"#,
+                self.text
+            ),
+        )
+    }
+
+    fn unit_start(self) -> usize {
+        self.number
+            .map_or("天地春夏秋冬".len(), |number| number.range.end)
+    }
+
+    fn second_range(self) -> arcweft_text_model::RichTextRange {
+        let second = self.unit_start() + self.symbols[0].len();
+        arcweft_text_model::RichTextRange::new(second, second + self.symbols[1].len())
+    }
+
+    fn assert_geometry(self, writing_mode: &str) {
+        let json = observe_native_rich_text_layer_report_with_viewport(
+            &self.fixture(writing_mode),
+            1280,
+            900,
+        );
+        assert_native_rich_text_layer_image_has_content(&json);
+        let layout = first_text_run_presentation_layout(&json);
+        assert_eq!(layout["jlreq_strictness"], "strict");
+        assert_eq!(layout["writing_mode"], writing_mode);
+        self.assert_objects(&json);
+    }
+
+    fn assert_capture(self, writing_mode: &str, kind: NativeCaptureCase) {
+        let fixture = self.fixture(writing_mode);
+        let dir = temp_dir(&format!("native-{writing_mode}-{}-{kind}", self.label));
+        let path = dir.path().join("unit.rgba");
+        let target = NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Glyph {
+                index: self.second_glyph,
+                range: self.second_range(),
+            },
+        );
+        let json = fixture
+            .text_capture(target)
+            .viewport(1280, 900)
+            .attachment(&path, kind);
+        let second = self.assert_objects(&json);
+        kind.assert_crop_with_transparency(&json, second, &path);
+    }
+
+    fn assert_objects(self, json: &serde_json::Value) -> &serde_json::Value {
+        let [first, last] = self.symbols;
+        let range = self.second_range();
+        let start = self.unit_start() as u64;
+        let middle = range.start as u64;
+        let end = range.end as u64;
+        let unit = assert_atomic_sideways_word(
+            json,
+            &self.symbols.concat(),
+            start,
+            end,
+            &[(first, start, middle), (last, middle, end)],
+        );
+        if let Some(number) = self.number {
+            assert_vertical_cluster_after(
+                number.find_in(json),
+                unit,
+                "the unit follows its number",
+            );
+        }
+        let second = find_rich_text_glyph_object(json, last, middle, end);
+        assert_rich_text_object_has_mask_capture(second, self.label);
+
+        let mut cursor = range.end;
+        let [person, full_stop, opening, river] = ["人", "。", "「", "川"].map(|text| {
+            let cluster = ClusterSample::at(cursor, text);
+            cursor = cluster.range.end;
+            cluster.find_in(json)
+        });
+        assert_vertical_cluster_after(person, full_stop, "closing punctuation follows text");
+        assert_vertical_cluster_after(
+            full_stop,
+            opening,
+            "adjacent closing and opening punctuation",
+        );
+        assert_vertical_cluster_after(opening, river, "opening punctuation stays with its base");
+        second
+    }
 }
 
 fn assert_native_published_jlreq_numeric_separator_class_mix_geometry(writing_mode: &str) {
@@ -3845,7 +2829,7 @@ fn assert_native_published_jlreq_numeric_separator_class_mix_geometry(writing_mo
 fn observe_native_published_jlreq_numeric_separator_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-published-jlreq-numeric-separator-class-mix"),
         &format!(
             r#"
@@ -3857,20 +2841,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ numeric separator class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_numeric_separator_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-numeric-separator-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -3883,98 +2864,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-numeric-separator-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 9,
-                    range: arcweft_text_model::RichTextRange::new(23, 24),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ numeric separator class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ numeric separator class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ numeric separator class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 9,
+                range: arcweft_text_model::RichTextRange::new(23, 24),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let decimal_point =
         assert_native_published_jlreq_numeric_separator_class_mix_objects(&json, writing_mode);
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        decimal_point["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        decimal_point["bbox"]["y"]
-    );
-    assert_eq!(json["images"][0]["width"], decimal_point["bbox"]["width"]);
-    assert_eq!(json["images"][0]["height"], decimal_point["bbox"]["height"]);
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            &raw_path,
-            agent_object_id_color_from_json(decimal_point),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ numeric separator class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(&raw_path)
-            .expect("read native published JLREQ numeric separator class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
-
-    fs::remove_file(&path).expect("remove temp published JLREQ numeric separator class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ numeric separator class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, decimal_point, &raw_path);
 }
 
 fn assert_native_published_jlreq_numeric_separator_class_mix_objects<'report>(
@@ -4055,7 +2963,7 @@ fn assert_native_published_jlreq_prefixed_abbreviation_class_mix_geometry(writin
 fn observe_native_published_jlreq_prefixed_abbreviation_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-prefixed-abbreviation-class-mix"
         ),
@@ -4069,21 +2977,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ prefixed abbreviation class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_prefixed_abbreviation_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-prefixed-abbreviation-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -4096,67 +3000,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-prefixed-abbreviation-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 6, range: arcweft_text_model::RichTextRange::new(18, 19) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ prefixed abbreviation class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ prefixed abbreviation class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ prefixed abbreviation class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 19),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let prefix =
         assert_native_published_jlreq_prefixed_abbreviation_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        prefix,
-        &raw_path,
-        writing_mode,
-        "prefixed-abbreviation-class-mix",
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ prefixed abbreviation class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ prefixed abbreviation class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, prefix, &raw_path);
 }
 
 fn assert_native_published_jlreq_prefixed_abbreviation_class_mix_objects<'report>(
@@ -4216,7 +3078,7 @@ fn assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_geometry(w
 fn observe_native_published_jlreq_cent_prefixed_abbreviation_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-cent-prefixed-abbreviation-class-mix"
         ),
@@ -4230,21 +3092,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ cent-prefixed abbreviation class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-cent-prefixed-abbreviation-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -4257,69 +3115,27 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-cent-prefixed-abbreviation-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 6, range: arcweft_text_model::RichTextRange::new(18, 20) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ cent-prefixed abbreviation class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ cent-prefixed abbreviation class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ cent-prefixed abbreviation class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 6,
+                range: arcweft_text_model::RichTextRange::new(18, 20),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let prefix = assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_objects(
         &json,
         writing_mode,
     );
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        prefix,
-        &raw_path,
-        writing_mode,
-        "cent-prefixed-abbreviation-class-mix",
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ cent-prefixed abbreviation class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ cent-prefixed abbreviation class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, prefix, &raw_path);
 }
 
 fn assert_native_published_jlreq_cent_prefixed_abbreviation_class_mix_objects<'report>(
@@ -4389,7 +3205,7 @@ fn observe_native_published_jlreq_yen_prefixed_abbreviation_class_mix_fixture(
     label: &str,
 ) -> serde_json::Value {
     let text = native_published_jlreq_yen_prefixed_abbreviation_class_mix_text(label);
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-{label}-abbreviation-class-mix"
         ),
@@ -4403,17 +3219,13 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ yen-prefixed abbreviation class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
     writing_mode: &str,
     label: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let text = native_published_jlreq_yen_prefixed_abbreviation_class_mix_text(label);
     let capture_target =
@@ -4421,7 +3233,7 @@ fn assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_raw_crop(
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-{label}-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -4434,70 +3246,21 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-{label}-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ yen-prefixed abbreviation class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ {label} abbreviation class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ yen-prefixed abbreviation class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(capture_target)
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let prefix = assert_native_published_jlreq_yen_prefixed_abbreviation_class_mix_objects(
         &json,
         writing_mode,
         label,
     );
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        prefix,
-        &raw_path,
-        writing_mode,
-        label,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ yen-prefixed abbreviation class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ yen-prefixed abbreviation class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, prefix, &raw_path);
 }
 
 fn native_published_jlreq_yen_prefixed_abbreviation_class_mix_text(label: &str) -> &'static str {
@@ -4595,7 +3358,7 @@ fn assert_native_published_jlreq_postfixed_abbreviation_class_mix_geometry(writi
 fn observe_native_published_jlreq_postfixed_abbreviation_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-postfixed-abbreviation-class-mix"
         ),
@@ -4609,21 +3372,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ postfixed abbreviation class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_postfixed_abbreviation_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-postfixed-abbreviation-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -4636,67 +3395,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-postfixed-abbreviation-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 7, range: arcweft_text_model::RichTextRange::new(20, 21) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ postfixed abbreviation class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ postfixed abbreviation class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ postfixed abbreviation class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 7,
+                range: arcweft_text_model::RichTextRange::new(20, 21),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let suffix =
         assert_native_published_jlreq_postfixed_abbreviation_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        suffix,
-        &raw_path,
-        writing_mode,
-        "postfixed-abbreviation-class-mix",
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ postfixed abbreviation class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ postfixed abbreviation class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, suffix, &raw_path);
 }
 
 fn assert_native_published_jlreq_postfixed_abbreviation_class_mix_objects<'report>(
@@ -4766,7 +3483,7 @@ fn observe_native_published_jlreq_ideographic_abbreviation_class_mix_fixture(
     label: &str,
 ) -> serde_json::Value {
     let text = native_published_jlreq_ideographic_abbreviation_class_mix_text(label);
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-{label}-abbreviation-class-mix"
         ),
@@ -4780,17 +3497,13 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ ideographic abbreviation class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
     writing_mode: &str,
     label: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let text = native_published_jlreq_ideographic_abbreviation_class_mix_text(label);
     let capture_target =
@@ -4798,7 +3511,7 @@ fn assert_native_published_jlreq_ideographic_abbreviation_class_mix_raw_crop(
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-{label}-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -4811,70 +3524,21 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-{label}-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, capture_target)
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ ideographic abbreviation class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ {label} abbreviation class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ ideographic abbreviation class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(capture_target)
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let target = assert_native_published_jlreq_ideographic_abbreviation_class_mix_objects(
         &json,
         writing_mode,
         label,
     );
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        target,
-        &raw_path,
-        writing_mode,
-        label,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ ideographic abbreviation class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ ideographic abbreviation class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, target, &raw_path);
 }
 
 fn native_published_jlreq_ideographic_abbreviation_class_mix_text(label: &str) -> &'static str {
@@ -4972,7 +3636,7 @@ fn assert_native_published_jlreq_reference_mark_class_mix_geometry(writing_mode:
 fn observe_native_published_jlreq_reference_mark_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-published-jlreq-reference-mark-class-mix"),
         &format!(
             r#"
@@ -4984,20 +3648,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ reference mark class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_reference_mark_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-reference-mark-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5010,120 +3671,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-reference-mark-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 9,
-                    range: arcweft_text_model::RichTextRange::new(25, 28),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ reference mark class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ reference mark class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ reference mark class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 9,
+                range: arcweft_text_model::RichTextRange::new(25, 28),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let reference_full_stop =
         assert_native_published_jlreq_reference_mark_class_mix_objects(&json, writing_mode);
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        reference_full_stop["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        reference_full_stop["bbox"]["y"]
-    );
-    assert_eq!(
-        json["images"][0]["width"],
-        reference_full_stop["bbox"]["width"]
-    );
-    assert_eq!(
-        json["images"][0]["height"],
-        reference_full_stop["bbox"]["height"]
-    );
-
-    assert_native_published_jlreq_reference_mark_class_mix_raw_image(
-        &json,
-        &raw_path,
-        reference_full_stop,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path).expect("remove temp published JLREQ reference mark class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ reference mark class-mix dir");
-}
-
-fn assert_native_published_jlreq_reference_mark_class_mix_raw_image(
-    json: &serde_json::Value,
-    raw_path: &Path,
-    reference_full_stop: &serde_json::Value,
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(reference_full_stop),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ reference mark class-mix object-id crop"),
-        );
-    } else {
-        let bytes =
-            fs::read(raw_path).expect("read native published JLREQ reference mark class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
+    capture_kind.assert_crop_with_transparency(&json, reference_full_stop, &raw_path);
 }
 
 fn assert_native_published_jlreq_reference_mark_class_mix_objects<'report>(
@@ -5208,7 +3774,7 @@ fn assert_native_published_jlreq_parenthesized_reference_mark_class_mix_geometry
 fn observe_native_published_jlreq_parenthesized_reference_mark_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-parenthesized-reference-mark-class-mix"
         ),
@@ -5222,21 +3788,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ parenthesized reference mark class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_parenthesized_reference_mark_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-parenthesized-reference-mark-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5249,86 +3811,28 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-parenthesized-reference-mark-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 10, range: arcweft_text_model::RichTextRange::new(29, 32) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ parenthesized reference mark class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ parenthesized reference mark class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ parenthesized reference mark class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 10,
+                range: arcweft_text_model::RichTextRange::new(29, 32),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let reference_full_stop =
         assert_native_published_jlreq_parenthesized_reference_mark_class_mix_objects(
             &json,
             writing_mode,
         );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        reference_full_stop["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        reference_full_stop["bbox"]["y"]
-    );
-    assert_eq!(
-        json["images"][0]["width"],
-        reference_full_stop["bbox"]["width"]
-    );
-    assert_eq!(
-        json["images"][0]["height"],
-        reference_full_stop["bbox"]["height"]
-    );
-
-    assert_native_published_jlreq_reference_mark_class_mix_raw_image(
-        &json,
-        &raw_path,
-        reference_full_stop,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ parenthesized reference mark class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ parenthesized reference mark class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, reference_full_stop, &raw_path);
 }
 
 fn assert_native_published_jlreq_parenthesized_reference_mark_class_mix_objects<'report>(
@@ -5412,7 +3916,7 @@ fn assert_native_published_jlreq_temperature_suffix_class_mix_geometry(writing_m
 fn observe_native_published_jlreq_temperature_suffix_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-temperature-suffix-class-mix"
         ),
@@ -5426,21 +3930,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ temperature suffix class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_temperature_suffix_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-temperature-suffix-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5453,66 +3953,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-temperature-suffix-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 7, range: arcweft_text_model::RichTextRange::new(20, 23) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ temperature suffix class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ temperature suffix class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ temperature suffix class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 7,
+                range: arcweft_text_model::RichTextRange::new(20, 23),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let suffix =
         assert_native_published_jlreq_temperature_suffix_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        suffix,
-        &raw_path,
-        writing_mode,
-        "temperature-suffix-class-mix",
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ temperature suffix class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ temperature suffix class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, suffix, &raw_path);
 }
 
 fn assert_native_published_jlreq_temperature_suffix_class_mix_objects<'report>(
@@ -5571,7 +4030,7 @@ fn assert_native_published_jlreq_decomposed_temperature_class_mix_geometry(writi
 fn observe_native_published_jlreq_decomposed_temperature_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-decomposed-temperature-class-mix"
         ),
@@ -5585,21 +4044,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ decomposed temperature class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_decomposed_temperature_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-decomposed-temperature-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5612,67 +4067,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-decomposed-temperature-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 8, range: arcweft_text_model::RichTextRange::new(22, 23) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ decomposed temperature class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ decomposed temperature class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ decomposed temperature class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 8,
+                range: arcweft_text_model::RichTextRange::new(22, 23),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let unit =
         assert_native_published_jlreq_decomposed_temperature_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_numeric_abbreviation_crop_pixels(
-        &json,
-        unit,
-        &raw_path,
-        writing_mode,
-        "decomposed-temperature-class-mix",
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ decomposed temperature class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ decomposed temperature class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, unit, &raw_path);
 }
 
 fn assert_native_published_jlreq_decomposed_temperature_class_mix_objects<'report>(
@@ -5740,7 +4153,7 @@ fn assert_native_published_jlreq_subscript_object_class_mix_geometry(writing_mod
 fn observe_native_published_jlreq_subscript_object_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!("agent-observe-native-{writing_mode}-published-jlreq-subscript-object-class-mix"),
         &format!(
             r#"
@@ -5752,20 +4165,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path).expect("remove temp published JLREQ subscript object class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_subscript_object_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-subscript-object-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5778,117 +4188,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-subscript-object-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path
-        .text_capture_command_at_entry(
-            &entry,
-            NativeTextCaptureTarget::element(
-                0,
-                0,
-                NativeTextElementTarget::Cluster {
-                    index: 8,
-                    range: arcweft_text_model::RichTextRange::new(22, 23),
-                },
-            ),
-        )
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ subscript object class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ subscript object class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ subscript object class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 8,
+                range: arcweft_text_model::RichTextRange::new(22, 23),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let following_base =
         assert_native_published_jlreq_subscript_object_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_subscript_object_class_mix_crop_pixels(
-        &json,
-        following_base,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path).expect("remove temp published JLREQ subscript object class-mix source");
-    fs::remove_dir_all(&dir).expect("remove temp published JLREQ subscript object class-mix dir");
-}
-
-fn assert_native_published_jlreq_subscript_object_class_mix_crop_pixels(
-    json: &serde_json::Value,
-    following_base: &serde_json::Value,
-    raw_path: &Path,
-    writing_mode: &str,
-    capture_kind: &str,
-) {
-    assert_eq!(
-        json["images"][0]["crop_origin"]["x"],
-        following_base["bbox"]["x"]
-    );
-    assert_eq!(
-        json["images"][0]["crop_origin"]["y"],
-        following_base["bbox"]["y"]
-    );
-    assert_eq!(json["images"][0]["width"], following_base["bbox"]["width"]);
-    assert_eq!(
-        json["images"][0]["height"],
-        following_base["bbox"]["height"]
-    );
-
-    let width = json["images"][0]["width"].as_u64().unwrap();
-    let height = json["images"][0]["height"].as_u64().unwrap();
-    let content_pixels = json["images"][0]["content_pixels"].as_u64().unwrap();
-    assert!(content_pixels > 0);
-    assert!(content_pixels < width * height);
-    if capture_kind == "object-id" {
-        assert_raw_object_id_tint(
-            raw_path,
-            agent_object_id_color_from_json(following_base),
-            content_pixels,
-            &format!("{writing_mode} published JLREQ subscript object class-mix object-id crop"),
-        );
-    } else {
-        let bytes = fs::read(raw_path)
-            .expect("read native published JLREQ subscript object class-mix crop");
-        let opaque = opaque_pixel_count(&bytes);
-        let transparent = bytes.chunks_exact(4).filter(|pixel| pixel[3] == 0).count();
-        assert_eq!(opaque as u64, content_pixels);
-        assert!(transparent > 0);
-    }
+    capture_kind.assert_crop_with_transparency(&json, following_base, &raw_path);
 }
 
 fn assert_native_published_jlreq_subscript_object_class_mix_objects<'report>(
@@ -5953,7 +4271,7 @@ fn assert_native_published_jlreq_greek_subscript_object_class_mix_geometry(writi
 fn observe_native_published_jlreq_greek_subscript_object_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-greek-subscript-object-class-mix"
         ),
@@ -5967,21 +4285,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ Greek subscript object class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_greek_subscript_object_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-greek-subscript-object-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -5994,66 +4308,25 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-greek-subscript-object-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 8, range: arcweft_text_model::RichTextRange::new(23, 25) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ Greek subscript object class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ Greek subscript object class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ Greek subscript object class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 8,
+                range: arcweft_text_model::RichTextRange::new(23, 25),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let following_base =
         assert_native_published_jlreq_greek_subscript_object_class_mix_objects(&json, writing_mode);
-    assert_native_published_jlreq_subscript_object_class_mix_crop_pixels(
-        &json,
-        following_base,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ Greek subscript object class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ Greek subscript object class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, following_base, &raw_path);
 }
 
 fn assert_native_published_jlreq_greek_subscript_object_class_mix_objects<'report>(
@@ -6118,7 +4391,7 @@ fn assert_native_published_jlreq_greek_superscript_object_class_mix_geometry(wri
 fn observe_native_published_jlreq_greek_superscript_object_class_mix_fixture(
     writing_mode: &str,
 ) -> serde_json::Value {
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &format!(
             "agent-observe-native-{writing_mode}-published-jlreq-greek-superscript-object-class-mix"
         ),
@@ -6132,21 +4405,17 @@ flow @flow.main main {{
 "#
         ),
     );
-    let json =
-        observe_native_rich_text_layer_report_at_entry_with_viewport(&path, &entry, 1280, 900);
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ Greek superscript object class-mix source");
-    json
+    observe_native_rich_text_layer_report_with_viewport(&path, 1280, 900)
 }
 
 fn assert_native_published_jlreq_greek_superscript_object_class_mix_raw_crop(
     writing_mode: &str,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) {
     let fixture_name = format!(
         "agent-observe-native-{writing_mode}-published-jlreq-greek-superscript-object-class-mix-{capture_kind}"
     );
-    let (path, entry) = temp_main_cli_fixture(
+    let path = temp_native_cli_fixture(
         &fixture_name,
         &format!(
             r#"
@@ -6159,68 +4428,27 @@ flow @flow.main main {{
         ),
     );
     let dir = temp_dir(&fixture_name);
-    let raw_path = dir.join(format!(
+    let raw_path = dir.path().join(format!(
         "native-{writing_mode}-published-jlreq-greek-superscript-object-class-mix-{capture_kind}.rgba"
     ));
 
-    let output = path.text_capture_command_at_entry(&entry, NativeTextCaptureTarget::element(0, 0, NativeTextElementTarget::Cluster { index: 8, range: arcweft_text_model::RichTextRange::new(22, 24) }))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--viewport-width")
-        .arg("1280")
-        .arg("--viewport-height")
-        .arg("900")
-
-        .arg("--out")
-        .arg(&raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect(
-            "arcw agent observe writes native published JLREQ Greek superscript object class-mix raw crop",
-        );
-
-    assert!(
-        output.status.success(),
-        "native {writing_mode} published JLREQ Greek superscript object class-mix {capture_kind} crop should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native published JLREQ Greek superscript object class-mix report is JSON");
-    assert_eq!(json["images"][0]["kind"], capture_kind.replace('-', "_"));
-    assert_eq!(json["images"][0]["mime_type"], "application/octet-stream");
-    assert_eq!(
-        json["images"][0]["composition"],
-        if capture_kind == "object-id" {
-            "object_id_attachment"
-        } else {
-            "mask_attachment"
-        }
-    );
+    let json = path
+        .text_capture(NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index: 8,
+                range: arcweft_text_model::RichTextRange::new(22, 24),
+            },
+        ))
+        .viewport(1280, 900)
+        .attachment(&raw_path, capture_kind);
 
     let following_base = assert_native_published_jlreq_greek_superscript_object_class_mix_objects(
         &json,
         writing_mode,
     );
-    assert_native_published_jlreq_subscript_object_class_mix_crop_pixels(
-        &json,
-        following_base,
-        &raw_path,
-        writing_mode,
-        capture_kind,
-    );
-
-    fs::remove_file(&path)
-        .expect("remove temp published JLREQ Greek superscript object class-mix source");
-    fs::remove_dir_all(&dir)
-        .expect("remove temp published JLREQ Greek superscript object class-mix dir");
+    capture_kind.assert_crop_with_transparency(&json, following_base, &raw_path);
 }
 
 fn assert_native_published_jlreq_greek_superscript_object_class_mix_objects<'report>(

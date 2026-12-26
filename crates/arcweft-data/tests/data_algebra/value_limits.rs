@@ -62,7 +62,10 @@ fn siblings_share_the_same_node_and_collection_banks() {
     .validate(&value)
     .expect_err("the second branch cannot reset nodes");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
-    assert_eq!(error.path().to_string(), "$[1][0]");
+    assert_eq!(
+        error.path(),
+        &arcweft_data::DataPath::root().index(1).index(0)
+    );
     let error = DecodeLimits {
         max_collection_items: 3,
         ..limits
@@ -70,7 +73,7 @@ fn siblings_share_the_same_node_and_collection_banks() {
     .validate(&value)
     .expect_err("the second branch cannot reset items");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
-    assert_eq!(error.path().to_string(), "$[1]");
+    assert_eq!(error.path(), &arcweft_data::DataPath::root().index(1));
 }
 
 #[test]
@@ -175,7 +178,13 @@ fn nested_record_and_variant_errors_retain_the_admitted_path() {
     .validate(&value)
     .expect_err("last leaf exhausts the bank");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
-    assert_eq!(error.path().to_string(), "$.item::Some[0]");
+    assert_eq!(
+        error.path(),
+        &arcweft_data::DataPath::root()
+            .field("item")
+            .variant("Some")
+            .index(0)
+    );
 }
 
 #[test]

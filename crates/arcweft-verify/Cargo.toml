@@ -11,6 +11,7 @@ arcweft-lang-hir = { workspace = true }
 arcweft-lang-sema = { workspace = true }
 arcweft-lang-syntax = { workspace = true }
 arcweft-source = { workspace = true }
+num-bigint.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 

@@ -538,8 +538,7 @@ fn preallocation_accepts_exact_edge_inventory_and_rejects_n_plus_one() {
         .modules()
         .iter()
         .flat_map(|module| module.entries())
-        .filter_map(|entry| entry.body())
-        .next()
+        .find_map(|entry| entry.body())
         .expect("flow executable body");
     let declaration = body.declaration().clone();
     let CallableDeclarationKey::Flow(target) = &declaration else {
@@ -606,8 +605,7 @@ fn preallocation_accepts_exact_contextual_statement_inventory_and_rejects_n_plus
         .modules()
         .iter()
         .flat_map(|module| module.entries())
-        .filter_map(|entry| entry.body())
-        .next()
+        .find_map(|entry| entry.body())
         .expect("flow executable body");
     let declaration = body.declaration().clone();
     let module = executable
@@ -665,8 +663,7 @@ fn n21_work_bound_charges_all_expression_candidates_and_include_probes() {
         .modules()
         .iter()
         .flat_map(|module| module.entries())
-        .filter_map(|entry| entry.body())
-        .next()
+        .find_map(|entry| entry.body())
         .expect("flow executable body");
     let declaration = body.declaration().clone();
     let module = executable

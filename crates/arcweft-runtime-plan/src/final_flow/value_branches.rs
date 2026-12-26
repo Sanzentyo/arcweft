@@ -5,26 +5,24 @@
 
 use crate::final_expr::RuntimeExpressionOverrides;
 
-use arcweft_core::plan::{
-    RuntimeExprSeed, RuntimeExprSeedKind, RuntimeFlowMatchArmSeed, RuntimeFlowOpSeed,
-};
+use arcweft_core::plan::{RuntimeExprSeed, RuntimeExprSeedKind, RuntimeFlowOpSeed};
 use arcweft_core::value::RuntimeValue;
-use arcweft_lang_hir::expr::{HirBinaryOp, HirExprKind};
+use arcweft_lang_hir::expr::HirExprKind;
 use arcweft_lang_hir::identity::ExprId;
 
 use crate::errors::RuntimePlanLowerError;
 
-use super::{FinalFlowLowerer, RuntimeFlowTail, RuntimeFlowValueContinuation};
+use super::{FinalFlowLowerer, FlowSequence, RuntimeFlowTail, RuntimeFlowValueContinuation};
 
 impl FinalFlowLowerer<'_> {
-    pub(super) fn lower_value_branch(
-        &mut self,
+    pub(super) fn schedule_value_branch(
+        &self,
         owner: ExprId,
         selector: ExprId,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
-        self.lower_flow_value_with_overrides(
+    ) -> FlowSequence {
+        self.schedule_value_with_overrides(
             selector,
             RuntimeFlowValueContinuation::Branch {
                 owner,
@@ -47,7 +45,7 @@ impl FinalFlowLowerer<'_> {
         selector: RuntimeExprSeed,
         continuation: RuntimeFlowValueContinuation,
         mut overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         // The selector may have suspended. If the other operands evaluate
         // inside the expression, join their value before lowering its consumer.
         // This keeps the rest of the flow out of each arm of a match.
@@ -68,33 +66,28 @@ impl FinalFlowLowerer<'_> {
                 .with_overrides(overrides)
                 .lower_source(owner)
                 .map_err(RuntimePlanLowerError::new)?;
-            return self.apply_value_continuation(value, continuation);
+            return Ok(self.schedule_continuation(value, continuation));
         }
         let expression = self
             .module
             .resolve_expr(owner)
             .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
-        let op = match expression.kind() {
-            HirExprKind::If(branch) => RuntimeFlowOpSeed::If {
-                condition: selector,
-                then_ops: self.lower_flow_value_with_overrides(
+        let sequence = match expression.kind() {
+            HirExprKind::If(branch) => FlowSequence::conditional(
+                selector,
+                self.schedule_value_with_overrides(
                     branch.then_branch(),
                     continuation.clone(),
                     overrides.clone(),
-                )?,
-                else_ops: self.lower_flow_value_with_overrides(
-                    branch.else_branch(),
-                    continuation,
-                    overrides,
-                )?,
-            },
-            HirExprKind::IfLet(branch) => RuntimeFlowOpSeed::IfLet {
-                pattern: self
+                ),
+                self.schedule_value_with_overrides(branch.else_branch(), continuation, overrides),
+            ),
+            HirExprKind::IfLet(branch) => {
+                let pattern = self
                     .pattern_lowerer()
                     .lower(branch.pattern())
-                    .map_err(RuntimePlanLowerError::new)?,
-                expr: selector,
-                guard: branch
+                    .map_err(RuntimePlanLowerError::new)?;
+                let guard = branch
                     .guard()
                     .map(|guard| {
                         self.expr_lowerer()
@@ -102,58 +95,59 @@ impl FinalFlowLowerer<'_> {
                             .lower_guard(guard)
                             .map_err(RuntimePlanLowerError::new)
                     })
-                    .transpose()?,
-                then_ops: self.lower_flow_value_with_overrides(
-                    branch.then_branch(),
-                    continuation.clone(),
-                    overrides.clone(),
-                )?,
-                else_ops: self.lower_flow_value_with_overrides(
-                    branch.else_branch(),
-                    continuation,
-                    overrides,
-                )?,
-            },
+                    .transpose()?;
+                FlowSequence::branch(
+                    self.schedule_value_with_overrides(
+                        branch.then_branch(),
+                        continuation.clone(),
+                        overrides.clone(),
+                    ),
+                    self.schedule_value_with_overrides(
+                        branch.else_branch(),
+                        continuation,
+                        overrides,
+                    ),
+                    move |then_ops, else_ops| RuntimeFlowOpSeed::IfLet {
+                        pattern,
+                        expr: selector,
+                        guard,
+                        then_ops,
+                        else_ops,
+                    },
+                )
+            }
             HirExprKind::Match(branch) => {
                 let mut arms = Vec::with_capacity(branch.arms().len());
                 for arm in branch.arms() {
-                    arms.push(RuntimeFlowMatchArmSeed {
-                        pattern: self
-                            .pattern_lowerer()
-                            .lower(arm.pattern())
-                            .map_err(RuntimePlanLowerError::new)?,
-                        guard: arm
-                            .guard()
-                            .map(|guard| {
-                                self.lower_match_guard(guard, branch.scrutinee(), overrides.clone())
-                            })
-                            .transpose()?,
-                        ops: self.lower_flow_value_with_overrides(
-                            arm.value(),
-                            continuation.clone(),
-                            overrides.clone(),
-                        )?,
-                    });
+                    let pattern = self
+                        .pattern_lowerer()
+                        .lower(arm.pattern())
+                        .map_err(RuntimePlanLowerError::new)?;
+                    let guard = arm
+                        .guard()
+                        .map(|guard| {
+                            self.lower_match_guard(guard, branch.scrutinee(), overrides.clone())
+                        })
+                        .transpose()?;
+                    let body = self.schedule_value_with_overrides(
+                        arm.value(),
+                        continuation.clone(),
+                        overrides.clone(),
+                    );
+                    arms.push((pattern, guard, body));
                 }
-                RuntimeFlowOpSeed::Match {
-                    scrutinee: selector,
-                    arms,
-                }
+                FlowSequence::matching(selector, arms)
             }
             HirExprKind::Binary(binary) => {
-                let skipped = match binary.operator() {
-                    HirBinaryOp::And => false,
-                    HirBinaryOp::Or | HirBinaryOp::Implies => true,
-                    _ => {
-                        return Err(RuntimePlanLowerError::new(
-                            "strict binary operator reached conditional value lowering",
-                        ));
-                    }
-                };
+                let operator = binary.operator().short_circuit().ok_or_else(|| {
+                    RuntimePlanLowerError::new(
+                        "strict binary operator reached conditional value lowering",
+                    )
+                })?;
                 let skipped = RuntimeFlowTail::ContinueValue {
                     value: RuntimeExprSeed::new(
                         selector.ty(),
-                        RuntimeExprSeedKind::Value(RuntimeValue::Bool(skipped)),
+                        RuntimeExprSeedKind::Value(RuntimeValue::Bool(operator.skipped())),
                     ),
                     continuation: Box::new(continuation.clone()),
                 };
@@ -162,18 +156,12 @@ impl FinalFlowLowerer<'_> {
                     continuation: Box::new(continuation),
                     overrides,
                 };
-                let (then_tail, else_tail) = match binary.operator() {
-                    HirBinaryOp::Or => (skipped, evaluated),
-                    _ => (evaluated, skipped),
-                };
-                // Register jobs in the same order as their owned branch holes.
-                let then_ops = self.lower_flow_tail(then_tail)?;
-                let else_ops = self.lower_flow_tail(else_tail)?;
-                RuntimeFlowOpSeed::If {
-                    condition: selector,
-                    then_ops,
-                    else_ops,
-                }
+                let (then_tail, else_tail) = operator.branches(evaluated, skipped);
+                FlowSequence::conditional(
+                    selector,
+                    self.schedule_tail(then_tail),
+                    self.schedule_tail(else_tail),
+                )
             }
             _ => {
                 return Err(RuntimePlanLowerError::new(
@@ -181,6 +169,6 @@ impl FinalFlowLowerer<'_> {
                 ));
             }
         };
-        Ok(vec![op])
+        Ok(sequence)
     }
 }

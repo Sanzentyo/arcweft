@@ -20,7 +20,7 @@ use super::{
     emit_recovery,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_choice_plan(
     parser: &mut DocumentParser<'_, '_>,
@@ -98,7 +98,7 @@ pub(super) fn emit_choice_plan(
 
 fn emit_choice_plan_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
     parser.start(SyntaxKind::ChoicePlanBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
 
@@ -160,7 +160,7 @@ fn emit_indented_choice_plan_body(
             break;
         }
         let start = parser.cursor();
-        let item_end = indented_item_end(
+        let boundary = indented_item_end(
             parser,
             start,
             interval.end(),
@@ -168,6 +168,7 @@ fn emit_indented_choice_plan_body(
             is_choice_plan_item_head,
             |_, _| false,
         );
+        let item_end = boundary.content_end();
         let significant_end = trimmed_end(parser, start, item_end);
         if indent_cursor.observe(parser, start) == suite_indent {
             emit_choice_plan_item(parser, significant_end, item_kind, ordinal);
@@ -180,12 +181,7 @@ fn emit_indented_choice_plan_body(
                 "Choice lifecycle-plan item indentation must match the first item",
             );
         }
-        let consumed_end = if token_text(parser, item_end) == Some(";") {
-            item_end.saturating_add(1).min(interval.end())
-        } else {
-            item_end
-        };
-        bump_until(parser, consumed_end);
+        bump_until(parser, boundary.consumed_end());
         ordinal = ordinal
             .checked_add(1)
             .expect("the grammar budget keeps Choice plan ordinals within u32");
@@ -252,9 +248,8 @@ fn emit_assignment(
     }
     emit_required_punctuation(
         parser,
-        SyntaxKind::EqualsNode,
+        FixedPunctuation::EQUALS,
         SyntaxRole::Equals,
-        "=",
         "syntax.choice.plan_assignment_missing_equals",
         "Choice lifecycle-plan assignment requires `=`",
     );
@@ -485,14 +480,13 @@ fn finish_plan_body(parser: &mut DocumentParser<'_, '_>, close: usize) {
     if parser.cursor() == close && parser.at("}") {
         super::super::super::shadow_recovery::emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.choice.plan_missing_block_close",
         );
     } else {
-        super::super::super::shadow_recovery::emit_missing_delimiter(
+        super::super::super::shadow_recovery::emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();

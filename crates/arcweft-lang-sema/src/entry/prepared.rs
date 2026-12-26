@@ -44,10 +44,10 @@ impl PreparedEntryFlowTarget {
         &self.declaration
     }
 
-    fn admit<'a>(
+    fn admit(
         self,
-        catalog: &'a CheckedCallableCatalog,
-    ) -> Result<AdmittedInitialFlowTarget<'a>, CheckedEntryDiagnostic> {
+        catalog: &CheckedCallableCatalog,
+    ) -> Result<AdmittedInitialFlowTarget<'_>, CheckedEntryDiagnostic> {
         let key = CallableDeclarationKey::Flow(self.declaration);
         if let Ok(checked) = catalog.project_callable(&key)
             && let CheckedCallableDeclaration::Project(CallableDeclarationKey::Flow(declaration)) =

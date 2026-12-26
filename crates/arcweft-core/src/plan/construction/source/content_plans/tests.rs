@@ -309,7 +309,7 @@ fn content_plan_sources_reject_all_truncated_prefixes_bad_domain_version_refs_fl
             .is_err()
         );
     }
-    let mut cursor = cursor::Cursor::new(&bytes, limits(&plan));
+    let mut cursor = cursor::Cursor::with_limits(&bytes, limits(&plan));
     cursor.header().unwrap();
     let row = cursor.row().unwrap();
     let value = row.values.as_ptr() as usize - bytes.as_ptr() as usize;
@@ -354,7 +354,9 @@ fn content_plan_sources_reject_all_truncated_prefixes_bad_domain_version_refs_fl
             &resources(),
             &mut meter()
         ),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
 }
 #[test]
@@ -526,7 +528,9 @@ fn content_plan_sources_preserve_original_work_bank_output_prefix_and_missing_bo
     output.push(29);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [29]);
     let (mut source, functions, states) = source(&plan, meter());

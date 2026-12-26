@@ -41,9 +41,14 @@ pub(super) fn verify_program(
     program: &AwbcProgram,
     budget: AwbcVerifyBudget,
     context: AwbcVerifyContext<'_>,
+    resumes: Option<&mut Vec<super::code::FunctionResume>>,
 ) -> Result<(), AwbcVerifyError> {
     let verifier = prepare_verifier(program, budget, context)?;
-    super::code::verify_code(&verifier, &mut super::code::AssignmentAdmission::Sealed)?;
+    super::code::verify_code(
+        &verifier,
+        &mut super::code::AssignmentAdmission::Sealed,
+        resumes,
+    )?;
     verify_entry_runtime_contracts(&verifier)?;
     verify_entries(&verifier)?;
     verify_maps_and_resources(&verifier)?;
@@ -66,6 +71,7 @@ pub(super) fn assignment_displacement_updates(
     super::code::verify_code(
         &verifier,
         &mut super::code::AssignmentAdmission::Prepared(&mut updates),
+        None,
     )?;
     Ok(updates)
 }
@@ -212,8 +218,9 @@ fn verify_runtime_types(program: &AwbcProgram) -> Result<(), AwbcVerifyError> {
             | AwbcRuntimeTypeShape::Shared(item)
             | AwbcRuntimeTypeShape::Reference(item)
             | AwbcRuntimeTypeShape::Array { item, .. }
-            | AwbcRuntimeTypeShape::Agent(AwbcAgentTypeShape::Probe(item))
-            | AwbcRuntimeTypeShape::Agent(AwbcAgentTypeShape::DataShape(item)) => {
+            | AwbcRuntimeTypeShape::Agent(
+                AwbcAgentTypeShape::Probe(item) | AwbcAgentTypeShape::DataShape(item),
+            ) => {
                 check_index(program.runtime_types.len(), item.0, "runtime_types", &at)?;
             }
             AwbcRuntimeTypeShape::Traversal { source, mapping } => {
@@ -425,18 +432,14 @@ fn verify_runtime_types(program: &AwbcProgram) -> Result<(), AwbcVerifyError> {
             | AwbcRuntimeTypeShape::UInt(_)
             | AwbcRuntimeTypeShape::Bytes
             | AwbcRuntimeTypeShape::Never
-            | AwbcRuntimeTypeShape::F32
-            | AwbcRuntimeTypeShape::F64
+            | AwbcRuntimeTypeShape::Float(_)
             | AwbcRuntimeTypeShape::String
             | AwbcRuntimeTypeShape::Color
             | AwbcRuntimeTypeShape::Char
             | AwbcRuntimeTypeShape::Duration
             | AwbcRuntimeTypeShape::Progress
             | AwbcRuntimeTypeShape::AgentValue
-            | AwbcRuntimeTypeShape::MatrixF32
-            | AwbcRuntimeTypeShape::MatrixF64
-            | AwbcRuntimeTypeShape::TensorF32
-            | AwbcRuntimeTypeShape::TensorF64
+            | AwbcRuntimeTypeShape::DenseNumeric(_)
             | AwbcRuntimeTypeShape::Dynamic => {}
         }
     }
@@ -724,6 +727,9 @@ fn verify_constants(program: &AwbcProgram) -> Result<(), AwbcVerifyError> {
             | AwbcConstant::Bool(_)
             | AwbcConstant::Int { .. }
             | AwbcConstant::UInt { .. }
+            | AwbcConstant::F16Bits(_)
+            | AwbcConstant::BF16Bits(_)
+            | AwbcConstant::F128Bits(_)
             | AwbcConstant::F32Bits(_)
             | AwbcConstant::F64Bits(_)
             | AwbcConstant::Color(_)
@@ -809,6 +815,9 @@ fn verify_constant_graph_from(
         | AwbcConstant::Bool(_)
         | AwbcConstant::Int { .. }
         | AwbcConstant::UInt { .. }
+        | AwbcConstant::F16Bits(_)
+        | AwbcConstant::BF16Bits(_)
+        | AwbcConstant::F128Bits(_)
         | AwbcConstant::F32Bits(_)
         | AwbcConstant::F64Bits(_)
         | AwbcConstant::String(_)
@@ -1309,10 +1318,13 @@ fn verify_runtime_tables(verifier: &Verifier<'_, '_>) -> Result<(), AwbcVerifyEr
             let count = call.operands().iter().try_fold(0_usize, |count, row| {
                 count.checked_add(row.expansion_width as usize)
             });
-            if count != Some(program.signatures[intrinsic.signature.index()].params.len()) {
-                return Err(AwbcVerifyError::InvalidInvariant {
-                    at: at.clone(),
-                    message: "external operand layout differs from its signature".to_owned(),
+            let expected = program.signatures[intrinsic.signature.index()].params.len();
+            if count != Some(expected) {
+                return Err(AwbcVerifyError::ExternalOperandLayout {
+                    intrinsic: index,
+                    signature: intrinsic.signature,
+                    expected,
+                    width: count,
                 });
             }
             call.validate_binding_types(|position| {
@@ -1609,24 +1621,44 @@ fn verify_runtime_tables(verifier: &Verifier<'_, '_>) -> Result<(), AwbcVerifyEr
         }
     }
     for (index, choice) in program.choices.iter().enumerate() {
-        check_optional_string(program, choice.public_id, &format!("choice {index}"))?;
-        checked_range(
+        let at = format!("choice {index}");
+        if choice.options.is_empty() {
+            return Err(AwbcVerifyError::InvalidInvariant {
+                at,
+                message: "a choice cannot wait without options".to_owned(),
+            });
+        }
+        check_optional_string(program, choice.public_id, &at)?;
+        let range = checked_range(
             choice.options,
             program.choice_options.len(),
             "choice_options",
-            &format!("choice {index}"),
+            &at,
         )?;
+        let mut ids = BTreeSet::new();
+        for id in program.choice_options[range]
+            .iter()
+            .map(|option| option.public_id)
+        {
+            check_string(program, id, &at)?;
+            if !ids.insert(&program.strings[id.index()]) {
+                return Err(AwbcVerifyError::InvalidInvariant {
+                    at,
+                    message: "duplicate choice option identity".into(),
+                });
+            }
+        }
     }
     for (index, option) in program.choice_options.iter().enumerate() {
         let at = format!("choice option {index}");
-        check_optional_string(program, option.public_id, &at)?;
-        check_string(program, option.label, &at)?;
-        check_optional_index(
-            program.functions.len(),
-            option.condition.map(|id| id.0),
-            "functions",
-            &at,
+        check_string(program, option.public_id, &at)?;
+        arcweft_id::PublicId::validate_text(&program.strings[option.public_id.index()]).map_err(
+            |error| AwbcVerifyError::InvalidInvariant {
+                at: at.clone(),
+                message: format!("invalid choice option identity {error}"),
+            },
         )?;
+        check_string(program, option.label, &at)?;
         check_optional_index(
             program.functions.len(),
             option.target.map(|id| id.0),
@@ -2124,7 +2156,7 @@ fn verify_effect_payload_shape(
                     "assert profile must be a string constant",
                 )
             })?;
-            if !matches!(profile, "always" | "debug_only") {
+            if crate::effect::RuntimeAssertionProfile::from_wire_name(profile).is_none() {
                 return Err(malformed_effect_payload(
                     effect_index,
                     effect.kind(),
@@ -3378,8 +3410,7 @@ fn is_inline_text_runtime_type(program: &AwbcProgram, ty: AwbcTypeId) -> bool {
             AwbcRuntimeTypeShape::Bool
                 | AwbcRuntimeTypeShape::Int(_)
                 | AwbcRuntimeTypeShape::UInt(_)
-                | AwbcRuntimeTypeShape::F32
-                | AwbcRuntimeTypeShape::F64
+                | AwbcRuntimeTypeShape::Float(_)
                 | AwbcRuntimeTypeShape::String
                 | AwbcRuntimeTypeShape::Char
                 | AwbcRuntimeTypeShape::Duration

@@ -6,7 +6,7 @@ use super::*;
 use crate::awbc::fiber::{FiberProgramFanoutState, validate_program_task_argument_refs};
 use crate::awbc::schema::{AwbcProgramFanoutInput, AwbcProgramTaskKernel, AwbcTaskPlanExecution};
 use crate::runtime_id::RuntimeFiberInstanceId;
-use crate::task::{NeedProducerInstance, RuntimeTaskTemplateArguments, TaskRequest, TaskSpec};
+use crate::task::RuntimeTaskTemplateArguments;
 
 impl AwbcProductStepExecutor {
     pub(super) fn fill_program_fanout_for_child(
@@ -107,11 +107,6 @@ impl AwbcProductStepExecutor {
             limits,
             &mut admission.task_source_meter(limits)?,
         )?;
-        let template = source
-            .request_endpoint()
-            .program_template()
-            .ok_or(ProgramTaskError::Parent)?;
-        let producer = template.producer();
         let index = state.next_index;
         let frame = parent.active_frame()?;
         let item = state
@@ -128,8 +123,9 @@ impl AwbcProductStepExecutor {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let checked = source.template_producer_spec(
+        let spec = source.program_task_spec(
             original,
+            generation,
             RuntimeTaskTemplateArguments::FanoutProgramWorker {
                 captures: &values,
                 index,
@@ -137,8 +133,6 @@ impl AwbcProductStepExecutor {
             frame.type_instantiation.as_deref(),
             &mut admission,
         )?;
-        admission.validate_metadata_string(&producer.debug_label)?;
-        admission.validate_metadata(&checked.source().assertion())?;
         let binding = validate_program_task_argument_refs(
             &admitted,
             *worker,
@@ -181,17 +175,6 @@ impl AwbcProductStepExecutor {
             );
         }
         let mut arguments = Vec::with_capacity(inputs.len());
-        let spec = TaskSpec {
-            generation,
-            producer: NeedProducerInstance::try_from(&checked)?,
-            class: producer.class.clone(),
-            priority: producer.priority,
-            cancel_scope: producer.cancel_scope.clone(),
-            policy: producer.policy,
-            outcome: producer.outcome(),
-            request: TaskRequest::Program(checked.source().clone()),
-            debug_label: producer.debug_label.clone(),
-        };
         let (receipt, launch, handle) =
             self.need_producers
                 .ensure_program_task_with_binding(spec, |receipt| {

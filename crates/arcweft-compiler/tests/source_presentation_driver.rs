@@ -1,4 +1,4 @@
-use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeSummary};
+use arcweft_bundle::{ArcweftBundle, BundleFormat, BundleManifest, BundleRuntimeBinding};
 use arcweft_compiler::source::compile_source;
 use arcweft_core::{
     effect::RuntimeArtifactFingerprint,
@@ -50,14 +50,10 @@ fn source_bundle(source: &str) -> Vec<u8> {
             adapter: None,
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x42; 32])
                     .unwrap(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: compiled.plan.flows().len(),
-                bytecode_instructions: program.instructions.len(),
-                line_task_groups: program.line_task_groups.len(),
-                stream_plans: 0,
             },
         },
         product.source_map().clone(),
@@ -203,7 +199,7 @@ entry cli @entry.main { goto @flow.main }
             let mut cold = session_from_bytes(&bundle);
             cold.import_session_save_bytes(&bytes, &Default::default())
                 .unwrap();
-            assert!(cold.export_session_save_bytes().unwrap() == bytes);
+            assert_eq!(cold.export_session_save_bytes().unwrap(), bytes);
             awbc = cold;
         }
         if native_terminal && awbc_terminal {
@@ -316,7 +312,7 @@ view Main() { Text("version one") }
             .unwrap()
             .0
             .advance_target(),
-        Some(first.clone()),
+        Some(first),
     );
 
     let save = session.export_session_save_bytes().unwrap();
@@ -324,8 +320,7 @@ view Main() { Text("version one") }
     forged.presentation.dialogue = Default::default();
     let rejection = session.restore_session_snapshot(forged).unwrap_err();
     assert!(
-        matches!(rejection, BundleSessionSaveError::ViewRuntime { ref message }
-        if message.contains("has no accepted occurrence")),
+        matches!(rejection, BundleSessionSaveError::ViewRuntime { .. }),
         "{rejection:?}"
     );
     assert_eq!(session.export_session_save_bytes().unwrap(), save);

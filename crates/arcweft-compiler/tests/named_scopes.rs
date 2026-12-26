@@ -85,7 +85,7 @@ flow done() -> String { return "done" }
     );
     let option = &program.choice_options[choice.options.start as usize];
     assert_eq!(
-        &program.strings[option.public_id.unwrap().index()],
+        &program.strings[option.public_id.index()],
         "choice.main.rain.window.first.next"
     );
 

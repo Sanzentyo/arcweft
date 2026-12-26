@@ -244,11 +244,12 @@ fn signed_i128_division_sum_refusal_keeps_the_exact_value_and_no_retry() {
     ] {
         let mut backend = RuntimePureAccelerator::new(mode, helper.plan());
         let flat = [21, 3, 99, i128::MIN, -1, 99, 20, 2, 99];
-        assert!(matches!(
+        assert_eq!(
             backend.call_i128_flat_batch_sum(helper.function_ref(), &flat, 3, 3),
-            Err(RuntimeEvalError::UnsupportedPure { reason, .. })
-                if reason.contains(&i128::MIN.to_string()) && reason.contains("i64 sum")
-        ));
+            Err(RuntimeEvalError::SignedSumOutOfRange(
+                arcweft_core::value::RuntimeInt::I128(i128::MIN)
+            ))
+        );
         assert_eq!(
             backend.call_exact_int_slice(helper.function_ref(), &[i128::MIN, -1, 99]),
             Ok(Some(i128::MIN))

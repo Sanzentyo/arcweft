@@ -34,12 +34,11 @@ impl RuntimeRetainedValueAdmission {
             if !matches!(V::admission_origin(), ValueAdmissionOrigin::Live) {
                 return Err(invalid("fanout construction requires live result custody"));
             }
-            let owner =
-                self.owner
-                    .clone()
-                    .ok_or(AwbcRuntimeValueSnapshotError::ProgramOwnerRequired {
-                        expected: aggregate,
-                    })?;
+            let owner = self.program_owner().cloned().ok_or(
+                AwbcRuntimeValueSnapshotError::ProgramOwnerRequired {
+                    expected: aggregate,
+                },
+            )?;
             let types = owner.types();
             let kind = types.fanout_output_kind(aggregate, child)?;
             let mut first_error = None;

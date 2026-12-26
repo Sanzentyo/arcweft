@@ -1,3 +1,6 @@
+#[path = "support/gpu.rs"]
+mod gpu;
+
 use arcweft_glyphon::{
     PreparedTextItem, TextCaretPaint, TextCompositionUnderline, TextGlyphTransform,
 };
@@ -29,6 +32,7 @@ use arcweft_render_wgpu::view_scene::{
 };
 use arcweft_text_layout::{LayoutPoint, LayoutRect, LayoutSize};
 use arcweft_text_model::{RichTextPresentation, RichTextRange};
+use gpu::{capture_pixel, color_rgba};
 
 const TEST_FONT: &[u8] = include_bytes!("../../../web/assets/noto-sans-jp-vf.ttf");
 
@@ -132,7 +136,11 @@ fn controls_enter_the_prepared_batch_during_frame_planning() {
         .expect("project font registers");
     let mut scene = empty_scene();
     scene.choices.push(RenderChoiceItem {
-        id: Some("choice_one".to_owned()),
+        instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+            std::num::NonZeroU64::MIN,
+        ),
+        enabled: true,
+        id: arcweft_id::PublicId::try_new("choice_one").unwrap(),
         label: "選択肢 One".to_owned(),
     });
     let frame = planner.prepare(&scene).expect("choice frame prepares");
@@ -188,12 +196,7 @@ fn prepared_batch_renders_without_renderer_side_shaping() {
     });
     frame.text.push(item).expect("prepared item index fits");
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for prepared-text smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -236,12 +239,7 @@ fn multiple_prepared_submissions_keep_vertex_buffers_alive_until_submit() {
         ))
         .expect("long prepared item index fits");
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for prepared vertex lifetime smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -273,12 +271,7 @@ fn view_text_renders_at_primitive_position_without_late_duplicate_submission() {
     let red_then_blue = view_text_frame(&mut planner, None, true);
     let text_then_blue = view_text_frame(&mut planner, Some(&item), true);
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for View text painter-order smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -323,12 +316,7 @@ fn view_text_obeys_transform_clip_opacity_inside_offscreen_group() {
     let opaque = grouped_view_text_frame(&mut planner, &item, 1.0, 1.0);
     let translucent = grouped_view_text_frame(&mut planner, &item, 0.5, 0.5);
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for grouped View text smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -348,8 +336,10 @@ fn view_text_obeys_transform_clip_opacity_inside_offscreen_group() {
         "both opacity scopes must apply"
     );
     let changed = color_rgba(&baseline)
-        .chunks_exact(4)
-        .zip(color_rgba(&translucent).chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(color_rgba(&translucent).as_chunks::<4>().0)
         .enumerate()
         .filter_map(|(index, (before, after))| (before != after).then_some(index))
         .collect::<Vec<_>>();
@@ -387,12 +377,7 @@ fn missing_view_text_id_is_a_typed_compositor_failure() {
     }));
     frame.push_view_scene(PreparedViewScene::new(scene));
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for missing View text smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     let error = capture
         .capture(&frame, &CaptureRequest::whole_frame_color())
         .expect_err("missing prepared text must not become a no-op");
@@ -432,12 +417,7 @@ fn view_text_interaction_paints_selection_before_glyphs_and_ime_after() {
     }];
     let frame = view_text_frame(&mut planner, Some(&item), false);
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for View interaction smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -490,12 +470,7 @@ fn prepared_batch_interaction_paints_selection_before_glyphs_and_ime_after() {
         .expect("base frame prepares");
     frame.text.push(item).expect("prepared item index fits");
 
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for prepared interaction smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture registers identical project font bytes");
@@ -621,24 +596,6 @@ fn grouped_view_text_frame(
     frame
 }
 
-fn capture_pixel(
-    capture: &arcweft_render_wgpu::offscreen::SharedFrameCapture,
-    x: usize,
-    y: usize,
-) -> [u8; 4] {
-    let width = usize::try_from(capture.width).expect("capture width fits");
-    let offset = y.saturating_mul(width).saturating_add(x).saturating_mul(4);
-    color_rgba(capture)[offset..offset + 4]
-        .try_into()
-        .expect("pixel is present")
-}
-
-fn color_rgba(capture: &arcweft_render_wgpu::offscreen::SharedFrameCapture) -> &[u8] {
-    capture
-        .attachment_rgba(CaptureAttachment::Color)
-        .expect("whole-frame color attachment exists")
-}
-
 fn capture_region(
     capture: &arcweft_render_wgpu::offscreen::SharedFrameCapture,
     x: usize,
@@ -755,12 +712,14 @@ fn evaluated_paint_and_actual_view_context_share_observed_and_capture_geometry()
         .unwrap();
     let pixels = mask.attachment_rgba(CaptureAttachment::Mask).unwrap();
     assert!(
-        pixels.chunks_exact(4).any(|pixel| pixel[3] > 0),
+        pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
         "actual transformed glyph coverage survives capture"
     );
     let width = usize::try_from(mask.width).unwrap();
     for (index, pixel) in pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, pixel)| pixel[3] > 0)
     {

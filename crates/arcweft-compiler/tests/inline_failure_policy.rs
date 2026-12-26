@@ -9,13 +9,10 @@ use arcweft_core::{
 use arcweft_dialogue::{FallbackStylePolicy, InlineFailurePolicy, InlineFallback};
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
 
-#[path = "support/execution.rs"]
+#[path = "support/execution_driver.rs"]
 mod execution;
 
-use execution::{
-    bind_character_dialogue_schema, execute_decoded_awbc_character_dialogue_calls,
-    execute_native_character_dialogue_calls,
-};
+use execution::{assert_decoded_awbc_exit, assert_native_exit, bind_character_dialogue_schema};
 
 #[test]
 fn one_string_fallback_can_be_used_by_multiple_character_dialogues() {
@@ -37,14 +34,14 @@ entry cli @entry.main { goto @flow.main }
     )
     .expect("the same String fallback can initialize more than one dialogue policy");
 
-    let native = execute_native_character_dialogue_calls(&compiled);
+    let native = assert_native_exit(&compiled, arcweft_core::engine::FlowExit::Done);
     assert_eq!(
         native.len(),
         4,
         "both configured dialogues reach their producer"
     );
 
-    let awbc = execute_decoded_awbc_character_dialogue_calls(&compiled);
+    let awbc = assert_decoded_awbc_exit(&compiled, None);
     assert_eq!(
         native, awbc,
         "native and decoded AWBC preserve both policies"

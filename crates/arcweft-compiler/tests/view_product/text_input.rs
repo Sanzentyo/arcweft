@@ -55,14 +55,10 @@ fn bundle(source: &str) -> ArcweftBundle {
             adapter: None,
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x8a; 32])
                     .unwrap(),
                 entry_flow: Some("flow.main".to_owned()),
-                flows: compiled.runtime_plan().plan.flows().len(),
-                bytecode_instructions: awbc.instructions.len(),
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         SourceMapSection::try_from_documents(&[fixture.document.as_ref()]).unwrap(),
@@ -847,8 +843,10 @@ view Main() {
         )
         .unwrap_err();
     assert!(
-        matches!(error, arcweft_runtime_driver::session_save::BundleSessionSaveError::ViewRuntime { ref message }
-        if message.contains("has no accepted occurrence at path")),
+        matches!(
+            error,
+            arcweft_runtime_driver::session_save::BundleSessionSaveError::ViewRuntime { .. }
+        ),
         "{error:?}"
     );
     assert!(
@@ -1123,7 +1121,7 @@ fn named_action_bundle_rejects_a_substituted_payload_role() {
     let handlers = body
         .iter()
         .filter_map(|instruction| match instruction {
-            ViewProgramInstruction::BindHandler { handler, .. } => Some(handler.clone()),
+            ViewProgramInstruction::BindHandler { handler, .. } => Some(*handler),
             _ => None,
         })
         .collect::<Vec<_>>();

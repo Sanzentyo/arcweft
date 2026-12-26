@@ -40,10 +40,9 @@ pub(in crate::plan) enum RuntimeCallableSourceError {
     },
     #[error("callable source arithmetic overflow")]
     Arithmetic,
-    #[error("callable source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("callable source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("callable source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("unknown callable source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("callable source {kind} reference {actual} is outside its {maximum}-row namespace")]
@@ -165,7 +164,7 @@ impl PreparedRuntimeCallableSources<'_> {
     ) -> Result<Box<[RuntimeCallableStateSeedId]>, Error> {
         source.meter.status()?;
         let result = (|| {
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             for (kind, expected, actual) in [
                 ("type", self.limits.type_count, source.builder.types.len()),
                 ("function", self.limits.function_count, functions.len()),
@@ -242,7 +241,7 @@ impl RuntimeCallableStateTable {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let rows = reading::Reader::header_count(bytes, limits)?;
             let mut reader = reading::Reader::new(bytes, limits, rows)?;
             reader.header()?;
@@ -282,10 +281,5 @@ fn reference(
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, length: usize) -> Result<(), Error> {
-    let length = u64::try_from(length).map_err(|_| Error::Arithmetic)?;
-    meter.charge_work(length.checked_mul(3).ok_or(Error::Arithmetic)?)?;
     Ok(())
 }

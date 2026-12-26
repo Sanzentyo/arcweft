@@ -11,10 +11,8 @@ default = []
 derive = ["dep:arcweft-data-derive"]
 
 [dependencies]
+arcweft-primitives.workspace = true
 arcweft-data-derive = { workspace = true, optional = true }
-
-[dev-dependencies]
-trybuild.workspace = true
 
 [lints]
 workspace = true

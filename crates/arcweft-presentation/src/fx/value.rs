@@ -276,16 +276,22 @@ impl Visitor<'_> for FiniteF32Visitor {
     where
         E: serde::de::Error,
     {
-        let value = value.to_string().parse::<f64>().map_err(E::custom)?;
-        self.visit_f64(value)
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "convert integer input directly to the requested f32, with no intermediate rounding"
+        )]
+        self.visit_f32(value as f32)
     }
 
     fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
     where
         E: serde::de::Error,
     {
-        let value = value.to_string().parse::<f64>().map_err(E::custom)?;
-        self.visit_f64(value)
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "convert integer input directly to the requested f32, with no intermediate rounding"
+        )]
+        self.visit_f32(value as f32)
     }
 }
 
@@ -351,6 +357,10 @@ impl Seconds {
 
     pub fn try_seconds_f64(value: f64) -> Result<Self, FiniteF32Error> {
         FiniteF32::try_from_f64(value).map(Self)
+    }
+
+    pub fn try_duration(value: std::time::Duration) -> Result<Self, FiniteF32Error> {
+        FiniteF32::try_from_f64(value.as_secs_f64()).map(Self)
     }
 
     pub fn try_milliseconds(value: f64) -> Result<Self, FiniteF32Error> {

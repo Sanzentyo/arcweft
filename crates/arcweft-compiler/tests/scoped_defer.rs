@@ -7,7 +7,7 @@ use arcweft_core::{
     pure::VmRuntimePureCallBackend,
     step::{
         RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions,
-        RuntimeStepResult, RuntimeStepStopReason,
+        RuntimeStepResult, RuntimeStepStopReason, RuntimeTrapCode,
     },
     time::LogicalDuration,
 };
@@ -139,7 +139,8 @@ fn native_defer_copy_cannot_publish_an_unsaveable_scope() {
                 step.output
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.message.contains("byte"))
+                    .any(|diagnostic| diagnostic.trap_code()
+                        == Some(RuntimeTrapCode::RetainedSessionLimit))
             );
             assert_eq!(
                 completed_cleanups, 14,
@@ -187,7 +188,8 @@ fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
                 step.output
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.message.contains("encoded_bytes"))
+                    .any(|diagnostic| diagnostic.trap_code()
+                        == Some(RuntimeTrapCode::RetainedSessionLimit))
             );
             if restored_registrations.is_none() {
                 let image = AwbcProductExecutorSaveSnapshot::from_live(
@@ -196,18 +198,13 @@ fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
                 )
                 .unwrap();
                 let bytes = serde_json::to_vec(&image).unwrap();
-                let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                let frame = &wire["fiber"]["frames"][0];
-                let registrations = frame["root_deferred"]["defers"].as_array().unwrap().len()
-                    + frame["scopes"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|scope| scope["deferred"]["defers"].as_array().unwrap().len())
-                        .sum::<usize>();
+                let registrations = saved.fiber.frames[0]
+                    .deferred_scopes()
+                    .map(|(_, scope)| scope.defers.len())
+                    .sum::<usize>();
                 assert_eq!(registrations, 14);
                 let bound = executor
-                    .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
+                    .bind_product_save_snapshot(serde_json::from_slice(&bytes).unwrap())
                     .unwrap();
                 executor = executor
                     .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
@@ -216,27 +213,17 @@ fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
             }
         }
         if completed_cleanups == 1 && !cleanup_copy_rejected {
-            let image = AwbcProductExecutorSaveSnapshot::from_live(
-                &saved,
-                executor.admitted_product_awbc_program().unwrap(),
-            )
-            .unwrap();
-            let wire = serde_json::to_value(image).unwrap();
-            let frame = &wire["fiber"]["frames"][0];
-            cleanup_copy_rejected = std::iter::once(&frame["root_deferred"])
-                .chain(
-                    frame["scopes"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|scope| &scope["deferred"]),
-                )
-                .filter_map(|scope| scope["defer_failure"]["message"].as_str())
-                .any(|message| message.contains("encoded_bytes"));
+            cleanup_copy_rejected = saved.fiber.frames[0]
+                .deferred_scopes()
+                .filter_map(|(_, scope)| scope.defer_failure.as_ref())
+                .any(|trap| trap.code == RuntimeTrapCode::RetainedSessionLimit);
             assert!(cleanup_copy_rejected);
         }
-        if let FlowFiberStatus::Failed(message) = step.fiber_status {
-            assert!(message.contains("encoded_bytes"));
+        if let FlowFiberStatus::Failed(failure) = step.fiber_status {
+            assert_eq!(
+                failure.trap_code(),
+                Some(RuntimeTrapCode::RetainedSessionLimit)
+            );
             assert!(cleanup_copy_rejected);
             assert_eq!(Some(completed_cleanups + 1), restored_registrations);
             return;
@@ -247,10 +234,7 @@ fn awbc_defer_copy_cannot_publish_an_unsaveable_scope() {
 
 #[test]
 fn awbc_defer_registration_cannot_publish_an_unsaveable_scope() {
-    use arcweft_core::awbc::{
-        fiber::{FiberCursor, FiberTrap},
-        schema::{AwbcInstruction, AwbcTrapCode},
-    };
+    use arcweft_core::awbc::schema::AwbcInstruction;
 
     let compiled = compile_source(
         r#"
@@ -281,8 +265,7 @@ entry cli @entry.main { goto @flow.main }
             )
             .unwrap();
             let wire = serde_json::to_value(saved).unwrap();
-            let cursor: FiberCursor =
-                serde_json::from_value(wire["fiber"]["cursor"].clone()).unwrap();
+            let cursor = live.fiber.cursor;
             let range = &program.blocks[cursor.block.index()].instructions;
             let instruction = range.start + cursor.instruction_offset;
             if cursor.instruction_offset >= range.len
@@ -293,16 +276,14 @@ entry cli @entry.main { goto @flow.main }
             {
                 return None;
             }
-            let frame = &wire["fiber"]["frames"][0];
-            let root = &frame["root_deferred"]["defers"];
-            if root.as_array().unwrap().len() == 1 {
+            let frame = &live.fiber.frames[0];
+            if frame.root_deferred.defers.len() == 1 {
                 return Some((wire, None));
             }
-            let scope = frame["scopes"]
-                .as_array()
-                .unwrap()
+            let scope = frame
+                .scopes
                 .iter()
-                .position(|scope| scope["deferred"]["defers"].as_array().unwrap().len() == 1)?;
+                .position(|scope| scope.deferred.defers.len() == 1)?;
             Some((wire, Some(scope)))
         })
         .expect("the first real packet must precede the second RegisterDefer");
@@ -332,25 +313,39 @@ entry cli @entry.main { goto @flow.main }
     };
     let restore = |count| {
         let executor = awbc(&compiled);
-        let wire = make_wire(count);
-        let bound = executor
-            .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
-            .unwrap();
-        executor.restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+        let saved = serde_json::from_value(make_wire(count)).unwrap();
+        let bound = executor.bind_product_save_snapshot(saved)?;
+        let executor = executor
+            .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
+            .map_err(|rejected| rejected.into_parts().1)?;
+        executor.snapshot_product_for_save()?;
+        Ok::<_, arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError>(executor)
     };
-    assert!(restore(1).is_ok());
+    let limits = arcweft_core::entry::RuntimeSchemaLimits::engine_default();
     let mut accepted = 1;
-    let mut refused = 52_429;
+    let mut executor = restore(accepted).unwrap();
+    // The first size beyond the sequence limit is a proven exclusive bound.
+    let mut refused = u64::from(limits.max_sequence_items) + 1;
     while accepted + 1 < refused {
-        let count = (accepted + refused) / 2;
+        let count = u64::midpoint(accepted, refused);
         match restore(count) {
-            Ok(executor) if executor.snapshot_product_for_save().is_ok() => accepted = count,
-            _ => refused = count,
+            Ok(candidate) => {
+                accepted = count;
+                executor = candidate;
+            }
+            Err(arcweft_core::executor::ArcweftRuntimeExecutorSnapshotError::RetainedValue(
+                source,
+            )) if matches!(*source, arcweft_core::value::AwbcRuntimeValueSnapshotError::Resource(
+                    arcweft_core::entry::RuntimeSchemaError::ValidationWork { limit, .. }
+                ) if limit == limits.max_validation_work) =>
+            {
+                refused = count;
+            }
+            Err(error) => {
+                panic!("unexpected rejection at {count} cleanup registrations: {error:?}")
+            }
         }
     }
-    eprintln!("largest live save: {accepted}, first refusal: {refused}");
-    let mut executor = restore(accepted).unwrap();
-    executor.snapshot_product_for_save().unwrap();
     let step =
         executor.step_with_pure_backend(Default::default(), Default::default(), &mut backend);
     assert!(step.stats.executed_ops <= 1);
@@ -377,9 +372,9 @@ entry cli @entry.main { goto @flow.main }
         step.output
             .diagnostics
             .iter()
-            .any(|row| row.message.contains("work units"))
+            .any(|row| row.trap_code() == Some(RuntimeTrapCode::RetainedSessionLimit))
     );
-    let next_child = wire["next_fiber_instance"].clone();
+    let next_child = live.next_fiber_instance;
 
     let mut refused_child = false;
     for _ in 0..16 {
@@ -389,29 +384,27 @@ entry cli @entry.main { goto @flow.main }
         let live = executor
             .snapshot_product_for_save()
             .expect("cleanup step must remain saveable");
-        let saved = AwbcProductExecutorSaveSnapshot::from_live(
-            &live,
-            executor.admitted_product_awbc_program().unwrap(),
-        )
-        .unwrap();
-        let mut wire = serde_json::to_value(saved).unwrap();
-        let frame = &wire["fiber"]["frames"][0];
+        let frame = &live.fiber.frames[0];
         let deferred = match scope_slot {
-            Some(index) => &frame["scopes"][index]["deferred"],
-            None => &frame["root_deferred"],
+            Some(index) => &frame.scopes[index].deferred,
+            None => &frame.root_deferred,
         };
-        if !refused_child && !deferred["defer_failure"].is_null() {
-            let trap: FiberTrap =
-                serde_json::from_value(deferred["defer_failure"].clone()).unwrap();
-            assert_eq!(trap.code, AwbcTrapCode::RetainedSessionLimit);
-            assert_eq!(wire["next_fiber_instance"], next_child);
-            assert!(wire["child_fibers"].as_array().unwrap().is_empty());
+        if !refused_child && let Some(trap) = &deferred.defer_failure {
+            assert_eq!(trap.code, RuntimeTrapCode::RetainedSessionLimit);
+            assert_eq!(live.next_fiber_instance, next_child);
+            assert!(live.child_fibers.is_empty());
             assert_eq!(
-                registrations(&mut wire, scope_slot).len(),
-                accepted as usize - 1
+                deferred.defers.len(),
+                usize::try_from(accepted).unwrap() - 1
             );
+            let saved = AwbcProductExecutorSaveSnapshot::from_live(
+                &live,
+                executor.admitted_product_awbc_program().unwrap(),
+            )
+            .unwrap();
+            let bytes = serde_json::to_vec(&saved).unwrap();
             let bound = executor
-                .bind_product_save_snapshot(serde_json::from_value(wire).unwrap())
+                .bind_product_save_snapshot(serde_json::from_slice(&bytes).unwrap())
                 .unwrap();
             executor = executor
                 .restore_snapshot(ArcweftRuntimeExecutorSnapshot::AwbcProduct(bound))
@@ -587,8 +580,8 @@ fn source_flow_defer_runs_original_captures_and_lexical_cleanup_in_native() {
 fn native(source: &str) -> Vec<String> {
     let compiled = compile_source(source).expect("ordinary scoped defer source compiles");
     let mut native = Engine::for_flow(compiled.plan.clone(), &compiled.plan.flows()[0].id).unwrap();
-    let logs = run(|| native.step(RuntimeStepInput::default(), RuntimeStepOptions::default()));
-    logs
+
+    run(|| native.step(RuntimeStepInput::default(), RuntimeStepOptions::default()))
 }
 
 #[test]
@@ -612,7 +605,13 @@ fn saved_awbc_input_steps(
     source: &str,
 ) -> impl FnMut(RuntimeStepInput, RuntimeStepOptions) -> RuntimeStepResult {
     let compiled = compile_source(source).expect("ordinary scoped defer source compiles");
-    let mut executor = Some(awbc(&compiled));
+    saved_product_steps(awbc(&compiled))
+}
+
+fn saved_product_steps(
+    executor: ArcweftRuntimeExecutor,
+) -> impl FnMut(RuntimeStepInput, RuntimeStepOptions) -> RuntimeStepResult {
+    let mut executor = Some(executor);
     let mut backend = VmRuntimePureCallBackend::default();
     move |input, options| {
         let mut current = executor.take().unwrap();
@@ -1244,6 +1243,114 @@ entry cli @entry.main { goto @flow.main }
     assert_eq!(saved_awbc(source), ["inner", "outer", "target"]);
 }
 
+fn assert_saved_failure(source: &str, expected: RuntimeTrapCode, expected_logs: &[&str]) {
+    let compiled = compile_source(source).unwrap();
+    let mut native = Engine::for_flow(compiled.plan.clone(), &compiled.plan.flows()[0].id).unwrap();
+    let mut product = saved_product_steps(awbc(&compiled));
+    let mut native_step = || {
+        let result = native.step(Default::default(), Default::default());
+        let wire = serde_json::to_vec(&native.snapshot_for_save().unwrap()).unwrap();
+        native
+            .restore_save_snapshot(serde_json::from_slice(&wire).unwrap())
+            .unwrap();
+        result
+    };
+    let mut awbc_step = || product(Default::default(), Default::default());
+    for (backend, step) in [
+        (
+            "saved Native",
+            &mut native_step as &mut dyn FnMut() -> RuntimeStepResult,
+        ),
+        ("saved AWBC", &mut awbc_step),
+    ] {
+        let mut logs = Vec::new();
+        let mut reported = Vec::new();
+        let failure = (0..256)
+            .find_map(|_| {
+                let result = step();
+                assert!(result.stats.executed_ops <= 1, "{backend}");
+                logs.extend(result.output.effects.line.into_iter().filter_map(
+                    |effect| match effect {
+                        LineEffectRequest::Log(row) => Some(row.message),
+                        _ => None,
+                    },
+                ));
+                reported.extend(
+                    result
+                        .output
+                        .diagnostics
+                        .into_iter()
+                        .map(|row| row.trap_code()),
+                );
+                match result.fiber_status {
+                    FlowFiberStatus::Running => None,
+                    FlowFiberStatus::Failed(failure) => Some(failure),
+                    status => panic!("{backend}: unexpected status {status:?}"),
+                }
+            })
+            .unwrap_or_else(|| panic!("{backend}: cleanup did not finish: {logs:?}"));
+        assert_eq!(failure.trap_code(), Some(expected), "{backend}: {failure}");
+        assert_eq!(reported, [Some(expected)], "{backend}");
+        assert_eq!(logs, expected_logs, "{backend}");
+    }
+}
+
+#[test]
+fn failing_callbacks_report_only_the_first_trap_in_unwind_order() {
+    const DIVIDE: &str = r#"defer {
+        log.info("division")
+        let zero = 0i64
+        log.info(1i64 / zero)
+    }"#;
+    const INDEX: &str = r#"defer {
+        log.info("index")
+        let values = [1i64, 2i64]
+        let bad = 2usize
+        log.info(values[bad])
+    }"#;
+    for (first, second, cause, order) in [
+        (
+            DIVIDE,
+            INDEX,
+            RuntimeTrapCode::DivisionByZero,
+            ["division", "index"],
+        ),
+        (
+            INDEX,
+            DIVIDE,
+            RuntimeTrapCode::InvalidIndex,
+            ["index", "division"],
+        ),
+    ] {
+        let source = format!(
+            r#"
+flow main() effects {{ log.write }} {{
+    defer on failed {{ log.info("outer-failed") }}
+    scope inner {{
+        defer on completed {{ log.info("inner-completed") }}
+        {second}
+        {first}
+        log.info("body")
+    }}
+    log.info("wrong-after-scope")
+}}
+entry cli @entry.main {{ goto @flow.main }}
+"#
+        );
+        assert_saved_failure(
+            &source,
+            cause,
+            &[
+                "body",
+                order[0],
+                order[1],
+                "inner-completed",
+                "outer-failed",
+            ],
+        );
+    }
+}
+
 #[test]
 fn rejected_dynamic_goto_runs_failure_cleanup_without_completing_its_scope() {
     let source = r#"
@@ -1259,43 +1366,11 @@ flow main() effects { log.write } {
 flow needs_input(value: i64) { log.info(value) }
 entry cli @entry.main { goto @flow.main }
 "#;
-    let compiled = compile_source(source).unwrap();
-    let mut native = Engine::for_flow(compiled.plan.clone(), &compiled.plan.flows()[0].id).unwrap();
-    let mut native_step = || native.step(Default::default(), Default::default());
-    let mut awbc_step = saved_awbc_steps(source);
-    for (backend, step, diagnostic) in [
-        (
-            "Native",
-            &mut native_step as &mut dyn FnMut() -> RuntimeStepResult,
-            "expects 1 invocation bindings, received 0",
-        ),
-        (
-            "saved AWBC",
-            &mut awbc_step,
-            "expects 1 arguments, received 0",
-        ),
-    ] {
-        let mut logs = Vec::new();
-        let failure =
-            (0..160).find_map(|_| {
-                let result = step();
-                assert!(result.stats.executed_ops <= 1, "{backend}");
-                logs.extend(result.output.effects.line.into_iter().filter_map(
-                    |effect| match effect {
-                        LineEffectRequest::Log(row) => Some(row.message),
-                        _ => None,
-                    },
-                ));
-                match result.fiber_status {
-                    FlowFiberStatus::Running => None,
-                    FlowFiberStatus::Failed(message) => Some(message),
-                    status => panic!("{backend}: unexpected status {status:?}"),
-                }
-            });
-        let failure = failure.unwrap_or_else(|| panic!("{backend}: expected ABI rejection"));
-        assert!(failure.contains(diagnostic), "{backend}: {failure}");
-        assert_eq!(logs, ["inner-failed", "outer-failed"], "{backend}");
-    }
+    assert_saved_failure(
+        source,
+        RuntimeTrapCode::ArgumentCount,
+        &["inner-failed", "outer-failed"],
+    );
 }
 
 #[test]
@@ -1345,41 +1420,11 @@ flow main() effects { log.write } {
 
 entry cli @entry.main { goto @flow.main }
 "#;
-    let compiled = compile_source(source).unwrap();
-    let mut native = Engine::for_flow(compiled.plan.clone(), &compiled.plan.flows()[0].id).unwrap();
-    let mut native_step = || native.step(Default::default(), Default::default());
-    let mut awbc_step = saved_awbc_steps(source);
-    for step in [
-        &mut native_step as &mut dyn FnMut() -> RuntimeStepResult,
-        &mut awbc_step,
-    ] {
-        let mut logs = Vec::new();
-        let mut failed = false;
-        for _ in 0..160 {
-            let result = step();
-            assert!(result.stats.executed_ops <= 1);
-            logs.extend(
-                result
-                    .output
-                    .effects
-                    .line
-                    .into_iter()
-                    .filter_map(|effect| match effect {
-                        LineEffectRequest::Log(row) => Some(row.message),
-                        _ => None,
-                    }),
-            );
-            if matches!(result.fiber_status, FlowFiberStatus::Failed(_)) {
-                failed = true;
-                break;
-            }
-        }
-        assert!(
-            failed,
-            "cleanup failure must prevent normal completion: {logs:?}"
-        );
-        assert_eq!(logs, ["body", "inner-completed", "outer-failed"]);
-    }
+    assert_saved_failure(
+        source,
+        RuntimeTrapCode::DivisionByZero,
+        &["body", "inner-completed", "outer-failed"],
+    );
 }
 
 #[test]
@@ -1443,12 +1488,11 @@ entry cli @entry.main { goto @flow.main }
                             InputSequence::new(0),
                             InteractionTarget::new("choice").unwrap(),
                             InputEventKind::Custom {
-                                name: Identifier::new(format!("choice:{}", choice.id().unwrap()))
-                                    .unwrap(),
+                                name: Identifier::new("choice").unwrap(),
                             },
                         )
-                        .with_payload(InteractionPayload::Text(
-                            choice.options()[0].id.clone().unwrap(),
+                        .with_payload(InteractionPayload::Choice(
+                            choice.options()[0].selection().unwrap(),
                         )),
                     );
                 }
@@ -1481,36 +1525,9 @@ flow main() {
 flow done() { log.info("wrong-target") }
 entry cli @entry.main { goto @flow.main }
 "#;
-    let compiled = compile_source(source).unwrap();
-    let mut native = Engine::for_flow(compiled.plan.clone(), &compiled.plan.flows()[0].id).unwrap();
-    let mut native_step = || native.step(Default::default(), Default::default());
-    let mut awbc_step = saved_awbc_steps(source);
-    for step in [
-        &mut native_step as &mut dyn FnMut() -> RuntimeStepResult,
-        &mut awbc_step,
-    ] {
-        let mut logs = Vec::new();
-        let mut failed = false;
-        for _ in 0..160 {
-            let result = step();
-            assert!(result.stats.executed_ops <= 1);
-            logs.extend(
-                result
-                    .output
-                    .effects
-                    .line
-                    .iter()
-                    .filter_map(|effect| match effect {
-                        LineEffectRequest::Log(row) => Some(row.message.clone()),
-                        _ => None,
-                    }),
-            );
-            if matches!(result.fiber_status, FlowFiberStatus::Failed(_)) {
-                failed = true;
-                break;
-            }
-        }
-        assert!(failed, "failed cleanup must prevent the target: {logs:?}");
-        assert_eq!(logs, ["inner-completed", "outer-failed"]);
-    }
+    assert_saved_failure(
+        source,
+        RuntimeTrapCode::DivisionByZero,
+        &["inner-completed", "outer-failed"],
+    );
 }

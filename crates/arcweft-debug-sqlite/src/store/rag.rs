@@ -1,18 +1,11 @@
-use std::collections::BTreeSet;
-
-use std::collections::BTreeMap;
-
 use arcweft_agent_protocol::ids::{PublicId, StableHash};
 use arcweft_debug_model::{
-    chunk::ChunkId,
-    rag::{RagContextItem, RagQuery, SearchChannel},
+    chunk::{ChunkId, ChunkSourceKind, PrivacyClass},
+    rag::{RagContextItem, RagContextPack, RagQuery},
 };
+use serde::{Deserialize, Serialize};
 
-use super::{
-    DebugStoreError,
-    convert::{source_anchor_from_row, truncate_utf8},
-    helpers::{parse_chunk_source_kind, parse_search_channel},
-};
+use super::{DebugStoreError, convert::source_anchor_from_row};
 
 #[derive(Debug)]
 pub(crate) struct RagQueryRow {
@@ -25,7 +18,68 @@ pub(crate) struct RagQueryRow {
     pub(crate) created_unix_ms: i64,
 }
 
-#[derive(Debug)]
+// Program and query identities are foreign keys in the audit. Only retrieval
+// settings and selection state belong to the policy column.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RagPolicy {
+    schema_version: u32,
+    roots: Vec<PublicId>,
+    graph_depth: u32,
+    limit: usize,
+    max_context_bytes: usize,
+    truncated: bool,
+}
+
+impl TryFrom<&RagContextPack> for RagPolicy {
+    type Error = DebugStoreError;
+
+    fn try_from(pack: &RagContextPack) -> Result<Self, Self::Error> {
+        if pack.schema_version != 1 {
+            return Err(DebugStoreError::InvalidRagSchemaVersion(
+                pack.schema_version,
+            ));
+        }
+        Ok(Self {
+            schema_version: pack.schema_version,
+            roots: pack.query.roots.clone(),
+            graph_depth: pack.query.graph_depth,
+            limit: pack.query.limit,
+            max_context_bytes: pack.query.max_context_bytes,
+            truncated: pack.truncated,
+        })
+    }
+}
+
+impl RagQueryRow {
+    pub(crate) fn context_pack(&self, query_id: &str) -> Result<RagContextPack, DebugStoreError> {
+        let policy: RagPolicy = serde_json::from_str(&self.policy_json)?;
+        if policy.schema_version != 1 {
+            return Err(DebugStoreError::InvalidRagSchemaVersion(
+                policy.schema_version,
+            ));
+        }
+        let hash = self
+            .program_hash
+            .as_deref()
+            .ok_or_else(|| DebugStoreError::RagQueryNotIndexed(query_id.to_owned()))?;
+        Ok(RagContextPack {
+            schema_version: policy.schema_version,
+            query: RagQuery {
+                query_id: query_id.to_owned(),
+                text: self.query_text.clone(),
+                program_hash: StableHash::new(hash)?,
+                roots: policy.roots,
+                graph_depth: policy.graph_depth,
+                limit: policy.limit,
+                max_context_bytes: policy.max_context_bytes,
+            },
+            items: Vec::new(),
+            truncated: policy.truncated,
+        })
+    }
+}
+
+/// One selected chunk, with all of its contributing channels grouped by SQLite.
 pub(crate) struct RagHitRow {
     pub(crate) chunk_id: String,
     pub(crate) source_kind: String,
@@ -36,182 +90,48 @@ pub(crate) struct RagHitRow {
     pub(crate) source_path: Option<String>,
     pub(crate) start_byte: Option<i64>,
     pub(crate) end_byte: Option<i64>,
-    pub(crate) channel: String,
-    pub(crate) channel_rank: i64,
+    pub(crate) channels_json: String,
+    pub(crate) privacy_class: String,
+    pub(crate) explanation_json: String,
 }
 
-#[derive(Debug)]
-pub(crate) struct RagHitAccumulator {
-    pub(crate) source_kind: String,
-    pub(crate) title: String,
-    pub(crate) body: String,
-    pub(crate) fused_score: f64,
-    pub(crate) entity_ids_json: String,
-    pub(crate) source_path: Option<String>,
-    pub(crate) start_byte: Option<i64>,
-    pub(crate) end_byte: Option<i64>,
-    pub(crate) channel_rank: i64,
-    pub(crate) channels: BTreeSet<SearchChannel>,
+#[derive(Deserialize)]
+struct Selection {
+    privacy: PrivacyClass,
+    body_bytes: usize,
 }
 
-pub(crate) fn rag_policy_roots(
-    policy: &serde_json::Value,
-) -> Result<Vec<PublicId>, DebugStoreError> {
-    policy
-        .get("roots")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(|value| PublicId::new(value.to_owned()).map_err(DebugStoreError::from))
-        .collect()
-}
-
-pub(crate) fn rag_query_from_audit_row(
-    query_id: &str,
-    row: &RagQueryRow,
-    policy: &serde_json::Value,
-) -> Result<RagQuery, DebugStoreError> {
-    let program_hash = row
-        .program_hash
-        .clone()
-        .or_else(|| {
-            policy
-                .get("program_hash")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| DebugStoreError::RagQueryNotIndexed(query_id.to_owned()))?;
-    Ok(RagQuery {
-        query_id: query_id.to_owned(),
-        text: row.query_text.clone(),
-        program_hash: StableHash::new(program_hash)?,
-        roots: rag_policy_roots(policy)?,
-        graph_depth: rag_policy_u32(policy, "graph_depth", 0)?,
-        limit: rag_policy_usize(policy, "limit", usize::MAX)?,
-        max_context_bytes: rag_policy_usize(policy, "max_context_bytes", usize::MAX)?,
-    })
-}
-
-pub(crate) fn rag_context_items_from_hit_rows(
-    query: &RagQuery,
-    policy: &serde_json::Value,
-    rows: Vec<RagHitRow>,
-) -> Result<(Vec<RagContextItem>, bool), DebugStoreError> {
-    let (mut grouped, order) = grouped_rag_hit_rows(rows)?;
-    let mut used_bytes = 0usize;
-    let mut truncated = policy
-        .get("truncated")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let mut items = Vec::new();
-    for chunk_id in order {
-        let Some(accumulator) = grouped.remove(&chunk_id) else {
-            continue;
-        };
-        if items.len() >= query.limit {
-            truncated = true;
-            break;
+impl RagHitRow {
+    pub(crate) fn selected_item(
+        self,
+        max_privacy: PrivacyClass,
+    ) -> Result<Option<RagContextItem>, DebugStoreError> {
+        let selected: Selection = serde_json::from_str(&self.explanation_json)?;
+        let current = PrivacyClass::parse(&self.privacy_class)
+            .ok_or(DebugStoreError::InvalidPrivacyClass(self.privacy_class))?;
+        // A later edit to the chunk cannot downgrade the recorded selection.
+        let privacy = current.join(selected.privacy);
+        if !privacy.is_allowed_by(max_privacy) {
+            return Ok(None);
         }
-        let remaining = query.max_context_bytes.saturating_sub(used_bytes);
-        if remaining == 0 {
-            truncated = true;
-            break;
-        }
-        let (item, body_truncated) =
-            rag_context_item_from_accumulator(chunk_id, accumulator, remaining)?;
-        truncated |= body_truncated;
-        used_bytes = used_bytes.saturating_add(item.body.len());
-        items.push(item);
-        if body_truncated {
-            break;
-        }
-    }
-    Ok((items, truncated))
-}
-
-fn grouped_rag_hit_rows(
-    rows: Vec<RagHitRow>,
-) -> Result<(BTreeMap<String, RagHitAccumulator>, Vec<String>), DebugStoreError> {
-    let mut grouped = BTreeMap::<String, RagHitAccumulator>::new();
-    let mut order = Vec::<String>::new();
-    for row in rows {
-        let channel = parse_search_channel(&row.channel)
-            .ok_or_else(|| DebugStoreError::InvalidSearchChannel(row.channel.clone()))?;
-        let entry = grouped.entry(row.chunk_id.clone()).or_insert_with(|| {
-            order.push(row.chunk_id.clone());
-            RagHitAccumulator {
-                source_kind: row.source_kind.clone(),
-                title: row.title.clone(),
-                body: row.body.clone(),
-                fused_score: row.fused_score,
-                entity_ids_json: row.entity_ids_json.clone(),
-                source_path: row.source_path.clone(),
-                start_byte: row.start_byte,
-                end_byte: row.end_byte,
-                channel_rank: row.channel_rank,
-                channels: BTreeSet::new(),
-            }
-        });
-        entry.channel_rank = entry.channel_rank.min(row.channel_rank);
-        entry.channels.insert(channel);
-    }
-    Ok((grouped, order))
-}
-
-fn rag_context_item_from_accumulator(
-    chunk_id: String,
-    accumulator: RagHitAccumulator,
-    max_body_bytes: usize,
-) -> Result<(RagContextItem, bool), DebugStoreError> {
-    let (body, body_truncated) = truncate_utf8(&accumulator.body, max_body_bytes);
-    let kind = parse_chunk_source_kind(&accumulator.source_kind)
-        .ok_or_else(|| DebugStoreError::InvalidChunkSourceKind(accumulator.source_kind.clone()))?;
-    let entity_ids = serde_json::from_str::<Vec<String>>(&accumulator.entity_ids_json)?
-        .into_iter()
-        .map(PublicId::new)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((
-        RagContextItem {
-            chunk_id: ChunkId::new(chunk_id),
+        let kind = ChunkSourceKind::parse(&self.source_kind)
+            .ok_or(DebugStoreError::InvalidChunkSourceKind(self.source_kind))?;
+        let mut item = RagContextItem {
+            chunk_id: ChunkId::new(self.chunk_id),
             kind,
-            title: accumulator.title,
-            body,
-            fused_score: accumulator.fused_score,
-            channels: accumulator.channels,
-            entity_ids,
+            privacy,
+            title: self.title,
+            body: self.body,
+            fused_score: self.fused_score,
+            channels: serde_json::from_str(&self.channels_json)?,
+            entity_ids: serde_json::from_str(&self.entity_ids_json)?,
             source_anchor: source_anchor_from_row(
-                accumulator.source_path,
-                accumulator.start_byte,
-                accumulator.end_byte,
+                self.source_path,
+                self.start_byte,
+                self.end_byte,
             )?,
-        },
-        body_truncated,
-    ))
-}
-
-pub(crate) fn rag_policy_u32(
-    policy: &serde_json::Value,
-    key: &'static str,
-    default: u32,
-) -> Result<u32, DebugStoreError> {
-    policy
-        .get(key)
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| u32::try_from(value).map_err(|_| DebugStoreError::IntegerOverflow(key)))
-        .transpose()
-        .map(|value| value.unwrap_or(default))
-}
-
-pub(crate) fn rag_policy_usize(
-    policy: &serde_json::Value,
-    key: &'static str,
-    default: usize,
-) -> Result<usize, DebugStoreError> {
-    policy
-        .get(key)
-        .and_then(serde_json::Value::as_u64)
-        .map(|value| usize::try_from(value).map_err(|_| DebugStoreError::IntegerOverflow(key)))
-        .transpose()
-        .map(|value| value.unwrap_or(default))
+        };
+        item.truncate_body(selected.body_bytes);
+        Ok(Some(item))
+    }
 }

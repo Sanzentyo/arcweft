@@ -584,7 +584,7 @@ fn inert_presentation_bank_roundtrips_before_restoring_its_original_scope() {
 }
 
 #[test]
-fn inert_presentation_bank_rejects_duplicate_ids_before_reading_a_second_body() {
+fn inert_presentation_bank_rejects_repeated_scope_and_lease_ids() {
     use crate::presentation::resources::PresentationLedgerState;
     type InertBank = PresentationLedgerState<PresentationBody<AwbcRuntimeValueSnapshot>>;
 
@@ -593,23 +593,19 @@ fn inert_presentation_bank_rejects_duplicate_ids_before_reading_a_second_body() 
     fixture.image();
     let inert = fixture.ledger.snapshot_admitted().unwrap();
     let value = serde_json::to_value(inert.inert_state()).unwrap();
-    let original = serde_json::to_string(&value).unwrap();
+    assert_eq!(
+        &serde_json::from_value::<InertBank>(value.clone()).unwrap(),
+        inert.inert_state()
+    );
     for field in ["scopes", "leases"] {
-        let map = value[field].as_object().unwrap();
-        let (key, row) = map.iter().next().unwrap();
-        let key = serde_json::to_string(key).unwrap();
-        let row = serde_json::to_string(row).unwrap();
-        let map_wire = serde_json::to_string(map).unwrap();
-        let replaced = original.replace(
-            &format!("\"{field}\":{map_wire}"),
-            &format!("\"{field}\":{{{key}:{row},{key}:null}}"),
-        );
-        assert_ne!(replaced, original);
-        let error = serde_json::from_str::<InertBank>(&replaced).unwrap_err();
+        let mut duplicate = value.clone();
+        let rows = duplicate[field].as_array_mut().unwrap();
+        rows.insert(0, rows[0].clone());
         assert!(
-            error
-                .to_string()
-                .contains("duplicate presentation identity")
+            serde_json::from_value::<InertBank>(duplicate)
+                .unwrap_err()
+                .is_data(),
+            "{field}"
         );
     }
     let mut unknown = value;
@@ -666,20 +662,10 @@ fn inert_presentation_slot_admission_uses_the_original_address_and_sticky_bank()
     let mut value = serde_json::to_value(inert.inert_state()).unwrap();
     let decoded: InertBank = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(&decoded, inert.inert_state());
-    let row = value["leases"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .next()
-        .unwrap();
+    let row = &mut value["leases"][0][1];
     row["site"]["Slot"]["target"] = serde_json::json!("asset.invalid");
     assert!(serde_json::from_value::<InertBank>(value.clone()).is_err());
-    let row = value["leases"]
-        .as_object_mut()
-        .unwrap()
-        .values_mut()
-        .next()
-        .unwrap();
+    let row = &mut value["leases"][0][1];
     row["site"]["Slot"]["target"] = serde_json::json!("target.scene");
     row["site"]["Slot"]["slot"] = serde_json::json!("slot.character.main");
     row["site"]["Slot"]["resource"] = serde_json::json!("character");

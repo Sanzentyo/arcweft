@@ -167,10 +167,7 @@ fn assert_recursive_body_effect_rows(
     expected: &[&str],
 ) {
     let caller = format!("flow main() -> i64 {{ return {invocation} }}");
-    let expected = expected
-        .iter()
-        .map(|effect| effect.to_string())
-        .collect::<Vec<_>>();
+    let expected = expected.iter().map(ToString::to_string).collect::<Vec<_>>();
     for source in [
         format!("{declarations}\n{caller}"),
         format!("{caller}\n{declarations}"),
@@ -223,9 +220,8 @@ flow main() -> i64 { return descend(42i64, 2i64) }
 "#,
         None,
     );
-    let error = analyze(&fixture)
-        .err()
-        .expect("an effectful declaration cannot supply a pure initializer");
+    let error =
+        analyze(&fixture).expect_err("an effectful declaration cannot supply a pure initializer");
     let crate::final_analysis::FinalSemanticAnalysisError::ExpressionTypeUnavailable { owner } =
         error
     else {

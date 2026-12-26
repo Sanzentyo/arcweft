@@ -1,52 +1,4 @@
-// Inline-shape test adapter. Production Codec callers supply ShapeRef and ShapeAccess directly.
-use self::InlineCodecTestExt as Codec;
-
-trait InlineCodecTestExt {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>>;
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value>;
-}
-
-impl<C: arcweft_data::Codec + ?Sized> InlineCodecTestExt for C {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>> {
-        options.encode_value(
-            self,
-            value,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-        )
-    }
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value> {
-        <C as arcweft_data::Codec>::decode_value(
-            self,
-            input,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-            options,
-        )
-    }
-}
+use arcweft_data::Codec;
 use std::collections::BTreeMap;
 
 use arcweft_codec_arrow::{ArrowIpcCodec, ParquetCodec};
@@ -61,7 +13,11 @@ fn row_shape() -> TypeShape {
         fields: vec![
             FieldShape::new("active", "active", TypeShape::Bool),
             FieldShape::new("score", "score", TypeShape::U8),
-            FieldShape::new("ratio", "ratio", TypeShape::F64),
+            FieldShape::new(
+                "ratio",
+                "ratio",
+                TypeShape::Float(arcweft_data::FloatFormat::F64),
+            ),
             FieldShape::new("name", "name", TypeShape::String),
             FieldShape::new("initial", "initial", TypeShape::Char),
             FieldShape::new(
@@ -127,10 +83,10 @@ fn parquet_codec_roundtrips_shape_driven_rows() {
 
 fn roundtrip_shape_driven_rows(codec: &impl Codec) {
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let decoded = codec
-        .decode_value(&encoded, &row_shape(), &DecodeOptions::default())
+        .decode_inline(&encoded, &row_shape(), &DecodeOptions::default())
         .expect("decode");
     assert_eq!(decoded, sample_rows());
 }
@@ -155,7 +111,7 @@ fn rejects_unknown_and_missing_fields(codec: &impl Codec) {
     };
     first.insert("extra".to_owned(), Value::String("ignored".to_owned()));
     let error = codec
-        .encode_value(&with_extra, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&with_extra, &row_shape(), &EncodeOptions::default())
         .expect_err("unknown field");
     assert_eq!(error.kind(), &DataErrorKind::UnknownField);
 
@@ -164,7 +120,7 @@ fn rejects_unknown_and_missing_fields(codec: &impl Codec) {
         Value::Bool(true),
     )]))]);
     let error = codec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect_err("missing required field");
     assert_eq!(error.kind(), &DataErrorKind::MissingField);
 }
@@ -190,7 +146,7 @@ fn enforces_numeric_edge_policy(codec: &impl Codec) {
         ("nickname", optional_string(None)),
     ])]);
     let error = codec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect_err("nan rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
 
@@ -203,30 +159,34 @@ fn enforces_numeric_edge_policy(codec: &impl Codec) {
         [FieldShape::new("score", "score", TypeShape::U8)],
     ));
     let encoded = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([("score", Value::Number(Number::U(300)))])]),
             &wide_shape,
             &EncodeOptions::default(),
         )
         .expect("wide encode");
     let error = codec
-        .decode_value(&encoded, &narrow_shape, &DecodeOptions::default())
+        .decode_inline(&encoded, &narrow_shape, &DecodeOptions::default())
         .expect_err("u8 overflow rejected");
     assert_eq!(error.kind(), &DataErrorKind::NumberOutOfRange);
 
     let float_shape = TypeShape::seq(TypeShape::record(
         "Floaty",
-        [FieldShape::new("score", "score", TypeShape::F64)],
+        [FieldShape::new(
+            "score",
+            "score",
+            TypeShape::Float(arcweft_data::FloatFormat::F64),
+        )],
     ));
     let encoded = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([("score", Value::Number(Number::F64(1.5)))])]),
             &float_shape,
             &EncodeOptions::default(),
         )
         .expect("float encode");
     let error = codec
-        .decode_value(&encoded, &narrow_shape, &DecodeOptions::default())
+        .decode_inline(&encoded, &narrow_shape, &DecodeOptions::default())
         .expect_err("float to integer rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidType);
 }
@@ -249,7 +209,7 @@ fn checks_input_limit_before_parse(codec: &impl Codec) {
         },
     };
     let error = codec
-        .decode_value(b"not a real file", &row_shape(), &options)
+        .decode_inline(b"not a real file", &row_shape(), &options)
         .expect_err("input limit");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -266,7 +226,7 @@ fn parquet_codec_consumes_row_budget_during_decode() {
 
 fn consumes_row_budget_during_decode(codec: &impl Codec) {
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -275,7 +235,7 @@ fn consumes_row_budget_during_decode(codec: &impl Codec) {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("row budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -292,7 +252,7 @@ fn parquet_codec_consumes_record_field_budget_during_decode() {
 
 fn consumes_record_field_budget_during_decode(codec: &impl Codec) {
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -301,7 +261,7 @@ fn consumes_record_field_budget_during_decode(codec: &impl Codec) {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("record field budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -318,7 +278,7 @@ fn parquet_codec_consumes_string_budget_before_string_copy() {
 
 fn consumes_string_budget_before_string_copy(codec: &impl Codec) {
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -327,7 +287,7 @@ fn consumes_string_budget_before_string_copy(codec: &impl Codec) {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -344,7 +304,7 @@ fn arrow_ipc_codec_preflights_string_budget_before_record_batch() {
         ("nickname", optional_string(None)),
     ])]);
     let encoded = ArrowIpcCodec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -354,7 +314,7 @@ fn arrow_ipc_codec_preflights_string_budget_before_record_batch() {
     };
 
     let error = ArrowIpcCodec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("pre-record-batch string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -371,7 +331,7 @@ fn parquet_codec_preflights_string_budget_before_record_batch() {
         ("nickname", optional_string(None)),
     ])]);
     let encoded = ParquetCodec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -381,7 +341,7 @@ fn parquet_codec_preflights_string_budget_before_record_batch() {
     };
 
     let error = ParquetCodec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("pre-record-batch string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -398,7 +358,7 @@ fn parquet_codec_consumes_bytes_budget_before_bytes_copy() {
 
 fn consumes_bytes_budget_before_bytes_copy(codec: &impl Codec) {
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -407,7 +367,7 @@ fn consumes_bytes_budget_before_bytes_copy(codec: &impl Codec) {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("bytes budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -424,7 +384,7 @@ fn arrow_ipc_codec_preflights_bytes_budget_before_record_batch() {
         ("nickname", optional_string(None)),
     ])]);
     let encoded = ArrowIpcCodec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -434,7 +394,7 @@ fn arrow_ipc_codec_preflights_bytes_budget_before_record_batch() {
     };
 
     let error = ArrowIpcCodec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("pre-record-batch bytes budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -451,7 +411,7 @@ fn parquet_codec_preflights_bytes_budget_before_record_batch() {
         ("nickname", optional_string(None)),
     ])]);
     let encoded = ParquetCodec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -461,7 +421,7 @@ fn parquet_codec_preflights_bytes_budget_before_record_batch() {
     };
 
     let error = ParquetCodec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("pre-record-batch bytes budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -486,7 +446,7 @@ fn rejects_nested_or_enum_shapes_explicitly(codec: &impl Codec) {
         )],
     ));
     let error = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([(
                 "kind",
                 Value::Enum {
@@ -509,7 +469,7 @@ fn rejects_nested_or_enum_shapes_explicitly(codec: &impl Codec) {
         )],
     ));
     let error = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([(
                 "tags",
                 Value::Seq(vec![Value::String("one".to_owned())]),
@@ -560,12 +520,71 @@ fn rejects_unrepresentable_general_shapes_with_paths(codec: &impl Codec) {
         ));
         let value = Value::Seq(vec![record([(field_name, field_value)])]);
         let error = codec
-            .encode_value(&value, &shape, &EncodeOptions::default())
+            .encode_inline(&value, &shape, &EncodeOptions::default())
             .expect_err("unsupported Arrow-compatible shape");
         assert_eq!(error.kind(), &DataErrorKind::UnsupportedFormat);
-        assert_eq!(error.path().to_string(), format!("$.{field_name}"));
+        assert_eq!(
+            error.path(),
+            &arcweft_data::DataPath::root().field(field_name)
+        );
     }
 }
 
-#[path = "shape_codec/encoding_limits.rs"]
+#[path = "../../../tests/support/encoding_limits.rs"]
 mod encoding_limits;
+
+#[test]
+fn encoded_output_limits_reject_truncation_and_accept_the_exact_boundary() {
+    let (row, value) = encoding_limits::record();
+    let rows = (TypeShape::seq(row), Value::Seq(vec![value]));
+    encoding_limits::assert_bounded(&ArrowIpcCodec, &rows);
+    encoding_limits::assert_bounded(&ParquetCodec, &rows);
+}
+
+#[test]
+fn fixed_binary_columns_require_the_declared_float_extension_even_when_all_rows_are_null() {
+    use arcweft_data::FloatFormat;
+    use arrow::array::FixedSizeBinaryArray;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::ipc::writer::FileWriter;
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let shape = TypeShape::seq(TypeShape::record(
+        "Input",
+        [FieldShape::new(
+            "number",
+            "number",
+            TypeShape::Option(Box::new(TypeShape::Float(FloatFormat::BF16))),
+        )],
+    ));
+    for (width, label) in [
+        (2, None),
+        (2, Some("f16")),
+        (16, Some("bf16")),
+        (2, Some("bf16")),
+    ] {
+        let mut field = Field::new("number", DataType::FixedSizeBinary(width), true);
+        if let Some(label) = label {
+            field = field.with_metadata([("arcweft.float".to_owned(), label.to_owned())].into());
+        }
+        let schema = Arc::new(Schema::new(vec![field]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(FixedSizeBinaryArray::new_null(width, 1))],
+        )
+        .unwrap();
+        let mut encoded = Vec::new();
+        {
+            let mut writer = FileWriter::try_new(&mut encoded, &schema).unwrap();
+            writer.write(&batch).unwrap();
+            writer.finish().unwrap();
+        }
+        let result = ArrowIpcCodec.decode_inline(&encoded, &shape, &DecodeOptions::default());
+        if width == 2 && label == Some("bf16") {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert_eq!(result.unwrap_err().kind(), &DataErrorKind::InvalidType);
+        }
+    }
+}

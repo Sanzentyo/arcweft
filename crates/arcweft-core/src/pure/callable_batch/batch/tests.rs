@@ -113,6 +113,9 @@ fn storage(batch: &RuntimeNumericBatch<'_>) -> (bool, usize) {
         Inputs::U64(rows) => shape(rows),
         Inputs::U128(rows) => shape(rows),
         Inputs::USize(rows) => shape(rows),
+        Inputs::F16(rows) => shape(rows),
+        Inputs::BF16(rows) => shape(rows),
+        Inputs::F128(rows) => shape(rows),
         Inputs::F32(rows) => shape(rows),
         Inputs::F64(rows) => shape(rows),
     }
@@ -120,7 +123,7 @@ fn storage(batch: &RuntimeNumericBatch<'_>) -> (bool, usize) {
 
 #[test]
 fn all_numeric_widths_keep_complete_uniform_and_dense_rows() {
-    use RuntimePlanTypeProjection::{F32, F64, Signed, Unsigned};
+    use RuntimePlanTypeProjection::{Float, Signed, Unsigned};
     use RuntimePureScalar as V;
     let cases = [
         (I::I8, O::I8, Signed(S::I8), V::I8(-7), V::I8(11)),
@@ -189,12 +192,48 @@ fn all_numeric_widths_keep_complete_uniform_and_dense_rows() {
             V::USize(7),
             V::USize(u64::MAX),
         ),
-        (I::F32, O::F32, F32, V::F32(1.25), V::F32(-2.5)),
-        (I::F64, O::F64, F64, V::F64(1.25), V::F64(-2.5)),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F16),
+            O::Float(arcweft_primitives::float::FloatFormat::F16),
+            Float(arcweft_primitives::float::FloatFormat::F16),
+            V::F16(crate::value::F16::from_f32_const(1.25)),
+            V::F16(crate::value::F16::from_f32_const(-2.5)),
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::BF16),
+            O::Float(arcweft_primitives::float::FloatFormat::BF16),
+            Float(arcweft_primitives::float::FloatFormat::BF16),
+            V::BF16(crate::value::BF16::from_f32_const(1.25)),
+            V::BF16(crate::value::BF16::from_f32_const(-2.5)),
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F128),
+            O::Float(arcweft_primitives::float::FloatFormat::F128),
+            Float(arcweft_primitives::float::FloatFormat::F128),
+            V::F128(crate::value::F128::from(1.25)),
+            V::F128(crate::value::F128::from(-2.5)),
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F32),
+            O::Float(arcweft_primitives::float::FloatFormat::F32),
+            Float(arcweft_primitives::float::FloatFormat::F32),
+            V::F32(1.25),
+            V::F32(-2.5),
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F64),
+            O::Float(arcweft_primitives::float::FloatFormat::F64),
+            Float(arcweft_primitives::float::FloatFormat::F64),
+            V::F64(1.25),
+            V::F64(-2.5),
+        ),
     ];
-    assert_eq!(cases.len(), 14);
+    assert_eq!(
+        cases.len(),
+        12 + arcweft_primitives::float::FloatFormat::ALL.len()
+    );
     for (input, output, ty, a, b) in cases {
-        let nullary = helper_plan(input, output, ty.clone(), 0, Some(a.into_runtime_value()));
+        let nullary = helper_plan(input, output, ty.clone(), 0, Some(RuntimeValue::from(a)));
         let nullary = self::projection(&nullary, Box::new([]));
         let source = RuntimeValue::Unit;
         let batch = nullary
@@ -206,7 +245,7 @@ fn all_numeric_widths_keep_complete_uniform_and_dense_rows() {
         let RuntimeNumericBatchResult::Values(result) = batch.execute(&mut vm).unwrap() else {
             panic!("nullary collect mode")
         };
-        assert_eq!(result, vec![a.into_runtime_value(); 3], "{input:?}");
+        assert_eq!(result, vec![RuntimeValue::from(a); 3], "{input:?}");
         assert_eq!(vm.stats().pure_calls, 3);
         assert_eq!(vm.stats().arg_bytes_borrowed, 0);
         let plan = helper_plan(input, output, ty, 2, None);
@@ -221,7 +260,7 @@ fn all_numeric_widths_keep_complete_uniform_and_dense_rows() {
         {
             let values = values
                 .into_iter()
-                .map(RuntimePureScalar::into_runtime_value)
+                .map(RuntimeValue::from)
                 .collect::<Vec<_>>();
             let refs = values.iter().collect::<Vec<_>>();
             let batch = projection.admit(&refs, false).unwrap().materialize();
@@ -266,9 +305,69 @@ fn all_numeric_widths_keep_complete_uniform_and_dense_rows() {
 fn floating_rows_preserve_signed_zero_and_nan_payloads() {
     for (input, output, ty, cases) in [
         (
-            I::F32,
-            O::F32,
-            RuntimePlanTypeProjection::F32,
+            I::Float(arcweft_primitives::float::FloatFormat::F16),
+            O::Float(arcweft_primitives::float::FloatFormat::F16),
+            RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::F16),
+            vec![
+                vec![
+                    RuntimePureScalar::F16(crate::value::F16::ZERO),
+                    RuntimePureScalar::F16(crate::value::F16::NEG_ZERO),
+                ],
+                vec![RuntimePureScalar::F16(arcweft_primitives::float::F16::from_bits(0x7e01)); 2],
+                vec![
+                    RuntimePureScalar::F16(arcweft_primitives::float::F16::from_bits(0x7e01)),
+                    RuntimePureScalar::F16(arcweft_primitives::float::F16::from_bits(0x7e02)),
+                ],
+            ],
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::BF16),
+            O::Float(arcweft_primitives::float::FloatFormat::BF16),
+            RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::BF16),
+            vec![
+                vec![
+                    RuntimePureScalar::BF16(crate::value::BF16::ZERO),
+                    RuntimePureScalar::BF16(crate::value::BF16::NEG_ZERO),
+                ],
+                vec![
+                    RuntimePureScalar::BF16(arcweft_primitives::float::BF16::from_bits(0x7fc1));
+                    2
+                ],
+                vec![
+                    RuntimePureScalar::BF16(arcweft_primitives::float::BF16::from_bits(0x7fc1)),
+                    RuntimePureScalar::BF16(arcweft_primitives::float::BF16::from_bits(0x7fc2)),
+                ],
+            ],
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F128),
+            O::Float(arcweft_primitives::float::FloatFormat::F128),
+            RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::F128),
+            vec![
+                vec![
+                    RuntimePureScalar::F128(crate::value::F128::ZERO),
+                    RuntimePureScalar::F128(crate::value::F128::NEG_ZERO),
+                ],
+                vec![
+                    RuntimePureScalar::F128(arcweft_primitives::float::F128::from_bits(
+                        0x7fff_8000_0000_0000_0000_0000_0000_0001
+                    ));
+                    2
+                ],
+                vec![
+                    RuntimePureScalar::F128(arcweft_primitives::float::F128::from_bits(
+                        0x7fff_8000_0000_0000_0000_0000_0000_0001,
+                    )),
+                    RuntimePureScalar::F128(arcweft_primitives::float::F128::from_bits(
+                        0x7fff_8000_0000_0000_0000_0000_0000_0002,
+                    )),
+                ],
+            ],
+        ),
+        (
+            I::Float(arcweft_primitives::float::FloatFormat::F32),
+            O::Float(arcweft_primitives::float::FloatFormat::F32),
+            RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::F32),
             vec![
                 vec![RuntimePureScalar::F32(0.0), RuntimePureScalar::F32(-0.0)],
                 vec![RuntimePureScalar::F32(f32::from_bits(0x7fc0_0001)); 2],
@@ -279,9 +378,9 @@ fn floating_rows_preserve_signed_zero_and_nan_payloads() {
             ],
         ),
         (
-            I::F64,
-            O::F64,
-            RuntimePlanTypeProjection::F64,
+            I::Float(arcweft_primitives::float::FloatFormat::F64),
+            O::Float(arcweft_primitives::float::FloatFormat::F64),
+            RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::F64),
             vec![
                 vec![RuntimePureScalar::F64(0.0), RuntimePureScalar::F64(-0.0)],
                 vec![RuntimePureScalar::F64(f64::from_bits(0x7ff8_0000_0000_0001)); 2],
@@ -297,7 +396,7 @@ fn floating_rows_preserve_signed_zero_and_nan_payloads() {
         for (index, values) in cases.into_iter().enumerate() {
             let values = values
                 .into_iter()
-                .map(RuntimePureScalar::into_runtime_value)
+                .map(RuntimeValue::from)
                 .collect::<Vec<_>>();
             let refs = values.iter().collect::<Vec<_>>();
             let batch = projection.admit(&refs, false).unwrap().materialize();
@@ -310,15 +409,8 @@ fn floating_rows_preserve_signed_zero_and_nan_payloads() {
                 panic!("collect mode")
             };
             for (actual, expected) in result.iter().zip(&values) {
-                match (actual, expected) {
-                    (RuntimeValue::F32(actual), RuntimeValue::F32(expected)) => {
-                        assert_eq!(actual.to_bits(), expected.to_bits());
-                    }
-                    (RuntimeValue::F64(actual), RuntimeValue::F64(expected)) => {
-                        assert_eq!(actual.to_bits(), expected.to_bits());
-                    }
-                    _ => panic!("the original float ABI is retained"),
-                }
+                let bits = expected.float_bits().expect("float row");
+                assert_eq!(actual.float_bits(), Some(bits));
             }
         }
     }
@@ -400,7 +492,13 @@ fn admission_rejects_late_wrong_items_and_unused_constants_before_backend_work()
     assert!(projection.admit(&[], false).is_none());
     projection.inputs = Box::new([RuntimeNumericInput::Column(0)]);
     assert!(projection.admit(&[&good], false).is_none());
-    let floats = helper_plan(I::F64, O::F64, RuntimePlanTypeProjection::F64, 1, None);
+    let floats = helper_plan(
+        I::Float(arcweft_primitives::float::FloatFormat::F64),
+        O::Float(arcweft_primitives::float::FloatFormat::F64),
+        RuntimePlanTypeProjection::Float(arcweft_primitives::float::FloatFormat::F64),
+        1,
+        None,
+    );
     assert!(
         self::projection(&floats, Box::new([RuntimeNumericInput::Column(0)]))
             .admit(&[&wrong], true)
@@ -511,7 +609,7 @@ fn wide_sum_admission_keeps_all_rows_and_narrowing_failures() {
         let plan = helper_plan(input, output, ty, 1, None);
         let projection = projection(&plan, Box::new([RuntimeNumericInput::Column(0)]));
         for (value, expect_sum) in [(fits, true), (outside, false)] {
-            let value = value.into_runtime_value();
+            let value = RuntimeValue::from(value);
             let references = [&value, &value, &value];
             let admission = projection.admit(&references, true).unwrap();
             assert_eq!(admission.is_sum(), expect_sum, "{input:?}");
@@ -528,11 +626,15 @@ fn wide_sum_admission_keeps_all_rows_and_narrowing_failures() {
                 let RuntimeNumericBatchResult::Values(values) = result else {
                     panic!("unproven collection")
                 };
+                let expected = match value {
+                    RuntimeValue::Int(signed) => RuntimeEvalError::SignedSumOutOfRange(signed),
+                    RuntimeValue::UInt(unsigned) => {
+                        RuntimeEvalError::UnsignedSumOutOfRange(unsigned)
+                    }
+                    _ => unreachable!("integer fixtures"),
+                };
                 assert_eq!(values, vec![value; 3]);
-                assert!(matches!(
-                    crate::value::sum_i64_sequence_ref(&values),
-                    Err(RuntimeEvalError::UnsupportedBinary { op: "+", .. })
-                ));
+                assert_eq!(crate::value::sum_i64_sequence_ref(&values), Err(expected));
             }
         }
     }

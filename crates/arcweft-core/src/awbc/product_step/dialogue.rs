@@ -1,13 +1,12 @@
 use super::{ActiveDialogue, AwbcProductStepExecutor, ProductChildFiber, ProductStepError};
 use crate::awbc::fiber::{FiberState, FiberStateError};
 use crate::awbc::schema::{AwbcResumePointId, AwbcTypeId};
-use crate::effect::{RuntimeRegistryOwner, RuntimeScopeRegistry};
 use crate::line_task::{
     LineRuntimeError, LineTaskReducerView, PreparedRuntimeParentFiberReconciliation,
     RuntimeDialogueAbandonedCommitProof, RuntimeDialogueActivationRegistry,
-    RuntimeDialogueActivationState, RuntimeDialogueActivationTransaction,
-    RuntimeDialogueCommitProof, RuntimeDialoguePublishedCommitProof,
-    RuntimeDialogueRegistryCommitReceipt, RuntimeLineHandleLedger,
+    RuntimeDialogueActivationTransaction, RuntimeDialogueCommitProof,
+    RuntimeDialoguePublishedCommitProof, RuntimeDialogueRegistryCommitReceipt,
+    RuntimeLineHandleLedger,
 };
 use crate::runtime_id::{DialogueActivationId, RuntimeFiberInstanceId, RuntimeLineHandleToken};
 use crate::task::RuntimeProgramOwner;
@@ -140,10 +139,12 @@ impl ProductDialogueDispatch {
     pub(super) fn foreground(self) -> Option<DialogueActivationId> {
         match self {
             Self::Start(ProductDialogueReceiver::Fiber(_)) => None,
-            Self::Start(ProductDialogueReceiver::Activation(activation))
-            | Self::Start(ProductDialogueReceiver::LineChild {
-                parent: activation, ..
-            })
+            Self::Start(
+                ProductDialogueReceiver::Activation(activation)
+                | ProductDialogueReceiver::LineChild {
+                    parent: activation, ..
+                },
+            )
             | Self::Resume { activation, .. } => Some(activation),
         }
     }
@@ -230,15 +231,9 @@ impl AwbcProductStepExecutor {
             let fiber = receiver
                 .flow_fiber_mut(&mut self.fiber, &mut self.child_fibers)
                 .ok_or(FiberStateError::InvalidFrame)?;
-            let step = self.program.trap_fiber(
-                fiber,
-                &mut self.presentation,
-                crate::awbc::fiber::FiberTrap {
-                    code: error.trap_code(),
-                    message: Some(error.to_string()),
-                    source_map: None,
-                },
-            )?;
+            let step = self
+                .program
+                .trap_fiber(fiber, &mut self.presentation, error.trap())?;
             let (mut drops, observations) = super::partition_drop_observation(step.observations)?;
             drops.set_boundary(Some(crate::effect::RuntimeDropPolicy::Default))?;
             let after = self.published_flow_handle_owners(None)?;
@@ -534,7 +529,7 @@ impl ProductDialogueStore {
         self.registry.try_visit_active(|_, frame, line| {
             visit_value_graph(frame.target.payload(), &mut visitor)?;
             visit_value_slice(&frame.task_inputs, &mut visitor)?;
-            for binding in frame.values.iter() {
+            for binding in &frame.values {
                 visit_value_graph(&binding.value, &mut visitor)?;
             }
             for callback in frame.effect_callbacks.values() {
@@ -677,13 +672,13 @@ impl ProductDialogueStore {
                 })?;
             if !frame.is_ingress_ready() {
                 return Err(LineRuntimeError::DialogueIngressNotReady {
-                    activation: event.activation().clone(),
+                    activation: *event.activation(),
                 }
                 .into());
             }
             let kind = event.kind();
             if frame.pending_content_events.contains(&kind)
-                || !seen_content.insert((event.activation().clone(), kind))
+                || !seen_content.insert((*event.activation(), kind))
             {
                 return Err(LineRuntimeError::DuplicateContentEvent { event: kind }.into());
             }
@@ -699,13 +694,13 @@ impl ProductDialogueStore {
             })?;
             if !frame.is_ingress_ready() {
                 return Err(LineRuntimeError::DialogueIngressNotReady {
-                    activation: activation.clone(),
+                    activation: *activation,
                 }
                 .into());
             }
-            if !frame.can_accept_advance() || !seen_advances.insert(activation.clone()) {
+            if !frame.can_accept_advance() || !seen_advances.insert(*activation) {
                 return Err(LineRuntimeError::DuplicateDialogueAdvance {
-                    activation: activation.clone(),
+                    activation: *activation,
                 }
                 .into());
             }
@@ -837,7 +832,7 @@ impl ProductDialogueStore {
         } else {
             self.registry.restore_transaction(transaction)?;
             Err(LineRuntimeError::DialogueIngressNotReady {
-                activation: activation.clone(),
+                activation: *activation,
             })
         }
     }

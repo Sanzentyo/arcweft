@@ -3,40 +3,12 @@
 
 mod fields;
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeFlowSourceLimits, charge, limit, metadata};
+use super::{Counts, DOMAIN, Error, RuntimeFlowSourceLimits, limit, metadata};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{FlowOp, RuntimeFlowOwnedBodies, RuntimePlan};
 use crate::task::semantic::TaskSemanticMeter;
 
-pub(in crate::plan) struct EncodedRuntimeFlowSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeFlowSource {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimePlan {
     pub(in crate::plan) fn encode_flow_source(
         &self,
@@ -44,7 +16,7 @@ impl RuntimePlan {
         limits: RuntimeFlowSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeFlowSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             for (kind, expected, actual) in [
@@ -79,7 +51,7 @@ impl RuntimePlan {
                 operations = operations.checked_add(1).ok_or(Error::Arithmetic)?;
                 limit("operations", operations, limits.nodes as usize)
             })?;
-            charge(meter, operations)?;
+            meter.charge_work(operations as u64)?;
             let mut counted = Counts::new(limits, operations)?;
             let mut sink = Sink {
                 output: None,
@@ -96,7 +68,7 @@ impl RuntimePlan {
                 meter,
             )?;
             let length = sink.length;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 1)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits, operations)?;
             let mut sink = Sink {
@@ -115,10 +87,14 @@ impl RuntimePlan {
             )?;
             debug_assert_eq!(sink.length, length);
             debug_assert_eq!(counted.footprint, emitted.footprint);
-            Ok(EncodedRuntimeFlowSource {
+            Ok(EncodedSource::new(
                 bytes,
-                footprint: counted.footprint,
-            })
+                super::super::SourceFootprint {
+                    nodes: counted.footprint.nodes,
+                    elements: counted.footprint.elements,
+                    storage: counted.footprint.storage,
+                },
+            ))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

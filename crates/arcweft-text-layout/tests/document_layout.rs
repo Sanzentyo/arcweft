@@ -2,7 +2,8 @@ use std::{error::Error, fmt};
 
 use arcweft_render_text::{
     ResolvedTextDocument, ResolvedTextRuby, ResolvedTextRun, ResolvedTextRunSource,
-    ResolvedTextStyle, TextColor, TextDocumentRevision, TextFontFamily, TextMetricScale,
+    ResolvedTextStyle, TextDocumentRevision, TextFontFamily, TextMetricScale, TextStyleCascade,
+    resolve_document,
 };
 use arcweft_text_layout::{
     FontFaceId, FontInventoryHash, LayoutPoint, LayoutRect, LayoutSize, ShapedGlyphKey,
@@ -10,9 +11,10 @@ use arcweft_text_layout::{
     TextShapeRequest, TextShaper, layout_document,
 };
 use arcweft_text_model::{
-    CheckedLength, RichTextInlineDirection, RichTextJlreqStrictness, RichTextLayout,
-    RichTextNodeIndex, RichTextNodeRange, RichTextPresentation, RichTextRange,
-    RichTextRubyPosition, RichTextStyle, RichTextTextRunRange, RichTextWritingMode,
+    CheckedLength, RichTextColor, RichTextDocument, RichTextFontFamily, RichTextInlineDirection,
+    RichTextJlreqStrictness, RichTextLayout, RichTextNode, RichTextNodeIndex, RichTextNodeRange,
+    RichTextPresentation, RichTextRange, RichTextRubyPosition, RichTextStyle, RichTextStyleOrigin,
+    RichTextTextRunRange, RichTextWritingMode,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -343,22 +345,32 @@ fn layout_hash_tracks_revision_inventory_and_constraints() {
 }
 
 #[test]
-fn paint_only_color_is_excluded_from_layout_hash() {
-    let pale = document(
-        "a",
-        style().with_color(TextColor::rgba(245, 245, 245, 255)),
-        6,
-    );
-    let red = document("a", style().with_color(TextColor::rgba(255, 0, 0, 255)), 6);
-
-    let pale_hash = layout_document(&pale, request(), &mut MockShaper::new(b"font"))
-        .expect("layout succeeds")
-        .hash;
-    let red_hash = layout_document(&red, request(), &mut MockShaper::new(b"font"))
-        .expect("layout succeeds")
-        .hash;
-
-    assert_eq!(pale_hash, red_hash);
+fn layout_hash_separates_font_changes_from_paint_only_color() {
+    let layout = |color, family| {
+        let document = RichTextDocument::new(vec![RichTextNode::Scope {
+            origin: RichTextStyleOrigin::Generated,
+            style: Box::new(RichTextStyle::Font { family }),
+            body: vec![RichTextNode::Scope {
+                origin: RichTextStyleOrigin::Generated,
+                style: Box::new(RichTextStyle::Color {
+                    value: RichTextColor::Rgba8 { value: color },
+                }),
+                body: vec![RichTextNode::Text {
+                    text: "a".to_owned(),
+                }],
+            }],
+        }]);
+        let resolved = resolve_document(&document, &TextStyleCascade::new(style())).unwrap();
+        assert_eq!(resolved.runs()[0].style().color().channels(), color);
+        layout_document(&resolved, request(), &mut MockShaper::new(b"font"))
+            .unwrap()
+            .hash
+    };
+    let pale = layout([245, 245, 245, 255], RichTextFontFamily::SansSerif);
+    let red = layout([255, 0, 0, 255], RichTextFontFamily::SansSerif);
+    let serif = layout([255, 0, 0, 255], RichTextFontFamily::Serif);
+    assert_eq!(pale, red);
+    assert_ne!(red, serif);
 }
 
 #[test]

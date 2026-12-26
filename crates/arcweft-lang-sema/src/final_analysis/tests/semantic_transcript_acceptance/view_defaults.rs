@@ -181,7 +181,7 @@ fn view_default_callback_alias_keeps_earlier_effects_rigid_in_its_owned_abi() {
         .local(abi.inputs()[0].binding().local())
         .unwrap()
         .ty();
-    let projected = abi.environment().instantiate_type(&captured).unwrap();
+    let projected = abi.environment().instantiate_type(captured).unwrap();
     assert_eq!(abi.result().value_type(), Some(&projected));
     // The earlier input remains declaration-bound, rather than acquiring a
     // globally pure row from its own default initializer.

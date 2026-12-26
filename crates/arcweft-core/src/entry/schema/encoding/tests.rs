@@ -131,29 +131,40 @@ fn runtime_value_atoms_have_distinct_version_one_layout_transcripts() {
 
 #[test]
 fn scalar_schema_tags_preserve_the_version_one_transcript() {
-    let scalars = [
-        RuntimeTypeSchema::Unit,
-        RuntimeTypeSchema::Bool,
-        RuntimeTypeSchema::I8,
-        RuntimeTypeSchema::I16,
-        RuntimeTypeSchema::I32,
-        RuntimeTypeSchema::I64,
-        RuntimeTypeSchema::I128,
-        RuntimeTypeSchema::ISize,
-        RuntimeTypeSchema::U8,
-        RuntimeTypeSchema::U16,
-        RuntimeTypeSchema::U32,
-        RuntimeTypeSchema::U64,
-        RuntimeTypeSchema::U128,
-        RuntimeTypeSchema::USize,
-        RuntimeTypeSchema::F32,
-        RuntimeTypeSchema::F64,
-        RuntimeTypeSchema::String,
-        RuntimeTypeSchema::Char,
+    use RuntimeTypeSchema as Schema;
+    use arcweft_primitives::float::FloatFormat;
+
+    let scalars: &[(Schema, &[u8])] = &[
+        (Schema::Unit, &[1]),
+        (Schema::Bool, &[2]),
+        (Schema::I8, &[3]),
+        (Schema::I16, &[4]),
+        (Schema::I32, &[5]),
+        (Schema::I64, &[6]),
+        (Schema::I128, &[7]),
+        (Schema::ISize, &[8]),
+        (Schema::U8, &[9]),
+        (Schema::U16, &[10]),
+        (Schema::U32, &[11]),
+        (Schema::U64, &[12]),
+        (Schema::U128, &[13]),
+        (Schema::USize, &[14]),
+        (Schema::Float(FloatFormat::F32), &[15, 0]),
+        (Schema::Float(FloatFormat::F64), &[15, 1]),
+        (Schema::Float(FloatFormat::F16), &[15, 2]),
+        (Schema::Float(FloatFormat::BF16), &[15, 3]),
+        (Schema::Float(FloatFormat::F128), &[15, 4]),
+        (Schema::String, &[17]),
+        (Schema::Char, &[18]),
     ];
-    for (ordinal, schema) in scalars.iter().enumerate() {
-        let tag = u8::try_from(ordinal + 1).unwrap();
-        let expected = document(&[tag]);
+    for (schema, bytes) in scalars {
+        let expected = document(bytes);
+        assert_eq!(
+            canonical_schema_bytes(schema, expected.len() - 1),
+            Err(RuntimeSchemaError::BudgetExceeded {
+                budget: "encoded_bytes"
+            }),
+        );
         assert_eq!(
             canonical_schema_bytes(schema, expected.len()).unwrap(),
             expected

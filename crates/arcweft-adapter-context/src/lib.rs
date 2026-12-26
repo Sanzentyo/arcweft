@@ -5,6 +5,7 @@
 //! bindings such as HTTP request data, host effects, or Rust adapter exports.
 
 pub mod callable;
+pub mod capabilities;
 pub mod codec;
 pub mod manifest;
 pub mod standard;

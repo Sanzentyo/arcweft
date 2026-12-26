@@ -1,12 +1,11 @@
 use std::cell::{Cell, RefCell};
 
 use arcweft_agent_mcp::model::{McpCallToolResult, McpContentBlock};
-use arcweft_agent_mcp::repl_command::{
-    McpReplCommandEndpoint, McpReplCommandRequest, McpReplTracePolicy,
-};
+use arcweft_agent_mcp::repl_command::McpReplCommandEndpoint;
 use arcweft_agent_protocol::protocol::{AgentSessionInfo, ObservationEnvelope};
 use arcweft_agent_repl::command::{
-    ObserveCommand, ReplCommandHost, ReplCommandHostError, ReplCommandHostResult, StepCommand,
+    ObserveCommand, ReplCommandEndpointRequest, ReplCommandHost, ReplCommandHostError,
+    ReplCommandHostResult, ReplTracePolicy, StepCommand,
 };
 use arcweft_agent_repl::{
     ReplBaseSnapshot, ReplSession, ReplSessionOptions, ReplTierCommandHandler,
@@ -30,21 +29,73 @@ fn test_session() -> ReplSession {
     )
 }
 
-fn request(input: &str) -> McpReplCommandRequest {
-    McpReplCommandRequest {
-        input: input.to_owned(),
-        command_id: 7,
-        trace_policy: McpReplTracePolicy::ReadWrite,
-        max_items: 8,
-        max_string_bytes: 80,
-        include_diagnostics: true,
-    }
+fn request(input: &str) -> ReplCommandEndpointRequest {
+    serde_json::from_value(serde_json::json!({
+        "input": input, "command_id": 7, "max_items": 8, "max_string_bytes": 80,
+    }))
+    .unwrap()
 }
 
 fn result_json(result: &McpCallToolResult) -> Value {
     match result.content.as_slice() {
         [McpContentBlock::Text { text }] => serde_json::from_str(text).expect("tool text is JSON"),
         other => panic!("expected one text block, got {other:?}"),
+    }
+}
+
+#[test]
+fn omitted_options_use_the_advertised_defaults_and_dispatch_help() {
+    let request: ReplCommandEndpointRequest =
+        serde_json::from_value(serde_json::json!({ "input": ":help" })).unwrap();
+    let descriptor = arcweft_agent_mcp::tools::agent_tool_descriptors()
+        .into_iter()
+        .find(|tool| tool.name == arcweft_agent_mcp::repl_command::MCP_REPL_COMMAND_TOOL)
+        .unwrap();
+    let encoded = serde_json::to_value(&request).unwrap();
+    let properties = descriptor.input_schema["properties"].as_object().unwrap();
+    for (key, property) in properties {
+        if let Some(default) = property.get("default") {
+            assert_eq!(encoded.get(key), Some(default), "{key}");
+        }
+    }
+    assert_eq!(encoded["input"], ":help");
+    assert_eq!(encoded["command_id"], 1);
+    assert_eq!(encoded["trace_policy"], "read_write");
+
+    let mut session = test_session();
+    let mut handler = ReplTierCommandHandler::default();
+    let result = McpReplCommandEndpoint::new(&mut session, &mut handler).execute(&request);
+    let command = result_json(&result);
+    assert!(!result.is_error);
+    assert_eq!(command["command_id"], 1);
+    assert_eq!(command["status"], "ok");
+    assert_eq!(command["evidence"]["kind"], "help");
+    let commands = command["evidence"]["commands"].as_array().unwrap();
+    assert!(commands.iter().any(|name| name == ":tasks"));
+    assert!(commands.iter().any(|name| name == ":cancel"));
+    assert!(command.get("formatted_text").is_none());
+}
+
+#[test]
+fn trace_mode_rejects_background_work_and_preserves_the_session() {
+    let mut session = test_session();
+    let mut handler = ReplTierCommandHandler::default();
+    let before = session.generation_evidence();
+    for input in [":warm latest", ":codegen latest"] {
+        let request: ReplCommandEndpointRequest = serde_json::from_value(serde_json::json!({
+            "input": input,
+            "command_id": 5,
+            "trace_policy": "read_only_trace",
+            "include_diagnostics": false,
+        }))
+        .unwrap();
+        let result = McpReplCommandEndpoint::new(&mut session, &mut handler).execute(&request);
+        let command = result_json(&result);
+        assert!(result.is_error);
+        assert_eq!(command["command_id"], 5);
+        assert_eq!(command["status"], "rejected");
+        assert_eq!(command["diagnostics"], serde_json::json!([]));
+        assert_eq!(session.generation_evidence(), before);
     }
 }
 
@@ -68,7 +119,7 @@ fn mcp_repl_command_rejects_read_only_mutating_command() {
     let mut tasks =
         FakeRuntimeTaskOwner::with_tasks(vec![active_task("task.alpha", "scope.view", 0)]);
     let mut req = request(":cancel all");
-    req.trace_policy = McpReplTracePolicy::ReadOnlyTrace;
+    req.trace_policy = ReplTracePolicy::ReadOnlyTrace;
 
     let result = McpReplCommandEndpoint::new(&mut session, &mut handler)
         .with_host(&mut host)
@@ -78,6 +129,9 @@ fn mcp_repl_command_rejects_read_only_mutating_command() {
     let json = result_json(&result);
     assert_eq!(json["status"], "rejected");
     assert_eq!(json["diagnostics"][0]["code"], "read_only_trace_rejected");
+    assert!(result.is_error);
+    assert_eq!(json["command_id"], 7);
+    assert!(tasks.cancelled_targets.borrow().is_empty());
 }
 
 #[test]
@@ -97,6 +151,9 @@ fn mcp_repl_command_lists_runtime_tasks_through_existing_owner() {
     assert_eq!(json["status"], "ok");
     assert_eq!(json["evidence"]["kind"], "tasks");
     assert_eq!(json["evidence"]["include_completed"], true);
+    assert!(!result.is_error);
+    assert_eq!(json["command_id"], 7);
+    assert!(json.get("formatted_text").is_none());
     assert_eq!(
         json["evidence"]["tasks"][0]["correlation"],
         serde_json::to_value(
@@ -108,6 +165,7 @@ fn mcp_repl_command_lists_runtime_tasks_through_existing_owner() {
     );
     assert_eq!(json["evidence"]["tasks"][0]["dispatch_epoch"], 12);
     assert_eq!(json["evidence"]["tasks"][0]["dispatch_sequence"], 0);
+    assert_eq!(json["evidence"]["tasks"][0]["cursor"]["sequence"], 2);
     assert_eq!(json["evidence"]["tasks"][0]["status"], "running");
     assert_eq!(
         tasks.list_options.get(),

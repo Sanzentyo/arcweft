@@ -1,4 +1,37 @@
 use super::{ProfileTopologyLimitKind, ProfileTopologyLimits, ProfileTopologyLoadError};
+use arcweft_lang_syntax::incremental::SyntaxDiagnostic;
+
+/// Bounded prefix of one module's original, revision-bound grammar diagnostics.
+#[derive(Debug)]
+pub struct ProfileModuleSyntaxDiagnostics {
+    entries: Box<[SyntaxDiagnostic]>,
+    omitted: u64,
+}
+
+impl ProfileModuleSyntaxDiagnostics {
+    pub fn entries(&self) -> &[SyntaxDiagnostic] {
+        &self.entries
+    }
+
+    pub const fn omitted(&self) -> u64 {
+        self.omitted
+    }
+}
+
+impl std::fmt::Display for ProfileModuleSyntaxDiagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, error) in self.entries.iter().enumerate() {
+            if index != 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "[{}] {}", error.code(), error.message())?;
+        }
+        if self.omitted > 0 {
+            write!(f, "\n{} further diagnostics omitted", self.omitted)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct BudgetLimits {
@@ -111,10 +144,24 @@ impl ProfileTopologyBudget {
         )
     }
 
-    pub(super) fn charge_diagnostics(
+    pub(super) fn retain_syntax_diagnostics(
         &mut self,
-        amount: u64,
-    ) -> Result<(), ProfileTopologyLoadError> {
+        errors: &[SyntaxDiagnostic],
+    ) -> Result<ProfileModuleSyntaxDiagnostics, ProfileTopologyLoadError> {
+        let overflow = |_| ProfileTopologyLoadError::ArithmeticOverflow {
+            kind: ProfileTopologyLimitKind::Diagnostics,
+        };
+        let total = u64::try_from(errors.len()).map_err(overflow)?;
+        let count = total.min(self.limits.diagnostics - self.diagnostics);
+        self.charge_diagnostics(count)?;
+        let retained = usize::try_from(count).map_err(overflow)?;
+        Ok(ProfileModuleSyntaxDiagnostics {
+            entries: errors[..retained].into(),
+            omitted: total - count,
+        })
+    }
+
+    fn charge_diagnostics(&mut self, amount: u64) -> Result<(), ProfileTopologyLoadError> {
         charge(
             &mut self.diagnostics,
             amount,

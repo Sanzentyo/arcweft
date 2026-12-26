@@ -29,7 +29,7 @@ HttpMethod := 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
 
 ### Game entry
 
-```arcw
+```arcw module
 struct GameState {
     score: i32
 }
@@ -59,11 +59,18 @@ entry game @entry.game.main {
     goto @flow.opening
 }
 
-flow opening(state: GameState) {
+flow opening(state: GameState) -> String {
     log.info("game started")
     return "ok"
 }
 ```
+
+A Flow with no result annotation returns `Unit`. To return a value, declare
+the result type and use `return`. Every reachable normal exit must supply
+that result. A transfer to another Flow or a diverging path has no local
+return requirement. An ordinary function can also return its final expression.
+See the [playable starter](../../samples/first-letter/README.md) for a complete
+game with two branches.
 
 `game`, `editor`, and `test` entries each require exactly one `state`,
 `initializer`, `event`, `reducer`, and initial `goto`. These roles resolve to
@@ -72,7 +79,7 @@ reducer callable family.
 
 An Agent entry binds an ordinary function in the same way:
 
-```arcw
+```arcw design
 #[budget(timeout = 20s, steps = 100000usize)]
 fn opening_smoke() -> Result<Unit, AgentError>
 effects { agent.observe }
@@ -94,7 +101,7 @@ policy.
 
 ### CLI entry
 
-```arcw
+```arcw design
 entry cli @entry.cli.main {
     goto @flow.cli_main
 }
@@ -112,7 +119,7 @@ flow @flow.cli_main main effects { stdio.write, process.exit } {
 
 ### Server entry
 
-```arcw
+```arcw module
 entry server @entry.http {
     route GET "/health" -> @flow.health
     route GET "/hello/:name" -> @flow.hello(name = :name)
@@ -158,7 +165,7 @@ member.
 
 ### Canonical capability
 
-```arcw
+```arcw design
 /// Filesystem operations supplied by the selected host adapter.
 pub extern capability fs {
     /// Host-owned path identity.
@@ -179,7 +186,7 @@ pub extern capability fs {
 
 ### Multiple effects
 
-```arcw
+```arcw design
 extern capability net {
     type Request
     type Response
@@ -194,7 +201,7 @@ extern capability net {
 A capability function without an `effects` clause has an empty external effect
 set under the existing function contract.
 
-```arcw
+```arcw design
 extern capability clock {
     type Instant
     fn zero() -> Instant
@@ -222,7 +229,7 @@ compatibility or removed-spelling grammar.
 
 ### Path virtualization
 
-```arcw
+```arcw module
 extern capability path {
     fn save(path: String) -> VirtualPath
     fn asset(path: String) -> VirtualPath
@@ -233,19 +240,19 @@ extern capability path {
 
 Forbidden in arcw source:
 
-```arcw
+```arcw design
 fs.read_text("<host-absolute-profile-path>")
 ```
 
 Required:
 
-```arcw
+```arcw design
 fs.read_text(path.save("profile.json"))
 ```
 
 ### Stdio and process
 
-```arcw
+```arcw design
 extern capability cli {
     type IoError
 
@@ -272,7 +279,7 @@ an embedding runner does not acquire termination authority implicitly.
 
 ### HTTP
 
-```arcw
+```arcw design
 extern capability http {
     type HttpRequest
     type HttpResponse
@@ -293,7 +300,7 @@ External live streams use ordinary capability members returning `Stream<T, E>`.
 The operation is not a declaration or content root; capability and host
 adapters own acquisition, backpressure, replay, and privacy policy.
 
-```arcw
+```arcw design
 extern capability http {
     fn requests() -> Stream<HttpRequest, HttpError>
 }
@@ -303,7 +310,7 @@ extern capability http {
 
 Effects are capability facts.
 
-```arcw
+```arcw design
 flow save_profile
  effects { fs.read(save), fs.write(save), log.write }
 {

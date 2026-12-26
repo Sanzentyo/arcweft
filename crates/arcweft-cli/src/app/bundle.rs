@@ -18,8 +18,8 @@ use arcweft_bundle::character_package::BundleCharacterPackage;
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterHostCall, BundleAdapterManifest, BundleFormat,
     BundleImageAnimation, BundleImageAsset, BundleImageDimensions, BundleImageFormat,
-    BundleLaunchKind, BundleManifest, BundleRuntimeSummary, BundleVirtualFile,
-    BundleVirtualFileRef, BundleVirtualFileSpace,
+    BundleLaunchKind, BundleManifest, BundleRuntimeBinding, BundleVirtualFile,
+    BundleVirtualFileRef,
     container::{BundleDigest, BundleView, ReadBudget},
     fx_definitions::FxDefinitions,
     patch::{
@@ -28,7 +28,7 @@ use arcweft_bundle::{
     resource_codec::{ViewLocalizedTextResource, ViewTextResource},
 };
 use arcweft_character::package::CHARACTER_PACKAGE_MANIFEST_PATH;
-use arcweft_compiler::view::CompiledViewProduct;
+use arcweft_compiler::{project::CompiledProject, view::CompiledViewProduct};
 use arcweft_core::{
     effect::{LineEffectRequest, RuntimeCall},
     plan::{EntryRuntimeId, FlowOp, RuntimeEntryKind, RuntimeEntryTarget, RuntimePlan},
@@ -38,10 +38,11 @@ use arcweft_core::{
     },
     value::{RuntimeExpr, RuntimeExprKind, RuntimeValue},
 };
-use arcweft_id::{AssetId, AssetVirtualPath, DeclarationIdentityFamily, PublicId};
+use arcweft_id::VirtualPathSpace;
+use arcweft_id::{AssetId, DeclarationIdentityFamily, PublicId, RelativeVirtualPath};
+#[cfg(feature = "native-capture")]
 use arcweft_lang_sema::project_index::ProjectSemanticIndex;
 use arcweft_launch::LaunchKind;
-use arcweft_project::layout::AuthoredResourceRoots;
 use arcweft_runtime_host::{
     BundleRunnerError, BundleRunnerOptions, NativeAdapterRegistrar,
     run_bundle_file_with_native_adapters, run_bundle_with_native_adapters,
@@ -51,7 +52,7 @@ use arcweft_verify::{VerificationPolicy, VerificationReport};
 use clap::Args;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -124,16 +125,16 @@ struct PatchBundleCommandReport {
 }
 
 impl BundleOptions {
-    fn include_spaces(&self) -> Vec<BundleVirtualFileSpace> {
-        let mut spaces = vec![BundleVirtualFileSpace::Asset];
+    fn include_spaces(&self) -> Vec<VirtualPathSpace> {
+        let mut spaces = vec![VirtualPathSpace::Asset];
         if self.virtual_files.include_save {
-            spaces.push(BundleVirtualFileSpace::Save);
+            spaces.push(VirtualPathSpace::Save);
         }
         if self.virtual_files.include_temp {
-            spaces.push(BundleVirtualFileSpace::Temp);
+            spaces.push(VirtualPathSpace::Temp);
         }
         if self.virtual_files.include_export {
-            spaces.push(BundleVirtualFileSpace::Export);
+            spaces.push(VirtualPathSpace::Export);
         }
         spaces
     }
@@ -155,7 +156,7 @@ fn bundle_runner_options(options: &RunBundleOptions) -> Result<BundleRunnerOptio
         steps: options.steps,
         mode: options.mode.into(),
         max_ops: options.max_ops,
-        engine_resource_types: std::sync::Arc::new(
+        engine_resource_types: Arc::new(
             arcweft_resource_model::registry::ResourceTypeRegistry::empty(),
         ),
     })
@@ -237,155 +238,206 @@ fn compile_bundle_artifact(
 pub(in crate::app) struct CompiledBundleArtifact {
     pub(in crate::app) bundle: ArcweftBundle,
     pub(in crate::app) entry_kinds: Vec<RuntimeEntryKind>,
+    #[cfg(feature = "native-capture")]
     pub(in crate::app) semantic_index: Arc<ProjectSemanticIndex>,
+    #[cfg(feature = "native-capture")]
     pub(in crate::app) execution_diagnostics:
         Arc<arcweft_compiler::runtime_diagnostics::ExecutionDiagnosticContext>,
 }
 
 pub(in crate::app) fn compile_bundle_for_selection(
     selection: &SourceSelection,
-    include_spaces: Vec<BundleVirtualFileSpace>,
+    include_spaces: Vec<VirtualPathSpace>,
     phases: &mut Vec<RuntimeProfilePhase>,
 ) -> Result<CompiledBundleArtifact, ExitCode> {
     let semantic = semantic_context_for_selection(selection, None)?;
     let compiled = compile_profile_runtime_plan(selection, &semantic, phases)?;
-    compile_bundle_from_profile_runtime_plan(selection, compiled, include_spaces)
-}
-
-pub(in crate::app) fn compile_bundle_from_profile_runtime_plan(
-    selection: &SourceSelection,
-    compiled: ProfileCompiledRuntimePlan,
-    include_spaces: Vec<BundleVirtualFileSpace>,
-) -> Result<CompiledBundleArtifact, ExitCode> {
-    compile_bundle_from_profile_runtime_plan_with_adapter(selection, compiled, include_spaces, None)
-}
-
-pub(in crate::app) fn compile_bundle_from_profile_runtime_plan_with_adapter(
-    selection: &SourceSelection,
-    compiled: ProfileCompiledRuntimePlan,
-    include_spaces: Vec<BundleVirtualFileSpace>,
-    adapter_override: Option<&str>,
-) -> Result<CompiledBundleArtifact, ExitCode> {
-    let semantic_index = Arc::clone(compiled.compiled.analysis_lease().semantic_index());
-    let execution_diagnostics = Arc::clone(&compiled.execution_diagnostics);
-    let verification =
-        compiled_verification_report(&compiled.compiled, VerificationPolicy::default());
-    if verification.has_blocking_runtime_safety_gaps() {
-        emit_bundle_verification_diagnostics(&compiled.source_document, &verification);
-        return Err(ExitCode::FAILURE);
-    }
-    let entry_kinds = compiled
-        .plan
-        .entries()
-        .iter()
-        .map(|entry| entry.kind.clone())
-        .collect::<Vec<_>>();
-    let required_host_calls = bundle_required_host_calls(&compiled.plan);
-    let adapter_manifest = adapter_manifest_for_selection(selection, adapter_override)?;
-    let adapter_manifests = bundle_adapter_manifests(&adapter_manifest, &required_host_calls)?;
-    let adapter_manifest_ids = adapter_manifests
-        .iter()
-        .map(|manifest| manifest.id.clone())
-        .collect();
-    let authored_resources = selection.authored_resource_roots();
-    let virtual_files = collect_bundle_virtual_files(
-        &authored_resources,
-        &selection.local_state_root(),
+    BundleInputs::collect(
+        selection,
+        &compiled.compiled,
+        &compiled.source_document,
         include_spaces,
-    )?;
-    let character_packages = if let Some(topology) = selection.profile_topology() {
-        let mut packages = Vec::new();
-        for (_, loaded) in topology.character_packages() {
-            let root = normalized_relative_path(authored_resources.asset(), loaded.package_root())?;
-            let (metadata, files) =
-                BundleCharacterPackage::from_character_package(loaded.package(), &root).map_err(
-                    |error| {
-                        eprintln!("error: failed to attach Character package: {error}");
-                        ExitCode::FAILURE
-                    },
-                )?;
-            if files
-                .iter()
-                .any(|expected| !virtual_files.iter().any(|actual| actual == expected))
-            {
-                eprintln!(
-                    "error: Character package `{}` differs from collected asset files",
-                    metadata.character
-                );
-                return Err(ExitCode::FAILURE);
-            }
-            packages.push(metadata);
+    )?
+    .compile(compiled, None)
+}
+
+/// One read of the virtual files for an accepted selection. The build key
+/// observes the same ordered files that a cache miss will move into the bundle.
+pub(in crate::app) struct BundleInputs<'a> {
+    selection: &'a SourceSelection,
+    virtual_files: Vec<BundleVirtualFile>,
+}
+
+impl<'a> BundleInputs<'a> {
+    pub(in crate::app) fn collect(
+        selection: &'a SourceSelection,
+        compiled: &CompiledProject,
+        source_document: &SourceDocument,
+        spaces: impl IntoIterator<Item = VirtualPathSpace>,
+    ) -> Result<Self, ExitCode> {
+        let verification = compiled_verification_report(compiled, VerificationPolicy::default());
+        if verification.has_blocking_runtime_safety_gaps() {
+            emit_bundle_verification_diagnostics(source_document, &verification);
+            return Err(ExitCode::FAILURE);
         }
-        packages
-    } else {
-        Vec::new()
-    };
-    let package_roots = character_package_media_roots(&virtual_files);
-    let project_media_files = || {
-        virtual_files.iter().filter(|file| {
-            file.space == BundleVirtualFileSpace::Asset
-                && !package_roots.iter().any(|root| {
-                    file.path
-                        .strip_prefix(*root)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-                })
-        })
-    };
-    let image_assets = collect_bundle_image_assets(project_media_files())?;
-    let voice_graph = voice_catalog::collect(project_media_files())?;
-    let fx_definitions =
-        FxDefinitions::try_new(compiled.fx_definitions.iter().cloned()).map_err(|error| {
-            eprintln!("error: failed to build Fx definitions inventory: {error}");
-            ExitCode::FAILURE
-        })?;
-    let view_product = compiled.view_product.clone();
-    let image_objects = view_product.image_objects().to_vec();
-    validate_referenced_bundle_image_assets(&compiled.plan, &image_assets)?;
-    let mut bundle = ArcweftBundle::try_new(
-        bundle_manifest(
+        let roots = selection.authored_resource_roots();
+        let local = selection.local_state_root();
+        let mut virtual_files = Vec::new();
+        for space in spaces {
+            let directory = match space {
+                VirtualPathSpace::Asset => roots.asset().to_path_buf(),
+                VirtualPathSpace::Save | VirtualPathSpace::Temp | VirtualPathSpace::Export => {
+                    local.join(space.as_str())
+                }
+            };
+            if directory.try_exists().map_err(|error| {
+                eprintln!(
+                    "error: failed to inspect virtual directory {}: {error}",
+                    directory.display()
+                );
+                ExitCode::FAILURE
+            })? {
+                collect_bundle_virtual_files_from_dir(
+                    &directory,
+                    &directory,
+                    space,
+                    &mut virtual_files,
+                )?;
+            }
+        }
+        virtual_files
+            .sort_unstable_by(|a, b| (a.space.as_str(), &a.path).cmp(&(b.space.as_str(), &b.path)));
+        Ok(Self {
             selection,
-            &compiled,
-            adapter_manifest_ids,
-            required_host_calls,
-            adapter_override,
-        ),
-        compiled.source_map,
-        compiled.product_awbc,
-        compiled.dialogue_content_catalog,
-    )
-    .map_err(|error| {
-        eprintln!("error: failed to reserve the standard dialogue Style source: {error}");
-        ExitCode::FAILURE
-    })?
-    .with_fx_definitions(fx_definitions)
-    .with_adapter_manifests(adapter_manifests)
-    .with_virtual_files(virtual_files)
-    .with_character_packages(character_packages)
-    .with_image_assets(image_assets)
-    .with_image_objects(image_objects);
-    if let Some(graph) = voice_graph {
-        bundle = bundle.with_audio_graph(graph);
+            virtual_files,
+        })
     }
-    if let Some(topology) = selection.profile_topology() {
-        bundle = bundle.with_resource_type_manifests(topology.resource_type_manifests().clone());
+
+    pub(in crate::app) fn files(&self) -> &[BundleVirtualFile] {
+        &self.virtual_files
     }
-    if let Some(catalog) = compiled.character_presentation_catalog {
-        bundle = bundle.with_character_presentation_catalog(catalog.as_ref().clone());
+
+    pub(in crate::app) fn compile(
+        self,
+        compiled: ProfileCompiledRuntimePlan,
+        adapter_override: Option<&str>,
+    ) -> Result<CompiledBundleArtifact, ExitCode> {
+        let Self {
+            selection,
+            virtual_files,
+        } = self;
+        let entry_kinds = compiled
+            .plan
+            .entries()
+            .iter()
+            .map(|entry| entry.kind.clone())
+            .collect::<Vec<_>>();
+        let required_host_calls = bundle_required_host_calls(&compiled.plan);
+        let adapter_manifest = adapter_manifest_for_selection(selection, adapter_override)?;
+        let adapter_manifests = bundle_adapter_manifests(&adapter_manifest, &required_host_calls)?;
+        let adapter_manifest_ids = adapter_manifests
+            .iter()
+            .map(|manifest| manifest.id.clone())
+            .collect();
+        let character_packages = if let Some(topology) = selection.profile_topology() {
+            let mut packages = Vec::new();
+            for (_, loaded) in topology.character_packages() {
+                let root = normalized_relative_path(
+                    topology.layout().asset_root().as_path(),
+                    loaded.package_root(),
+                )?;
+                let (metadata, files) =
+                    BundleCharacterPackage::from_character_package(loaded.package(), &root)
+                        .map_err(|error| {
+                            eprintln!("error: failed to attach Character package: {error}");
+                            ExitCode::FAILURE
+                        })?;
+                if files
+                    .iter()
+                    .any(|expected| !virtual_files.iter().any(|actual| actual == expected))
+                {
+                    eprintln!(
+                        "error: Character package `{}` differs from collected asset files",
+                        metadata.character
+                    );
+                    return Err(ExitCode::FAILURE);
+                }
+                packages.push(metadata);
+            }
+            packages
+        } else {
+            Vec::new()
+        };
+        let package_roots = character_package_media_roots(&virtual_files);
+        let project_media_files = || {
+            virtual_files.iter().filter(|file| {
+                file.space == VirtualPathSpace::Asset
+                    && !package_roots.iter().any(|root| {
+                        file.path
+                            .strip_prefix(*root)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
+            })
+        };
+        let image_assets = collect_bundle_image_assets(project_media_files())?;
+        let voice_graph = voice_catalog::collect(project_media_files())?;
+        let fx_definitions = FxDefinitions::try_new(compiled.fx_definitions.iter().cloned())
+            .map_err(|error| {
+                eprintln!("error: failed to build Fx definitions inventory: {error}");
+                ExitCode::FAILURE
+            })?;
+        let view_product = &compiled.view_product;
+        let image_objects = view_product.image_objects().to_vec();
+        validate_referenced_bundle_image_assets(&compiled.plan, &image_assets)?;
+        let mut bundle = ArcweftBundle::try_new(
+            bundle_manifest(
+                selection,
+                &compiled,
+                adapter_manifest_ids,
+                required_host_calls,
+                adapter_override,
+            ),
+            compiled.source_map,
+            compiled.product_awbc,
+            compiled.dialogue_content_catalog,
+        )
+        .map_err(|error| {
+            eprintln!("error: failed to reserve the standard dialogue Style source: {error}");
+            ExitCode::FAILURE
+        })?
+        .with_fx_definitions(fx_definitions)
+        .with_adapter_manifests(adapter_manifests)
+        .with_virtual_files(virtual_files)
+        .with_character_packages(character_packages)
+        .with_image_assets(image_assets)
+        .with_image_objects(image_objects);
+        if let Some(graph) = voice_graph {
+            bundle = bundle.with_audio_graph(graph);
+        }
+        if let Some(topology) = selection.profile_topology() {
+            bundle =
+                bundle.with_resource_type_manifests(topology.resource_type_manifests().clone());
+        }
+        if let Some(catalog) = compiled.character_presentation_catalog {
+            bundle = bundle.with_character_presentation_catalog(catalog.as_ref().clone());
+        }
+        if let Some(generation) = &compiled
+            .compiled
+            .runtime_plan()
+            .character_dialogue_generation
+        {
+            bundle = bundle.with_character_dialogue_generation(generation.as_ref().clone());
+        }
+        let bundle = attach_compiled_view_product(bundle, view_product)?;
+        Ok(CompiledBundleArtifact {
+            bundle,
+            entry_kinds,
+            #[cfg(feature = "native-capture")]
+            semantic_index: Arc::clone(compiled.compiled.analysis_lease().semantic_index()),
+            #[cfg(feature = "native-capture")]
+            execution_diagnostics: compiled.execution_diagnostics,
+        })
     }
-    if let Some(generation) = &compiled
-        .compiled
-        .runtime_plan()
-        .character_dialogue_generation
-    {
-        bundle = bundle.with_character_dialogue_generation(generation.as_ref().clone());
-    }
-    let bundle = attach_compiled_view_product(bundle, &view_product)?;
-    Ok(CompiledBundleArtifact {
-        bundle,
-        entry_kinds,
-        semantic_index,
-        execution_diagnostics,
-    })
 }
 
 fn emit_bundle_verification_diagnostics(document: &SourceDocument, report: &VerificationReport) {
@@ -436,14 +488,13 @@ fn hydrate_default_view_localization(
             .records()
             .iter()
             .find(|spec| spec.text_key().as_str() == key.as_str())
+            && let Some(template) = dialogue_content.find_template(spec.template_id())
         {
-            if let Some(template) = dialogue_content.find_template(spec.template_id()) {
-                resource.localized.push(ViewLocalizedTextResource {
-                    key,
-                    locale: None,
-                    document: template.content().clone(),
-                });
-            }
+            resource.localized.push(ViewLocalizedTextResource {
+                key,
+                locale: None,
+                document: template.content().clone(),
+            });
         }
     }
 }
@@ -495,7 +546,7 @@ fn bundle_manifest(
             .map(str::to_owned),
         adapter_manifest_ids,
         required_host_calls,
-        runtime: BundleRuntimeSummary {
+        runtime: BundleRuntimeBinding {
             artifact_fingerprint: compiled.execution_diagnostics.artifact(),
             entry_flow: selection.entry().and_then(|selected| {
                 compiled
@@ -510,10 +561,6 @@ fn bundle_manifest(
                         RuntimeEntryTarget::Routes(_) => None,
                     })
             }),
-            flows: compiled.product_awbc.flow_executables.len(),
-            bytecode_instructions: compiled.product_awbc.instructions.len(),
-            line_task_groups: compiled.product_awbc.line_task_groups.len(),
-            stream_plans: compiled.product_awbc.stream_plans.len(),
         },
     }
 }
@@ -545,21 +592,22 @@ pub(in crate::app) fn write_bundle_artifact(
     })
 }
 
-fn bundle_command_report(
+fn bundle_command_report<'bundle>(
     output: &Path,
-    bundle: &ArcweftBundle,
+    bundle: &'bundle ArcweftBundle,
     phases: Vec<RuntimeProfilePhase>,
-) -> BundleCommandReport {
+) -> BundleCommandReport<'bundle> {
+    let runtime = bundle.runtime_summary();
     BundleCommandReport {
         bundle: report_path(output),
         source: bundle_source_display_name(bundle).to_owned(),
         required_host_calls: bundle.manifest.required_host_calls.clone(),
         adapter_manifests: bundle.adapter_manifests.len(),
-        bytecode_instructions: bundle.manifest.runtime.bytecode_instructions,
+        bytecode_instructions: runtime.bytecode_instructions,
         virtual_files: bundle.virtual_files.len(),
         image_assets: bundle.image_assets.len(),
         phases,
-        runtime: bundle.manifest.runtime.clone(),
+        runtime,
     }
 }
 
@@ -597,19 +645,18 @@ pub(super) fn run_bundle_command(
         executor_stats: execution.executor_stats,
         native_io: execution.native_io,
         steps: execution.steps,
+        outcome: execution.outcome,
+        return_value: execution.return_value,
         final_status: execution.final_status,
     };
-    if options.json {
-        print_json(&report)
-    } else {
+    super::runtime::publish_run(&report, report.outcome, options.json, |label| {
         println!(
-            "ok: {} ({} step(s), final_status={})",
+            "{label}: {} ({} step(s), final_status={})",
             options.bundle.display(),
             report.steps.len(),
             report.final_status
         );
-        Ok(())
-    }
+    })
 }
 
 pub(super) fn patch_bundle_command(options: &PatchBundleOptions) -> Result<(), ExitCode> {
@@ -993,32 +1040,12 @@ fn bundle_adapter_manifest_from_context(manifest: &AdapterManifest) -> BundleAda
     }
 }
 
-fn collect_bundle_virtual_files(
-    authored_resources: &AuthoredResourceRoots,
-    local_state_root: &Path,
-    spaces: impl IntoIterator<Item = BundleVirtualFileSpace>,
-) -> Result<Vec<BundleVirtualFile>, ExitCode> {
-    spaces
-        .into_iter()
-        .map(|space| {
-            let root = match space {
-                BundleVirtualFileSpace::Asset => authored_resources.asset().to_path_buf(),
-                BundleVirtualFileSpace::Save
-                | BundleVirtualFileSpace::Temp
-                | BundleVirtualFileSpace::Export => local_state_root.join(space.as_str()),
-            };
-            collect_bundle_virtual_files_for_space(&root, space)
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|groups| groups.into_iter().flatten().collect())
-}
-
 fn character_package_media_roots(virtual_files: &[BundleVirtualFile]) -> Vec<&str> {
     // Resource ownership comes from the authored package marker. The active
     // profile only determines which Character packages have typed runtime rows.
     virtual_files
         .iter()
-        .filter(|file| file.space == BundleVirtualFileSpace::Asset)
+        .filter(|file| file.space == VirtualPathSpace::Asset)
         .filter_map(|file| file.path.rsplit_once('/'))
         .filter_map(|(root, file)| (file == CHARACTER_PACKAGE_MANIFEST_PATH).then_some(root))
         .collect()
@@ -1051,7 +1078,7 @@ fn bundle_image_asset_from_virtual_file(
     let Some(format) = bundle_image_format_from_path(&file.path) else {
         return Ok(None);
     };
-    let virtual_path = AssetVirtualPath::try_new(file.path.clone()).map_err(|error| {
+    let virtual_path = RelativeVirtualPath::try_new(file.path.clone()).map_err(|error| {
         eprintln!(
             "error: bundled image asset has an invalid virtual path {}: {error}",
             file.path
@@ -1116,22 +1143,10 @@ const fn bundle_image_decode_format(format: BundleImageFormat) -> arcweft_image:
     }
 }
 
-fn collect_bundle_virtual_files_for_space(
-    dir: &Path,
-    space: BundleVirtualFileSpace,
-) -> Result<Vec<BundleVirtualFile>, ExitCode> {
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-    collect_bundle_virtual_files_from_dir(dir, dir, space, &mut files)?;
-    Ok(files)
-}
-
 fn collect_bundle_virtual_files_from_dir(
     root: &Path,
     dir: &Path,
-    space: BundleVirtualFileSpace,
+    space: VirtualPathSpace,
     files: &mut Vec<BundleVirtualFile>,
 ) -> Result<(), ExitCode> {
     let entries = fs::read_dir(dir).map_err(|error| {
@@ -1177,24 +1192,26 @@ fn normalized_relative_path(root: &Path, path: &Path) -> Result<String, ExitCode
         );
         ExitCode::FAILURE
     })?;
-    validate_relative_virtual_path(relative)?;
-    Ok(relative
+    let normalized = relative
         .components()
-        .map(|component| component.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/"))
-}
-
-fn validate_relative_virtual_path(path: &Path) -> Result<(), ExitCode> {
-    let valid = path
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)));
-    if valid {
-        Ok(())
-    } else {
-        eprintln!("error: bundle virtual file path must be relative and normalized");
-        Err(ExitCode::FAILURE)
-    }
+        .map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            eprintln!(
+                "error: virtual file {} is not valid UTF-8",
+                relative.display()
+            );
+            ExitCode::FAILURE
+        })?
+        .join("/");
+    RelativeVirtualPath::validate(&normalized).map_err(|error| {
+        eprintln!(
+            "error: invalid virtual file {} ({error})",
+            relative.display()
+        );
+        ExitCode::FAILURE
+    })?;
+    Ok(normalized)
 }
 
 #[cfg(test)]

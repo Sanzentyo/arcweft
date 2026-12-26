@@ -23,7 +23,7 @@ pub(super) struct AgentReplState {
     pub(super) debug_db_path: Option<String>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum AgentReplConnection {
     Source { path: String },
@@ -193,7 +193,7 @@ pub(super) fn agent_repl_scripted_command(
     let mut ok = true;
 
     for (index, line) in source.lines().enumerate() {
-        let input = line.trim();
+        let input = line;
         if agent_repl_input_line_is_trivia(input) {
             continue;
         }
@@ -256,7 +256,7 @@ pub(super) fn agent_repl_interactive_command(
     loop {
         match editor.read_line(&prompt) {
             Ok(reedline::Signal::Success(buffer)) => {
-                let input = buffer.trim();
+                let input = buffer.as_str();
                 if agent_repl_input_line_is_trivia(input) {
                     continue;
                 }
@@ -449,7 +449,7 @@ pub(super) fn agent_repl_initial_connection(
         eprintln!("error: agent repl --connect is not available with --read-only");
         return Err(ExitCode::from(2));
     }
-    agent_repl_parse_connection(target, options).map_err(|message| {
+    super::repl_cli_command::parse_connection(target, options).map_err(|message| {
         eprintln!("error: {message}");
         ExitCode::from(2)
     })
@@ -539,7 +539,8 @@ pub(super) fn agent_repl_input(options: &AgentReplOptions) -> Result<String, Exi
 }
 
 fn agent_repl_input_line_is_trivia(input: &str) -> bool {
-    input.is_empty() || input.starts_with("//")
+    let input = input.trim_start();
+    input.is_empty() || (input.starts_with("//") && !input.contains('\n'))
 }
 
 pub(super) fn agent_repl_eval_line(
@@ -755,54 +756,6 @@ pub(super) fn agent_repl_apply_connection(
     )
 }
 
-pub(super) fn agent_repl_parse_connection(
-    target: &str,
-    options: &AgentReplOptions,
-) -> Result<Option<AgentReplConnection>, String> {
-    if target == "current" {
-        if options.path.is_none() && options.profile.profile.is_none() {
-            return Err(
-                ":connect current requires the REPL to start with a source path or --profile"
-                    .to_owned(),
-            );
-        }
-        return Ok(None);
-    }
-    if let Some(endpoint) = target.strip_prefix("stdio:") {
-        return agent_repl_parse_stdio_mcp_connection(endpoint);
-    }
-    if let Some(endpoint) = target.strip_prefix("mcp:") {
-        return agent_repl_parse_stdio_mcp_connection(endpoint);
-    }
-    if let Some(endpoint) = target.strip_prefix("stdio ") {
-        return agent_repl_parse_stdio_mcp_connection(endpoint);
-    }
-    if let Some(path) = target.strip_prefix("source ") {
-        let path = path.trim();
-        if path.is_empty() {
-            return Err(":connect source requires a path".to_owned());
-        }
-        return Ok(Some(AgentReplConnection::Source {
-            path: path.to_owned(),
-        }));
-    }
-    if let Some(rest) = target.strip_prefix("profile ") {
-        return agent_repl_parse_profile_connection(rest, options);
-    }
-    if Path::new(target)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("arcw"))
-    {
-        return Ok(Some(AgentReplConnection::Source {
-            path: target.to_owned(),
-        }));
-    }
-    Ok(Some(AgentReplConnection::Profile {
-        id: target.to_owned(),
-        manifest: options.profile.manifest.display().to_string(),
-    }))
-}
-
 fn agent_repl_connect_remote_session(
     connection: Option<&AgentReplConnection>,
 ) -> Result<AgentReplRemoteConnection, String> {
@@ -829,173 +782,10 @@ fn agent_repl_connect_remote_session(
     })
 }
 
-fn agent_repl_parse_stdio_mcp_connection(
-    endpoint: &str,
-) -> Result<Option<AgentReplConnection>, String> {
-    let mut parts = endpoint.split_whitespace();
-    let program = parts
-        .next()
-        .filter(|part| !part.is_empty())
-        .ok_or_else(|| ":connect stdio requires an executable name".to_owned())?;
-    if program.contains(['|', '>', '<', '&', ';']) {
-        return Err(
-            ":connect stdio accepts an executable plus whitespace-separated args, not shell syntax"
-                .to_owned(),
-        );
-    }
-    let args = parts
-        .map(|part| {
-            if part.contains(['|', '>', '<', '&', ';']) {
-                Err(format!(
-                    "unsupported shell metacharacter in stdio arg `{part}`"
-                ))
-            } else {
-                Ok(part.to_owned())
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(AgentReplConnection::StdioMcp {
-        program: program.to_owned(),
-        args,
-    }))
-}
-
-pub(super) fn agent_repl_parse_profile_connection(
-    rest: &str,
-    options: &AgentReplOptions,
-) -> Result<Option<AgentReplConnection>, String> {
-    let mut parts = rest.split_whitespace();
-    let id = parts
-        .next()
-        .ok_or_else(|| ":connect profile requires an id".to_owned())?;
-    let mut manifest = options.profile.manifest.display().to_string();
-    while let Some(flag) = parts.next() {
-        match flag {
-            "--manifest" => {
-                parts
-                    .next()
-                    .ok_or_else(|| ":connect profile --manifest requires a path".to_owned())?
-                    .clone_into(&mut manifest);
-            }
-            _ => return Err(format!("unsupported :connect profile option `{flag}`")),
-        }
-    }
-    Ok(Some(AgentReplConnection::Profile {
-        id: id.to_owned(),
-        manifest,
-    }))
-}
-
-pub(super) fn agent_repl_type(
-    index: usize,
-    input: &str,
-    fragment_source: &str,
-) -> AgentReplCellReport {
-    let classification = agent_repl_classify_cell(fragment_source);
-    let parse = agent_repl_classification_report(&classification);
-    let compiled = match agent_repl_compile_classified_cell(index, fragment_source, &classification)
-    {
-        Ok(compiled) => compiled,
-        Err(message) => return agent_repl_error(index, input, "meta", message),
-    };
-    let Some(ty) = agent_repl_display_type(&compiled.0, compiled.1) else {
-        return agent_repl_error(
-            index,
-            input,
-            "meta",
-            "type-check succeeded, but no displayable expression type judgment was produced"
-                .to_owned(),
-        );
-    };
-    agent_repl_ok(
-        index,
-        input,
-        "meta",
-        serde_json::json!({
-            "type": ty,
-            "parse": parse,
-        }),
-    )
-}
-
-pub(super) fn agent_repl_ast(
-    index: usize,
-    input: &str,
-    fragment_source: &str,
-) -> AgentReplCellReport {
-    let classification = agent_repl_classify_cell(fragment_source);
-    let ast = (classification.completion.kind == AgentReplCellCompletionKind::Complete
-        && classification.fragment_kind != AgentReplFragmentKind::Unknown)
-        .then(|| format!("{:#?}", classification.fragment_kind));
-    agent_repl_ok(
-        index,
-        input,
-        "meta",
-        serde_json::json!({
-            "parse": agent_repl_classification_report(&classification),
-            "ast": ast,
-        }),
-    )
-}
-
-pub(super) fn agent_repl_hir(
-    index: usize,
-    input: &str,
-    fragment_source: &str,
-) -> AgentReplCellReport {
-    let classification = agent_repl_classify_cell(fragment_source);
-    match agent_repl_compile_classified_cell(index, fragment_source, &classification) {
-        Ok((compiled, _)) => agent_repl_ok(
-            index,
-            input,
-            "meta",
-            serde_json::json!({
-                "parse": agent_repl_classification_report(&classification),
-                "hir": agent_repl_format_hir_project(compiled.analysis.hir_project()),
-            }),
-        ),
-        Err(error) => agent_repl_error(index, input, "meta", error.clone()),
-    }
-}
-
-pub(super) fn agent_repl_awbc(
-    index: usize,
-    input: &str,
-    fragment_source: &str,
-) -> AgentReplCellReport {
-    let classification = agent_repl_classify_cell(fragment_source);
-    let compiled = match agent_repl_compile_classified_cell(index, fragment_source, &classification)
-    {
-        Ok((compiled, _)) => compiled,
-        Err(message) => return agent_repl_error(index, input, "meta", message),
-    };
-    let product = compiled.bundle.product_awbc();
-    let program = product.program();
-    let stats = arcweft_runtime_plan::awbc_lower::AwbcLowerStats::from_program(program);
-    agent_repl_ok(
-        index,
-        input,
-        "meta",
-        serde_json::json!({
-            "parse": agent_repl_classification_report(&classification),
-            "entry_id": compiled.manifest.entry_id.as_str(),
-            "controller_id": compiled.manifest.controller_id.as_str(),
-            "entries": &program.entries,
-            "stats": {
-                "flows": stats.flow_bindings,
-                "instructions": stats.instructions,
-                "line_task_groups": stats.line_task_groups,
-                "stream_plans": stats.stream_plans,
-            },
-            "program": format!("{program:#?}"),
-        }),
-    )
-}
-
 pub(super) fn agent_repl_capture(
     index: usize,
     input: &str,
-    target: &str,
+    target: &AgentImageScope,
     options: &AgentReplOptions,
     state: &mut AgentReplState,
     adapter_registrars: &[NativeAdapterRegistrar],
@@ -1006,9 +796,7 @@ pub(super) fn agent_repl_capture(
     let mut observe_options = agent_repl_observe_options(options, state);
     observe_options.image = Some(AgentObserveImageKind::Png);
     observe_options.capture = Some(AgentObserveCaptureKind::Color);
-    if let Err(message) = apply_agent_repl_capture_target(target, &mut observe_options) {
-        return agent_repl_error(index, input, "meta", message);
-    }
+    observe_options.scope.clone_from(target);
     if let Err(message) = agent_repl_prepare_local_session(options, state, adapter_registrars) {
         return agent_repl_error(index, input, "meta", message);
     }
@@ -1061,7 +849,7 @@ pub(super) fn agent_repl_capture(
 fn agent_repl_remote_capture(
     index: usize,
     input: &str,
-    target: &str,
+    target: &AgentImageScope,
     state: &mut AgentReplState,
 ) -> AgentReplCellReport {
     let request = match agent_repl_remote_capture_request(index, target) {
@@ -1093,37 +881,21 @@ fn agent_repl_remote_capture(
     }
 }
 
-fn agent_repl_remote_capture_request(index: usize, target: &str) -> Result<CaptureRequest, String> {
-    let target = target.trim();
-    let target = if target.is_empty() || target == "viewport" {
-        CaptureTarget::Viewport
-    } else {
-        let mut parts = target.split_whitespace();
-        let kind = parts.next().unwrap_or_default();
-        let id = parts
-            .next()
-            .ok_or_else(|| format!(":capture {kind} requires an id"))?;
-        if parts.next().is_some() {
-            return Err(
-                ":capture accepts only viewport, view ID, layer ID, or object ID".to_owned(),
-            );
-        }
-        match kind {
-            "view" => CaptureTarget::View {
-                id: AgentPublicId::new(id.to_owned())
-                    .map_err(|error| format!("invalid view id `{id}`: {error}"))?,
-            },
-            "layer" => CaptureTarget::Layer {
-                id: AgentPublicId::new(id.to_owned())
-                    .map_err(|error| format!("invalid layer id `{id}`: {error}"))?,
-            },
-            "object" => CaptureTarget::Object { id: id.to_owned() },
-            _ => {
-                return Err(
-                    ":capture accepts only viewport, view ID, layer ID, or object ID".to_owned(),
-                );
-            }
-        }
+fn agent_repl_remote_capture_request(
+    index: usize,
+    target: &AgentImageScope,
+) -> Result<CaptureRequest, String> {
+    let target = match target {
+        AgentImageScope::Viewport => CaptureTarget::Viewport,
+        AgentImageScope::View { id } => CaptureTarget::View {
+            id: AgentPublicId::new(id.clone())
+                .map_err(|error| format!("invalid view id {id}: {error}"))?,
+        },
+        AgentImageScope::Layer { id } => CaptureTarget::Layer {
+            id: AgentPublicId::new(id.clone())
+                .map_err(|error| format!("invalid layer id {id}: {error}"))?,
+        },
+        AgentImageScope::Object { id } => CaptureTarget::Object { id: id.clone() },
     };
     Ok(CaptureRequest {
         target,
@@ -1233,7 +1005,10 @@ pub(super) fn agent_repl_save(
     state: &AgentReplState,
 ) -> AgentReplCellReport {
     let path = PathBuf::from(raw_path);
-    let source = agent_repl_saved_source(state);
+    let Some(session) = &state.command_session else {
+        return agent_repl_error(index, input, "meta", "no active REPL session".to_owned());
+    };
+    let source = session.saved_source();
     let target = match agent_script_standalone_compile_target(&[]) {
         Ok(target) => target,
         Err(error) => return agent_repl_error(index, input, "meta", error),
@@ -1278,42 +1053,6 @@ pub(super) fn agent_repl_save(
     }
 }
 
-pub(super) fn agent_repl_saved_source(state: &AgentReplState) -> String {
-    use arcweft_agent_repl::{ReplCellExecutionStatus, ReplCellFilter, ReplCellKind};
-    let mut items = String::new();
-    let mut body = String::new();
-    if let Some(session) = &state.command_session {
-        for record in session.cells(ReplCellFilter::default()).cells {
-            if record.execution.status != ReplCellExecutionStatus::Executed {
-                continue;
-            }
-            match record.kind {
-                ReplCellKind::Item => {
-                    items.push_str(&record.source);
-                    items.push_str("\n\n");
-                }
-                ReplCellKind::Expression => {
-                    let source = format!("let _ = {}", record.source);
-                    body.push_str(&indent_agent_repl_body(&source));
-                    body.push('\n');
-                }
-                ReplCellKind::Statement => {
-                    body.push_str(&indent_agent_repl_body(&record.source));
-                    body.push('\n');
-                }
-            }
-        }
-    }
-    if body.trim().is_empty() {
-        "    Ok(())".clone_into(&mut body);
-    } else if !body.contains("\n    return ") && !body.starts_with("    return ") {
-        body.push_str("\n    Ok(())");
-    }
-    format!(
-        "{items}fn repl_saved() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n{body}\n}}\n\nentry agent @entry.agent.main {{\n    controller = repl_saved\n}}\n"
-    )
-}
-
 pub(super) fn agent_repl_observe_options(
     options: &AgentReplOptions,
     state: &AgentReplState,
@@ -1322,13 +1061,6 @@ pub(super) fn agent_repl_observe_options(
         path: options.path.clone(),
         profile: options.profile.clone(),
         entry: options.entry.clone(),
-        executor: options.executor,
-        pure_backend: options.pure_backend,
-        pure_workers: options.pure_workers,
-        pure_batch_min_len: options.pure_batch_min_len,
-        pure_object_artifacts: options.pure_object_artifacts,
-        math_backend: options.math_backend,
-        math_wgpu_min_elements: options.math_wgpu_min_elements,
         steps: options.steps,
         capture_step: options.capture_step,
         mode: options.mode,
@@ -1338,9 +1070,7 @@ pub(super) fn agent_repl_observe_options(
         viewport_height: options.viewport_height,
         image: None,
         capture: None,
-        layer: None,
-        view: None,
-        object: None,
+        scope: AgentImageScope::Viewport,
         page: None,
         capture_time_seconds: options.capture_time_seconds,
         resource: None,
@@ -1404,219 +1134,6 @@ pub(super) fn agent_repl_prepare_local_session(
         graph,
     ));
     Ok(())
-}
-
-pub(super) fn agent_repl_parse_cell(input: &str) -> serde_json::Value {
-    serde_json::to_value(agent_repl_classify_cell(input))
-        .unwrap_or_else(|error| serde_json::json!({ "error": error.to_string() }))
-}
-
-fn agent_repl_classification_report(
-    classification: &AgentReplCellClassification,
-) -> serde_json::Value {
-    serde_json::to_value(classification)
-        .unwrap_or_else(|error| serde_json::json!({ "error": error.to_string() }))
-}
-
-fn agent_repl_compile_classified_cell(
-    index: usize,
-    input: &str,
-    classification: &AgentReplCellClassification,
-) -> Result<
-    (
-        arcweft_compiler::types::CompiledAgentBundle,
-        arcweft_source::SourceRange,
-    ),
-    String,
-> {
-    let (source, authored_source_range) =
-        agent_repl_inspection_source(index, input, classification)?;
-    let target = agent_script_standalone_compile_target(&[])?;
-    compile_agent_script_source(
-        Path::new("<agent-repl>"),
-        source,
-        &format!("entry.agent.repl.cell_{index}"),
-        &target,
-    )
-    .map(|compiled| (compiled.artifact, authored_source_range))
-}
-
-fn agent_repl_inspection_document_source(
-    index: usize,
-    input: &str,
-    is_expression: bool,
-) -> (String, arcweft_source::SourceRange) {
-    let mut source = format!(
-        "fn repl_cell_{index}() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n"
-    );
-    if is_expression {
-        source.push_str("    let _ = ");
-    }
-    let authored_source_start = source.len();
-    source.push_str(&indent_agent_repl_body(input));
-    let authored_source_end = source.len();
-    if !input.starts_with("return ") && !input.contains("\nreturn ") {
-        source.push_str("\n    Ok(())");
-    }
-    write!(
-        source,
-        "\n}}\n\nentry agent @entry.agent.repl.cell_{index} {{\n    controller = repl_cell_{index}\n}}\n"
-    )
-    .expect("writing to String cannot fail");
-    (
-        source,
-        arcweft_source::SourceRange::new(authored_source_start, authored_source_end),
-    )
-}
-
-fn agent_repl_inspection_source(
-    index: usize,
-    input: &str,
-    classification: &AgentReplCellClassification,
-) -> Result<(String, arcweft_source::SourceRange), String> {
-    if classification.completion.kind != AgentReplCellCompletionKind::Complete {
-        return Err(format!(
-            "fragment is {:?}; expected a complete fragment",
-            classification.completion.kind
-        ));
-    }
-    if !classification.errors.is_empty() {
-        return Err(classification
-            .errors
-            .iter()
-            .map(|error| error.message.as_str())
-            .collect::<Vec<_>>()
-            .join("; "));
-    }
-    match classification.fragment_kind {
-        AgentReplFragmentKind::Expression | AgentReplFragmentKind::Statements => {}
-        AgentReplFragmentKind::Items => {
-            return Err(
-                "item inspection requires the whole attached synthetic-document owner".to_owned(),
-            );
-        }
-        AgentReplFragmentKind::Unknown => {
-            return Err(
-                "source-free fragment grammar did not select a compilable family".to_owned(),
-            );
-        }
-    }
-    Ok(agent_repl_inspection_document_source(
-        index,
-        input,
-        classification.fragment_kind == AgentReplFragmentKind::Expression,
-    ))
-}
-
-fn agent_repl_display_type(
-    compiled: &arcweft_compiler::types::CompiledAgentBundle,
-    authored_source_range: arcweft_source::SourceRange,
-) -> Option<String> {
-    use arcweft_lang_hir::source_index::{
-        HirExprSourceRole, HirSourcePresence, HirSourceQuery, HirSourceSite,
-    };
-
-    let mut selected = None;
-    for (_, module) in compiled.analysis.hir_project().view().modules() {
-        for (owner, _) in module.expressions() {
-            let lookup = module
-                .source_site(
-                    module.provenance().source_identity(),
-                    HirSourceQuery::Expr {
-                        owner,
-                        role: HirExprSourceRole::Whole,
-                    },
-                )
-                .expect("published expression owner accepts its typed whole-source role");
-            let HirSourcePresence::Present(HirSourceSite::Span(span)) = lookup.presence() else {
-                continue;
-            };
-            let range = span.range();
-            if range.start() < authored_source_range.start()
-                || range.end() > authored_source_range.end()
-            {
-                continue;
-            }
-            let Some(expression) = compiled.analysis.final_analysis().expression(owner) else {
-                continue;
-            };
-            let Some(ty) = expression.value_type() else {
-                continue;
-            };
-            let candidate = (range.end(), range.end() - range.start(), format!("{ty:?}"));
-            if selected
-                .as_ref()
-                .is_none_or(|current: &(usize, usize, String)| {
-                    candidate.0 > current.0 || (candidate.0 == current.0 && candidate.1 > current.1)
-                })
-            {
-                selected = Some(candidate);
-            }
-        }
-    }
-    selected.map(|(_, _, ty)| ty)
-}
-
-fn agent_repl_format_hir_project(project: &arcweft_lang_hir::project::HirProject) -> String {
-    use std::fmt::Write as _;
-
-    let mut output = String::new();
-    writeln!(
-        output,
-        "package={:?} database={:?}",
-        project.package(),
-        project.database_id()
-    )
-    .expect("writing REPL HIR metadata to a String cannot fail");
-    let view = project.view();
-    for item in view.items() {
-        writeln!(
-            output,
-            "\nmodule={} item={:?}\n{:#?}",
-            item.module_path(),
-            item.id(),
-            item.item()
-        )
-        .expect("writing REPL HIR item to a String cannot fail");
-    }
-    output
-}
-
-pub(super) fn apply_agent_repl_capture_target(
-    target: &str,
-    options: &mut AgentObserveOptions,
-) -> Result<(), String> {
-    let target = target.trim();
-    if target.is_empty() || target == "viewport" {
-        return Ok(());
-    }
-    let mut parts = target.split_whitespace();
-    let kind = parts.next().unwrap_or_default();
-    let id = parts
-        .next()
-        .ok_or_else(|| format!(":capture {kind} requires an id"))?;
-    if parts.next().is_some() {
-        return Err(":capture accepts only viewport, layer ID, or object ID".to_owned());
-    }
-    match kind {
-        "layer" => {
-            options.layer = Some(id.to_owned());
-            Ok(())
-        }
-        "object" => {
-            options.object = Some(id.to_owned());
-            Ok(())
-        }
-        _ => Err(":capture accepts only viewport, layer ID, or object ID".to_owned()),
-    }
-}
-
-pub(super) fn indent_agent_repl_body(input: &str) -> String {
-    input
-        .lines()
-        .map(|line| format!("    {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub(super) fn agent_repl_ok(

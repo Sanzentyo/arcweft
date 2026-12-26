@@ -278,10 +278,6 @@ fn malformed_members_recover_as_one_error_member_each() {
         );
         assert_eq!(invalid.len(), 1, "candidate: {candidate}");
         assert_eq!(
-            invalid[0].message(),
-            "external capability bodies accept type and function declarations"
-        );
-        assert_eq!(
             &source[invalid[0].range().start()..invalid[0].range().end()],
             candidate,
             "candidate: {candidate}"

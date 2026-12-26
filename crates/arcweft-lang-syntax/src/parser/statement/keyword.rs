@@ -2,45 +2,45 @@
 
 use arcweft_source::SourceRange;
 
-use super::{emit_item_expression, top_level_operator};
+use super::top_level_operator;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
 use crate::grammar::keyword_statement_projection::PendingKeywordStatementProjection;
 use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
 use crate::name::{SyntaxName, SyntaxNameIssue};
 use crate::parser::cursor::DocumentParser;
+use crate::parser::expression::emit_expression;
 use crate::parser::shadow_recovery::bump_until;
 
 pub(in crate::parser) fn emit_keyword_statement(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
-    item_kind: SyntaxKind,
     kind: SyntaxKind,
 ) -> PendingKeywordStatementProjection {
     parser.bump();
-    parser.bump_trivia();
+    parser.bump_trivia_before(end);
 
     match kind {
         SyntaxKind::OutStatement => {
             let label = emit_optional_label(parser, end);
-            emit_item_expression(parser, end, SyntaxRole::Initializer, item_kind);
+            emit_expression(parser, end, SyntaxRole::Initializer);
             PendingKeywordStatementProjection::Out { label }
         }
         SyntaxKind::GotoStatement => {
-            emit_item_expression(parser, end, SyntaxRole::Target, item_kind);
+            emit_expression(parser, end, SyntaxRole::Target);
             PendingKeywordStatementProjection::Goto
         }
         SyntaxKind::DeferStatement => {
-            emit_item_expression(parser, end, SyntaxRole::Initializer, item_kind);
+            emit_expression(parser, end, SyntaxRole::Initializer);
             PendingKeywordStatementProjection::Defer
         }
         SyntaxKind::SignalStatement => {
-            emit_signal(parser, end, item_kind);
+            emit_signal(parser, end);
             PendingKeywordStatementProjection::Signal
         }
         SyntaxKind::BreakStatement => {
             let label = emit_optional_label(parser, end);
             if parser.cursor() < end {
-                emit_item_expression(parser, end, SyntaxRole::Initializer, item_kind);
+                emit_expression(parser, end, SyntaxRole::Initializer);
             }
             PendingKeywordStatementProjection::Break { label }
         }
@@ -69,19 +69,19 @@ fn emit_optional_label(
     parser.start(SyntaxKind::NameReference, SyntaxRole::Label(0));
     parser.bump();
     parser.finish();
-    parser.bump_trivia();
+    parser.bump_trivia_before(end);
     Some(label)
 }
 
-fn emit_signal(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
+fn emit_signal(parser: &mut DocumentParser<'_, '_>, end: usize) {
     let arrow = top_level_operator(parser, parser.cursor(), end, "<-");
     let target_end = arrow.unwrap_or(end);
-    emit_item_expression(parser, target_end, SyntaxRole::Target, item_kind);
+    emit_expression(parser, target_end, SyntaxRole::Target);
     bump_until(parser, target_end);
 
     if arrow.is_some() && parser.at("<-") {
         parser.bump();
-        parser.bump_trivia();
+        parser.bump_trivia_before(end);
     } else {
         let at = parser.current_offset();
         parser.start(SyntaxKind::ErrorNode, SyntaxRole::Recovery(0));
@@ -101,7 +101,7 @@ fn emit_signal(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: Synta
         )));
     }
 
-    emit_item_expression(parser, end, SyntaxRole::Initializer, item_kind);
+    emit_expression(parser, end, SyntaxRole::Initializer);
 }
 
 fn emit_unexpected_continue_suffix(parser: &mut DocumentParser<'_, '_>, end: usize) {

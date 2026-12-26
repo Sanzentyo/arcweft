@@ -8,8 +8,8 @@ use arcweft_agent_protocol::{
 };
 use arcweft_core::pattern::RuntimeBuiltinVariantCaseIdentity;
 use arcweft_core::value::{
-    DenseSeq, RuntimeAgentCaptureTarget, RuntimeAgentCompareOp, RuntimeAgentPredicate,
-    RuntimeAgentProbe, RuntimeAgentValue, RuntimePayload, RuntimeSeq, RuntimeValue,
+    RuntimeAgentCaptureTarget, RuntimeAgentCompareOp, RuntimeAgentPredicate, RuntimeAgentProbe,
+    RuntimeAgentValue, RuntimeFloatSlice, RuntimePayload, RuntimeSeq, RuntimeValue,
 };
 
 use crate::error::AgentRuntimeValueSerializationError;
@@ -31,6 +31,9 @@ fn runtime_value_to_json_at(
         RuntimeValue::Bool(value) => Ok(serde_json::Value::Bool(*value)),
         RuntimeValue::Int(value) => Ok(runtime_int_to_json(*value)),
         RuntimeValue::UInt(value) => Ok(runtime_uint_to_json(*value)),
+        RuntimeValue::F16(value) => finite_json_number(f64::from(*value), path),
+        RuntimeValue::BF16(value) => finite_json_number(value.to_f64(), path),
+        RuntimeValue::F128(value) => Ok(serde_json::Value::String(value.to_string())),
         RuntimeValue::F32(value) => finite_json_number(f64::from(*value), path),
         RuntimeValue::F64(value) => finite_json_number(*value, path),
         RuntimeValue::String(value) => Ok(serde_json::Value::String(value.clone())),
@@ -129,12 +132,9 @@ fn runtime_value_to_json_at(
                     detail: error.to_string(),
                 },
             ),
-        RuntimeValue::Duration(_)
-        | RuntimeValue::Progress(_)
-        | RuntimeValue::MatrixF32(_)
-        | RuntimeValue::MatrixF64(_)
-        | RuntimeValue::TensorF32(_)
-        | RuntimeValue::TensorF64(_) => serialize_runtime_json(value, path),
+        RuntimeValue::Duration(_) | RuntimeValue::Progress(_) | RuntimeValue::DenseNumeric(_) => {
+            serialize_runtime_json(value, path)
+        }
     }
 }
 
@@ -162,22 +162,17 @@ fn finite_json_number(
         })
 }
 
-fn ensure_finite_numbers<T>(
-    values: &[T],
+fn ensure_finite_numbers(
+    values: RuntimeFloatSlice<'_>,
     path: &str,
-) -> Result<(), AgentRuntimeValueSerializationError>
-where
-    T: Copy + Into<f64>,
-{
-    values.iter().enumerate().try_for_each(|(index, value)| {
-        let value = (*value).into();
-        value.is_finite().then_some(()).ok_or_else(|| {
-            AgentRuntimeValueSerializationError::NonFiniteNumber {
-                path: format!("{path}.values[{index}]"),
-                value: value.to_string(),
-            }
-        })
-    })
+) -> Result<(), AgentRuntimeValueSerializationError> {
+    if let Some((index, value)) = values.first_non_finite() {
+        return Err(AgentRuntimeValueSerializationError::NonFiniteNumber {
+            path: format!("{path}.values[{index}]"),
+            value: value.to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn ensure_finite_runtime_sequence(
@@ -188,9 +183,9 @@ fn ensure_finite_runtime_sequence(
         RuntimeSeq::Values(values) => values.iter().enumerate().try_for_each(|(index, value)| {
             ensure_finite_runtime_value(value, &format!("{path}.values[{index}]"))
         }),
-        RuntimeSeq::Dense(DenseSeq::F32(values)) => ensure_finite_numbers(values.as_slice(), path),
-        RuntimeSeq::Dense(DenseSeq::F64(values)) => ensure_finite_numbers(values.as_slice(), path),
-        RuntimeSeq::Dense(_) => Ok(()),
+        RuntimeSeq::Dense(values) => values
+            .float_slice()
+            .map_or(Ok(()), |values| ensure_finite_numbers(values, path)),
         RuntimeSeq::TupleColumns(columns) => {
             columns
                 .columns()
@@ -214,8 +209,19 @@ fn ensure_finite_runtime_value(
     path: &str,
 ) -> Result<(), AgentRuntimeValueSerializationError> {
     match value {
-        RuntimeValue::F32(value) => finite_json_number(f64::from(*value), path).map(|_| ()),
-        RuntimeValue::F64(value) => finite_json_number(*value, path).map(|_| ()),
+        RuntimeValue::F16(_)
+        | RuntimeValue::BF16(_)
+        | RuntimeValue::F32(_)
+        | RuntimeValue::F64(_)
+        | RuntimeValue::F128(_) => {
+            let bits = value.float_bits().expect("matched a floating value");
+            bits.is_finite().then_some(()).ok_or_else(|| {
+                AgentRuntimeValueSerializationError::NonFiniteNumber {
+                    path: path.to_owned(),
+                    value: bits.to_string(),
+                }
+            })
+        }
         RuntimeValue::Tuple(values) => values.iter().enumerate().try_for_each(|(index, value)| {
             ensure_finite_runtime_value(value, &format!("{path}[{index}]"))
         }),
@@ -253,10 +259,7 @@ fn ensure_finite_runtime_value(
                     ensure_finite_runtime_value(value, &format!("{path}.retained[{index}]"))
                 })
         }
-        RuntimeValue::MatrixF32(value) => ensure_finite_numbers(value.values(), path),
-        RuntimeValue::MatrixF64(value) => ensure_finite_numbers(value.values(), path),
-        RuntimeValue::TensorF32(value) => ensure_finite_numbers(value.values(), path),
-        RuntimeValue::TensorF64(value) => ensure_finite_numbers(value.values(), path),
+        RuntimeValue::DenseNumeric(value) => ensure_finite_numbers(value.values(), path),
         RuntimeValue::Unit
         | RuntimeValue::Bool(_)
         | RuntimeValue::Int(_)
@@ -582,14 +585,7 @@ pub(crate) fn runtime_usize(value: &RuntimeValue) -> Result<usize, String> {
 
 pub(crate) fn runtime_duration_millis(value: &RuntimeValue) -> Result<u64, String> {
     match value {
-        RuntimeValue::Duration(duration) => {
-            let nanos = duration.as_nanos();
-            Ok(if nanos == 0 {
-                0
-            } else {
-                nanos.saturating_add(999_999) / 1_000_000
-            })
-        }
+        RuntimeValue::Duration(duration) => Ok(duration.as_nanos().div_ceil(1_000_000)),
         RuntimeValue::UInt(value) => value
             .exact_u64()
             .or_else(|| {

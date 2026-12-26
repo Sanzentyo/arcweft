@@ -142,7 +142,14 @@ fn native_host_call_restores_issued_request_and_original_result_binding() {
             unreachable!()
         };
         state.sequence += 1;
-        assert!(Engine::from_rollback_image(forged, &owner).is_err());
+        let invalid = crate::engine::NativeSnapshotError::HostCall {
+            task: state.correlation,
+            sequence: state.sequence,
+        };
+        assert_eq!(
+            Engine::from_rollback_image(forged, &owner).unwrap_err(),
+            invalid.into()
+        );
         let mut with_unissued_task = image.clone();
         let FlowFiberStatus::HostCall(state) = &mut with_unissued_task.fiber.frame.status else {
             unreachable!()
@@ -156,8 +163,12 @@ fn native_host_call_restores_issued_request_and_original_result_binding() {
         state.correlation =
             TaskCorrelation::try_for(spec.generation, &spec.producer, spec.policy, ordinal)
                 .unwrap();
+        let invalid = crate::engine::NativeSnapshotError::HostCall {
+            task: state.correlation,
+            sequence: state.sequence,
+        };
         let rejected = Engine::from_rollback_image(with_unissued_task, &owner).unwrap_err();
-        assert!(rejected.contains("issued task receipt"), "{rejected}");
+        assert_eq!(rejected, invalid.into());
 
         let reply = |value| RuntimeStepInput {
             host_call_results: vec![RuntimeHostCallResult {

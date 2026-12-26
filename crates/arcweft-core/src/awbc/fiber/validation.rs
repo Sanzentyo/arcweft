@@ -81,7 +81,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
 
     pub(super) fn validate_structure(
         &self,
-        program: &AwbcProgram,
+        code: crate::awbc::verify::ResumeValidation<'_>,
         resources: &mut ValueResourceAdmission,
     ) -> Result<(), FiberStateError>
     where
@@ -89,6 +89,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         B: Borrow<RuntimeFunctionEffectInstantiation>,
         P: FiberCallablePendingStorage,
     {
+        let program = code.program();
         resources
             .work()
             .collection(self.frames.len() + usize::from(self.pending_flow_transfer.is_some()))
@@ -167,8 +168,8 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
                 return Err(FiberStateError::InvalidFrame);
             }
         }
-        if let Some(pending) = &self.pending_flow_transfer {
-            if !matches!(
+        if let Some(pending) = &self.pending_flow_transfer
+            && (!matches!(
                 self.status,
                 FiberStatus::Running
                     | FiberStatus::Suspended
@@ -188,10 +189,9 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
                 || self
                     .next_frame_instance
                     .next()
-                    .is_some_and(|next| pending.destination.instance.get() >= next)
-            {
-                return Err(FiberStateError::InvalidFrame);
-            }
+                    .is_some_and(|next| pending.destination.instance.get() >= next))
+        {
+            return Err(FiberStateError::InvalidFrame);
         }
         for (index, frame) in self.frames.iter().enumerate() {
             frame.validate_continuations(
@@ -208,16 +208,15 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
             .enumerate()
             .map(|(index, frame)| Ok((self.frame_resume_cursor(index)?, frame.scopes.as_slice())))
             .collect::<Result<Vec<_>, FiberStateError>>()?;
-        program
-            .verify_retained_scope_stacks(
-                stacks,
-                if self.status.is_terminal() || self.pending_flow_transfer.is_some() {
-                    crate::awbc::verify::RetainedScopeContour::Unwinding
-                } else {
-                    crate::awbc::verify::RetainedScopeContour::Executing
-                },
-            )
-            .map_err(|_| FiberStateError::InvalidFrame)?;
+        code.verify_retained_scope_stacks(
+            stacks,
+            if self.status.is_terminal() || self.pending_flow_transfer.is_some() {
+                crate::awbc::verify::RetainedScopeContour::Unwinding
+            } else {
+                crate::awbc::verify::RetainedScopeContour::Executing
+            },
+        )
+        .map_err(|_| FiberStateError::InvalidFrame)?;
         if matches!(self.status, FiberStatus::Running | FiberStatus::Suspended)
             && self.frames.is_empty()
         {
@@ -262,6 +261,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
     pub(super) fn validate_retained(
         &self,
         owner: &super::RuntimeProgramOwner,
+        code: crate::awbc::verify::ResumeValidation<'_>,
         resources: &mut ValueResourceAdmission,
         opaque: impl Fn(&O) -> crate::value::RuntimeValueView<'_> + Copy,
         need: impl Fn(&N) -> crate::value::RuntimeNeedView<'_> + Copy,
@@ -272,11 +272,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         B: Borrow<RuntimeFunctionEffectInstantiation>,
         P: FiberCallablePendingStorage,
     {
-        let super::RuntimeProgramOwner::Awbc(program) = owner else {
-            return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "AWBC fiber admission requires its original AWBC program".to_owned(),
-            });
-        };
+        let program = code.program();
         self.status
             .validate_retained_shape(
                 self.suspension.is_some(),
@@ -284,9 +280,9 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
                 self.return_summary.as_deref(),
             )
             .map_err(crate::value::AwbcRuntimeValueSnapshotError::from)?;
-        self.validate_structure(program, resources)?;
+        self.validate_structure(code, resources)?;
         if let Some(pending) = &self.pending_flow_transfer {
-            pending.validate_retained(program, resources)?;
+            pending.validate_retained(code, resources)?;
         }
         for (index, frame) in self.frames.iter().enumerate() {
             if let Some(point) = &frame.return_to {
@@ -318,7 +314,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
         for (index, frame) in self.frames.iter().enumerate() {
             let cursor = self.frame_resume_cursor(index)?;
             frame.validate_retained_values(
-                program,
+                code,
                 cursor,
                 resources,
                 V::borrowed_view,
@@ -333,7 +329,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
             })?;
             suspension
                 .validate_inputs(
-                    &frame.value_context(program)?,
+                    &frame.value_context(code)?,
                     self.cursor,
                     resources,
                     V::borrowed_view,
@@ -357,7 +353,7 @@ impl<V, O, N, B, P, G> FiberState<V, O, N, B, FiberReturnPoint<FiberReturnContin
             let context = self
                 .frames
                 .first()
-                .map(|frame| frame.value_context(program))
+                .map(|frame| frame.value_context(code))
                 .transpose()?;
             terminal
                 .validate_inputs(

@@ -1,3 +1,8 @@
+use arcweft_agent_protocol::image::{
+    AgentImageComposition, AgentImageKind, AgentImageResource, AgentImageScope,
+};
+use arcweft_agent_protocol::protocol::CaptureFormat;
+
 fn imq_is_available() -> bool {
     Command::new("imq")
         .arg("--help")
@@ -7,69 +12,70 @@ fn imq_is_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+enum NativeCliInput {
+    Source(PathBuf),
+    Temporary(crate::fixture_source::TemporarySource),
+    Profile {
+        manifest: PathBuf,
+        name: &'static str,
+    },
+}
+
 struct NativeCliFixture {
-    path: PathBuf,
+    input: NativeCliInput,
     entry: EntryRuntimeId,
-    profile: Option<&'static str>,
 }
 
 impl NativeCliFixture {
-    fn new(path: PathBuf, entry: EntryRuntimeId) -> Self {
+    fn new(input: NativeCliInput, entry: &str) -> Self {
         Self {
-            path,
-            entry,
-            profile: None,
+            input,
+            entry: EntryRuntimeId::from_source_entity_body(entry).expect("fixture entry ID"),
         }
     }
 
     fn checked_in(path: PathBuf, entry: &str) -> Self {
-        Self::new(
-            path,
-            EntryRuntimeId::from_source_entity_body(entry).expect("fixture entry ID"),
-        )
+        Self::new(NativeCliInput::Source(path), entry)
     }
 
-    fn checked_in_profile(manifest: PathBuf, profile: &'static str, entry: &str) -> Self {
-        let mut fixture = Self::checked_in(manifest, entry);
-        fixture.profile = Some(profile);
-        fixture
+    fn checked_in_profile(manifest: PathBuf, name: &'static str, entry: &str) -> Self {
+        Self::new(NativeCliInput::Profile { manifest, name }, entry)
+    }
+
+    fn path(&self) -> &Path {
+        match &self.input {
+            NativeCliInput::Source(path) => path,
+            NativeCliInput::Temporary(path) => path,
+            NativeCliInput::Profile { manifest, .. } => manifest,
+        }
     }
 
     fn agent_command(&self, operation: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
         command.arg("agent").arg(operation);
-        if let Some(profile) = self.profile {
+        if let NativeCliInput::Profile { manifest, name } = &self.input {
             command
                 .arg("--manifest-path")
-                .arg(&self.path)
+                .arg(manifest)
                 .arg("--profile")
-                .arg(profile);
+                .arg(name);
         } else {
             command
-                .arg(&self.path)
+                .arg(self.path())
                 .arg("--entry")
                 .arg(self.entry.public_label().as_str());
         }
         command
     }
 
-    fn text_capture_command(&self, target: NativeTextCaptureTarget) -> NativeTextCaptureCommand {
-        NativeTextCaptureCommand {
-            command: self.agent_command("observe"),
+    fn text_capture(&self, target: NativeTextCaptureTarget) -> NativeTextCapture {
+        let mut command = self.agent_command("observe");
+        command.args(["--json", "--mode", "drain", "--max-ops", "64"]);
+        NativeTextCapture {
+            command,
             target,
+            step: None,
         }
-    }
-
-    fn text_capture_command_at_entry(
-        &self,
-        entry: &EntryRuntimeId,
-        target: NativeTextCaptureTarget,
-    ) -> NativeTextCaptureCommand {
-        assert_eq!(
-            &self.entry, entry,
-            "capture uses the caller-authored fixture launch"
-        );
-        self.text_capture_command(target)
     }
 }
 
@@ -158,130 +164,328 @@ impl NativeTextElementTarget {
     }
 }
 
-struct NativeTextCaptureCommand {
-    command: Command,
-    target: NativeTextCaptureTarget,
+#[derive(Clone, Copy)]
+struct ClusterSample {
+    text: &'static str,
+    range: arcweft_text_model::RichTextRange,
 }
 
-impl NativeTextCaptureCommand {
-    fn arg(&mut self, argument: impl AsRef<std::ffi::OsStr>) -> &mut Self {
-        self.command.arg(argument);
+impl ClusterSample {
+    const fn at(start: usize, text: &'static str) -> Self {
+        Self {
+            text,
+            range: arcweft_text_model::RichTextRange::new(start, start + text.len()),
+        }
+    }
+
+    fn find_in(self, report: &serde_json::Value) -> &serde_json::Value {
+        find_rich_text_cluster_object(
+            report,
+            self.text,
+            self.range.start as u64,
+            self.range.end as u64,
+        )
+    }
+
+    const fn capture(self, index: usize) -> NativeTextCaptureTarget {
+        NativeTextCaptureTarget::element(
+            0,
+            0,
+            NativeTextElementTarget::Cluster {
+                index,
+                range: self.range,
+            },
+        )
+    }
+}
+
+/// One CLI option and the independent protocol values expected for a text crop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NativeCaptureCase {
+    argument: &'static str,
+    kind: AgentImageKind,
+    composition: AgentImageComposition,
+}
+
+impl NativeCaptureCase {
+    const MASK: Self = Self {
+        argument: "mask",
+        kind: AgentImageKind::Mask,
+        composition: AgentImageComposition::MaskAttachment,
+    };
+    const OBJECT_ID: Self = Self {
+        argument: "object-id",
+        kind: AgentImageKind::ObjectId,
+        composition: AgentImageComposition::ObjectIdAttachment,
+    };
+    const COLOR: Self = Self {
+        argument: "color",
+        kind: AgentImageKind::Color,
+        composition: AgentImageComposition::MaskedFramebufferCrop,
+    };
+}
+
+impl NativeCaptureCase {
+    #[track_caller]
+    fn assert_crop_with_transparency(
+        self,
+        report: &serde_json::Value,
+        object: &serde_json::Value,
+        path: &Path,
+    ) {
+        let transparent = self.assert_crop(report, object, path);
+        assert!(
+            transparent > 0,
+            "no space around the glyphs in {}",
+            path.display()
+        );
+    }
+
+    /// A tightly fitted ruby may fill the entire crop.
+    #[track_caller]
+    fn assert_crop(
+        self,
+        report: &serde_json::Value,
+        object: &serde_json::Value,
+        path: &Path,
+    ) -> u64 {
+        let image = &report["images"][0];
+        let bounds = &object["bbox"];
+        assert_eq!(image["scope"]["id"], object["id"]);
+        assert_eq!(image["crop_origin"]["x"], bounds["x"]);
+        assert_eq!(image["crop_origin"]["y"], bounds["y"]);
+        assert_eq!(image["width"], bounds["width"]);
+        assert_eq!(image["height"], bounds["height"]);
+
+        let bytes = fs::read(path).expect("read text attachment");
+        let (pixels, tail) = bytes.as_chunks::<4>();
+        let file = path.display();
+        assert!(tail.is_empty(), "incomplete RGBA pixel at {file}");
+        let area = image["width"].as_u64().unwrap() * image["height"].as_u64().unwrap();
+        assert_eq!(pixels.len() as u64, area);
+        let occupied = image["content_pixels"].as_u64().unwrap();
+        assert!(occupied > 0, "empty text attachment: {file}");
+        let transparent = pixels.iter().filter(|pixel| pixel[3] == 0).count() as u64;
+        assert_eq!(area - transparent, occupied, "coverage mismatch at {file}");
+        if self == Self::OBJECT_ID {
+            assert_raw_object_id_tint_bytes(
+                &bytes,
+                agent_object_id_color_from_json(object),
+                occupied,
+                file,
+            );
+        }
+        transparent
+    }
+}
+
+impl std::fmt::Display for NativeCaptureCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.argument)
+    }
+}
+
+struct NativeTextCapture {
+    command: Command,
+    target: NativeTextCaptureTarget,
+    step: Option<u32>,
+}
+
+impl NativeTextCapture {
+    fn at_step(mut self, step: u32) -> Self {
+        self.step = Some(step);
         self
     }
 
-    fn output(&mut self) -> std::io::Result<std::process::Output> {
-        let mut inspect = Command::new(self.command.get_program());
-        let mut capture = Command::new(self.command.get_program());
-        if let Some(directory) = self.command.get_current_dir() {
-            inspect.current_dir(directory);
+    fn at_time(mut self, seconds: &str) -> Self {
+        self.command.args(["--capture-time", seconds]);
+        self
+    }
+
+    fn viewport(mut self, width: u32, height: u32) -> Self {
+        self.command.arg("--viewport-width").arg(width.to_string());
+        self.viewport_height(height)
+    }
+
+    fn viewport_height(mut self, height: u32) -> Self {
+        self.command
+            .arg("--viewport-height")
+            .arg(height.to_string());
+        self
+    }
+
+    fn local_dev(mut self) -> Self {
+        self.command.args(["--content-policy-mode", "local-dev"]);
+        self
+    }
+
+    #[track_caller]
+    fn png(self, path: &Path) -> serde_json::Value {
+        self.save(path, CaptureFormat::Png, None)
+    }
+
+    #[track_caller]
+    fn rgba(self, path: &Path) -> serde_json::Value {
+        self.save(path, CaptureFormat::RawRgba, None)
+    }
+
+    #[track_caller]
+    fn attachment(self, path: &Path, case: NativeCaptureCase) -> serde_json::Value {
+        self.save(path, CaptureFormat::RawRgba, Some(case))
+    }
+
+    #[track_caller]
+    fn save(
+        mut self,
+        path: &Path,
+        format: CaptureFormat,
+        case: Option<NativeCaptureCase>,
+    ) -> serde_json::Value {
+        if let Some(step) = self.step {
+            self.command.arg("--capture-step").arg(step.to_string());
+        } else {
+            self.command.args(["--steps", "4"]);
         }
-        if let Some(directory) = self.command.get_current_dir() {
-            capture.current_dir(directory);
-        }
-        for (name, value) in self.command.get_envs() {
-            if let Some(value) = value {
-                inspect.env(name, value);
-            } else {
-                inspect.env_remove(name);
-            }
-        }
-        for (name, value) in self.command.get_envs() {
-            if let Some(value) = value {
-                capture.env(name, value);
-            } else {
-                capture.env_remove(name);
-            }
-        }
-        capture.args(self.command.get_args());
-        let mut arguments = self.command.get_args();
-        while let Some(argument) = arguments.next() {
-            if ["--image", "--capture", "--out"]
-                .iter()
-                .any(|flag| argument == std::ffi::OsStr::new(flag))
-            {
-                arguments
-                    .next()
-                    .expect("typed capture option has its value");
-            } else {
-                assert_ne!(
-                    argument,
-                    std::ffi::OsStr::new("--object"),
-                    "the caller-authored typed target owns object selection"
-                );
-                inspect.arg(argument);
-            }
-        }
-        let observed = inspect.output()?;
-        if !observed.status.success() {
-            return Err(std::io::Error::other(format!(
-                "typed capture observation failed: {}",
-                String::from_utf8_lossy(&observed.stderr)
-            )));
-        }
+        // Both executions share the launch, clock and viewport. Select only an ID
+        // actually issued by the first observation.
+        let observed = self.command.output().expect("run native observation");
+        assert!(
+            observed.status.success(),
+            "{:?}: {}",
+            self.command,
+            String::from_utf8_lossy(&observed.stderr)
+        );
         let report = arcweft_agent_protocol::observation::AgentObservationReport::decode_json(
             &observed.stdout,
         )
-        .map_err(std::io::Error::other)?;
-        let candidates = report
+        .expect("decode native text observation");
+        let mut matching = report
             .objects
             .iter()
-            .filter(|object| self.target.matches(&report.text_contexts, object))
-            .collect::<Vec<_>>();
-        if candidates.len() != 1 {
-            return Err(std::io::Error::other(format!(
-                "caller-authored capture target requires one exact issued object; found {}: {}",
-                candidates.len(),
-                String::from_utf8_lossy(&observed.stdout)
-            )));
+            .filter(|object| self.target.matches(&report.text_contexts, object));
+        let object = matching.next().expect("text target is present");
+        assert!(
+            matching.next().is_none(),
+            "ambiguous text target at {}",
+            path.display()
+        );
+
+        let (encoding, mime) = match format {
+            CaptureFormat::RawRgba => ("raw-rgba", "application/octet-stream"),
+            CaptureFormat::Png => ("png", "image/png"),
+        };
+        self.command
+            .args(["--image", encoding])
+            .arg("--out")
+            .arg(path);
+        if let Some(case) = case {
+            self.command.args(["--capture", case.argument]);
         }
-        capture.arg("--object").arg(&candidates[0].id).output()
+        self.command.arg("--object").arg(&object.id);
+        let captured = self.command.output().expect("capture native text");
+        assert!(
+            captured.status.success(),
+            "{:?}: {}",
+            self.command,
+            String::from_utf8_lossy(&captured.stderr)
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&captured.stdout).expect("decode capture report");
+        let image: AgentImageResource = serde::Deserialize::deserialize(&json["images"][0])
+            .expect("decode the issued image metadata");
+        assert!(
+            matches!(
+                &image.scope, AgentImageScope::Object { id } if id == &object.id
+            ),
+            "unexpected capture scope: {:?}",
+            image.scope
+        );
+        assert_eq!(image.mime_type, mime);
+        if let Some(case) = case {
+            assert_eq!(image.kind, case.kind);
+            assert_eq!(image.composition, case.composition);
+        } else {
+            assert_eq!(image.kind, AgentImageKind::Color);
+        }
+        if format == CaptureFormat::RawRgba {
+            let pixels = u64::from(image.width) * u64::from(image.height);
+            assert_eq!(fs::metadata(path).unwrap().len(), 4 * pixels);
+        }
+        json
     }
 }
 
-impl AsRef<Path> for NativeCliFixture {
-    fn as_ref(&self) -> &Path {
-        &self.path
-    }
+fn agent_object_id_color_from_json(object: &serde_json::Value) -> [u8; 4] {
+    let color: arcweft_agent_protocol::geometry::AgentRgbaColor =
+        serde::Deserialize::deserialize(&object["capture_refs"]["object_id_color"])
+            .expect("observed object has an RGBA identity");
+    [color.red, color.green, color.blue, color.alpha]
+}
+
+fn assert_raw_object_id_tint(
+    raw_path: &Path,
+    expected: [u8; 4],
+    content_pixels: u64,
+    context: &str,
+) {
+    let bytes = fs::read(raw_path).expect("read object ID crop");
+    assert_raw_object_id_tint_bytes(&bytes, expected, content_pixels, context);
+}
+
+fn assert_raw_object_id_tint_bytes(
+    bytes: &[u8],
+    expected: [u8; 4],
+    content_pixels: u64,
+    context: impl std::fmt::Display,
+) {
+    let opaque = opaque_pixel_count(bytes);
+    let tinted_color = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| {
+            pixel[3] >= 128
+                && pixel[0].abs_diff(expected[0]) <= 24
+                && pixel[1].abs_diff(expected[1]) <= 24
+                && pixel[2].abs_diff(expected[2]) <= 24
+        })
+        .count();
+    assert_eq!(opaque as u64, content_pixels);
+    assert!(
+        tinted_color > 0,
+        "{context} should contain the observed object color tint"
+    );
+}
+
+fn opaque_pixel_count(bytes: &[u8]) -> usize {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[3] > 0)
+        .count()
 }
 
 impl AsRef<std::ffi::OsStr> for NativeCliFixture {
     fn as_ref(&self) -> &std::ffi::OsStr {
-        self.path.as_os_str()
-    }
-}
-
-impl std::ops::Deref for NativeCliFixture {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.path
+        self.path().as_os_str()
     }
 }
 
 /// The caller authors a flow.main fixture; the helper authors its typed launch.
 fn temp_native_cli_fixture(name: &str, source: &str) -> NativeCliFixture {
-    let entry = EntryRuntimeId::from_source_entity_body("entry.native_test")
-        .expect("native fixture entry ID");
-    let source = format!("entry cli @entry.native_test {{ goto @flow.main }}\n{source}");
-    NativeCliFixture::new(temp_arcw(name, &source), entry)
+    let source = format!(
+        "entry cli @entry.native_test {{ goto @flow.main }}
+{source}"
+    );
+    temp_authored_native_cli_fixture(name, &source, "entry.native_test")
 }
 
 fn temp_authored_native_cli_fixture(name: &str, source: &str, entry: &str) -> NativeCliFixture {
-    NativeCliFixture::checked_in(temp_arcw(name, source), entry)
+    NativeCliFixture::new(NativeCliInput::Temporary(temp_arcw(name, source)), entry)
 }
 
-fn temp_main_cli_fixture(name: &str, source: &str) -> (NativeCliFixture, EntryRuntimeId) {
-    let fixture = temp_native_cli_fixture(name, source);
-    let entry = fixture.entry.clone();
-    (fixture, entry)
-}
-
-fn capture_native_png_report(
-    source_path: &NativeCliFixture,
-    entry: &EntryRuntimeId,
-    png_path: &Path,
-) -> serde_json::Value {
-    assert_eq!(&source_path.entry, entry, "capture uses the fixture launch");
+fn capture_native_png_report(source_path: &NativeCliFixture, png_path: &Path) -> serde_json::Value {
     let output = source_path
         .agent_command("observe")
         .arg("--json")
@@ -311,70 +515,15 @@ fn capture_native_png_report(
 fn observe_native_dialogue_view_object_raw_report(
     source_path: &NativeCliFixture,
     raw_path: &Path,
-    capture_kind: &str,
+    capture_kind: NativeCaptureCase,
 ) -> serde_json::Value {
-    let output = source_path
-        .text_capture_command(NativeTextCaptureTarget::content(0, 0))
-        .arg("--json")
-        .arg("--image")
-        .arg("raw-rgba")
-        .arg("--capture")
-        .arg(capture_kind)
-        .arg("--out")
-        .arg(raw_path)
-        .arg("--mode")
-        .arg("drain")
-        .arg("--steps")
-        .arg("4")
-        .arg("--max-ops")
-        .arg("64")
-        .output()
-        .expect("arcw agent observe writes native dialogue_view object raw crop");
-
-    assert!(
-        output.status.success(),
-        "native dialogue_view object {capture_kind} capture should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .expect("native dialogue_view object raw report is JSON");
-    let width = json["images"][0]["width"]
-        .as_u64()
-        .expect("native dialogue_view object raw width is reported");
-    let height = json["images"][0]["height"]
-        .as_u64()
-        .expect("native dialogue_view object raw height is reported");
-    assert_eq!(
-        fs::read(raw_path)
-            .expect("read native dialogue_view object raw crop")
-            .len(),
-        4 * usize::try_from(width).expect("raw width fits usize")
-            * usize::try_from(height).expect("raw height fits usize")
-    );
-    json
+    source_path
+        .text_capture(NativeTextCaptureTarget::content(0, 0))
+        .attachment(raw_path, capture_kind)
 }
 
 fn observe_native_rich_text_layer_report(source_path: &NativeCliFixture) -> serde_json::Value {
     observe_native_rich_text_layer_report_with_viewport(source_path, 1280, 720)
-}
-
-fn observe_native_rich_text_layer_report_at_entry(
-    source_path: &NativeCliFixture,
-    entry: &EntryRuntimeId,
-) -> serde_json::Value {
-    observe_native_rich_text_layer_report_at_entry_with_viewport(source_path, entry, 1280, 720)
-}
-
-fn observe_native_rich_text_layer_report_at_entry_with_viewport(
-    source_path: &NativeCliFixture,
-    entry: &EntryRuntimeId,
-    viewport_width: u32,
-    viewport_height: u32,
-) -> serde_json::Value {
-    assert_eq!(&source_path.entry, entry, "observe uses the fixture launch");
-    let command =
-        native_rich_text_layer_observe_command(source_path, viewport_width, viewport_height);
-    run_native_rich_text_layer_observe(command)
 }
 
 fn observe_native_rich_text_layer_report_with_viewport(
@@ -680,6 +829,14 @@ fn find_rich_text_cluster_object<'a>(
         })
 }
 
+#[track_caller]
+fn observed_text_catalog(
+    report: &serde_json::Value,
+) -> arcweft_agent_protocol::text_context::AgentTextContextCatalog {
+    serde::Deserialize::deserialize(&report["text_contexts"])
+        .expect("decode the text catalog issued with this observation")
+}
+
 /// The issued layout owns word clustering; exact scalar/grapheme requests use
 /// its Glyph elements while the complete sideways word remains one cluster.
 fn checked_observed_text_element(
@@ -689,10 +846,10 @@ fn checked_observed_text_element(
     arcweft_agent_protocol::text_context::AgentTextContextReference,
     arcweft_agent_protocol::rich_text::AgentRichTextElementRef,
 ) {
-    let context = serde_json::from_value(object["text_context"].clone())
+    let context = serde::Deserialize::deserialize(&object["text_context"])
         .expect("issued text context reference");
     let element =
-        serde_json::from_value(object["rich_text_ref"].clone()).expect("issued text element");
+        serde::Deserialize::deserialize(&object["rich_text_ref"]).expect("issued text element");
     catalog
         .validate_element(
             object["id"].as_str().unwrap(),
@@ -717,11 +874,9 @@ fn assert_atomic_sideways_word<'report>(
     expected_glyphs: &[(&str, u64, u64)],
 ) -> &'report serde_json::Value {
     use arcweft_agent_protocol::rich_text::{AgentGlyphOrientation, AgentRichTextElementKind};
-    use arcweft_agent_protocol::text_context::AgentTextContextCatalog;
 
     let word = find_rich_text_cluster_object(report, text, range_start, range_end);
-    let catalog: AgentTextContextCatalog =
-        serde_json::from_value(report["text_contexts"].clone()).expect("issued word catalog");
+    let catalog = observed_text_catalog(report);
     let (context, element) = checked_observed_text_element(&catalog, word);
     assert_eq!(element.kind, AgentRichTextElementKind::GlyphCluster);
     assert_eq!(element.orientation, Some(AgentGlyphOrientation::SidewaysCw));

@@ -1,17 +1,14 @@
-import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { release as osRelease } from "node:os";
-import { dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { chromium } from "playwright";
+import { collectConsoleErrors, webRoot, withPlayerServer } from "./player-server.mjs";
 
 const { version: playwrightVersion } = createRequire(import.meta.url)("playwright/package.json");
-const webRoot = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const repoRoot = normalize(join(webRoot, ".."));
 const WIDTH = 320;
 const HEIGHT = 180;
@@ -20,15 +17,6 @@ const WEBGPU_ENV = "ARW_SEQ06_13E1_INSET_SHADOW_WEBGPU";
 const REQUIRED_ENV = "ARW_SEQ06_13E1_INSET_SHADOW_GOLDEN_REQUIRED";
 const PINNED_ENV = "ARW_SEQ06_13E1_INSET_SHADOW_GOLDEN_PINNED";
 const HEADLESS_ENV = "ARW_PLAYWRIGHT_HEADLESS";
-
-const contentTypes = new Map([
-  [".css", "text/css; charset=utf-8"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".json", "application/json; charset=utf-8"],
-  [".png", "image/png"],
-  [".wasm", "application/wasm"],
-]);
 
 function fail(message) {
   throw new Error(message);
@@ -92,71 +80,6 @@ function printHelp() {
   console.log(`seq06.13e.1 Web exact PNG capture\n\nUsage:\n  node web/tests/seq06-13e1-inset-shadow-exact-capture.mjs --root . --out-dir target/seq06.13e.1-inset-box-shadow-golden [--bundle FILE] [--browser-channel chrome]\n\nThe runner loads the compiled AWFB at --bundle or fixture.awfb in the output directory. The visual source is the Arcweft renderer's WebGPU texture readback.`);
 }
 
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  let pathname = decodeURIComponent(url.pathname);
-  if (pathname === "/") {
-    pathname = "/seq06-13e1-inset-shadow-capture.html";
-  }
-  if (pathname === "/favicon.ico") {
-    return "";
-  }
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(webRoot, pathname));
-  return fullPath.startsWith(webRoot) ? fullPath : null;
-}
-
-async function serveFile(request, response, bundlePath) {
-  const url = new URL(request.url, "http://127.0.0.1");
-  const fullPath = url.pathname === "/fixture.awfb" ? bundlePath : staticPath(request.url);
-  if (fullPath === "") {
-    response.writeHead(204);
-    response.end();
-    return;
-  }
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ?? "application/octet-stream",
-    "cache-control": "no-store",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer(bundlePath) {
-  const server = createServer((request, response) => {
-    serveFile(request, response, bundlePath).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolveServer) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolveServer({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolveClose, reject) => {
-    server.close((error) => (error ? reject(error) : resolveClose()));
-  });
-}
-
 function launchArgs() {
   const args = ["--enable-unsafe-webgpu", "--enable-webgpu-developer-features"];
   if (process.platform === "win32") {
@@ -169,22 +92,14 @@ function launchHeadless() {
   return process.env[HEADLESS_ENV] !== "0";
 }
 
-async function collectConsoleErrors(page) {
-  const errors = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      errors.push(message.text());
-    }
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
-}
-
 async function captureFromBrowser(page, baseUrl) {
-  const errors = await collectConsoleErrors(page);
+  const errors = collectConsoleErrors(page);
   await page.goto(`${baseUrl}/seq06-13e1-inset-shadow-capture.html`);
   await page.waitForFunction(() => globalThis.__arcweftSeq0613e1CaptureHostReady === true);
-  expect(await page.evaluate(() => Boolean(navigator.gpu)), "navigator.gpu is unavailable");
+  if (!(await page.evaluate(() => Boolean(navigator.gpu)))) {
+    process.exitCode = 3;
+    fail("navigator.gpu is unavailable");
+  }
   let result;
   try {
     result = await page.evaluate(async () => {
@@ -203,7 +118,6 @@ async function captureFromBrowser(page, baseUrl) {
         format: capture.format,
         rgba: Array.from(capture.rgba),
         observeJson: capture.observe_json,
-        adapterInfoJson: capture.adapter_info_json,
         page: {
           userAgent: navigator.userAgent,
           language: navigator.language,
@@ -250,7 +164,7 @@ async function writeCapturePacket(args, browser, result) {
   observe.browser = browserFingerprint(browser, result.page, args.browserChannel);
   await writeFile(observePath, `${JSON.stringify(observe, null, 2)}\n`);
 
-  const environment = await environmentJson(args, browser, result, candidatePath, referencePath);
+  const environment = await environmentJson(args, browser, result, observe.adapter, candidatePath, referencePath);
   await writeFile(environmentPath, `${JSON.stringify(environment, null, 2)}\n`);
 
   console.log(`wrote seq06.13e.1 Web candidate ${candidatePath}`);
@@ -269,8 +183,7 @@ function browserFingerprint(browser, page, channel) {
   };
 }
 
-async function environmentJson(args, browser, result, candidatePath, referencePath) {
-  const adapter = JSON.parse(result.adapterInfoJson);
+async function environmentJson(args, browser, result, adapter, candidatePath, referencePath) {
   const device = await chromiumDeviceForAdapter(browser, adapter.name);
   return {
     schema: "arcweft.seq06.13e1.inset_box_shadow.web_environment.v1",
@@ -280,8 +193,8 @@ async function environmentJson(args, browser, result, candidatePath, referencePa
     classification_code: "ready_for_packet_validation",
     message: "browser WebGPU exact readback capture wrote candidate PNG, observe JSON, and same-run Web fingerprint",
     environment: {
-      required: Object.prototype.hasOwnProperty.call(process.env, REQUIRED_ENV),
-      pinned: Object.prototype.hasOwnProperty.call(process.env, PINNED_ENV),
+      required: process.env[REQUIRED_ENV] === "1",
+      pinned: process.env[PINNED_ENV] === "1",
       os: {
         family: process.platform,
         arch: process.arch,
@@ -496,30 +409,37 @@ async function main() {
   }
   const input = await open(args.bundle, "r");
   await input.close();
-  const { server, baseUrl } = await startServer(args.bundle);
+  // The collector uses exit status, independent of Playwright's diagnostic language.
   const browser = await chromium.launch({
     channel: args.browserChannel,
     headless: launchHeadless(),
     args: launchArgs(),
+  }).catch((error) => {
+    process.exitCode = 2;
+    throw error;
   });
   try {
-    const page = await browser.newPage({
-      viewport: { width: WIDTH, height: HEIGHT },
-      deviceScaleFactor: 1,
+    await withPlayerServer(async (baseUrl) => {
+      const page = await browser.newPage({
+        viewport: { width: WIDTH, height: HEIGHT },
+        deviceScaleFactor: 1,
+      });
+      try {
+        const result = await captureFromBrowser(page, baseUrl);
+        await writeCapturePacket(args, browser, result);
+      } finally {
+        await page.close();
+      }
+    }, {
+      index: "seq06-13e1-inset-shadow-capture.html",
+      files: new Map([["/fixture.awfb", args.bundle]]),
     });
-    try {
-      const result = await captureFromBrowser(page, baseUrl);
-      await writeCapturePacket(args, browser, result);
-    } finally {
-      await page.close();
-    }
   } finally {
     await browser.close();
-    await closeServer(server);
   }
 }
 
 await main().catch((error) => {
   console.error(error instanceof Error ? error.stack || error.message : error);
-  process.exitCode = 1;
+  process.exitCode ??= 1;
 });

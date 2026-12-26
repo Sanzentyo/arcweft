@@ -48,8 +48,8 @@ pub(super) fn step_exiting_scope(
         if scope.deferred.defers.is_empty() {
             execution.retire_exiting_scope(program, fiber)?;
             let (cleanups, failure) = fiber.pop_exiting_scope(program, Some(id))?;
-            if let Some(failure) = failure {
-                fiber.record_terminal_defer_failure(failure);
+            if let Some(trap) = failure.and_then(|trap| fiber.record_terminal_defer_failure(trap)) {
+                observations.push(VmObservation::Trap(trap));
             }
             observations.extend(
                 cleanups
@@ -77,8 +77,8 @@ pub(super) fn step_exiting_scope(
     } else {
         execution.retire_exiting_scope(program, fiber)?;
         let (_, failure) = fiber.pop_exiting_scope(program, None)?;
-        if let Some(failure) = failure {
-            fiber.record_terminal_defer_failure(failure);
+        if let Some(trap) = failure.and_then(|trap| fiber.record_terminal_defer_failure(trap)) {
+            observations.push(VmObservation::Trap(trap));
         }
         observations.extend(fiber.take_active_frame_cleanups(program)?.into_iter().map(
             |cleanup| VmObservation::Effect {

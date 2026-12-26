@@ -1,8 +1,9 @@
+use super::RuntimeEvalError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Width-preserving signed integer scalar.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum RuntimeInt {
     I8(i8),
     I16(i16),
@@ -71,7 +72,7 @@ impl RuntimeInt {
         Self::ISize(value)
     }
 
-    pub fn try_sum_as_i64(self) -> Option<i64> {
+    pub fn try_into_i64(self) -> Option<i64> {
         match self {
             Self::I8(value) => Some(i64::from(value)),
             Self::I16(value) => Some(i64::from(value)),
@@ -81,8 +82,9 @@ impl RuntimeInt {
         }
     }
 
-    pub fn try_into_i64(self) -> Option<i64> {
-        self.try_sum_as_i64()
+    pub fn try_sum_as_i64(self) -> Result<i64, RuntimeEvalError> {
+        self.try_into_i64()
+            .ok_or(RuntimeEvalError::SignedSumOutOfRange(self))
     }
 
     pub const fn exact_i64(self) -> Option<i64> {
@@ -159,7 +161,7 @@ impl fmt::Display for RuntimeInt {
 }
 
 /// Width-preserving unsigned integer scalar.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum RuntimeUInt {
     U8(u8),
     U16(u16),
@@ -228,7 +230,7 @@ impl RuntimeUInt {
         Self::USize(value)
     }
 
-    pub fn try_sum_as_i64(self) -> Option<i64> {
+    pub fn try_into_i64(self) -> Option<i64> {
         match self {
             Self::U8(value) => Some(i64::from(value)),
             Self::U16(value) => Some(i64::from(value)),
@@ -238,8 +240,9 @@ impl RuntimeUInt {
         }
     }
 
-    pub fn try_into_i64(self) -> Option<i64> {
-        self.try_sum_as_i64()
+    pub fn try_sum_as_i64(self) -> Result<i64, RuntimeEvalError> {
+        self.try_into_i64()
+            .ok_or(RuntimeEvalError::UnsignedSumOutOfRange(self))
     }
 
     pub fn try_into_u64(self) -> Option<u64> {

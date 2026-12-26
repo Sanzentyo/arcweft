@@ -27,14 +27,13 @@ pub(super) fn agent_mcp_call_debug_search(
                 .to_owned(),
         );
     }
-    let limit = agent_mcp_usize_argument(arguments, "limit").unwrap_or(10);
+    let limit = agent_mcp_usize_argument(arguments, "limit")?.unwrap_or(10);
     if limit == 0 {
         return Err("arcweft.debug.search argument limit must be at least 1".to_owned());
     }
     let graph_depth =
         agent_mcp_u32_argument(arguments, "graph_depth", "arcweft.debug.search")?.unwrap_or(1);
-    let max_privacy = agent_mcp_privacy_class_argument(arguments, "max_privacy")?
-        .unwrap_or(PrivacyClass::Project);
+    let max_privacy = agent_mcp_max_privacy_argument(arguments, "arcweft.debug.search")?;
     let path = agent_mcp_debug_store_path(arguments);
     let store = DebugStore::open(path)
         .map_err(|error| format!("arcweft.debug.search failed to open `{path}`: {error}"))?;
@@ -51,8 +50,8 @@ pub(super) fn agent_mcp_call_debug_search(
     };
     let hits = agent_mcp_debug_search_hits(&store, &request, arguments)
         .map_err(|error| format!("arcweft.debug.search failed to search `{path}`: {error}"))?
-        .iter()
-        .map(agent_mcp_debug_search_hit_json)
+        .into_iter()
+        .map(crate::app::debug::DebugDbSearchHitReport::from)
         .collect::<Vec<_>>();
     let value = serde_json::json!({
         "path": path,
@@ -126,24 +125,10 @@ pub(super) fn agent_mcp_debug_search_hits(
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn agent_mcp_debug_search_hit_json(result: &ChunkSearchResult) -> serde_json::Value {
-    serde_json::json!({
-        "chunk_id": result.hit.chunk_id.as_str(),
-        "title": result.title,
-        "body": result.body,
-        "source_kind": result.source_kind,
-        "source_key": result.source_key,
-        "privacy": result.privacy.as_str(),
-        "channel": agent_mcp_search_channel_label(result.hit.channel),
-        "rank": result.hit.rank,
-        "score": result.hit.score,
-    })
-}
-
 pub(super) fn agent_mcp_call_debug_script_runs(
     arguments: &serde_json::Value,
 ) -> Result<McpCallToolResult, String> {
-    let limit = agent_mcp_usize_argument(arguments, "limit").unwrap_or(20);
+    let limit = agent_mcp_usize_argument(arguments, "limit")?.unwrap_or(20);
     if limit == 0 {
         return Err("arcweft.debug.script.runs argument limit must be at least 1".to_owned());
     }
@@ -279,7 +264,7 @@ pub(super) fn agent_mcp_current_unix_millis() -> i64 {
 pub(super) fn agent_mcp_call_debug_session_timeline(
     arguments: &serde_json::Value,
 ) -> Result<McpCallToolResult, String> {
-    let limit = agent_mcp_usize_argument(arguments, "limit").unwrap_or(50);
+    let limit = agent_mcp_usize_argument(arguments, "limit")?.unwrap_or(50);
     if limit == 0 {
         return Err("arcweft.debug.session.timeline argument limit must be at least 1".to_owned());
     }
@@ -322,7 +307,7 @@ pub(super) fn agent_mcp_debug_timeline_event_json(event: &DebugTimelineEvent) ->
 pub(super) fn agent_mcp_call_debug_repl_cells(
     arguments: &serde_json::Value,
 ) -> Result<McpCallToolResult, String> {
-    let limit = agent_mcp_usize_argument(arguments, "limit").unwrap_or(50);
+    let limit = agent_mcp_usize_argument(arguments, "limit")?.unwrap_or(50);
     if limit == 0 {
         return Err("arcweft.debug.repl.cells argument limit must be at least 1".to_owned());
     }
@@ -556,22 +541,15 @@ pub(super) fn parse_agent_mcp_query_vector_json_number(
     value: &serde_json::Value,
     name: &str,
 ) -> Result<f32, String> {
-    if !value.is_number() {
-        return Err(format!(
-            "arcweft.debug.search argument {name} must contain finite numbers"
-        ));
-    }
-    let parsed = value
-        .to_string()
-        .parse::<f32>()
-        .map_err(|_| format!("arcweft.debug.search argument {name} must contain finite numbers"))?;
-    if parsed.is_finite() {
-        Ok(parsed)
-    } else {
-        Err(format!(
-            "arcweft.debug.search argument {name} must contain finite numbers"
-        ))
-    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "embedding components are binary32 with an explicit post-conversion finite check"
+    )]
+    value
+        .as_f64()
+        .map(|number| number as f32)
+        .filter(|component| component.is_finite())
+        .ok_or_else(|| format!("arcweft.debug.search argument {name} must contain finite numbers"))
 }
 
 pub(super) fn parse_agent_mcp_query_vector_string(value: &str) -> Result<Vec<f32>, String> {
@@ -597,17 +575,4 @@ pub(super) fn non_empty_agent_mcp_query_vector(values: Vec<f32>) -> Result<Vec<f
         );
     }
     Ok(values)
-}
-
-pub(super) const fn agent_mcp_search_channel_label(channel: SearchChannel) -> &'static str {
-    match channel {
-        SearchChannel::ExactEntity => "exact_entity",
-        SearchChannel::Lexical => "lexical",
-        SearchChannel::Vector => "vector",
-        SearchChannel::Graph => "graph",
-        SearchChannel::History => "history",
-        SearchChannel::Diagnostics => "diagnostics",
-        SearchChannel::Trace => "trace",
-        SearchChannel::Summary => "summary",
-    }
 }

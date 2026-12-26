@@ -743,7 +743,8 @@ pub enum RuntimeIdCursor {
     Exhausted,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RuntimeIdNamespace {
     Execution,
     ExecutionReservation,
@@ -754,9 +755,13 @@ pub enum RuntimeIdNamespace {
     FiberInstance,
     FrameInstance,
     ScopeInstance,
+    ChoiceInstance,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Error, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Error, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize,
+)]
+#[serde(deny_unknown_fields)]
 #[error("{namespace:?} runtime identity space is exhausted")]
 pub struct RuntimeIdExhausted {
     namespace: RuntimeIdNamespace,
@@ -784,10 +789,6 @@ impl RuntimeIdCursor {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "the first allocator consumer lands in the following G1.2 stage"
-    )]
     pub(crate) fn take_next(
         &mut self,
         namespace: RuntimeIdNamespace,
@@ -966,39 +967,19 @@ pub(crate) struct RuntimeIdPathSource<'a> {
     segments: usize,
 }
 
-#[derive(Clone, Copy)]
-enum RuntimeIdPathSourceMode {
-    Canonical,
-    RuntimeContract,
-    SourcePayload,
-}
-
 impl<'a> RuntimeIdPathSource<'a> {
     fn preflight(
         family: RuntimeIdFamily,
         source: &'a str,
-        mode: RuntimeIdPathSourceMode,
+        validate: impl Fn(RuntimeIdFamily, &str) -> Result<(), RuntimeIdError>,
     ) -> Result<Self, RuntimeIdError> {
         if source.is_empty() {
             return Err(RuntimeIdError::Empty { family });
         }
         let mut segments = 0;
-        let mut runtime_prefix = false;
-        for (index, segment) in source.split('.').enumerate() {
-            if matches!(mode, RuntimeIdPathSourceMode::SourcePayload) {
-                RuntimeIdSegment::validate_source_payload(family, segment)?;
-            } else if matches!(mode, RuntimeIdPathSourceMode::RuntimeContract)
-                && index == 0
-                && matches!(segment, "__agent_controller" | "__checked_flow")
-            {
-                runtime_prefix = true;
-            } else {
-                validate_segment(family, segment)?;
-            }
+        for segment in source.split('.') {
+            validate(family, segment)?;
             segments += 1;
-        }
-        if runtime_prefix && segments == 1 {
-            return Err(RuntimeIdError::EmptySegment { family });
         }
         Ok(Self { source, segments })
     }
@@ -1145,26 +1126,8 @@ impl RuntimeIdPath {
         family: RuntimeIdFamily,
         value: &str,
     ) -> Result<Self, RuntimeIdError> {
-        RuntimeIdPathSource::preflight(family, value, RuntimeIdPathSourceMode::Canonical)
+        RuntimeIdPathSource::preflight(family, value, validate_segment)
             .map(RuntimeIdPathSource::materialize)
-    }
-
-    /// Decodes an already-verified runtime contract identity.
-    ///
-    /// Product artifacts may contain the reserved runtime-only Agent controller
-    /// owner prefix. All authored source-family spellings remain rejected.
-    pub(crate) fn from_runtime_contract_str(
-        family: RuntimeIdFamily,
-        value: &str,
-    ) -> Result<Self, RuntimeIdError> {
-        Self::preflight_runtime_contract_source(family, value).map(RuntimeIdPathSource::materialize)
-    }
-
-    pub(crate) fn preflight_runtime_contract_source(
-        family: RuntimeIdFamily,
-        value: &str,
-    ) -> Result<RuntimeIdPathSource<'_>, RuntimeIdError> {
-        RuntimeIdPathSource::preflight(family, value, RuntimeIdPathSourceMode::RuntimeContract)
     }
 
     pub fn from_source_entity_body(
@@ -1197,18 +1160,18 @@ impl RuntimeIdPath {
         if suffix.is_empty() {
             return Err(RuntimeIdError::Empty { family: expected });
         }
-        RuntimeIdPathSource::preflight(expected, suffix, RuntimeIdPathSourceMode::SourcePayload)
+        RuntimeIdPathSource::preflight(expected, suffix, RuntimeIdSegment::validate_source_payload)
     }
 
     /// Stored paths retain their actual segments, including source-authored
     /// segments whose text is a reserved source-family spelling. Only a Flow's
     /// first segment may use an engine-generated owner prefix.
-    pub(crate) fn preflight_stored_source_segment<'a>(
+    pub(crate) fn preflight_stored_source_segment(
         family: RuntimeIdFamily,
         index: usize,
         count: usize,
-        value: &'a str,
-    ) -> Result<RuntimeIdSegmentSource<'a>, RuntimeIdError> {
+        value: &str,
+    ) -> Result<RuntimeIdSegmentSource<'_>, RuntimeIdError> {
         if family == RuntimeIdFamily::Flow
             && index == 0
             && matches!(value, "__agent_controller" | "__checked_flow")
@@ -1526,13 +1489,20 @@ mod tests {
     }
 
     #[test]
-    fn runtime_identity_accessors_preserve_distinct_wrappers() {
-        let scope = RuntimeScopeInstanceId::from_allocated(NonZeroU64::new(2).unwrap());
-        let capture = RuntimeCaptureSlotId::from_accepted_ordinal(NonZeroU32::new(4).unwrap());
+    fn runtime_identity_json_preserves_the_full_width_of_each_id_family() {
+        let scope = RuntimeScopeInstanceId::from_allocated(NonZeroU64::MAX);
+        let capture = RuntimeCaptureSlotId::from_accepted_ordinal(NonZeroU32::MAX);
+        let encoded = serde_json::to_value((scope, capture)).unwrap();
+        assert_eq!(encoded, serde_json::json!([u64::MAX.to_string(), u32::MAX]));
+        let decoded: (RuntimeScopeInstanceId, RuntimeCaptureSlotId) =
+            serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, (scope, capture));
 
-        assert_eq!(scope.get(), NonZeroU64::new(2).unwrap());
-        assert_eq!(capture.get(), NonZeroU32::new(4).unwrap());
-        assert_eq!(scope.to_string(), "2");
-        assert_eq!(capture.to_string(), "4");
+        let oversized = (u128::from(u64::MAX) + 1).to_string();
+        assert!(serde_json::from_value::<RuntimeScopeInstanceId>(oversized.into()).is_err());
+        assert!(
+            serde_json::from_value::<RuntimeCaptureSlotId>((u64::from(u32::MAX) + 1).into())
+                .is_err()
+        );
     }
 }

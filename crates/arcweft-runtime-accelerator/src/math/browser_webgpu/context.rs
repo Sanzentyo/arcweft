@@ -373,9 +373,9 @@ impl BrowserWebGpuMathContext {
         &mut self,
         capacity: BrowserMatmulCapacity,
     ) -> Result<BrowserPreparedMatmulF32, BrowserWebGpuError> {
-        let lhs_len = checked_len_mul(capacity.rows, capacity.shared)?;
-        let rhs_len = checked_len_mul(capacity.shared, capacity.cols)?;
-        let out_len = checked_len_mul(capacity.rows, capacity.cols)?;
+        let [lhs_len, rhs_len, out_len] = capacity
+            .buffer_lengths()
+            .ok_or_else(BrowserWebGpuError::shape_overflow)?;
         validate_f32_storage(self.limits, lhs_len)?;
         validate_f32_storage(self.limits, rhs_len)?;
         validate_f32_storage(self.limits, out_len)?;
@@ -689,18 +689,17 @@ impl BrowserWebGpuMathContext {
         shared: usize,
         cols: usize,
     ) -> Result<(), BrowserWebGpuError> {
-        if rows > prepared.capacity.rows
-            || shared > prepared.capacity.shared
-            || cols > prepared.capacity.cols
-        {
+        let required = BrowserMatmulCapacity { rows, shared, cols };
+        if !prepared.capacity.covers(required) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "prepared matmul exceeded prepared capacity",
             ));
         }
-        if lhs.len() != checked_len_mul(rows, shared)?
-            || rhs.len() != checked_len_mul(shared, cols)?
-        {
+        let [lhs_len, rhs_len, _] = required
+            .buffer_lengths()
+            .ok_or_else(BrowserWebGpuError::shape_overflow)?;
+        if lhs.len() != lhs_len || rhs.len() != rhs_len {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::RequiredLimitsUnsupported,
                 "prepared matmul shape and buffer lengths differ",
@@ -829,7 +828,7 @@ impl BrowserWebGpuMathContext {
         rows: usize,
         cols: usize,
     ) -> Result<(), BrowserWebGpuError> {
-        if rows > prepared.capacity.rows || cols > prepared.capacity.cols {
+        if !prepared.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul exceeded prepared capacity",
@@ -864,7 +863,7 @@ impl BrowserWebGpuMathContext {
         rows: usize,
         cols: usize,
     ) -> Result<BrowserSubmittedF32, BrowserWebGpuError> {
-        if rows > prepared.capacity.rows || cols > prepared.capacity.cols {
+        if !prepared.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul exceeded prepared capacity",
@@ -895,7 +894,7 @@ impl BrowserWebGpuMathContext {
         rows: usize,
         cols: usize,
     ) -> Result<BrowserResidentSubmission, BrowserWebGpuError> {
-        if rows > prepared.capacity.rows || cols > prepared.capacity.cols {
+        if !prepared.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul exceeded prepared capacity",
@@ -924,7 +923,7 @@ impl BrowserWebGpuMathContext {
         rows: usize,
         cols: usize,
     ) -> Result<BrowserResidentSubmission, BrowserWebGpuError> {
-        if rows > prepared.matmul.capacity.rows || cols > prepared.matmul.capacity.cols {
+        if !prepared.matmul.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul-add exceeded prepared matmul capacity",
@@ -991,7 +990,7 @@ impl BrowserWebGpuMathContext {
         rows: usize,
         cols: usize,
     ) -> Result<BrowserResidentSubmission, BrowserWebGpuError> {
-        if rows > prepared.matmul.capacity.rows || cols > prepared.matmul.capacity.cols {
+        if !prepared.matmul.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul-bias-add exceeded prepared matmul capacity",
@@ -1078,7 +1077,7 @@ impl BrowserWebGpuMathContext {
         cols: usize,
         out: &mut [f32],
     ) -> Result<(), BrowserWebGpuError> {
-        if rows > prepared.matmul.capacity.rows || cols > prepared.matmul.capacity.cols {
+        if !prepared.matmul.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul-add exceeded prepared capacity",
@@ -1102,7 +1101,7 @@ impl BrowserWebGpuMathContext {
         cols: usize,
         out: &mut [f32],
     ) -> Result<(), BrowserWebGpuError> {
-        if rows > prepared.matmul.capacity.rows || cols > prepared.matmul.capacity.cols {
+        if !prepared.matmul.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul-bias-add exceeded prepared capacity",
@@ -1146,7 +1145,7 @@ impl BrowserWebGpuMathContext {
         cols: usize,
         out: &mut [f32],
     ) -> Result<(), BrowserWebGpuError> {
-        if rows > prepared.capacity.rows || cols > prepared.capacity.cols {
+        if !prepared.capacity.covers_output(rows, cols) {
             return Err(BrowserWebGpuError::fallback(
                 BrowserWebGpuFallbackReason::StorageBufferTooLarge,
                 "resident matmul exceeded prepared capacity",
@@ -1658,15 +1657,6 @@ fn bind_group_entries<'a>(
     ]
 }
 
-const fn matmul_capacity_covers(
-    available: BrowserMatmulCapacity,
-    required: BrowserMatmulCapacity,
-) -> bool {
-    available.rows >= required.rows
-        && available.shared >= required.shared
-        && available.cols >= required.cols
-}
-
 impl From<wgpu::Limits> for BrowserWebGpuLimits {
     fn from(limits: wgpu::Limits) -> Self {
         Self {
@@ -1687,24 +1677,13 @@ fn checked_u32(value: usize) -> Result<u32, BrowserWebGpuError> {
     })
 }
 
-fn checked_len_mul(lhs: usize, rhs: usize) -> Result<usize, BrowserWebGpuError> {
-    lhs.checked_mul(rhs).ok_or_else(|| {
+fn checked_f32_bytes(len: usize) -> Result<u64, BrowserWebGpuError> {
+    browser_webgpu_policy::checked_f32_bytes(len).ok_or_else(|| {
         BrowserWebGpuError::fallback(
             BrowserWebGpuFallbackReason::BufferSizeTooLarge,
-            "matrix/tensor shape multiplication overflowed",
+            "f32 buffer byte size overflowed",
         )
     })
-}
-
-fn checked_f32_bytes(len: usize) -> Result<u64, BrowserWebGpuError> {
-    len.checked_mul(std::mem::size_of::<f32>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| {
-            BrowserWebGpuError::fallback(
-                BrowserWebGpuFallbackReason::BufferSizeTooLarge,
-                "f32 buffer byte size overflowed",
-            )
-        })
 }
 
 fn checked_usize_bytes(byte_len: u64) -> Result<usize, BrowserWebGpuError> {

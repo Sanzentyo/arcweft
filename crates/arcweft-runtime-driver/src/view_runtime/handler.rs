@@ -410,13 +410,12 @@ impl BundleViewRuntime {
             .collect::<Result<Vec<_>, BundleViewEventDispatchError>>()?;
 
         let occurrence = published.owner.clone();
-        if let Some(update) = input_update {
-            if !updates
+        if let Some(update) = input_update
+            && !updates
                 .iter()
                 .any(|(address, _)| address == &update.address)
-            {
-                updates.push((update.address, update.value));
-            }
+        {
+            updates.push((update.address, update.value));
         }
         self.publish_state_updates(&occurrence, updates, || {
             if let Some((payload_type, payload)) = named_action {

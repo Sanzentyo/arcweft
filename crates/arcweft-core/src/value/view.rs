@@ -41,6 +41,9 @@ pub enum RuntimeScalarView<'a> {
     Bool(bool),
     Int(RuntimeInt),
     UInt(RuntimeUInt),
+    F16(arcweft_primitives::float::F16),
+    BF16(arcweft_primitives::float::BF16),
+    F128(arcweft_primitives::float::F128),
     F32(f32),
     F64(f64),
     String(&'a str),
@@ -116,6 +119,9 @@ impl<'a> LiveRuntimeValueView<'a> {
                 RuntimeScalarView::Bool(value) => RuntimeValue::Bool(value),
                 RuntimeScalarView::Int(value) => RuntimeValue::Int(value),
                 RuntimeScalarView::UInt(value) => RuntimeValue::UInt(value),
+                RuntimeScalarView::F16(value) => RuntimeValue::F16(value),
+                RuntimeScalarView::BF16(value) => RuntimeValue::BF16(value),
+                RuntimeScalarView::F128(value) => RuntimeValue::F128(value),
                 RuntimeScalarView::F32(value) => RuntimeValue::F32(value),
                 RuntimeScalarView::F64(value) => RuntimeValue::F64(value),
                 RuntimeScalarView::String(value) => RuntimeValue::String(value.to_owned()),
@@ -184,10 +190,12 @@ impl<'a> LiveRuntimeValueView<'a> {
                     .expect("live capability retains its original storage")
                     .clone(),
             ),
-            RuntimeValueView::DenseNumeric(value) => value
-                .live_value()
-                .expect("a live numeric capability retains live storage")
-                .clone(),
+            RuntimeValueView::DenseNumeric(value) => RuntimeValue::DenseNumeric(
+                value
+                    .live_value()
+                    .expect("a live numeric capability retains live storage")
+                    .clone(),
+            ),
             RuntimeValueView::Range(value) => RuntimeValue::Range(value.clone()),
             RuntimeValueView::Iterator(value) => RuntimeValue::Iterator(
                 value
@@ -393,6 +401,9 @@ impl<'a> RuntimeValueView<'a> {
             Self::Scalar(RuntimeScalarView::Bool(_)) => "bool",
             Self::Scalar(RuntimeScalarView::Int(_)) => "signed integer",
             Self::Scalar(RuntimeScalarView::UInt(_)) => "unsigned integer",
+            Self::Scalar(RuntimeScalarView::F16(_)) => "f16",
+            Self::Scalar(RuntimeScalarView::BF16(_)) => "bf16",
+            Self::Scalar(RuntimeScalarView::F128(_)) => "f128",
             Self::Scalar(RuntimeScalarView::F32(_)) => "f32",
             Self::Scalar(RuntimeScalarView::F64(_)) => "f64",
             Self::Scalar(RuntimeScalarView::String(_)) => "string",
@@ -410,20 +421,7 @@ impl<'a> RuntimeValueView<'a> {
             Self::Reduction(_) => "Reduction value",
             Self::Agent(_) => "Agent value",
             Self::Variant(_) => "variant",
-            Self::DenseNumeric(value) => match value.ty() {
-                crate::math::RuntimeDenseNumericType::Matrix(
-                    crate::math::RuntimeFloatWidth::F32,
-                ) => "f32 matrix",
-                crate::math::RuntimeDenseNumericType::Matrix(
-                    crate::math::RuntimeFloatWidth::F64,
-                ) => "f64 matrix",
-                crate::math::RuntimeDenseNumericType::Tensor(
-                    crate::math::RuntimeFloatWidth::F32,
-                ) => "f32 tensor",
-                crate::math::RuntimeDenseNumericType::Tensor(
-                    crate::math::RuntimeFloatWidth::F64,
-                ) => "f64 tensor",
-            },
+            Self::DenseNumeric(value) => value.ty().source_label(),
             Self::Range(_) => "range",
             Self::Iterator(_) => "iterator",
             Self::Need(_) => "Need value",
@@ -514,7 +512,6 @@ pub(crate) enum RuntimeTupleView<'a> {
         columns: &'a [super::awbc_save::AwbcRuntimeSeqSnapshot],
         row: usize,
     },
-    Borrowed(&'a [&'a RuntimeValue]),
     Views(&'a [RuntimeValueView<'a>]),
     PlainRecipes(&'a [super::RuntimePlainValueRecipe<'a>]),
     PlainOptionPayload(&'a super::RuntimePlainValueRecipe<'a>),
@@ -539,6 +536,12 @@ pub(crate) enum RuntimeRecordView<'a> {
 }
 
 impl RuntimeValue {
+    /// A diagnostic label for the outer value, without inspecting its contents.
+    #[must_use]
+    pub fn type_name(&self) -> &'static str {
+        self.view().type_name()
+    }
+
     pub(crate) fn live_view(&self) -> LiveRuntimeValueView<'_> {
         LiveRuntimeValueView(self.view())
     }
@@ -551,6 +554,9 @@ impl RuntimeValue {
             Self::Bool(value) => View::Scalar(Scalar::Bool(*value)),
             Self::Int(value) => View::Scalar(Scalar::Int(*value)),
             Self::UInt(value) => View::Scalar(Scalar::UInt(*value)),
+            Self::F16(value) => View::Scalar(Scalar::F16(*value)),
+            Self::BF16(value) => View::Scalar(Scalar::BF16(*value)),
+            Self::F128(value) => View::Scalar(Scalar::F128(*value)),
             Self::F32(value) => View::Scalar(Scalar::F32(*value)),
             Self::F64(value) => View::Scalar(Scalar::F64(*value)),
             Self::String(value) => View::Scalar(Scalar::String(value)),
@@ -575,9 +581,7 @@ impl RuntimeValue {
             Self::Reduction(value) => View::Reduction(RuntimeReductionView::Live(value)),
             Self::Agent(value) => View::Agent(RuntimeAgentView::Live(value)),
             Self::Variant(variant) => View::Variant(RuntimeVariantView::live(variant)),
-            Self::MatrixF32(_) | Self::MatrixF64(_) | Self::TensorF32(_) | Self::TensorF64(_) => {
-                View::DenseNumeric(RuntimeDenseNumericView::live(self))
-            }
+            Self::DenseNumeric(value) => View::DenseNumeric(RuntimeDenseNumericView::live(value)),
             Self::Range(value) => View::Range(value),
             Self::Iterator(value) => View::Iterator(RuntimeIteratorView::Live(value)),
             Self::NeedHandle(value) => View::Need(RuntimeNeedView::Live(value)),
@@ -595,6 +599,15 @@ impl super::AwbcRuntimeValueSnapshot {
             Self::Bool(v) => View::Scalar(Scalar::Bool(*v)),
             Self::Int(v) => View::Scalar(Scalar::Int(*v)),
             Self::UInt(v) => View::Scalar(Scalar::UInt(*v)),
+            Self::F16(v) => {
+                View::Scalar(Scalar::F16(arcweft_primitives::float::F16::from_bits(*v)))
+            }
+            Self::BF16(v) => {
+                View::Scalar(Scalar::BF16(arcweft_primitives::float::BF16::from_bits(*v)))
+            }
+            Self::F128(v) => {
+                View::Scalar(Scalar::F128(arcweft_primitives::float::F128::from_bits(*v)))
+            }
             Self::F32(v) => View::Scalar(Scalar::F32(f32::from_bits(*v))),
             Self::F64(v) => View::Scalar(Scalar::F64(f64::from_bits(*v))),
             Self::String(v) => View::Scalar(Scalar::String(v)),
@@ -691,6 +704,9 @@ impl DenseSeq {
             Self::USize(values) => {
                 Scalar::UInt(RuntimeUInt::USize(values.as_slice().get(index)?.get()))
             }
+            Self::F16(values) => Scalar::F16(*values.as_slice().get(index)?),
+            Self::BF16(values) => Scalar::BF16(*values.as_slice().get(index)?),
+            Self::F128(values) => Scalar::F128(*values.as_slice().get(index)?),
             Self::F32(values) => Scalar::F32(*values.as_slice().get(index)?),
             Self::F64(values) => Scalar::F64(*values.as_slice().get(index)?),
             Self::Bool(values) => Scalar::Bool(*values.as_slice().get(index)?),
@@ -715,7 +731,6 @@ impl<'a> RuntimeTupleView<'a> {
             Self::Snapshots(values) => values.len(),
             Self::NominalFields(values) => values.len(),
             Self::SnapshotColumns { columns, .. } => columns.len(),
-            Self::Borrowed(values) => values.len(),
             Self::Views(values) => values.len(),
             Self::PlainRecipes(values) => values.len(),
             Self::PlainOptionPayload(_) => 1,
@@ -733,7 +748,6 @@ impl<'a> RuntimeTupleView<'a> {
             Self::SnapshotColumns { columns, row } => {
                 RuntimeSequenceView::Snapshot(columns.get(index)?).value_view(row)
             }
-            Self::Borrowed(values) => values.get(index).map(|value| value.view()),
             Self::Views(values) => values.get(index).copied(),
             Self::PlainRecipes(values) => {
                 values.get(index).map(super::RuntimePlainValueRecipe::view)

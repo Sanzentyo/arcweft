@@ -159,7 +159,7 @@ impl CharacterDialogueRuntimeRoleRegistry {
                     .nominal_catalog()
                     .exact(id.canonical_path())
                     .filter(|row| row.id() == &id)
-                    .ok_or_else(|| RoleError::Missing { role, id })?;
+                    .ok_or(RoleError::Missing { role, id })?;
                 let mismatch = if row.arity() != 0 {
                     Some(Mismatch::Arity)
                 } else if row.origin() != AcceptedNominalOrigin::Domain {

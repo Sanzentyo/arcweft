@@ -2,10 +2,10 @@ use super::{
     LoadedCharacterPackage, LoadedDocumentAccess, LoadedDocumentOwnership,
     LoadedExternalModuleMetadata, LoadedProfileTopology, LoadedProfileTopologyResource,
     LoadedProfileTopologyResourcePayload, ProfileDependencyBinaryResourceSeed,
-    ProfileDependencyResourceSeed, ProfileTopologyBinaryOverlaySeed, ProfileTopologyLimits,
-    ProfileTopologyLoadError, ProfileTopologyLoadRequest, ProfileTopologyLogicalPath,
-    ProfileTopologyOverlaySeed, ProfileTopologyOwnerId, ProfileTopologyResourceId,
-    ProfileTopologyResourceKind, ProfileTopologyResourceOrigin, ProfileTopologySeedError,
+    ProfileDependencyResourceSeed, ProfileTopologyBinaryOverlaySeed, ProfileTopologyLoadError,
+    ProfileTopologyLoadRequest, ProfileTopologyLogicalPath, ProfileTopologyOverlaySeed,
+    ProfileTopologyOwnerId, ProfileTopologyResourceId, ProfileTopologyResourceKind,
+    ProfileTopologyResourceOrigin, ProfileTopologySeedError,
     budget::ProfileTopologyBudget,
     external::{extend_selected_adapter, validate_activity_bindings},
     model::{slash_relative_path, validate_absolute_normalized_path},
@@ -341,7 +341,7 @@ impl<'a, 'syntax> TopologyBuilder<'a, 'syntax> {
         self.budget.charge_work(1)?;
         let manifest_document = Self::document_for_claim(
             &manifest_claim,
-            project::manifest_document_id(&self.manifest_path).map_err(|_| {
+            project::local_manifest_document_id(&self.manifest_path).map_err(|_| {
                 ProfileTopologyLoadError::UnownedResourcePath {
                     path: self.manifest_path.clone(),
                     kind: ProfileTopologyResourceKind::Manifest,
@@ -349,19 +349,21 @@ impl<'a, 'syntax> TopologyBuilder<'a, 'syntax> {
             })?,
             &manifest_text,
         )?;
+        self.budget.charge_work(1)?;
+        let manifest =
+            SourceBackedManifest::decode_primary(manifest_document).map_err(|source| {
+                ProfileTopologyLoadError::Manifest {
+                    id: Box::new(manifest_id),
+                    path: self.manifest_path.clone(),
+                    source,
+                }
+            })?;
         self.finalize(
             manifest_claim,
-            Arc::clone(&manifest_document),
+            Arc::clone(manifest.document()),
             manifest_text.origin,
         )?;
-        self.budget.charge_work(1)?;
-        SourceBackedManifest::decode(manifest_document)
-            .map(Arc::new)
-            .map_err(|source| ProfileTopologyLoadError::Manifest {
-                id: Box::new(manifest_id),
-                path: self.manifest_path.clone(),
-                source,
-            })
+        Ok(Arc::new(manifest))
     }
 
     fn load_character_resources(
@@ -850,36 +852,12 @@ impl<'a, 'syntax> TopologyBuilder<'a, 'syntax> {
                     source: Box::new(source),
                 })?;
         if !parsed.diagnostics().is_empty() {
-            let maximum = usize::try_from(ProfileTopologyLimits::PRODUCTION.diagnostics())
-                .map_err(|_| ProfileTopologyLoadError::ArithmeticOverflow {
-                    kind: super::ProfileTopologyLimitKind::Diagnostics,
-                })?;
-            let truncated = parsed.diagnostics().len() > maximum;
-            let retained = if truncated { maximum - 1 } else { maximum };
-            let mut diagnostics = parsed
-                .diagnostics()
-                .iter()
-                .take(retained)
-                .map(|error| error.message().to_owned())
-                .collect::<Vec<_>>();
-            if truncated {
-                diagnostics.push(format!(
-                    "topology diagnostic limit exceeded: retained {}, observed at least {}",
-                    maximum,
-                    maximum + 1
-                ));
-            }
-            self.budget
-                .charge_diagnostics(u64::try_from(diagnostics.len()).map_err(|_| {
-                    ProfileTopologyLoadError::ArithmeticOverflow {
-                        kind: super::ProfileTopologyLimitKind::Diagnostics,
-                    }
-                })?)?;
             return Err(ProfileTopologyLoadError::ModuleSyntax {
-                id: resource_id.clone(),
+                id: Box::new(resource_id.clone()),
                 path: path.to_path_buf(),
-                diagnostics: diagnostics.into_boxed_slice(),
-                truncated,
+                diagnostics: self
+                    .budget
+                    .retain_syntax_diagnostics(parsed.diagnostics())?,
             });
         }
         let inventory = project::read_module_inventory(path, &parsed).map_err(|source| {

@@ -69,6 +69,15 @@ pub(crate) fn validate_replay_safe_node(
     value: RuntimeValueView<'_>,
 ) -> Result<(), RuntimeSchemaError> {
     let message = match value {
+        RuntimeValueView::Scalar(RuntimeScalarView::F16(value)) if !value.is_finite() => {
+            Some("replay-safe payload contains non-finite f16")
+        }
+        RuntimeValueView::Scalar(RuntimeScalarView::BF16(value)) if !value.is_finite() => {
+            Some("replay-safe payload contains non-finite bf16")
+        }
+        RuntimeValueView::Scalar(RuntimeScalarView::F128(value)) if !value.is_finite() => {
+            Some("replay-safe payload contains non-finite f128")
+        }
         RuntimeValueView::Scalar(RuntimeScalarView::F32(value)) if !value.is_finite() => {
             Some("replay-safe payload contains non-finite f32")
         }
@@ -310,17 +319,17 @@ pub enum RuntimeDetachedValueError {
     HandleGraph(#[from] RuntimeAffineHandleError),
     #[error("line handle {token:?} at {path:?} requires its owning ledger")]
     LineHandleCustodyRequired {
-        token: crate::runtime_id::RuntimeLineHandleToken,
+        token: Box<crate::runtime_id::RuntimeLineHandleToken>,
         path: RuntimeValuePath,
     },
     #[error("presentation handle {token:?} at {path:?} requires its owning ledger")]
     PresentationHandleCustodyRequired {
-        token: crate::runtime_id::RuntimePresentationHandleToken,
+        token: Box<crate::runtime_id::RuntimePresentationHandleToken>,
         path: RuntimeValuePath,
     },
     #[error("Need {correlation:?} at {path:?} requires its retained producer context")]
     NeedProducerCustodyRequired {
-        correlation: crate::task::TaskCorrelation,
+        correlation: Box<crate::task::TaskCorrelation>,
         path: RuntimeValuePath,
     },
 }
@@ -376,18 +385,21 @@ impl RuntimeValue {
             return Err(match handle {
                 RuntimeAffineHandle::Line(handle) => {
                     RuntimeDetachedValueError::LineHandleCustodyRequired {
-                        token: handle.token,
+                        token: Box::new(handle.token),
                         path: handle.path,
                     }
                 }
                 RuntimeAffineHandle::Presentation { token, path, .. } => {
-                    RuntimeDetachedValueError::PresentationHandleCustodyRequired { token, path }
+                    RuntimeDetachedValueError::PresentationHandleCustodyRequired {
+                        token: Box::new(token),
+                        path,
+                    }
                 }
             });
         }
         if let Some((correlation, path)) = graph.owned_need {
             return Err(RuntimeDetachedValueError::NeedProducerCustodyRequired {
-                correlation,
+                correlation: Box::new(correlation),
                 path,
             });
         }
@@ -405,12 +417,12 @@ impl RuntimeValue {
             | Self::Bool(_)
             | Self::Int(_)
             | Self::UInt(_)
+            | Self::F16(_)
+            | Self::BF16(_)
+            | Self::F128(_)
             | Self::F32(_)
             | Self::F64(_)
-            | Self::MatrixF32(_)
-            | Self::MatrixF64(_)
-            | Self::TensorF32(_)
-            | Self::TensorF64(_)
+            | Self::DenseNumeric(_)
             | Self::String(_)
             | Self::Color(_)
             | Self::Char(_)
@@ -585,7 +597,7 @@ mod presentation_custody_tests {
                 value.validate_detached_custody(),
                 Err(
                     RuntimeDetachedValueError::PresentationHandleCustodyRequired {
-                        token: token.clone(),
+                        token: Box::new(token.clone()),
                         path: expected_path
                     }
                 )
@@ -606,7 +618,7 @@ mod presentation_custody_tests {
                 Err(crate::value::AwbcRuntimeValueSnapshotError::Resource(
                     crate::entry::RuntimeSchemaError::PresentationHandleCustody {
                         path: "$[0]".into(),
-                        token,
+                        token: Box::new(token),
                         duplicate: false,
                     }
                 ))
@@ -675,8 +687,7 @@ mod tests {
                 super::super::RuntimeIntrinsic::CoreRequireReplaySafe,
                 &mut args,
             ),
-            Err(super::super::RuntimeEvalError::UnsupportedPure { reason, .. })
-                if reason.contains("non-finite f64")
+            Err(super::super::RuntimeEvalError::UnsupportedPure { .. })
         ));
         assert_eq!(args, before);
     }

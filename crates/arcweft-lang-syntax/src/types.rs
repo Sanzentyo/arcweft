@@ -87,37 +87,6 @@ pub struct TypeParseError {
     message: String,
 }
 
-struct ParsedTypeRef {
-    value: TypeRef,
-    nodes: Vec<(TypeRefNodePath, TypeRefNodeSource<TextRange>)>,
-    lexemes: Vec<TypeRefLexemeSource<TextRange>>,
-}
-
-impl ParsedTypeRef {
-    fn node(
-        value: TypeRef,
-        path: &TypeRefNodePath,
-        whole: TextRange,
-        head: Option<TypeRefHeadSource<TextRange>>,
-        lexemes: Vec<TypeRefLexemeSource<TextRange>>,
-    ) -> Self {
-        Self {
-            value,
-            nodes: vec![(path.clone(), TypeRefNodeSource::new(whole, head))],
-            lexemes,
-        }
-    }
-
-    fn replace_node_whole(&mut self, path: &TypeRefNodePath, whole: TextRange) {
-        let (_, source) = self
-            .nodes
-            .iter_mut()
-            .find(|(candidate, _)| candidate == path)
-            .expect("parsed wrapper retains its structural root");
-        source.replace_whole(whole);
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn parse_attached_type_for_test(
     source: &str,

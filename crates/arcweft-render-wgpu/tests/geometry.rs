@@ -54,11 +54,19 @@ fn scene() -> RenderScene {
         content_avoidance_regions: Vec::new(),
         choices: vec![
             RenderChoiceItem {
-                id: Some("choice.one".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: true,
+                id: arcweft_id::PublicId::try_new("choice.one").unwrap(),
                 label: "One".to_owned(),
             },
             RenderChoiceItem {
-                id: Some("choice.two".to_owned()),
+                instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+                    std::num::NonZeroU64::MIN,
+                ),
+                enabled: true,
+                id: arcweft_id::PublicId::try_new("choice.two").unwrap(),
                 label: "Two".to_owned(),
             },
         ],

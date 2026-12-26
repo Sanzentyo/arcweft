@@ -1,0 +1,34 @@
+pub character mio { display = "澪" }
+
+struct State { opened: bool }
+enum Event { Start }
+
+fn init() -> State effects {} { State { opened = false } }
+fn reduce(state: &State, event: Event)
+    -> Result<Reduction<State>, ReducerError>
+effects {}
+{
+    Ok(Reduction.unchanged(state))
+}
+
+entry game @entry.main {
+    state = State
+    initializer = init
+    event = Event
+    reducer = reduce
+    goto @flow.opening
+}
+
+flow opening(state: State) -> String
+effects { dialogue.schedule, dialogue.voice }
+{
+    let 名前 = "春"
+    mio(id=@.letter): #[名前]さん、｜手紙《てがみ》が届いたよ。[p]
+    choice @choice.opening.reply {
+        @.read "読む" -> @flow.read_letter
+        @.later "あとで" -> @flow.later
+    }
+}
+
+flow read_letter() -> String { return "read" }
+flow later() -> String { return "later" }

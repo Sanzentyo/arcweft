@@ -19,7 +19,7 @@ fn schedule(paths: Vec<String>, read: String -> Need<Result<i64, String>> effect
             error: Box::new(TypeKind::String),
         })),
         crate::effect_row::EffectRow::closed(
-            crate::effects::EffectSet::from_labels(&["fs.read"]).unwrap(),
+            crate::effects::EffectSet::from_labels(["fs.read"]).unwrap(),
         ),
     );
     let expected = TypeKind::Need(Box::new(TypeKind::Result {
@@ -473,8 +473,8 @@ fn integer_slot() -> Slot<i64> { .Full(42i64) }
     let (second_case, second_args) = constructors.next().expect("second constructor");
     assert_eq!(first_case, second_case);
     assert!(
-        (first_args == &[TypeKind::I64] && second_args == &[TypeKind::String])
-            || (first_args == &[TypeKind::String] && second_args == &[TypeKind::I64])
+        (first_args == [TypeKind::I64] && second_args == [TypeKind::String])
+            || (first_args == [TypeKind::String] && second_args == [TypeKind::I64])
     );
     assert!(constructors.next().is_none());
 }
@@ -977,7 +977,7 @@ fn root(read: String -> String effects { fs.read }) -> bool -> String effects {}
             panic!("checked closure has its complete function type")
         };
         let expected = if params == &[TypeKind::String] {
-            crate::effects::EffectSet::from_labels(&["fs.read"]).unwrap()
+            crate::effects::EffectSet::from_labels(["fs.read"]).unwrap()
         } else {
             assert_eq!(params, &[TypeKind::Bool]);
             crate::effects::EffectSet::new()
@@ -1059,7 +1059,7 @@ fn root(values: Vec<String>, prefix: String) -> Traversal<Vec<String>, String ->
     assert_eq!(
         effects,
         &crate::effect_row::EffectRow::closed(
-            crate::effects::EffectSet::from_labels(&["fs.read"]).unwrap()
+            crate::effects::EffectSet::from_labels(["fs.read"]).unwrap()
         )
     );
 }
@@ -1077,7 +1077,7 @@ flow main() -> String effects { fs.read } {
         .Ok(values) => values
         .Err(_) => []
     }
-    "done"
+    return "done"
 }
 "#,
         None,

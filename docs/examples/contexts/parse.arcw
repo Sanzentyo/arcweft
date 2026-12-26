@@ -1,0 +1,4 @@
+fn parse(text:String) -> Result<i32, String> { .Ok(42i32) }
+flow example(source:String) {
+    // @example
+}

@@ -46,7 +46,7 @@ pub struct NativeEngineSaveSnapshot {
     state: NativeEngineSaveState,
 }
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error, PartialEq)]
 pub enum NativeEngineSaveError {
     #[error("Native save belongs to a different original Plan")]
     Program,
@@ -57,9 +57,26 @@ pub enum NativeEngineSaveError {
     #[error("Native save requires quiescence for Needs {needs:?}")]
     NeedsQuiescence { needs: Vec<NeedId> },
     #[error(transparent)]
-    Root(#[from] Box<RootStateSaveSnapshotError>),
-    #[error("invalid Native save state: {0}")]
-    State(String),
+    Root(Box<RootStateSaveSnapshotError>),
+    #[error("Native save cannot interrupt an active operation")]
+    Dispatching,
+    #[error("invalid Native snapshot value: {0}")]
+    Value(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
+}
+
+impl From<crate::value::AwbcRuntimeValueSnapshotError> for NativeEngineSaveError {
+    fn from(error: crate::value::AwbcRuntimeValueSnapshotError) -> Self {
+        Self::Value(Box::new(error))
+    }
+}
+
+impl From<RootStateSaveSnapshotError> for NativeEngineSaveError {
+    fn from(error: RootStateSaveSnapshotError) -> Self {
+        match error {
+            RootStateSaveSnapshotError::Value(error) => error.into(),
+            error => Self::Root(Box::new(error)),
+        }
+    }
 }
 
 // Only the program-bound owners change representation between the wire and
@@ -88,6 +105,7 @@ macro_rules! transfer_engine_save_state {
             pure_i64_batch_outputs: Vec::new(),
             audio_epoch: $source.audio_epoch,
             next_audio_sequence: $source.next_audio_sequence,
+            next_choice_instance: $source.next_choice_instance,
             next_host_call_sequence: $source.next_host_call_sequence,
         }
     };
@@ -101,9 +119,7 @@ impl Engine {
             return Err(NativeEngineSaveError::NeedsQuiescence { needs });
         }
         if self.scalar_step_charge.is_some() {
-            return Err(NativeEngineSaveError::State(
-                "an operation is still being dispatched".into(),
-            ));
+            return Err(NativeEngineSaveError::Dispatching);
         }
         if let Some(root) = &self.root
             && self.selected_entry().is_none_or(|entry| {
@@ -112,9 +128,7 @@ impl Engine {
         {
             return Err(NativeEngineSaveError::Entry);
         }
-        let image = self
-            .inert_rollback_image()
-            .map_err(NativeEngineSaveError::State)?;
+        let image = self.inert_rollback_image()?;
         let detach = |fiber: FlowFiber<NativeFlowExecutionFrameRollbackImage>| {
             fiber.map_frame(|frame| frame.with_program(()))
         };
@@ -129,7 +143,7 @@ impl Engine {
             root: image
                 .root
                 .as_ref()
-                .map(|root| RootStateSaveSnapshotV1::from_runtime_image(root).map_err(Box::new))
+                .map(RootStateSaveSnapshotV1::from_runtime_image)
                 .transpose()?,
             fiber: detach(image.fiber),
             parked_main: image.parked_main.map(detach),
@@ -180,8 +194,7 @@ impl Engine {
         }
         let need_producers = state
             .need_producers
-            .bind_assertions(Some(&source), &mut admission)
-            .map_err(|error| NativeEngineSaveError::State(error.to_string()))?;
+            .bind_assertions(Some(&source), &mut admission)?;
         let needs = need_producers
             .quiescence_blocking_needs()
             .collect::<Vec<_>>();
@@ -190,15 +203,12 @@ impl Engine {
         }
         let root = if let Some(root) = state.root {
             let entry = self.selected_entry().ok_or(NativeEngineSaveError::Entry)?;
-            Some(
-                root.into_runtime_image(entry, &mut admission)
-                    .map_err(Box::new)?,
-            )
+            Some(root.into_runtime_image(entry, &mut admission)?)
         } else {
             None
         };
-        let actions = crate::action::RuntimeActionMailbox::from_rows(state.actions, &mut admission)
-            .map_err(|error| NativeEngineSaveError::State(error.to_string()))?;
+        let actions =
+            crate::action::RuntimeActionMailbox::from_rows(state.actions, &mut admission)?;
         let presentation = state.presentation.map(|banks| {
             banks.retain_program(&owner, PresentationLedgerLimits::for_schema(limits))
         });
@@ -219,13 +229,10 @@ impl Engine {
         );
         image
             .dialogue_activations
-            .validate_parent_allocations(image.next_fiber_id)
-            .map_err(NativeEngineSaveError::State)?;
-        image
-            .admit_shared_rollback_state(&self.plan, limits, &mut admission)
-            .map_err(NativeEngineSaveError::State)?;
+            .validate_parent_allocations(image.next_fiber_id)?;
+        image.admit_shared_rollback_state(&self.plan, limits, &mut admission)?;
         Self::from_admitted_rollback_image(image, &owner, NeedProducerRestorePolicy::Resume)
-            .map_err(NativeEngineSaveError::State)
+            .map_err(Into::into)
     }
 
     pub(crate) fn selected_entry(&self) -> Option<&ActiveEntrySnapshotV1> {
@@ -233,55 +240,5 @@ impl Engine {
             NativeMainLaunch::Entry(entry) => Some(entry),
             _ => None,
         }
-    }
-}
-
-// Structured identifiers cannot be JSON object keys. Ordered rows preserve the
-// original map order and admit each key at most once.
-pub(super) mod ordered_rows {
-    use crate::entry::RuntimeSchemaLimits;
-    use serde::de::{Error, SeqAccess, Visitor};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::{collections::BTreeMap, fmt, marker::PhantomData};
-
-    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
-        rows: &BTreeMap<K, V>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(rows.iter())
-    }
-
-    pub fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
-    where
-        K: Deserialize<'de> + Ord,
-        V: Deserialize<'de>,
-        D: Deserializer<'de>,
-    {
-        struct OrderedRows<K, V>(PhantomData<(K, V)>);
-
-        impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> Visitor<'de> for OrderedRows<K, V> {
-            type Value = BTreeMap<K, V>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("unique map rows in strictly ascending order")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut rows = BTreeMap::new();
-                let limits = RuntimeSchemaLimits::engine_default();
-                while let Some((key, value)) = seq.next_element::<(K, V)>()? {
-                    if !limits.permits_sequence_items(rows.len() + 1) {
-                        return Err(A::Error::custom("too many saved map rows"));
-                    }
-                    if rows.last_key_value().is_some_and(|(last, _)| last >= &key) {
-                        return Err(A::Error::custom("saved map rows duplicate or out of order"));
-                    }
-                    rows.insert(key, value);
-                }
-                Ok(rows)
-            }
-        }
-
-        deserializer.deserialize_seq(OrderedRows(PhantomData))
     }
 }

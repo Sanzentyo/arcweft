@@ -18,16 +18,13 @@ arcweft  正式 prefix
 arcw     CLI command / 開発者向け短縮名
 ```
 
-CLI は `arcw` を使う。`arcweft` ではなく `arcw` にすることで、コマンド例を短く保つ。
+CLI の名前は `arcw` です。最初のゲームには [手紙の雛形](../../samples/first-letter/README.md) を使います。
 
 ```bash
 arcw new my-game
-arcw check
-arcw run
-arcw build web
-arcw agent observe
-arcw verify
-arcw shader check
+arcw check --manifest-path my-game/arcw.toml --profile main
+arcw run --manifest-path my-game/arcw.toml --profile main --runner native
+arcw bundle --manifest-path my-game/arcw.toml --profile main --output my-game.awfb
 ```
 
 ## ファイル拡張子

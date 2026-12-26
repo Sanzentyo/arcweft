@@ -105,7 +105,7 @@ impl ProjectCallableDemandNode {
 pub enum ProjectCallableDiscoveryError {
     #[error("one callable source key has conflicting checked evidence: {key:?}")]
     ConflictingSource {
-        key: RuntimeProjectCallableSourceKey,
+        key: Box<RuntimeProjectCallableSourceKey>,
     },
     #[error("one scoped callable value use has conflicting checked evidence at {expression:?}")]
     ConflictingDemand { expression: ExprId },
@@ -128,7 +128,10 @@ impl ProjectCallableDiscovery {
         let key = source.fact.key().clone();
         if let Some(existing) = self.sources.get(&key) {
             if existing.fact != source.fact {
-                return Err(ProjectCallableDiscoveryError::ConflictingSource { key }.into());
+                return Err(ProjectCallableDiscoveryError::ConflictingSource {
+                    key: Box::new(key),
+                }
+                .into());
             }
             return Ok(key);
         }

@@ -13,7 +13,7 @@ fn producer_definition(
 ) -> NeedProducerDefinition {
     NeedProducerDefinition {
         function: RuntimeFunctionDefinitionIdentity::from_accepted_identity([marker; 32]),
-        family: family,
+        family,
         contract: NeedProducerContractDigest::from_bytes([marker; 32]),
         plan: coordinate,
         producer_site: NeedProducerSiteDigest::from_bytes([marker; 32]),

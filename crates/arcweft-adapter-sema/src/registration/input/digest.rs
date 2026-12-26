@@ -435,6 +435,9 @@ fn hash_rust_type_ref(hasher: &mut blake3::Hasher, ty: &ArcweftRustTypeRef) {
         ArcweftRustTypeRef::U64 => 11,
         ArcweftRustTypeRef::U128 => 12,
         ArcweftRustTypeRef::USize => 13,
+        ArcweftRustTypeRef::F16 => 26,
+        ArcweftRustTypeRef::BF16 => 28,
+        ArcweftRustTypeRef::F128 => 29,
         ArcweftRustTypeRef::F32 => 14,
         ArcweftRustTypeRef::F64 => 15,
         ArcweftRustTypeRef::String => 16,
@@ -482,6 +485,9 @@ fn hash_rust_type_ref(hasher: &mut blake3::Hasher, ty: &ArcweftRustTypeRef) {
         | ArcweftRustTypeRef::U64
         | ArcweftRustTypeRef::U128
         | ArcweftRustTypeRef::USize
+        | ArcweftRustTypeRef::F16
+        | ArcweftRustTypeRef::BF16
+        | ArcweftRustTypeRef::F128
         | ArcweftRustTypeRef::F32
         | ArcweftRustTypeRef::F64
         | ArcweftRustTypeRef::String
@@ -516,6 +522,9 @@ fn hash_adapter_type(hasher: &mut blake3::Hasher, ty: &AdapterTypeKind) {
         AdapterTypeKind::U64 => 11,
         AdapterTypeKind::U128 => 12,
         AdapterTypeKind::USize => 13,
+        AdapterTypeKind::F16 => 26,
+        AdapterTypeKind::BF16 => 28,
+        AdapterTypeKind::F128 => 29,
         AdapterTypeKind::F32 => 14,
         AdapterTypeKind::F64 => 15,
         AdapterTypeKind::DenseNumeric { .. } => 27,
@@ -585,6 +594,9 @@ fn hash_adapter_type(hasher: &mut blake3::Hasher, ty: &AdapterTypeKind) {
         | AdapterTypeKind::U64
         | AdapterTypeKind::U128
         | AdapterTypeKind::USize
+        | AdapterTypeKind::F16
+        | AdapterTypeKind::BF16
+        | AdapterTypeKind::F128
         | AdapterTypeKind::F32
         | AdapterTypeKind::F64
         | AdapterTypeKind::String
@@ -692,7 +704,23 @@ mod tests {
             let digest = type_digest(&AdapterTypeKind::DenseNumeric { ty });
             assert!(digests.insert(digest));
         }
-        assert_eq!(digests.len(), 4);
+        assert_eq!(
+            digests.len(),
+            2 * arcweft_core::math::FloatFormat::ALL.len()
+        );
+        for scalar in [
+            AdapterTypeKind::F16,
+            AdapterTypeKind::BF16,
+            AdapterTypeKind::F32,
+            AdapterTypeKind::F64,
+            AdapterTypeKind::F128,
+        ] {
+            assert!(digests.insert(type_digest(&scalar)));
+        }
+        assert_eq!(
+            digests.len(),
+            3 * arcweft_core::math::FloatFormat::ALL.len()
+        );
     }
 
     #[test]

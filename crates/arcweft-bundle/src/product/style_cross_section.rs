@@ -1,14 +1,16 @@
 use crate::container::{
-    BundleDigest, BundleView, ExternalSectionPayload, SectionId, SectionInput, SectionKindCode,
+    BundleDigest, BundleView, ExternalSectionPayload, ExternalSectionPayloadError, SectionId,
+    SectionInput, SectionKindCode,
 };
 use crate::resource_codec::{
     CrossSectionRef, ProductResourceEnvelope, ProductSectionCodecKind, SectionCodecBudget,
-    ViewStyleResource,
+    SectionCodecError, ViewStyleResource,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum StyleCrossSectionReferenceError {
+/// A Style reference must resolve to the same section and optional public ID on both codec paths.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum StyleCrossSectionReferenceError {
     #[error("Style cross-section reference targets missing section {section_id}")]
     MissingSection { section_id: SectionId },
     #[error(
@@ -21,10 +23,17 @@ pub(super) enum StyleCrossSectionReferenceError {
         expected_digest: BundleDigest,
         actual_digest: BundleDigest,
     },
-    #[error("Style cross-section reference cannot read target section {section_id}: {message}")]
+    #[error("Style cross-section reference cannot read target section {section_id}: {source}")]
     UnreadableSection {
         section_id: SectionId,
-        message: String,
+        #[source]
+        source: ExternalSectionPayloadError,
+    },
+    #[error("invalid public-ID table in Style target section {section_id}: {source}")]
+    InvalidTable {
+        section_id: SectionId,
+        #[source]
+        source: SectionCodecError,
     },
     #[error(
         "Style cross-section reference has out-of-bounds public ID {public_id} in section {section_id}"
@@ -32,6 +41,7 @@ pub(super) enum StyleCrossSectionReferenceError {
     PublicIdOutOfBounds {
         section_id: SectionId,
         public_id: u32,
+        count: usize,
     },
     #[error(
         "Style cross-section reference has public ID {public_id}, but section {section_id} kind {section_kind} has no public-ID table"
@@ -47,46 +57,22 @@ pub(super) fn validate_style_section_inputs(
     style: Option<&ViewStyleResource>,
     sections: &[SectionInput],
 ) -> Result<(), StyleCrossSectionReferenceError> {
-    let Some(style) = style else {
-        return Ok(());
-    };
-    let mut public_id_counts = BTreeMap::new();
-    for reference in style_cross_section_refs(style) {
+    let mut targets = StyleTargets::default();
+    for reference in style
+        .into_iter()
+        .flat_map(|style| &style.adapter_requirements)
+    {
+        let section_id = reference.section_id;
         let target = sections
             .iter()
-            .find(|section| section.id() == reference.section_id)
-            .ok_or(StyleCrossSectionReferenceError::MissingSection {
-                section_id: reference.section_id,
-            })?;
-        validate_style_cross_section_identity(
+            .find(|section| section.id() == section_id)
+            .ok_or(StyleCrossSectionReferenceError::MissingSection { section_id })?;
+        targets.check(
             reference,
             target.kind_code(),
             target.content_digest(),
+            |codec| compact_public_id_count(target.stored_bytes(), codec, section_id),
         )?;
-        let Some(public_id) = reference.public_id else {
-            continue;
-        };
-        let codec = target
-            .known_kind()
-            .and_then(ProductSectionCodecKind::from_section_kind)
-            .ok_or(StyleCrossSectionReferenceError::UnsupportedPublicIdTarget {
-                section_id: target.id(),
-                section_kind: target.kind_code().encoded(),
-                public_id: public_id.0,
-            })?;
-        let public_id_count = if let Some(count) = public_id_counts.get(&target.id()) {
-            *count
-        } else {
-            let count = compact_public_id_count(target.stored_bytes(), codec, target.id())?;
-            public_id_counts.insert(target.id(), count);
-            count
-        };
-        if public_id.0 >= public_id_count {
-            return Err(StyleCrossSectionReferenceError::PublicIdOutOfBounds {
-                section_id: reference.section_id,
-                public_id: public_id.0,
-            });
-        }
     }
     Ok(())
 }
@@ -96,97 +82,98 @@ pub(super) fn validate_style_bundle_view(
     view: &BundleView<'_>,
     external_sections: &[ExternalSectionPayload],
 ) -> Result<(), StyleCrossSectionReferenceError> {
-    let Some(style) = style else {
-        return Ok(());
-    };
-    let mut public_id_counts = BTreeMap::new();
-    for reference in style_cross_section_refs(style) {
+    let mut targets = StyleTargets::default();
+    for reference in style
+        .into_iter()
+        .flat_map(|style| &style.adapter_requirements)
+    {
+        let section_id = reference.section_id;
         let target = view
             .sections()
             .iter()
-            .find(|section| section.id() == reference.section_id)
-            .ok_or(StyleCrossSectionReferenceError::MissingSection {
-                section_id: reference.section_id,
-            })?;
-        validate_style_cross_section_identity(
+            .find(|section| section.id() == section_id)
+            .ok_or(StyleCrossSectionReferenceError::MissingSection { section_id })?;
+        targets.check(
             reference,
             target.kind_code(),
             target.content_digest(),
+            |codec| {
+                let bytes = view
+                    .decoded_section_with_external_payloads(section_id, external_sections)
+                    .map_err(
+                        |source| StyleCrossSectionReferenceError::UnreadableSection {
+                            section_id,
+                            source,
+                        },
+                    )?
+                    .ok_or(StyleCrossSectionReferenceError::MissingSection { section_id })?;
+                compact_public_id_count(&bytes, codec, section_id)
+            },
         )?;
-        let Some(public_id) = reference.public_id else {
-            continue;
-        };
-        let codec = target
-            .known_kind()
-            .and_then(ProductSectionCodecKind::from_section_kind)
-            .ok_or(StyleCrossSectionReferenceError::UnsupportedPublicIdTarget {
-                section_id: target.id(),
-                section_kind: target.kind_code().encoded(),
-                public_id: public_id.0,
-            })?;
-        let public_id_count = if let Some(count) = public_id_counts.get(&target.id()) {
-            *count
-        } else {
-            let bytes = view
-                .decoded_section_with_external_payloads(target.id(), external_sections)
-                .map_err(|error| StyleCrossSectionReferenceError::UnreadableSection {
-                    section_id: target.id(),
-                    message: error.to_string(),
-                })?
-                .ok_or_else(|| StyleCrossSectionReferenceError::UnreadableSection {
-                    section_id: target.id(),
-                    message: "section payload is unavailable".to_owned(),
-                })?;
-            let count = compact_public_id_count(&bytes, codec, target.id())?;
-            public_id_counts.insert(target.id(), count);
-            count
-        };
-        if public_id.0 >= public_id_count {
-            return Err(StyleCrossSectionReferenceError::PublicIdOutOfBounds {
-                section_id: reference.section_id,
-                public_id: public_id.0,
-            });
-        }
     }
     Ok(())
 }
 
-fn validate_style_cross_section_identity(
-    reference: &CrossSectionRef,
-    actual_kind: SectionKindCode,
-    actual_digest: BundleDigest,
-) -> Result<(), StyleCrossSectionReferenceError> {
-    if reference.section_kind == actual_kind && reference.content_digest == actual_digest {
-        return Ok(());
+#[derive(Default)]
+struct StyleTargets {
+    public_id_counts: BTreeMap<SectionId, usize>,
+}
+
+impl StyleTargets {
+    fn check(
+        &mut self,
+        reference: &CrossSectionRef,
+        kind: SectionKindCode,
+        digest: BundleDigest,
+        read_count: impl FnOnce(
+            ProductSectionCodecKind,
+        ) -> Result<usize, StyleCrossSectionReferenceError>,
+    ) -> Result<(), StyleCrossSectionReferenceError> {
+        use StyleCrossSectionReferenceError as Error;
+        let section_id = reference.section_id;
+        if reference.section_kind != kind || reference.content_digest != digest {
+            return Err(Error::IdentityMismatch {
+                section_id,
+                expected_kind: reference.section_kind.encoded(),
+                actual_kind: kind.encoded(),
+                expected_digest: reference.content_digest,
+                actual_digest: digest,
+            });
+        }
+        let Some(public_id) = reference.public_id else {
+            return Ok(());
+        };
+        let count = match self.public_id_counts.entry(section_id) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let codec = kind
+                    .known()
+                    .and_then(ProductSectionCodecKind::from_section_kind)
+                    .ok_or(Error::UnsupportedPublicIdTarget {
+                        section_id,
+                        section_kind: kind.encoded(),
+                        public_id: public_id.0,
+                    })?;
+                *entry.insert(read_count(codec)?)
+            }
+        };
+        if usize::try_from(public_id.0).map_or(true, |index| index >= count) {
+            return Err(Error::PublicIdOutOfBounds {
+                section_id,
+                public_id: public_id.0,
+                count,
+            });
+        }
+        Ok(())
     }
-    Err(StyleCrossSectionReferenceError::IdentityMismatch {
-        section_id: reference.section_id,
-        expected_kind: reference.section_kind.encoded(),
-        actual_kind: actual_kind.encoded(),
-        expected_digest: reference.content_digest,
-        actual_digest,
-    })
 }
 
 fn compact_public_id_count(
     bytes: &[u8],
     codec: ProductSectionCodecKind,
     section_id: SectionId,
-) -> Result<u32, StyleCrossSectionReferenceError> {
-    let envelope =
-        ProductResourceEnvelope::decode_all_fields(bytes, codec, SectionCodecBudget::default())
-            .map_err(|error| StyleCrossSectionReferenceError::UnreadableSection {
-                section_id,
-                message: error.to_string(),
-            })?;
-    u32::try_from(envelope.public_ids.len()).map_err(|error| {
-        StyleCrossSectionReferenceError::UnreadableSection {
-            section_id,
-            message: error.to_string(),
-        }
-    })
-}
-
-fn style_cross_section_refs(style: &ViewStyleResource) -> impl Iterator<Item = &CrossSectionRef> {
-    style.adapter_requirements.iter()
+) -> Result<usize, StyleCrossSectionReferenceError> {
+    ProductResourceEnvelope::decode_all_fields(bytes, codec, SectionCodecBudget::default())
+        .map(|envelope| envelope.public_ids.len())
+        .map_err(|source| StyleCrossSectionReferenceError::InvalidTable { section_id, source })
 }

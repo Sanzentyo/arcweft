@@ -19,8 +19,8 @@ use arcweft_lang_hir::{
     module::HirModule,
     project::HirAnalysisProjectView,
     source_index::{
-        HirDeclarationSourceRole, HirItemSourceRole, HirSourcePresence, HirSourceQuery,
-        HirSourceQueryError, HirSourceSite, HirStmtSourceRole,
+        HirDeclarationSourceRole, HirExprSourceRole, HirItemSourceRole, HirSourcePresence,
+        HirSourceQuery, HirSourceQueryError, HirStmtSourceRole,
     },
     stmt::{HirStatementBodyRole, HirStatementChild, HirStatementChildRole, HirStmtKind},
     symbol::{
@@ -36,9 +36,9 @@ use arcweft_lang_sema::final_analysis::{
 use arcweft_lang_sema::registration::RegisteredSemanticWorld;
 use arcweft_lang_sema::types::TypeKind;
 use arcweft_source::{
-    Diagnostic as SourceDiagnostic, DiagnosticApplicability, DiagnosticCommand, DiagnosticLabel,
-    DiagnosticSeverity, DiagnosticSuggestion, SourceDocument, SourceDocumentIdentity, SourceEdit,
-    SourceRange,
+    Diagnostic as SourceDiagnostic, DiagnosticApplicability, DiagnosticCommand,
+    DiagnosticCommandKind, DiagnosticLabel, DiagnosticSeverity, DiagnosticSuggestion,
+    SourceCoordinate, SourceCoordinateError, SourceDocument, SourceEdit,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -47,57 +47,19 @@ use crate::insertion::{VerifierInsertionInventory, proof_stub_edit};
 use crate::smt::{SmtCheck, SmtError, SmtOutcome, SmtProblem};
 
 mod assertion_smt;
+mod contracts;
+pub use contracts::ContractSite;
 mod call_witness;
 mod inductive_proof;
 mod insertion;
 mod proof_dependencies;
 mod propositional_proof;
 pub mod smt;
+#[cfg(test)]
+mod solver_tests;
 
 pub use call_witness::ProofCallWitnessProjection;
 pub use insertion::{VerifierInsertionPolicy, VerifierInsertionTarget};
-
-/// Revision-bound source span used by verifier diagnostics and edit actions.
-///
-/// This is a transport projection of `arcweft_source::SourceSpan`. The exact
-/// document identity is mandatory so a consumer cannot apply offsets to a
-/// different document or source revision.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceSpan {
-    pub source: SourceDocumentIdentity,
-    pub start: usize,
-    pub end: usize,
-}
-
-impl SourceSpan {
-    pub fn from_exact(span: &arcweft_source::SourceSpan) -> Self {
-        let range = span.range();
-        Self {
-            source: span.source().clone(),
-            start: range.start(),
-            end: range.end(),
-        }
-    }
-
-    fn from_site(site: &HirSourceSite) -> Self {
-        match site {
-            HirSourceSite::Span(span) => Self::from_exact(span),
-            HirSourceSite::Insertion(insertion) => Self {
-                source: insertion.source_identity().clone(),
-                start: insertion.offset(),
-                end: insertion.offset(),
-            },
-        }
-    }
-
-    pub fn validate_for(&self, document: &SourceDocument) -> bool {
-        &self.source == document.identity()
-            && self.start <= self.end
-            && self.end <= document.text().len()
-            && document.text().is_char_boundary(self.start)
-            && document.text().is_char_boundary(self.end)
-    }
-}
 
 /// Tool-facing diagnostic severity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -216,6 +178,10 @@ impl ProofObligationKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProofDischarge {
     Automatic,
+    RuntimeCheck,
+    DebugOmitted,
+    Documentation,
+    Unsupported,
     FormalProof {
         id: String,
     },
@@ -234,7 +200,7 @@ pub enum ProofDischarge {
 
 impl ProofDischarge {
     pub const fn is_missing(&self) -> bool {
-        matches!(self, Self::Missing)
+        matches!(self, Self::Missing | Self::Unsupported)
     }
 
     pub const fn is_machine_proven(&self) -> bool {
@@ -250,9 +216,11 @@ impl ProofDischarge {
 pub struct ProofObligation {
     pub id: String,
     pub kind: ProofObligationKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<ContractSite>,
     pub message: String,
     pub subject: Option<String>,
-    pub source: Option<SourceSpan>,
+    pub source: Option<SourceCoordinate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insertion_target: Option<VerifierInsertionTarget>,
     pub discharge: ProofDischarge,
@@ -271,14 +239,22 @@ impl ProofObligation {
     }
 }
 
+/// Authoritative obligation position in the report that produced a pending
+/// diagnostic. Labels and translated diagnostics are not session identities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingObligationRow(usize);
+
 /// JSON diagnostic shared by CLI, LSP, and Agent tooling.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct VerificationDiagnostic {
     pub id: String,
     pub severity: Severity,
     pub message: String,
-    pub source: Option<SourceSpan>,
+    pub source: Option<SourceCoordinate>,
     pub obligation: Option<String>,
+    /// Session-only link; solver failures and unrelated diagnostics never own it.
+    #[serde(skip)]
+    pub pending_owner: Option<PendingObligationRow>,
     pub related_ids: Vec<String>,
     pub actions: Vec<ToolAction>,
 }
@@ -305,9 +281,20 @@ pub enum ToolActionKind {
     NavigateToUnsafeAudit,
 }
 
+impl From<ToolActionKind> for DiagnosticCommandKind {
+    fn from(kind: ToolActionKind) -> Self {
+        match kind {
+            ToolActionKind::GenerateProofStub | ToolActionKind::GenerateUnsafeAudit => Self::Fix,
+            ToolActionKind::ShowObligation
+            | ToolActionKind::NavigateToProof
+            | ToolActionKind::NavigateToUnsafeAudit => Self::Inspect,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolActionSourceEdit {
-    pub span: SourceSpan,
+    pub span: SourceCoordinate,
     pub replacement: String,
     pub applicability: ToolActionApplicability,
 }
@@ -374,7 +361,7 @@ impl ToolAction {
     #[must_use]
     pub fn with_source_edit(
         mut self,
-        span: SourceSpan,
+        span: SourceCoordinate,
         replacement: impl Into<String>,
         applicability: ToolActionApplicability,
     ) -> Self {
@@ -398,12 +385,7 @@ impl ToolAction {
 
     pub fn diagnostic_suggestion(&self, document: &SourceDocument) -> Option<DiagnosticSuggestion> {
         let edit = self.source_edit.as_ref()?;
-        if !edit.span.validate_for(document) {
-            return None;
-        }
-        let span = document
-            .span(SourceRange::new(edit.span.start, edit.span.end))
-            .ok()?;
+        let span = edit.span.resolve(document).ok()?;
         Some(
             DiagnosticSuggestion::new(self.label.clone(), edit.applicability.into())
                 .with_edit(SourceEdit::new(span, edit.replacement.clone())),
@@ -415,7 +397,7 @@ impl ToolAction {
             return None;
         }
         let command = self.host_command();
-        let mut diagnostic = DiagnosticCommand::new(command.id, command.title);
+        let mut diagnostic = DiagnosticCommand::new(self.kind.into(), command.id, command.title);
         if let Some(obligation) = obligation {
             diagnostic = diagnostic.with_argument(obligation.to_owned());
         }
@@ -424,7 +406,7 @@ impl ToolAction {
 }
 
 impl ToolActionSourceEdit {
-    pub const fn span(&self) -> &SourceSpan {
+    pub const fn span(&self) -> &SourceCoordinate {
         &self.span
     }
 
@@ -480,8 +462,7 @@ impl VerificationDiagnostic {
         let mut diagnostic = SourceDiagnostic::new(self.severity.into(), self.message.clone())
             .with_code(self.id.clone());
         if let Some(span) = &self.source
-            && span.validate_for(document)
-            && let Ok(exact) = document.span(SourceRange::new(span.start, span.end))
+            && let Ok(exact) = span.resolve(document)
         {
             diagnostic = diagnostic.with_label(DiagnosticLabel::primary(
                 exact,
@@ -513,7 +494,7 @@ impl VerificationDiagnostic {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProofSummary {
     pub id: String,
-    pub source: SourceSpan,
+    pub source: SourceCoordinate,
     pub trust: ProofTrustSummary,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_dependencies: Vec<String>,
@@ -527,14 +508,14 @@ pub enum ProofTrustSummary {
     /// Authored trust declaration retained alongside the proof-body obligation.
     Trusted {
         reason: String,
-        source: SourceSpan,
+        source: SourceCoordinate,
     },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UnsafeAuditSummary {
     pub id: String,
-    pub source: Option<SourceSpan>,
+    pub source: Option<SourceCoordinate>,
     pub has_reason: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -582,6 +563,8 @@ pub enum VerificationInputError {
     #[error(transparent)]
     SourceQuery(#[from] HirSourceQueryError),
     #[error(transparent)]
+    SourceCoordinate(#[from] SourceCoordinateError),
+    #[error(transparent)]
     ProofIdentity(#[from] ProofArtifactIdentityError),
     #[error("final semantic analysis is missing item fact for {owner:?}")]
     MissingItemFact { owner: ItemId },
@@ -612,6 +595,7 @@ pub enum VerificationInputError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VerificationOwner {
     Item(ItemId),
+    Expression(ExprId),
     Statement(StmtId),
 }
 
@@ -827,6 +811,7 @@ struct ProjectVerifier<'project, 'catalog> {
 
 impl<'catalog> ProjectVerifier<'_, 'catalog> {
     fn verify(&mut self) -> Result<(), VerificationInputError> {
+        let calls = std::cell::OnceCell::new();
         for item in self.project.items() {
             let owner = item.id();
             let checked = self
@@ -835,6 +820,9 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
                 .ok_or(VerificationInputError::MissingItemFact { owner })?;
             if checked.role().family() != item.item().kind().family() {
                 return Err(VerificationInputError::ItemRoleMismatch { owner });
+            }
+            if let Some(contracts) = self.semantics.contracts().get(owner) {
+                self.collect_contracts(item.module(), owner, contracts, &calls)?;
             }
             match item.item().kind() {
                 HirItemKind::Predicate(predicate) => {
@@ -935,12 +923,13 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
         if !discharge.is_missing() {
             self.verified_promotions.insert(owner);
         }
-        let source = SourceSpan::from_exact(request.source());
+        let source = SourceCoordinate::from_span(request.source());
         let obligation = ProofObligation {
+            contract: None,
             id: format!(
                 "lifetime_promotion.{}.{}",
-                source.source.id().as_str(),
-                source.start
+                source.source().id().as_str(),
+                source.range().start()
             ),
             kind: ProofObligationKind::LifetimePromotion,
             message: format!(
@@ -957,13 +946,8 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             proof_artifact,
             statement,
         };
-        if obligation.discharge.is_missing() {
-            self.report.diagnostics.push(missing_obligation_diagnostic(
-                &obligation,
-                self.report.policy.mode,
-            ));
-        }
-        self.report.obligations.push(obligation);
+        self.report
+            .push_obligation(obligation, PendingReason::ByPolicy);
         Ok(())
     }
 
@@ -1050,6 +1034,12 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             )
         })
         .flatten();
+        if body_query
+            .as_ref()
+            .is_some_and(|query| query.contradictory_premises)
+        {
+            self.warn_contradictory_premises(&label, source.clone());
+        }
         let contract_proved = body_query.as_ref().is_some_and(|query| {
             query.entailed_by_premises || propositional_proof::proves_assertion(&query.problem)
         });
@@ -1073,6 +1063,7 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             ProofTrust::Recovery => return Err(VerificationInputError::ItemRoleMismatch { owner }),
         };
         let obligation = ProofObligation {
+            contract: None,
             id: obligation_id.clone(),
             kind: ProofObligationKind::ProofBody,
             message: if relation.is_some() {
@@ -1105,38 +1096,38 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
             proof_artifact: Some(artifact.clone()),
             statement: None,
         };
-        if obligation.discharge.is_missing() {
-            let mut diagnostic =
-                missing_obligation_diagnostic(&obligation, self.report.policy.mode);
-            if matches!(self.assertion_mode, AssertionProofMode::CheckFinite) {
-                let mut claims = self
-                    .semantics
-                    .hir_topology()
-                    .declaration_semantic_paths(symbol.declaration())
-                    .map_err(|_| VerificationInputError::MissingProofSymbol { owner })?
-                    .statement_owners()
-                    .filter(|&statement| {
-                        self.semantics.statement(statement).is_some_and(|checked| {
-                            matches!(
-                                checked.payload(),
-                                CheckedStatementPayload::Assertion(
-                                    CheckedAssertionDisposition::ProofBodyClaim
-                                )
+        let mut pending = PendingReason::ByPolicy;
+        if obligation.discharge.is_missing()
+            && matches!(self.assertion_mode, AssertionProofMode::CheckFinite)
+        {
+            let mut claims = self
+                .semantics
+                .hir_topology()
+                .declaration_semantic_paths(symbol.declaration())
+                .map_err(|_| VerificationInputError::MissingProofSymbol { owner })?
+                .statement_owners()
+                .filter(|&statement| {
+                    self.semantics.statement(statement).is_some_and(|checked| {
+                        matches!(
+                            checked.payload(),
+                            CheckedStatementPayload::Assertion(
+                                CheckedAssertionDisposition::ProofBodyClaim
                             )
-                        })
-                    });
-                if let Some(claim) = claims.next() {
-                    diagnostic = unresolved_prove_diagnostic(&obligation);
-                    // A combined obligation cannot assign a failed discharge
-                    // to a particular claim when several are present.
-                    if claims.next().is_none() {
-                        diagnostic.source = Some(statement_source(module, claim)?);
-                    }
-                }
+                        )
+                    })
+                });
+            if let Some(claim) = claims.next() {
+                // A combined obligation cannot assign a failed discharge
+                // to a particular claim when several are present.
+                let site = if claims.next().is_none() {
+                    Some(statement_source(module, claim)?)
+                } else {
+                    None
+                };
+                pending = PendingReason::UnresolvedProof(site);
             }
-            self.report.diagnostics.push(diagnostic);
         }
-        self.report.obligations.push(obligation);
+        self.report.push_obligation(obligation, pending);
         self.report.proofs.push(ProofSummary {
             id: label,
             source,
@@ -1239,9 +1230,16 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
         if !matches!(disposition, CheckedAssertionDisposition::PendingProof) {
             return Ok(());
         }
-        let source = statement_source(module, owner)?;
         let assertion = self.report.obligations.len();
         for (index, condition) in conditions.into_iter().enumerate() {
+            let source = source_lookup(
+                module,
+                HirSourceQuery::Expr {
+                    owner: condition,
+                    role: HirExprSourceRole::Whole,
+                },
+                VerificationOwner::Expression(condition),
+            )?;
             let id = format!("assertion.{assertion}.condition.{index}");
             let smt = assertion_smt::counterexample(&id, module, self.semantics, condition);
             let discharge = if matches!(self.assertion_mode, AssertionProofMode::CheckFinite)
@@ -1254,23 +1252,20 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
                 ProofDischarge::Missing
             };
             let obligation = ProofObligation {
+                contract: None,
                 id,
                 kind: ProofObligationKind::AssertionProof,
                 message: format!("assert.prove condition {index} requires compile-time discharge"),
                 subject: Some(format!("condition.{index}")),
-                source: Some(source.clone()),
+                source: Some(source),
                 insertion_target: None,
                 discharge,
                 smt,
                 proof_artifact: None,
                 statement: Some(owner),
             };
-            if obligation.discharge.is_missing() {
-                self.report
-                    .diagnostics
-                    .push(unresolved_prove_diagnostic(&obligation));
-            }
-            self.report.obligations.push(obligation);
+            self.report
+                .push_obligation(obligation, PendingReason::UnresolvedProof(None));
         }
         Ok(())
     }
@@ -1340,11 +1335,19 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
         });
         if !complete {
             let obligation = ProofObligation {
-                id: format!("unsafe_audit.{owner:?}"),
+                contract: None,
+                id: format!("unsafe_audit.{id}"),
                 kind: ProofObligationKind::UnsafeLifetimeAudit,
-                message: format!(
-                    "unsafe lifetime audit `{id}` requires reason and SAFETY documentation"
-                ),
+                message: match (has_reason, audit.has_safety_doc()) {
+                    (true, false) => {
+                        format!("unsafe lifetime audit `{id}` requires SAFETY documentation")
+                    }
+                    (false, true) => format!("unsafe lifetime audit `{id}` requires a reason"),
+                    (false, false) => format!(
+                        "unsafe lifetime audit `{id}` requires a reason and SAFETY documentation"
+                    ),
+                    (true, true) => unreachable!("the audit is complete"),
+                },
                 subject: Some(id),
                 source: Some(source),
                 insertion_target: None,
@@ -1353,11 +1356,8 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
                 proof_artifact: None,
                 statement: Some(owner),
             };
-            self.report.diagnostics.push(missing_obligation_diagnostic(
-                &obligation,
-                self.report.policy.mode,
-            ));
-            self.report.obligations.push(obligation);
+            self.report
+                .push_obligation(obligation, PendingReason::ByPolicy);
         }
         Ok(())
     }
@@ -1486,7 +1486,10 @@ impl<'catalog> ProjectVerifier<'_, 'catalog> {
     }
 }
 
-fn item_source(module: &HirModule, owner: ItemId) -> Result<SourceSpan, VerificationInputError> {
+fn item_source(
+    module: &HirModule,
+    owner: ItemId,
+) -> Result<SourceCoordinate, VerificationInputError> {
     source_lookup(
         module,
         HirSourceQuery::Item {
@@ -1500,7 +1503,7 @@ fn item_source(module: &HirModule, owner: ItemId) -> Result<SourceSpan, Verifica
 fn statement_source(
     module: &HirModule,
     owner: StmtId,
-) -> Result<SourceSpan, VerificationInputError> {
+) -> Result<SourceCoordinate, VerificationInputError> {
     source_lookup(
         module,
         HirSourceQuery::Stmt {
@@ -1515,29 +1518,22 @@ fn source_lookup(
     module: &HirModule,
     query: HirSourceQuery,
     owner: VerificationOwner,
-) -> Result<SourceSpan, VerificationInputError> {
+) -> Result<SourceCoordinate, VerificationInputError> {
     let lookup = module.source_site(module.provenance().source_identity(), query)?;
     match lookup.presence() {
-        HirSourcePresence::Present(site) => Ok(SourceSpan::from_site(site)),
+        HirSourcePresence::Present(site) => Ok(SourceCoordinate::try_new(
+            site.source_identity().clone(),
+            site.range(),
+        )?),
         HirSourcePresence::AbsentOptional => {
             Err(VerificationInputError::MissingSourceSite { owner })
         }
     }
 }
 
-fn missing_obligation_diagnostic(
-    obligation: &ProofObligation,
-    mode: VerificationMode,
-) -> VerificationDiagnostic {
-    VerificationDiagnostic {
-        id: format!("verify.pending.{}", obligation.id),
-        severity: pending_obligation_severity(mode),
-        message: obligation.message.clone(),
-        source: obligation.source.clone(),
-        obligation: Some(obligation.id.clone()),
-        related_ids: obligation.subject.iter().cloned().collect(),
-        actions: obligation.actions(),
-    }
+enum PendingReason {
+    ByPolicy,
+    UnresolvedProof(Option<SourceCoordinate>),
 }
 
 const fn pending_obligation_severity(mode: VerificationMode) -> Severity {
@@ -1547,25 +1543,43 @@ const fn pending_obligation_severity(mode: VerificationMode) -> Severity {
     }
 }
 
-fn unresolved_prove_diagnostic(obligation: &ProofObligation) -> VerificationDiagnostic {
-    VerificationDiagnostic {
-        id: "verify.proof.unresolved".to_owned(),
-        severity: Severity::Error,
-        message: obligation.message.clone(),
-        source: obligation.source.clone(),
-        obligation: Some(obligation.id.clone()),
-        related_ids: obligation.subject.iter().cloned().collect(),
-        actions: obligation.actions(),
-    }
-}
-
-fn source_sort_key(source: Option<&SourceSpan>) -> (&str, usize, usize) {
+fn source_sort_key(source: Option<&SourceCoordinate>) -> (&str, usize, usize) {
     source.map_or(("", 0, 0), |source| {
-        (source.source.id().as_str(), source.start, source.end)
+        (
+            source.source().id().as_str(),
+            source.range().start(),
+            source.range().end(),
+        )
     })
 }
 
 impl VerificationReport {
+    fn push_obligation(&mut self, obligation: ProofObligation, pending: PendingReason) {
+        if obligation.discharge.is_missing() {
+            let (id, severity, site) = match pending {
+                PendingReason::ByPolicy => (
+                    format!("verify.pending.{}", obligation.id),
+                    pending_obligation_severity(self.policy.mode),
+                    None,
+                ),
+                PendingReason::UnresolvedProof(site) => {
+                    ("verify.proof.unresolved".to_owned(), Severity::Error, site)
+                }
+            };
+            self.diagnostics.push(VerificationDiagnostic {
+                id,
+                severity,
+                message: obligation.message.clone(),
+                source: site.or_else(|| obligation.source.clone()),
+                obligation: Some(obligation.id.clone()),
+                pending_owner: Some(PendingObligationRow(self.obligations.len())),
+                related_ids: obligation.subject.iter().cloned().collect(),
+                actions: obligation.actions(),
+            });
+        }
+        self.obligations.push(obligation);
+    }
+
     /// Applies another policy to pending declarations, audits and trusted proof metadata.
     /// Proof and solver outcomes stay attached to the observed report.
     pub fn with_pending_policy(&self, policy: VerificationPolicy) -> Cow<'_, Self> {
@@ -1605,6 +1619,7 @@ impl VerificationReport {
                         ),
                         source: Some(source.clone()),
                         obligation: None,
+                        pending_owner: None,
                         related_ids: vec![proof.id.clone()],
                         actions: Vec::new(),
                     })
@@ -1644,7 +1659,7 @@ impl VerificationReport {
                 diagnostic
                     .source
                     .as_ref()
-                    .is_none_or(|source| &source.source == document.identity())
+                    .is_none_or(|source| source.resolve(document).is_ok())
             })
             .map(|diagnostic| diagnostic.source_diagnostic(document))
             .collect()
@@ -1675,68 +1690,61 @@ impl VerificationReport {
         self.unsafe_audits.len()
     }
 
-    pub fn record_solver_check(
+    /// Dispatch each encoded obligation to the selected adapter, in report order.
+    /// The identifier is for tracing only. Bind the answer directly to the
+    /// originating row, never by a second lookup of a presentation string.
+    /// A pending lifetime relation with no encoding stays unknown without an
+    /// adapter call. Emit-only verification does not create solver checks.
+    pub fn solve_with(
         &mut self,
-        obligation: &str,
-        backend: BackendKind,
-        result: Result<SmtCheck, SmtError>,
+        mut solve: impl FnMut(&str, &SmtProblem) -> Result<SmtCheck, SmtError>,
     ) {
-        let Some(index) = self
-            .obligations
-            .iter()
-            .position(|item| item.id == obligation && item.smt.is_some())
-        else {
-            return;
-        };
-        let (outcome, model, raw_output, error) = match result {
-            Ok(check) => (Some(check.outcome), check.model, check.raw_output, None),
-            Err(error) => (
-                None,
-                BTreeMap::new(),
-                None,
-                Some(error.message().to_owned()),
-            ),
-        };
-        self.push_solver_check(
-            index,
-            SolverCheck {
-                obligation: obligation.to_owned(),
-                backend,
-                outcome,
-                model,
-                raw_output,
-                error,
-                required: self.requires_solver_discharge(&self.obligations[index]),
-            },
-        );
-    }
-
-    /// Records the front end's failure to construct a lifetime query for the
-    /// requested backend. No solver runs and no model or raw output exists.
-    pub fn record_unavailable_solver_input(&mut self, index: usize, backend: BackendKind) {
-        let Some(item) = self.obligations.get(index) else {
-            return;
-        };
-        if backend == BackendKind::Emit
-            || item.kind != ProofObligationKind::LifetimePromotion
-            || item.statement.is_some()
-            || !item.discharge.is_missing()
-            || item.smt.is_some()
-        {
+        let backend = self.policy.backend;
+        if backend == BackendKind::Emit {
             return;
         }
-        self.push_solver_check(
-            index,
-            SolverCheck {
-                obligation: item.id.clone(),
-                backend,
-                outcome: Some(SmtOutcome::Unknown),
-                model: BTreeMap::new(),
-                raw_output: None,
-                error: Some("the checked lifetime relation has no SMT encoding".to_owned()),
-                required: self.requires_solver_discharge(item),
-            },
-        );
+        for index in 0..self.obligations.len() {
+            let item = &self.obligations[index];
+            let (outcome, model, raw_output, error) = match &item.smt {
+                Some(problem) => match solve(&item.id, problem) {
+                    Ok(answer) => (Some(answer.outcome), answer.model, answer.raw_output, None),
+                    Err(error) => (None, BTreeMap::new(), None, Some(error.to_string())),
+                },
+                None if item.kind == ProofObligationKind::LifetimePromotion
+                    && item.statement.is_none()
+                    && item.discharge.is_missing() =>
+                {
+                    (
+                        Some(SmtOutcome::Unknown),
+                        BTreeMap::new(),
+                        None,
+                        Some("the checked lifetime relation has no SMT encoding".to_owned()),
+                    )
+                }
+                None => continue,
+            };
+            self.push_solver_check(
+                index,
+                SolverCheck {
+                    obligation: item.id.clone(),
+                    backend,
+                    outcome,
+                    model,
+                    raw_output,
+                    error,
+                    required: self.requires_solver_discharge(item),
+                },
+            );
+        }
+        // Diagnostic sorting, source refinement and wording must not affect
+        // discharge. Remove pending diagnostics in one pass after all answers.
+        self.diagnostics.retain(|diagnostic| {
+            !diagnostic.pending_owner.is_some_and(|owner| {
+                self.obligations.get(owner.0).is_some_and(|obligation| {
+                    matches!(obligation.discharge, ProofDischarge::Solver { .. })
+                })
+            })
+        });
     }
 
     fn requires_solver_discharge(&self, item: &ProofObligation) -> bool {
@@ -1749,21 +1757,20 @@ impl VerificationReport {
     fn push_solver_check(&mut self, index: usize, check: SolverCheck) {
         let item = &mut self.obligations[index];
         if check.proves_claim() && item.discharge.is_missing() {
-            let pending = match item.kind {
-                ProofObligationKind::AssertionProof => unresolved_prove_diagnostic(item),
-                _ => missing_obligation_diagnostic(item, self.policy.mode),
-            };
             item.discharge = ProofDischarge::Solver {
                 backend: check.backend,
             };
             if item.kind == ProofObligationKind::ProofBody
-                && let Some(subject) = &item.subject
-                && let Some(proof) = self.proofs.iter_mut().find(|proof| &proof.id == subject)
+                && let Some(artifact) = &item.proof_artifact
+                && let Some((_, proof)) = self
+                    .proof_artifacts
+                    .iter()
+                    .zip(&mut self.proofs)
+                    .find(|(candidate, _)| *candidate == artifact)
                 && matches!(proof.trust, ProofTrustSummary::Pending)
             {
                 proof.trust = ProofTrustSummary::Verified;
             }
-            self.diagnostics.retain(|diagnostic| *diagnostic != pending);
         }
         if check.is_failure() {
             self.diagnostics.push(VerificationDiagnostic {
@@ -1772,6 +1779,7 @@ impl VerificationReport {
                 message: check.failure_message(),
                 source: item.source.clone(),
                 obligation: Some(check.obligation.clone()),
+                pending_owner: None,
                 related_ids: vec![check.obligation.clone()],
                 actions: vec![ToolAction::show_obligation()],
             });
@@ -1818,11 +1826,11 @@ mod trusted_proof_policy_tests {
             "#[verify.trusted(reason = \"signed\")]",
         )
         .unwrap();
-        let source = SourceSpan {
-            source: document.identity().clone(),
-            start: 0,
-            end: document.text().len(),
-        };
+        let source = SourceCoordinate::try_new(
+            document.identity().clone(),
+            arcweft_source::SourceRange::new(0, document.text().len()),
+        )
+        .unwrap();
         let report = VerificationReport {
             proofs: vec![ProofSummary {
                 id: "manifest".to_owned(),

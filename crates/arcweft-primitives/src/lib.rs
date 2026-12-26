@@ -3,6 +3,35 @@
 //! Lengths retain their measurement basis until an owning layout context
 //! resolves it. None of these values performs I/O or infers a viewport/font.
 
+pub mod float;
+
+/// Accumulator and result for an ordered sequence sum. Floating-point sums
+/// round each addition in the source format, including for empty input.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SumAccumulator {
+    I64,
+    Float(float::FloatFormat),
+}
+
+impl SumAccumulator {
+    pub const fn semantic_tag(self) -> u8 {
+        match self {
+            Self::I64 => 0,
+            Self::Float(format) => 1 + format.semantic_tag(),
+        }
+    }
+
+    pub const fn from_semantic_tag(tag: u8) -> Option<Self> {
+        if tag == 0 {
+            return Some(Self::I64);
+        }
+        match float::FloatFormat::from_semantic_tag(tag - 1) {
+            Some(format) => Some(Self::Float(format)),
+            None => None,
+        }
+    }
+}
+
 /// Signed fixed-point thousandths.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Milli(pub i32);

@@ -1,5 +1,6 @@
+use arcweft_agent_protocol::image::AgentImageScope;
 use arcweft_agent_repl::command::{
-    ReplCommandDiagnostic, ReplCommandEffect, ReplCommandId, ReplCommandStatus,
+    ReplCommandDiagnostic, ReplCommandEffect, ReplCommandId, ReplCommandStatus, ReplTracePolicy,
 };
 use serde_json::Value;
 
@@ -51,15 +52,7 @@ pub(super) enum CliInspectionKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CliCaptureCommand {
-    pub(super) target: CliCaptureTarget,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum CliCaptureTarget {
-    Viewport,
-    View { id: String },
-    Layer { id: String },
-    Object { id: String },
+    pub(super) target: AgentImageScope,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,7 +75,8 @@ pub(super) struct CliConnectCommand {
     pub(super) target: CliConnectTarget,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum CliConnectTarget {
     Current,
     Source {
@@ -151,7 +145,7 @@ pub(super) enum CliReplCommandEvidence {
         value: Value,
     },
     Capture {
-        target: CliCaptureTarget,
+        target: AgentImageScope,
         value: Value,
     },
     Query {
@@ -199,6 +193,21 @@ impl CliReplCommandSpan {
 }
 
 impl CliReplCommand {
+    pub(super) fn trace_rejection(
+        &self,
+        command_id: ReplCommandId,
+        policy: ReplTracePolicy,
+    ) -> Option<CliReplCommandResult> {
+        let name = self.name();
+        let diagnostic = policy.command_rejection(name, self.effect())?;
+        Some(CliReplCommandResult::rejected(
+            command_id,
+            name,
+            CliReplCommandEvidence::Empty,
+            diagnostic.with_field(name),
+        ))
+    }
+
     #[must_use]
     pub(super) const fn new(anchor: CliReplCommandSpan, kind: CliReplCommandKind) -> Self {
         Self { anchor, kind }
@@ -271,28 +280,6 @@ impl CliInspectionKind {
             Self::Ast => "ast",
             Self::Hir => "hir",
             Self::Bytecode => "bytecode",
-        }
-    }
-}
-
-impl CliCaptureTarget {
-    #[must_use]
-    pub(super) fn to_repl_arg(&self) -> String {
-        match self {
-            Self::Viewport => String::new(),
-            Self::View { id } => format!("view {id}"),
-            Self::Layer { id } => format!("layer {id}"),
-            Self::Object { id } => format!("object {id}"),
-        }
-    }
-
-    #[must_use]
-    pub(super) fn label(&self) -> String {
-        match self {
-            Self::Viewport => "viewport".to_owned(),
-            Self::View { id } => format!("view:{id}"),
-            Self::Layer { id } => format!("layer:{id}"),
-            Self::Object { id } => format!("object:{id}"),
         }
     }
 }

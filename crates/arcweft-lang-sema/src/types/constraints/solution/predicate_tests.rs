@@ -497,7 +497,7 @@ fn predicate_binders_survive_known_scheme_substitution_and_bounded_copy() {
     let TypeKind::Function { params, .. } = &projected else {
         unreachable!()
     };
-    assert_eq!(params, &[replacement.clone()]);
+    assert_eq!(params, std::slice::from_ref(&replacement));
     assert!(projected.semantic_identity_digest().is_ok());
     for budget in 0..65_536 - budget.0 {
         assert!(

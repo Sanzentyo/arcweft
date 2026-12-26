@@ -7,14 +7,26 @@
 
 mod dispatch;
 mod format;
+mod inspection;
 mod parse;
 mod protocol;
 mod types;
 
 pub(super) use self::dispatch::{CliReplCommandContext, dispatch_cli_repl_command};
-pub(super) use self::format::{CliReplCommandFormattedOutput, CliReplLocalCommandFormatter};
+pub(super) use self::format::human_cli_command;
 pub(super) use self::parse::{AgentReplParsedInput, parse_agent_repl_input};
 pub(super) use self::protocol::{
-    CliReplCommandJsonOptions, cli_repl_command_result_json, cli_repl_protocol_unavailable_result,
+    cli_repl_command_result_json, cli_repl_protocol_unavailable_result,
 };
-pub(super) use self::types::{CliReplCommand, CliReplCommandResult};
+pub(super) use self::types::CliReplCommand;
+
+pub(super) use parse::CliConnectError;
+
+pub(super) fn parse_connection(
+    target: &str,
+    options: &super::AgentReplOptions,
+) -> Result<Option<super::repl::AgentReplConnection>, CliConnectError> {
+    target
+        .parse::<types::CliConnectTarget>()?
+        .into_agent_repl_connection(options)
+}

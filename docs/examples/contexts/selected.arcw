@@ -1,0 +1,5 @@
+flow example(maybe_route: Option<Ref<Flow>>) {
+    // @example
+}
+
+flow title() {}

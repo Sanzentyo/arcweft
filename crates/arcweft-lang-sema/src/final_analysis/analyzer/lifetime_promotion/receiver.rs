@@ -501,8 +501,7 @@ impl<'a> ReceiverBorrowQuery<'a> {
             | TypeKind::U64
             | TypeKind::U128
             | TypeKind::USize
-            | TypeKind::F32
-            | TypeKind::F64
+            | TypeKind::Float(_)
             | TypeKind::String
             | TypeKind::Char
             | TypeKind::Bytes

@@ -1414,11 +1414,12 @@ fn validate_environment_record(
     {
         TypeKind::AcceptedNominal(crate::types::AcceptedNominalType::new(id.clone(), []))
     } else {
-        direct_type_name(id.canonical_path())
-            .map(|name| {
+        direct_type_name(id.canonical_path()).map_or_else(
+            || record.ty().clone(),
+            |name| {
                 TypeKind::primitive_name(name).unwrap_or_else(|| TypeKind::Named(name.to_owned()))
-            })
-            .unwrap_or_else(|| record.ty().clone())
+            },
+        )
     };
     let expected = expected_type.semantic_identity_digest()?;
     let actual = record.ty().semantic_identity_digest()?;
@@ -1537,11 +1538,15 @@ pub(crate) fn standard_reduction_record(
     .then_some(record)
 }
 
-pub(crate) fn standard_agent_error_type() -> TypeKind {
-    standard_opaque_record(RUNTIME_STANDARD_AGENT_ERROR, AcceptedNominalOrigin::Domain)
-        .expect("AgentError has valid fixed standard opaque evidence")
+pub(crate) fn standard_opaque_atom_type(spec: RuntimeStandardOpaqueTypeSpec) -> TypeKind {
+    standard_opaque_record(spec, AcceptedNominalOrigin::Domain)
+        .expect("standard opaque atom has valid fixed evidence")
         .try_instantiate([])
-        .expect("AgentError is a zero-argument standard opaque nominal")
+        .expect("standard opaque atom has no generic arguments")
+}
+
+pub(crate) fn standard_agent_error_type() -> TypeKind {
+    standard_opaque_atom_type(RUNTIME_STANDARD_AGENT_ERROR)
 }
 
 pub(crate) fn standard_arc_error_type() -> TypeKind {
@@ -1549,10 +1554,7 @@ pub(crate) fn standard_arc_error_type() -> TypeKind {
         .iter()
         .find(|spec| spec.path() == ["ArcError"])
         .expect("ArcError has a fixed standard opaque producer");
-    standard_opaque_record(*spec, AcceptedNominalOrigin::Domain)
-        .expect("ArcError has valid fixed standard opaque evidence")
-        .try_instantiate([])
-        .expect("ArcError is a zero-argument standard opaque nominal")
+    standard_opaque_atom_type(*spec)
 }
 
 pub(crate) fn standard_dialogue_content_type() -> TypeKind {
@@ -1616,44 +1618,43 @@ fn is_reserved_path(path: &TypePath) -> bool {
                 | BuiltinTypeConstructor::SlotRef
                 | BuiltinTypeConstructor::PresentationResource(_)
         ) && constructor.spelling() == segment.as_str()
-    }) || matches!(
-        segment.as_str(),
-        "bool"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "String"
-            | "char"
-            | "Bytes"
-            | "Unit"
-            | "Never"
-            | "Vec"
-            | "Slice"
-            | "Seq"
-            | "Option"
-            | "Probe"
-            | "ThreadHandle"
-            | "Shared"
-            | "Array"
-            | "OrderedMap"
-            | "SortedMap"
-            | "BTreeMap"
-            | "Result"
-            | "Need"
-            | "Stream"
-            | "Ref"
-    )
+    }) || arcweft_primitives::float::FloatFormat::parse(segment.as_str()).is_some()
+        || matches!(
+            segment.as_str(),
+            "bool"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "String"
+                | "char"
+                | "Bytes"
+                | "Unit"
+                | "Never"
+                | "Vec"
+                | "Slice"
+                | "Seq"
+                | "Option"
+                | "Probe"
+                | "ThreadHandle"
+                | "Shared"
+                | "Array"
+                | "OrderedMap"
+                | "SortedMap"
+                | "BTreeMap"
+                | "Result"
+                | "Need"
+                | "Stream"
+                | "Ref"
+        )
 }
 
 fn scope_matches(

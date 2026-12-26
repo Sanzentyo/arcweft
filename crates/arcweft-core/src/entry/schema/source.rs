@@ -167,7 +167,7 @@ impl<'a> PreparedRuntimeSchemaSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 1)?;
             let footprint = reading::inspect(bytes, limits)?;
             Ok(Self {
                 bytes,
@@ -192,7 +192,7 @@ impl<'a> PreparedRuntimeSchemaSource<'a> {
     ) -> Result<RuntimeTypeSchema, Error> {
         meter.status()?;
         let result = (|| {
-            charge(meter, self.bytes.len())?;
+            meter.charge_source_passes(self.bytes.len(), 1)?;
             // The borrowed immutable packet already passed every metadata,
             // child inventory, depth and allocation check. Reconstruction
             // cannot publish a partial schema or bypass an owning constructor.
@@ -215,8 +215,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(u64::try_from(bytes).map_err(|_| Error::Arithmetic)?)?;
-    Ok(())
 }

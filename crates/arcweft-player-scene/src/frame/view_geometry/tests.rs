@@ -547,3 +547,61 @@ fn native_pointer_conversion_floors_to_milli_without_zero_fallback() {
         })
     );
 }
+
+#[test]
+fn profiled_geometry_and_text_are_identical_to_unmeasured_preparation() {
+    use arcweft_profile::{Phase, Profile, Recorder};
+    let fixture = GeometryFixture::text(120_000);
+    let input = InputController::default();
+    let planner = planner_with_fonts();
+    let expected = planner
+        .prepare_candidate(&input, fixture.request())
+        .unwrap();
+    let mut profile = Profile::default();
+    let tick = std::cell::Cell::new(0_u32);
+    let clock = || {
+        tick.set(tick.get() + 1);
+        f64::from(tick.get())
+    };
+    let mut recorder = Recorder::new(&clock, &mut profile);
+    let measured = planner
+        .prepare_candidate_recording_profile(&input, fixture.request(), Some(&mut recorder))
+        .unwrap();
+    let node = ViewStyleNodeKey::new(ViewMountId::from_raw(1), Vec::new(), 0);
+    assert_eq!(
+        measured.view_geometry().final_geometry(&node),
+        expected.view_geometry().final_geometry(&node)
+    );
+    assert_eq!(
+        measured.prepared().prepared_text_owners(),
+        expected.prepared().prepared_text_owners()
+    );
+    for phase in [
+        Phase::StyleResolution,
+        Phase::ViewLayout,
+        Phase::ViewGeometry,
+        Phase::SceneGeometry,
+        Phase::ControlText,
+        Phase::ViewText,
+    ] {
+        let timing = profile
+            .phases
+            .timing(phase)
+            .unwrap_or_else(|| panic!("missing {phase:?}"));
+        assert_eq!(timing.samples, 1);
+        assert!(timing.total_millis > 0.0);
+    }
+    assert!(
+        profile
+            .phases
+            .timing(Phase::ViewGeometry)
+            .unwrap()
+            .total_millis
+            > profile
+                .phases
+                .timing(Phase::ViewLayout)
+                .unwrap()
+                .total_millis
+    );
+    assert_eq!(planner.view_geometry.generation().value(), 0);
+}

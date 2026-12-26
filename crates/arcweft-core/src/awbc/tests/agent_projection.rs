@@ -130,7 +130,7 @@ fn every_agent_leaf_reifies_with_its_existing_semantic_identity() {
         )];
         assert_eq!(program.checked_type(AwbcTypeId(0)).unwrap(), expected);
         let mut encoder = crate::pattern::RuntimeSemanticTypeIdentityEncoder::new();
-        encoder.write_tag(21);
+        encoder.write_tag(crate::pattern::RuntimeSemanticTypeTag::CheckedAgent);
         encoder.write_u8(tag);
         assert_eq!(expected.semantic_identity_digest(), encoder.finish());
     }

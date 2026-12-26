@@ -4,7 +4,6 @@ use super::*;
 use crate::effect_row::prepared::{
     PreparedEffectPredicate, PreparedEffectReadView, PreparedEffectRow, SourceEffectParameter,
 };
-use crate::types::GenericEffectReference;
 use crate::types::constraints::{ConstraintGenericParameterId, references};
 
 pub(in crate::types::constraints) struct AdmittedConstraintFunctionHeader<'a, D: ConstraintDomain>(

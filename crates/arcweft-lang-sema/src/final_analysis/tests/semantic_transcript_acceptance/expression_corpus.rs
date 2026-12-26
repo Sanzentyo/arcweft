@@ -1,6 +1,5 @@
 use super::*;
 
-#[path = "contextual_expressions.rs"]
 mod contextual_expressions;
 
 fn entry_reference_match_source(first: &str, second: &str) -> String {
@@ -223,6 +222,7 @@ expression_family_inventory!(ValueResolutionFamily for CheckedValueResolution, {
     CheckedValueResolution::PresentationAddress(_) => PresentationAddress => Accepted,
     CheckedValueResolution::Entry(_) => Entry => Accepted,
     CheckedValueResolution::Registered(_) => Registered => Accepted,
+    CheckedValueResolution::StandardFloat(_) => StandardFloat => Accepted,
     CheckedValueResolution::Constant(_) => Constant => Accepted,
 });
 
@@ -698,6 +698,16 @@ fn expression_corpus_rows() -> Vec<ExpressionCorpusRow> {
             shapes: &[ExprShapeFamily::ViewBodyApplication, ExprShapeFamily::Block, ExprShapeFamily::Match],
             resolutions: &[ExpressionResolutionFamily::ViewCall],
             values: &[ValueResolutionFamily::Local],
+            selects: &[],
+        },
+        ExpressionCorpusRow {
+            name: "standard float constants",
+            exact_path_families: false,
+            source: "fn root(flag: bool) -> f64 { match flag { true => std.f64.pi, false => std.f64.epsilon } }".to_owned(),
+            fixture: ExpressionCorpusFixture::Standard,
+            shapes: &[ExprShapeFamily::Match, ExprShapeFamily::Select],
+            resolutions: &[ExpressionResolutionFamily::Value],
+            values: &[ValueResolutionFamily::StandardFloat],
             selects: &[],
         },
         ExpressionCorpusRow {
@@ -1627,7 +1637,10 @@ fn checked_match_transcript_reaches_pending_progress_field_facts() {
     );
     for (field, ty) in ratio_facts {
         assert_eq!(field, &crate::types::ProgressField::Ratio);
-        assert_eq!(ty, &TypeKind::F32);
+        assert_eq!(
+            ty,
+            &TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+        );
     }
 
     let label_world = super::fixture(&progress_field_match_source("label"), None);
@@ -1643,7 +1656,9 @@ fn checked_match_transcript_reaches_pending_progress_field_facts() {
         assert_eq!(ty, &TypeKind::Option(Box::new(TypeKind::String)));
     }
     assert_ne!(
-        TypeKind::<crate::types::CanonicalEffects>::F32,
+        TypeKind::<crate::types::CanonicalEffects>::Float(
+            arcweft_primitives::float::FloatFormat::F32
+        ),
         TypeKind::Option(Box::new(TypeKind::String))
     );
     assert_ne!(ratio.semantic_digest, label.semantic_digest);

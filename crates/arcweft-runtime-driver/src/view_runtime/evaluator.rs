@@ -64,6 +64,7 @@ const VIEW_RECURSION_LIMIT: usize = 64;
 
 #[derive(Debug)]
 struct EvaluationFailure {
+    cause: Option<super::BundleViewDiagnosticCause>,
     code: BundleViewDiagnosticCode,
     instruction: Option<u32>,
     message: String,
@@ -77,9 +78,22 @@ impl EvaluationFailure {
     ) -> Self {
         Self {
             code,
+            cause: None,
             instruction: instruction.and_then(|value| u32::try_from(value).ok()),
             message: message.into(),
         }
+    }
+
+    fn in_expression(
+        mut self,
+        expression: &arcweft_view::ViewExpressionProgram,
+        trap: Option<arcweft_core::awbc::schema::AwbcTrapCode>,
+    ) -> Self {
+        self.cause = Some(super::BundleViewDiagnosticCause::Expression {
+            program: expression.program,
+            trap,
+        });
+        self
     }
 
     fn value(instruction: Option<usize>, error: &ViewValueEvaluationError) -> Self {
@@ -100,11 +114,14 @@ impl EvaluationFailure {
     }
 
     fn style_scope(instruction: Option<usize>, error: ViewStyleScopeError) -> Self {
-        Self::new(
-            BundleViewDiagnosticCode::InvalidControlFlow,
-            instruction,
-            error.to_string(),
-        )
+        Self {
+            cause: Some(super::BundleViewDiagnosticCause::StyleScope { reason: error }),
+            ..Self::new(
+                BundleViewDiagnosticCode::InvalidControlFlow,
+                instruction,
+                error.to_string(),
+            )
+        }
     }
 }
 
@@ -314,9 +331,17 @@ fn dialogue_view_runtime_value(
     )?;
     let action =
         RuntimeDialogueActionToken::from_target(input.state.primary_action.target).runtime_value();
-    RuntimeDialogueViewValue::try_new(character, content, occurrence, stage, reveal, action)
-        .map(RuntimeDialogueViewValue::into_runtime_value)
-        .map_err(|error| error.to_string())
+    RuntimeDialogueViewValue::try_new(
+        character,
+        content,
+        occurrence,
+        stage,
+        reveal,
+        action,
+        input.state.read,
+    )
+    .map(RuntimeDialogueViewValue::into_runtime_value)
+    .map_err(|error| error.to_string())
 }
 
 fn derive_handler_route_id(
@@ -388,6 +413,7 @@ fn reconcile_root_handles<'a>(
             mount: None,
             view: Some(handle.resource_id.clone()),
             instruction: None,
+            cause: None,
             message: format!(
                 "presentation handle `{}` collides with a retained dialogue occurrence",
                 handle.id
@@ -439,10 +465,6 @@ impl BundleViewRuntime {
     }
 
     /// Reconciles ordinary handles together with typed dialogue View occurrences.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "frame reconciliation keeps ordered handle lifecycle, retained mounts, dialogue roots, and evaluation commit in one atomic orchestration"
-    )]
     pub fn evaluate_with_dialogue<'a>(
         &mut self,
         handles: &[PresentationHandleRecord],
@@ -486,6 +508,7 @@ impl BundleViewRuntime {
                         mount: None,
                         view: None,
                         instruction: None,
+                        cause: None,
                         message: error.to_string(),
                     }],
                 };
@@ -510,6 +533,16 @@ impl BundleViewRuntime {
             Ok::<(), crate::presentation_projection::PresentationProjectionError>(())
         })();
         if let Err(error) = ingress {
+            let cause = match &error {
+                crate::presentation_projection::PresentationProjectionError::Resource(
+                    arcweft_core::value::AwbcRuntimeValueSnapshotError::Resource(
+                        arcweft_core::entry::RuntimeSchemaError::BudgetExceeded { budget },
+                    ),
+                ) => Some(super::BundleViewDiagnosticCause::InputBudget {
+                    budget: (*budget).to_owned(),
+                }),
+                _ => None,
+            };
             return BundleViewFrame {
                 mounts: Vec::new(),
                 diagnostics: vec![BundleViewDiagnostic {
@@ -518,6 +551,7 @@ impl BundleViewRuntime {
                     mount: None,
                     view: None,
                     instruction: None,
+                    cause,
                     message: error.to_string(),
                 }],
             };
@@ -614,6 +648,7 @@ impl BundleViewRuntime {
                         mount: None,
                         view: Some(handle.resource_id.clone()),
                         instruction: None,
+                        cause: None,
                         message: format!(
                             "presentation handle `{}` references missing View definition `{}`",
                             handle.id, handle.resource_id
@@ -632,6 +667,7 @@ impl BundleViewRuntime {
                         mount: None,
                         view: Some(handle.resource_id.clone()),
                         instruction: None,
+                        cause: None,
                         message: format!(
                             "presentation handle `{}` references missing View definition `{}`",
                             handle.id, handle.resource_id
@@ -720,6 +756,7 @@ impl BundleViewRuntime {
                 mount: None,
                 view: None,
                 instruction: None,
+            cause: None,
                 message: format!(
                     "pending View axis seed for `{handle}` was discarded because the handle resolved to a non-View resource"
                 ),
@@ -1205,7 +1242,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
         instruction: usize,
         expression: &arcweft_view::ViewExpressionProgram,
     ) -> Result<RuntimeValue, EvaluationFailure> {
-        let failure = |message: String| {
+        let expression_failure = |message: String, trap| {
             EvaluationFailure::new(
                 BundleViewDiagnosticCode::InvalidValueProgram,
                 None,
@@ -1214,7 +1251,9 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                     definition.public_id, expression.program
                 ),
             )
+            .in_expression(expression, trap)
         };
+        let failure = |message| expression_failure(message, None);
         let ViewProgramRuntimeAuthority::Awbc(program) = self.program_runtime else {
             return Err(failure("no admitted Core program authority".to_owned()));
         };
@@ -1225,14 +1264,16 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
         );
         let mut candidates = Vec::with_capacity(expression.inputs.len());
         for input in expression.inputs.iter() {
-            let value = self.resolve_execution_input(
-                handle,
-                definition,
-                mounted,
-                instruction,
-                *input,
-                BundleViewDiagnosticCode::InvalidValueProgram,
-            )?;
+            let value = self
+                .resolve_execution_input(
+                    handle,
+                    definition,
+                    mounted,
+                    instruction,
+                    *input,
+                    BundleViewDiagnosticCode::InvalidValueProgram,
+                )
+                .map_err(|error| error.in_expression(expression, None))?;
             Self::admit_execution_input(definition, *input, &value, &mut admission)
                 .map_err(|error| failure(error.to_string()))?;
             candidates.push(value);
@@ -1247,12 +1288,13 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
             );
             inputs.push(value);
         }
-        let budget_failure = |_error: FxEvaluationError| {
+        let budget_failure = || {
             EvaluationFailure::new(
                 BundleViewDiagnosticCode::EvaluationBudgetExceeded,
                 None,
                 "View expression exhausted its shared frame value budget",
             )
+            .in_expression(expression, None)
         };
         if let Some(cached) = mounted.expression_evaluations.get(&expression.program)
             && std::sync::Arc::ptr_eq(&cached.owner, &program.program_arc())
@@ -1269,7 +1311,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
                 .map_err(|error| failure(error.to_string()))?;
             self.value_budget
                 .charge_operations(cached.operations, instruction)
-                .map_err(budget_failure)?;
+                .map_err(|_| budget_failure())?;
             return cached
                 .result
                 .copy_unrestricted_runtime_value_for_program_with_limits(
@@ -1282,7 +1324,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
         if limit == 0 {
             self.value_budget
                 .charge_operations(1, instruction)
-                .map_err(budget_failure)?;
+                .map_err(|_| budget_failure())?;
         }
         let mut executor =
             arcweft_core::awbc::product_step::AwbcProductStepExecutor::for_admitted_program_invocation(
@@ -1309,13 +1351,18 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
             .map_err(|_| failure("evaluation operation count overflows".to_owned()))?;
         self.value_budget
             .charge_operations(operations, instruction)
-            .map_err(budget_failure)?;
+            .map_err(|_| budget_failure())?;
         if output.stop_reason == arcweft_core::step::RuntimeStepStopReason::BudgetExhausted {
-            return Err(EvaluationFailure::new(
-                BundleViewDiagnosticCode::EvaluationBudgetExceeded,
-                None,
-                "View expression exhausted its shared frame value budget",
-            ));
+            return Err(budget_failure());
+        }
+        if let Some(arcweft_core::awbc::fiber::FiberTerminalValue::Trapped(trap)) =
+            &executor.compact_fiber().terminal
+        {
+            let message = trap
+                .message
+                .clone()
+                .unwrap_or_else(|| format!("AWBC trap {:?}", trap.code));
+            return Err(expression_failure(message, Some(trap.code)));
         }
         if !output.output.diagnostics.is_empty()
             || output.output.requests != Default::default()
@@ -1328,10 +1375,11 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
             || !output.output.root_transitions.is_empty()
             || !output.output.root_commands.is_empty()
         {
-            return Err(failure(format!(
-                "expression did not complete purely: {:?}",
-                output.output
-            )));
+            let message = output.output.diagnostics.first().map_or_else(
+                || "expression produced a non-value result".to_owned(),
+                |diagnostic| diagnostic.message.clone(),
+            );
+            return Err(failure(message));
         }
         let type_instantiation = executor
             .compact_fiber()
@@ -2873,6 +2921,7 @@ impl<B: RuntimeCallBackend> ViewEvaluator<'_, B> {
             mount,
             view: Some(view.as_str().to_owned()),
             instruction: failure.instruction,
+            cause: failure.cause,
             message: failure.message,
         });
     }

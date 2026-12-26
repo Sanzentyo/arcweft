@@ -751,7 +751,9 @@ impl CapturePlan {
                         );
                     }
                     (RasterScope::WholeFrame, CaptureAttachment::Mask) => {
-                        rgba.chunks_exact_mut(4)
+                        rgba.as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
                             .for_each(|pixel| pixel.copy_from_slice(&[u8::MAX; 4]));
                     }
                     (RasterScope::Regions(regions), CaptureAttachment::Color) => {
@@ -1171,8 +1173,7 @@ fn prepared_text_coverage_frame(
         for (index, paint) in item.paint.glyphs.iter_mut().enumerate() {
             let selected = text == selection.text()
                 && u32::try_from(index)
-                    .ok()
-                    .is_some_and(|glyph| selection.glyph_indices().binary_search(&glyph).is_ok());
+                    .is_ok_and(|glyph| selection.glyph_indices().binary_search(&glyph).is_ok());
             paint.visible &= selected;
             if selected {
                 paint.color = TextColor::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX);

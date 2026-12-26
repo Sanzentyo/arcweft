@@ -57,7 +57,7 @@ impl StyleSyntaxName {
                     AuthoredIdRoot::Relative { parent_depth: 0 },
                     authored_segments,
                 )),
-                SyntaxIdRefShape::new(false, false, 0, segment_count),
+                SyntaxIdRefShape::implicit(segment_count),
             ),
         })
     }
@@ -81,7 +81,7 @@ impl StyleSyntaxNameIssue {
         };
         SyntaxIdRefSyntax::new(
             Err(SyntaxIdRefIssue::InvalidSegment { ordinal }),
-            SyntaxIdRefShape::new(false, false, 0, dotted_component_count),
+            SyntaxIdRefShape::implicit(dotted_component_count),
         )
     }
 }
@@ -281,7 +281,7 @@ impl PendingStyleName {
             } => issue.invalid_token_id(*dotted_component_count),
             Self::Missing { .. } => SyntaxIdRefSyntax::new(
                 Err(SyntaxIdRefIssue::MissingSuffix),
-                SyntaxIdRefShape::new(false, false, 0, 0),
+                SyntaxIdRefShape::implicit(0),
             ),
         }
     }

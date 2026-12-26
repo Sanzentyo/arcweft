@@ -98,7 +98,9 @@ impl CandidateValidationCursor<'_, '_> {
         if metadata.origin() != &HirOrigin::Synthetic(key)
             || metadata.source_site() != &site
             || payload.scope() != scope
-            || self.source_index_has_typed_owner(SyntheticOwner::Pattern(owner))
+            || self
+                .source_index
+                .has_typed_owner(SyntheticOwner::Pattern(owner))
             || !self
                 .expected
                 .provenance
@@ -565,7 +567,9 @@ impl CandidateValidationCursor<'_, '_> {
             || payload.annotation() != annotation
             || payload.is_mutable_binding() != mutable
             || payload.is_poisoned() != poisoned
-            || self.source_index_has_typed_owner(SyntheticOwner::Local(expected))
+            || self
+                .source_index
+                .has_typed_owner(SyntheticOwner::Local(expected))
             || !self
                 .expected
                 .provenance

@@ -1,3 +1,4 @@
+use arcweft_compiler::project::ProjectCompileDiagnostic;
 use std::sync::Arc;
 
 use arcweft_compiler::source::compile_source;
@@ -14,6 +15,124 @@ use arcweft_core::{
     step::{RuntimeStepBudget, RuntimeStepInput, RuntimeStepMode, RuntimeStepOptions},
 };
 use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
+
+#[test]
+fn flow_contract_requires_all_reachable_exits_to_supply_the_result() {
+    for body in [
+        "",
+        "let n = 0i32",
+        "if flag { return 1i32 }",
+        "loop { break }",
+    ] {
+        let source = format!("flow decide(flag: bool) -> i32 {{ {body} }}");
+        let error = compile_source(&source).expect_err("a reachable end cannot supply i32");
+        let diagnostic = error
+            .project()
+            .diagnostics()
+            .iter()
+            .map(ProjectCompileDiagnostic::diagnostic)
+            .find(|diagnostic| {
+                diagnostic
+                    .code()
+                    .is_some_and(|code| code.as_str() == "sema.flow.fallthrough")
+            })
+            .unwrap_or_else(|| panic!("{source}: {error:?}"));
+        let [end, declaration, path @ ..] = diagnostic.labels() else {
+            panic!("expected exit and declaration labels: {diagnostic:?}")
+        };
+        assert_eq!(end.span().range().start(), source.len() - 1);
+        let result = declaration.span().range();
+        assert_eq!(&source[result.start()..result.end()], "i32");
+        let witness = path
+            .first()
+            .map(|label| &source[label.span().range().as_range()]);
+        match body {
+            "if flag { return 1i32 }" => assert_eq!(witness, Some("flag")),
+            "loop { break }" => assert_eq!(witness, Some("break")),
+            _ => assert!(path.is_empty()),
+        }
+    }
+    for body in [
+        "if flag { return 1i32 } else { return 2i32 }",
+        "if flag { goto @flow.next }; return 2i32",
+        "loop { if flag { return 1i32 } }",
+    ] {
+        let source = format!(
+            "flow decide(flag: bool) -> i32 {{ {body} }}\nflow next() -> i32 {{ return 9i32 }}"
+        );
+        compile_source(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+    }
+}
+
+#[test]
+fn match_coverage_is_independent_of_the_emitted_call_graph() {
+    for covered in [false, true] {
+        let missing = format!("match x {{ {covered} => 1i32 }}");
+        let both = format!("match x {{ {covered} => 1i32, {} => 0i32 }}", !covered);
+        for call in ["1i32", "answer(false)", "answer(true)"] {
+            let source = format!(
+                "pub fn answer(x: bool) -> i32 {{ {missing} }}\nentry cli @entry.main {{ goto @flow.main }}\nflow main() -> i32 {{ return {call} }}"
+            );
+            let error = compile_source(&source).expect_err("one boolean case is missing");
+            let diagnostic = error
+                .project()
+                .diagnostics()
+                .iter()
+                .map(ProjectCompileDiagnostic::diagnostic)
+                .find(|issue| {
+                    issue
+                        .code()
+                        .is_some_and(|code| code.as_str() == "sema.match.coverage")
+                })
+                .unwrap_or_else(|| panic!("{source}: {error:?}"));
+            assert_eq!(
+                &source[diagnostic.span().unwrap().range().as_range()],
+                missing
+            );
+            let complete = source.replace(&missing, &both);
+            compile_source(&complete).expect("both alternatives covered");
+        }
+    }
+}
+
+#[test]
+fn result_type_errors_include_the_authored_expression_and_declaration() {
+    for source in [
+        "flow main() -> i32 { let 名前 = \"🌙\"; return 3u32 }",
+        "fn main() -> i32 { return 3u32 }",
+        "fn main() -> i32 { 3u32 }",
+    ] {
+        let error =
+            compile_source(source).expect_err("a different signedness is not implicitly converted");
+        let diagnostic = error
+            .project()
+            .diagnostics()
+            .iter()
+            .map(ProjectCompileDiagnostic::diagnostic)
+            .find(|diagnostic| {
+                diagnostic
+                    .code()
+                    .is_some_and(|code| code.as_str() == "sema.type.mismatch")
+            })
+            .unwrap_or_else(|| panic!("{error:?}"));
+        let [value, declaration] = diagnostic.labels() else {
+            panic!("{diagnostic:?}")
+        };
+        assert_eq!(&source[value.span().range().as_range()], "3u32");
+        assert_eq!(&source[declaration.span().range().as_range()], "i32");
+        let [suggestion] = diagnostic.suggestions() else {
+            panic!("{diagnostic:?}")
+        };
+        let [edit] = suggestion.edits() else {
+            panic!("{suggestion:?}")
+        };
+        assert_eq!(&source[edit.span().range().as_range()], "u32");
+        assert_eq!(edit.replacement(), "i32");
+        let mut fixed = source.to_owned();
+        fixed.replace_range(edit.span().range().as_range(), edit.replacement());
+        compile_source(&fixed).expect("the suggested suffix resolves the mismatch");
+    }
+}
 
 fn source(arguments: &str) -> String {
     format!(

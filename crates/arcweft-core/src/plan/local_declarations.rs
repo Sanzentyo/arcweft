@@ -192,9 +192,7 @@ impl RuntimeLocalDeclarationTableBuilder {
     }
 
     pub(crate) fn contains(&self, local: RuntimeLocalDeclarationId) -> bool {
-        usize::try_from(local.get().get() - 1)
-            .ok()
-            .is_some_and(|index| index < self.declarations.len())
+        usize::try_from(local.get().get() - 1).is_ok_and(|index| index < self.declarations.len())
     }
 
     #[cfg(test)]

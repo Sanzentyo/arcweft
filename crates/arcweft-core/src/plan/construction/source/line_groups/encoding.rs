@@ -1,9 +1,7 @@
 //! Counted emission of the original Line graph and its Flow Source bodies.
 //! Original node coordinates must describe the same dense preorder prefix.
 
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimeLineGroupSourceLimits, charge, limit, reading,
-};
+use super::{Counts, DOMAIN, Error, RuntimeLineGroupSourceLimits, limit, reading};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::line_task::{
     AudioCleanup, ChildCancelPolicy, ChildJoinPolicy, ChildTaskCleanup, LineTaskGroup,
@@ -14,42 +12,14 @@ use crate::plan::{FlowOp, RuntimePlan};
 use crate::runtime_id::RuntimeLineTaskNodeId;
 use crate::task::semantic::TaskSemanticMeter;
 
-pub(in crate::plan) struct EncodedRuntimeLineGroupSources {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeLineGroupSources {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimePlan {
     pub(in crate::plan) fn encode_line_group_sources(
         &self,
         limits: RuntimeLineGroupSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeLineGroupSources, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let groups = self.line_task_groups().len();
@@ -64,7 +34,7 @@ impl RuntimePlan {
                 cursor.group(&mut counts, resources, meter, false)?;
                 cursor.finish()?;
             }
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 1)?;
             let mut output = Writer::with_capacity(length);
             output.raw(DOMAIN)?;
             output.byte(1)?;
@@ -79,10 +49,14 @@ impl RuntimePlan {
             }
             debug_assert_eq!(output.bytes.len(), length);
             debug_assert_eq!(emitted.footprint, counts.footprint);
-            Ok(EncodedRuntimeLineGroupSources {
-                bytes: output.bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(
+                output.bytes,
+                super::super::SourceFootprint {
+                    nodes: counts.footprint.nodes,
+                    elements: counts.footprint.elements,
+                    storage: counts.footprint.storage,
+                },
+            ))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

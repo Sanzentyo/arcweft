@@ -16,11 +16,11 @@ pub struct CborCodec;
 
 impl Codec for CborCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("cbor")
+        FormatId::new(arcweft_data::DataFormat::Cbor.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/cbor"]
+        arcweft_data::DataFormat::Cbor.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -63,6 +63,10 @@ impl Codec for CborCodec {
     }
 }
 
+// Arcweft data uses a tagged 16-byte little-endian payload. A byte
+// string without this tag is always ordinary binary data.
+const BINARY128_TAG: u64 = 60000;
+
 fn raw_to_cbor(raw: RawValue) -> Result<CborValue> {
     Ok(match raw {
         RawValue::Null => CborValue::Null,
@@ -72,6 +76,12 @@ fn raw_to_cbor(raw: RawValue) -> Result<CborValue> {
         ),
         RawValue::Unsigned(value) => CborValue::Integer(
             CborInteger::try_from(value).map_err(|_| integer_range_error("unsigned integer"))?,
+        ),
+        RawValue::F16(value) => CborValue::Float(f64::from(value)),
+        RawValue::BF16(value) => CborValue::Float(value.to_f64()),
+        RawValue::F128(value) => CborValue::Tag(
+            BINARY128_TAG,
+            Box::new(CborValue::Bytes(value.to_le_bytes().to_vec())),
         ),
         RawValue::F32(value) => CborValue::Float(f64::from(value)),
         RawValue::F64(value) => CborValue::Float(value),
@@ -139,10 +149,23 @@ where
         CborHeader::Text(len) => read_cbor_text(decoder, budget, len)?,
         CborHeader::Array(len) => read_cbor_seq(decoder, budget, len)?,
         CborHeader::Map(len) => read_cbor_map(decoder, budget, len)?,
+        CborHeader::Tag(BINARY128_TAG) => {
+            if !matches!(
+                decoder.pull().map_err(cbor_error)?,
+                CborHeader::Bytes(Some(16))
+            ) {
+                return Err(DataError::new(
+                    DataErrorKind::InvalidEncoding,
+                    "expected 16 bytes for CBOR f128",
+                ));
+            }
+            budget.bytes_len(16)?;
+            let mut bytes = [0; 16];
+            CborRead::read_exact(decoder, &mut bytes).map_err(cbor_error)?;
+            RawValue::F128(arcweft_data::F128::from_le_bytes(bytes))
+        }
         CborHeader::Tag(_) => {
-            return Err(DataError::unsupported(
-                "CBOR tag values are not supported by Arcweft data",
-            ));
+            return Err(DataError::unsupported("unknown Arcweft CBOR tag"));
         }
         CborHeader::Break => {
             return Err(DataError::new(

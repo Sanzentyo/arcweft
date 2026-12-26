@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RuntimeAwbcSourceTypeField {
+pub enum RuntimeAwbcSourceTypeField {
     Row,
     Identity,
     Scope,
@@ -32,8 +32,8 @@ pub(crate) enum RuntimeAwbcSourceTypeField {
     Codec,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RuntimeAwbcSourceTypeError {
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum RuntimeAwbcSourceTypeError {
     #[error("original or executable Source has no semantic type {identity:?}")]
     Missing {
         identity: crate::pattern::RuntimeSemanticTypeId,
@@ -137,7 +137,7 @@ impl<'program, 'work> RuntimeAwbcSourceTypeRelation<'program, 'work> {
         };
         if let (Some(expected), Some(actual)) = (expected, actual) {
             let count = self.meter.checked_count_sum(expected.len(), actual.len())?;
-            self.meter.charge_work((count as u64).div_ceil(32))?;
+            self.meter.charge_source_passes(count, 1)?;
         }
         self.require(pair, field, expected == actual)
     }
@@ -334,14 +334,13 @@ impl<'program, 'work> RuntimeAwbcSourceTypeRelation<'program, 'work> {
         use RuntimeAwbcSourceTypeField as Field;
         use RuntimePlanTypeProjection as P;
         let equal = match (source, code) {
+            (P::Float(a), A::Float(b)) => a == b,
             (P::PresentationResource(expected), A::PresentationResource(actual)) => {
                 expected == actual
             }
             (P::Never, A::Never)
             | (P::Unit, A::Unit)
             | (P::Bool, A::Bool)
-            | (P::F32, A::F32)
-            | (P::F64, A::F64)
             | (P::String, A::String)
             | (P::Color, A::Color)
             | (P::Char, A::Char)

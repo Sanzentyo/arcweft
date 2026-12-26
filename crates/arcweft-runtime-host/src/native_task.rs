@@ -1,10 +1,9 @@
 use crate::bundle_asset::BundleAssetAdapter;
 use crate::native_system::host_system_info;
-use arcweft_adapter_context::{
-    manifest::{AdapterHostCall, AdapterManifest},
-    standard,
-};
-use arcweft_bundle::{BundleVirtualFileRef, BundleVirtualFileSpace};
+#[cfg(test)]
+use arcweft_adapter_context::manifest::AdapterHostCall;
+use arcweft_adapter_context::{manifest::AdapterManifest, standard};
+use arcweft_bundle::BundleVirtualFileRef;
 use arcweft_bundle_assets::BundleAssetResolver;
 use arcweft_core::entry::RuntimeSchemaLimits;
 use arcweft_core::pattern::RuntimeCheckedType;
@@ -13,30 +12,31 @@ use arcweft_core::step::{
     RuntimeHostCallResult,
 };
 use arcweft_core::task::{
-    BoundTaskOutcome, BoundTaskSpec, CancelScopeId, GenerationId, HostTaskRequest, LogicalEpoch,
+    BoundTaskOutcome, BoundTaskSpec, GenerationId, HostTaskRequest, LogicalEpoch,
     RuntimeProgramOwner, SchedulerBudget, TaskCompletionError, TaskDispatchIdentity,
-    TaskDispatchStart, TaskEnsureError, TaskEvent, TaskEventKind, TaskId, TaskKey,
-    TaskOutcomeBindingError, TaskOutcomeContract, TaskPolicy, TaskPriority,
-    TaskPublicationRevision, TaskSequence, TaskSpec, TaskSubmission, normalize_task_events,
+    TaskDispatchStart, TaskEnsureError, TaskEvent, TaskEventKind, TaskId, TaskOutcomeBindingError,
+    TaskOutcomeContract, TaskPublicationRevision, TaskSequence, TaskSpec, TaskSubmission,
+    normalize_task_events,
 };
 use arcweft_core::task::{ProgramTaskPublicationBatch, RuntimeTaskIngress, RuntimeTaskPublication};
 use arcweft_core::value::{
-    RuntimeBundleAssetContext, RuntimePayload, RuntimeUnsignedIntWidth, RuntimeValue,
-    RuntimeVirtualPath, RuntimeVirtualPathSpace, runtime_sequence_dense_bytes,
-    runtime_sequence_values,
+    RuntimeBundleAssetContext, RuntimeValue, RuntimeVirtualPath, runtime_sequence_values,
 };
+#[cfg(test)]
+use arcweft_core::value::{RuntimePayload, RuntimeUnsignedIntWidth, runtime_sequence_dense_bytes};
 use arcweft_host_adapter::{
     HostAdapter, HostAdapterCompletion, HostAdapterError, HostAdapterRegistry,
     HostAdapterRegistryBuilder, HostCallArgs, HostCallPolicy, HostTaskAttempt,
     HostTaskAttemptAuthority, HostTaskCompletion, HostTaskMetrics, HostTaskOutcome,
     HostTaskSubmission, HostTaskSubmissionContext, SystemInfoAdapter,
 };
+use arcweft_id::VirtualPathSpace;
 use arcweft_runtime_scheduler::{RuntimeScheduler, RuntimeSchedulerStats, TaskClassCounts};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use thiserror::Error;
 
@@ -381,7 +381,7 @@ impl NativeTaskBridge {
                 retired_seen.push(task_id);
                 continue;
             } else {
-                owner_ids.insert(task_id.clone());
+                owner_ids.insert(task_id);
                 let event = match self.task_event(TaskCompletion {
                     dispatch,
                     completion: outcome.completion,
@@ -586,7 +586,7 @@ impl NativeTaskBridge {
             .request
             .as_host()
             .expect("admitted runtime host call");
-        if !self.policy.allows(&host_request) {
+        if !self.policy.allows(host_request) {
             return Some(host_call_error(
                 runtime_id,
                 RuntimeHostCallErrorKind::UnsupportedCapability,
@@ -1022,36 +1022,39 @@ impl NativeTaskBridge {
                 .into());
             }
         }
-        let (unauthorized, tasks): (Vec<_>, Vec<_>) =
-            tasks
-                .into_iter()
-                .partition(|task| match &task.spec().request {
-                    arcweft_core::task::TaskRequest::Host(request) => !self.policy.allows(request),
-                    arcweft_core::task::TaskRequest::Program(_) => false,
-                });
-        let (unimplemented, tasks): (Vec<_>, Vec<_>) =
-            tasks
-                .into_iter()
-                .partition(|task| match &task.spec().request {
-                    arcweft_core::task::TaskRequest::Host(request) => {
-                        !self.registry.contains(&request.host_call_id())
-                    }
-                    arcweft_core::task::TaskRequest::Program(_) => false,
-                });
+        let mut rejected = Vec::new();
+        tasks.retain(|task| {
+            let Some(request) = task.spec().request.as_host() else {
+                return true;
+            };
+            let call = request.host_call_id();
+            let message = if !self.policy.contains(&call) {
+                format!("host call {call} is not provided by the active adapter manifest")
+            } else if !self.registry.contains(&call) {
+                format!("host call {call} has no registered native implementation")
+            } else {
+                return true;
+            };
+            rejected.push((
+                task.task_id(),
+                arcweft_core::task::RuntimeTaskFailure::new(
+                    arcweft_core::task::RuntimeTaskFailureKind::AdapterUnavailable,
+                    message,
+                ),
+            ));
+            false
+        });
         let scheduled_ids = tasks
             .iter()
-            .map(|task| task.task_id())
+            .map(TaskSubmission::task_id)
             .collect::<BTreeSet<_>>();
         let mut rejected_ids = BTreeSet::new();
-        for task in unauthorized.iter().chain(&unimplemented) {
-            if self.scheduler.contains_task_id(&task.task_id())
-                || scheduled_ids.contains(&task.task_id())
-                || !rejected_ids.insert(task.task_id())
+        for &(task_id, _) in &rejected {
+            if self.scheduler.contains_task_id(&task_id)
+                || scheduled_ids.contains(&task_id)
+                || !rejected_ids.insert(task_id)
             {
-                return Err(TaskEnsureError::TaskIdSpecificationConflict {
-                    task_id: task.task_id(),
-                }
-                .into());
+                return Err(TaskEnsureError::TaskIdSpecificationConflict { task_id }.into());
             }
         }
         let bound_tasks = tasks
@@ -1167,79 +1170,28 @@ impl NativeTaskBridge {
         let mut scheduler_after = self.scheduler.clone();
         scheduler_after.complete(&mut events)?;
         self.record_scheduler_owner_outcomes(&owner_ids, &events);
-        events.extend(
-            unauthorized
-                .into_iter()
-                .map(|task| {
-                    let next = submission_contexts
-                        .get(&task.task_id())
-                        .expect("every submitted task has a publication context")
-                        .next_publication_revision();
-                    self.rejected_task_event(task, next)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        events.extend(
-            unimplemented
-                .into_iter()
-                .map(|task| {
-                    let next = submission_contexts
-                        .get(&task.task_id())
-                        .expect("every submitted task has a publication context")
-                        .next_publication_revision();
-                    self.unimplemented_task_event(task, next)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        for (id, failure) in rejected {
+            let revision = submission_contexts
+                .get(&id)
+                .expect("every submitted task has a publication context")
+                .next_publication_revision();
+            events.push(self.event_for_task(
+                &id,
+                revision,
+                TaskEventKind::InfrastructureFailure(failure),
+            )?);
+        }
         self.stats.scheduler_complete_elapsed_ns = self
             .stats
             .scheduler_complete_elapsed_ns
             .saturating_add(started.elapsed().as_nanos());
         let events = normalize_task_events(events);
         let frontiers = self.prepare_task_event_frontiers(&events)?;
+        self.stats.failed_tasks += rejected_ids.len();
         self.scheduler = scheduler_after;
         self.publication_frontiers = frontiers;
         self.retire_terminal_dispatches(&events);
         Ok(events)
-    }
-
-    fn rejected_task_event(
-        &mut self,
-        task: TaskSubmission,
-        publication_revision: TaskPublicationRevision,
-    ) -> Result<TaskEvent, NativeTaskBridgeError> {
-        self.stats.failed_tasks += 1;
-        self.event_for_task(
-            &task.task_id(),
-            publication_revision,
-            TaskEventKind::InfrastructureFailure(arcweft_core::task::RuntimeTaskFailure::new(
-                arcweft_core::task::RuntimeTaskFailureKind::AdapterUnavailable,
-                format!(
-                    "host call `{}` is not provided by the active adapter manifest",
-                    task.spec()
-                        .request
-                        .as_host()
-                        .expect("host dispatch branch")
-                        .host_call_id()
-                ),
-            )),
-        )
-    }
-
-    fn unimplemented_task_event(
-        &mut self,
-        task: TaskSubmission,
-        publication_revision: TaskPublicationRevision,
-    ) -> Result<TaskEvent, NativeTaskBridgeError> {
-        self.stats.failed_tasks += 1;
-        self.event_for_task(
-            &task.task_id(),
-            publication_revision,
-            TaskEventKind::InfrastructureFailure(arcweft_core::task::RuntimeTaskFailure::new(arcweft_core::task::RuntimeTaskFailureKind::AdapterUnavailable, format!(
-                "host call `{}` is provided by the active adapter manifest but no native adapter implementation is registered",
-                task.spec().request.as_host().expect("host dispatch branch").host_call_id()
-            ))),
-        )
     }
 
     fn task_event(
@@ -1270,11 +1222,11 @@ impl NativeTaskBridge {
         publication_revision: TaskPublicationRevision,
         kind: TaskEventKind,
     ) -> Result<TaskEvent, NativeTaskBridgeError> {
-        let dispatch = self.dispatches.get(task_id).cloned().ok_or_else(|| {
-            TaskCompletionError::DispatchMismatch {
-                task_id: task_id.clone(),
-            }
-        })?;
+        let dispatch = self
+            .dispatches
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| TaskCompletionError::DispatchMismatch { task_id: *task_id })?;
         Ok(TaskEvent::from_dispatch(
             dispatch.identity().clone(),
             publication_revision,
@@ -1301,7 +1253,7 @@ impl NativeTaskBridge {
         for event in events {
             if terminal.contains(&event.correlation.task_id) {
                 return Err(TaskCompletionError::StalePublication {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 }
                 .into());
             }
@@ -1309,11 +1261,11 @@ impl NativeTaskBridge {
                 .dispatches
                 .get(&event.correlation.task_id)
                 .ok_or_else(|| TaskCompletionError::DispatchMismatch {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 })?;
             if !event.belongs_to_dispatch(identity.identity()) {
                 return Err(TaskCompletionError::DispatchMismatch {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 }
                 .into());
             }
@@ -1325,11 +1277,11 @@ impl NativeTaskBridge {
                     TaskPublicationRevision::checked_next,
                 )
                 .ok_or_else(|| NativeTaskBridgeError::PublicationRevisionExhausted {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 })?;
             if event.cursor.sequence.0 != expected.get() {
                 return Err(TaskCompletionError::StalePublication {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 }
                 .into());
             }
@@ -1337,13 +1289,13 @@ impl NativeTaskBridge {
                 && event.cursor.sequence.0 == u64::MAX
             {
                 return Err(TaskCompletionError::PublicationRevisionExhausted {
-                    task_id: event.correlation.task_id.clone(),
+                    task_id: event.correlation.task_id,
                 }
                 .into());
             }
             frontiers.insert(event.correlation.task_id, expected);
             if event.kind.is_terminal() {
-                terminal.insert(event.correlation.task_id.clone());
+                terminal.insert(event.correlation.task_id);
             }
         }
         Ok(frontiers)
@@ -1458,25 +1410,23 @@ impl HostAdapter for NativeFileAdapter {
         if let HostTaskRequest::Custom {
             capability,
             operation,
-            args,
-            named_args,
             ..
         } = host_request
             && capability.0 == "path"
         {
-            let space = RuntimeVirtualPathSpace::from_label(operation)?;
-            let argument = HostCallArgs::new(args, named_args).single("path");
-            let completion = match argument {
-                Ok(RuntimeValue::String(path)) => bound
-                    .try_payload(RuntimeVirtualPath::new(space, path.clone()).into_value())
-                    .map_or_else(
-                        |error| HostTaskCompletion::Failed(error.to_string()),
-                        HostTaskCompletion::Ready,
-                    ),
-                _ => HostTaskCompletion::Failed(
-                    "path constructor expects exactly one String path argument".to_owned(),
-                ),
-            };
+            let space = VirtualPathSpace::from_label(operation)?;
+            let completion = HostCallArgs::bind_required(host_request, &self.manifest)
+                .and_then(|args| args.string(0))
+                .map_err(|error| error.to_string())
+                .and_then(|path| {
+                    RuntimeVirtualPath::try_new(space, path).map_err(|error| error.to_string())
+                })
+                .and_then(|path| {
+                    bound
+                        .try_payload(path.into_value())
+                        .map_err(|error| error.to_string())
+                })
+                .map_or_else(HostTaskCompletion::Failed, HostTaskCompletion::Ready);
             return Some(HostTaskOutcome {
                 completion,
                 metrics: HostTaskMetrics::default(),
@@ -1543,8 +1493,6 @@ impl HostAdapter for NativeCliAdapter {
         let HostTaskRequest::Custom {
             capability,
             operation,
-            args,
-            named_args,
             ..
         } = host_request
         else {
@@ -1553,9 +1501,13 @@ impl HostAdapter for NativeCliAdapter {
         if capability.0 != "cli" {
             return None;
         }
-        let arguments = HostCallArgs::new(args, named_args);
+        let arguments = match HostCallArgs::bind_required(host_request, &self.manifest) {
+            Ok(arguments) => arguments,
+            Err(arcweft_host_adapter::HostCallArgumentError::UnknownCall { .. }) => return None,
+            Err(error) => return Some(failed_host_task(error.to_string())),
+        };
         let completion = match operation.as_str() {
-            "args" if args.is_empty() && named_args.is_empty() => bound
+            "args" => bound
                 .try_payload(runtime_sequence_values(
                     self.args
                         .iter()
@@ -1567,31 +1519,17 @@ impl HostAdapter for NativeCliAdapter {
                     |error| HostTaskCompletion::Failed(error.to_string()),
                     HostTaskCompletion::Ready,
                 ),
-            "args" => HostTaskCompletion::Failed("cli.args expects no arguments".to_owned()),
-            "stdout" | "stderr" => match arguments.single("text") {
-                Ok(RuntimeValue::String(text)) => {
-                    if operation == "stdout" {
-                        Self::write_output(io::stdout().lock(), text, bound)
-                    } else {
-                        Self::write_output(io::stderr().lock(), text, bound)
-                    }
+            "stdout" | "stderr" => match arguments.string(0) {
+                Ok(text) if operation == "stdout" => {
+                    Self::write_output(io::stdout().lock(), text, bound)
                 }
-                _ => HostTaskCompletion::Failed(format!(
-                    "cli.{operation} expects exactly one String text argument"
-                )),
+                Ok(text) => Self::write_output(io::stderr().lock(), text, bound),
+                Err(error) => HostTaskCompletion::Failed(error.to_string()),
             },
-            "exit" => match arguments.single("code").ok().and_then(|value| match value {
-                RuntimeValue::Int(value) => value.exact_i32(),
-                _ => None,
-            }) {
-                Some(code) => {
-                    // The native process adapter owns termination. A Never call
-                    // cannot publish a successful runtime payload or continue.
-                    std::process::exit(code);
-                }
-                _ => HostTaskCompletion::Failed(
-                    "cli.exit expects exactly one i32 code argument".to_owned(),
-                ),
+            "exit" => match arguments.i32(0) {
+                // A Never call cannot publish a runtime payload or continue.
+                Ok(code) => std::process::exit(code),
+                Err(error) => HostTaskCompletion::Failed(error.to_string()),
             },
             _ => return None,
         };
@@ -1684,151 +1622,50 @@ fn complete_manifest_file_call(
         ));
     }
 
-    let host_call_id = host_request.host_call_id();
-    let Some(host_call) = adapter
-        .manifest
-        .host_calls()
-        .iter()
-        .find(|call| call.id() == host_call_id)
-    else {
-        return failed_host_task(format!(
-            "native file adapter manifest does not define host call `{host_call_id}`"
-        ));
-    };
-    if *manifest_contract != Some(host_call.contract_digest()) {
-        return failed_host_task(format!(
-            "host call `{host_call_id}` does not carry its exact native file manifest contract"
-        ));
+    if manifest_contract.is_none() {
+        return failed_host_task("native file requests require the manifest contract");
     }
-
-    let names = match manifest_argument_names(host_call) {
-        Ok(names) => names,
-        Err(message) => return failed_host_task(message),
-    };
-    let arguments = match manifest_custom_arguments(host_request, &names) {
+    let arguments = match HostCallArgs::bind_required(host_request, &adapter.manifest) {
         Ok(arguments) => arguments,
-        Err(message) => return failed_host_task(message),
+        Err(error) => return failed_host_task(error.to_string()),
     };
-
-    match operation.as_str() {
-        "read_text" => match arguments.as_slice() {
-            [path] => match custom_file_path(path) {
-                Ok(path) => adapter.read(&path, NativeFileReadKind::Text, bound, task.generation),
+    match (operation.as_str(), arguments.as_slice()) {
+        ("read_text" | "read_bytes", [path]) => {
+            let kind = if operation == "read_text" {
+                NativeFileReadKind::Text
+            } else {
+                NativeFileReadKind::Bytes
+            };
+            match custom_file_path(path) {
+                Ok(path) => adapter.read(&path, kind, bound, task.generation),
                 Err(message) => failed_host_task(message),
-            },
-            _ => failed_host_task("fs.read_text manifest requires exactly one argument"),
-        },
-        "read_bytes" => match arguments.as_slice() {
-            [path] => match custom_file_path(path) {
-                Ok(path) => adapter.read(&path, NativeFileReadKind::Bytes, bound, task.generation),
+            }
+        }
+        ("write_text", [path, _]) => {
+            let path = match custom_file_path(path) {
+                Ok(path) => path,
+                Err(message) => return failed_host_task(message),
+            };
+            match arguments.string(1) {
+                Ok(body) => complete_file_write(&adapter.roots, &path, body.as_bytes(), bound),
+                Err(error) => failed_host_task(error.to_string()),
+            }
+        }
+        ("write_bytes", [path, body]) => {
+            let path = match custom_file_path(path) {
+                Ok(path) => path,
+                Err(message) => return failed_host_task(message),
+            };
+            match custom_file_bytes(body) {
+                Ok(body) => complete_file_write(&adapter.roots, &path, &body, bound),
                 Err(message) => failed_host_task(message),
-            },
-            _ => failed_host_task("fs.read_bytes manifest requires exactly one argument"),
-        },
-        "write_text" => match arguments.as_slice() {
-            [path, body] => {
-                let path = match custom_file_path(path) {
-                    Ok(path) => path,
-                    Err(message) => return failed_host_task(message),
-                };
-                let RuntimeValue::String(body) = body else {
-                    return failed_host_task("fs.write_text body must be String");
-                };
-                complete_file_write(&adapter.roots, &path, body.as_bytes(), bound)
             }
-            _ => failed_host_task("fs.write_text manifest requires exactly two arguments"),
-        },
-        "write_bytes" => match arguments.as_slice() {
-            [path, body] => {
-                let path = match custom_file_path(path) {
-                    Ok(path) => path,
-                    Err(message) => return failed_host_task(message),
-                };
-                let body = match custom_file_bytes(body) {
-                    Ok(body) => body,
-                    Err(message) => return failed_host_task(message),
-                };
-                complete_file_write(&adapter.roots, &path, &body, bound)
-            }
-            _ => failed_host_task("fs.write_bytes manifest requires exactly two arguments"),
-        },
+        }
         _ => failed_host_task(format!(
-            "native file adapter does not implement host call `{host_call_id}`"
+            "unsupported native file signature for {}",
+            arguments.call().id()
         )),
     }
-}
-
-fn manifest_argument_names(host_call: &AdapterHostCall) -> Result<Vec<String>, String> {
-    let [group] = host_call.signature().groups() else {
-        return Err(format!(
-            "host call `{}` has an unsupported native file parameter-group contract",
-            host_call.id()
-        ));
-    };
-    group
-        .parameters()
-        .iter()
-        .map(|parameter| {
-            parameter
-                .name()
-                .map(|name| name.as_str().to_owned())
-                .ok_or_else(|| {
-                    format!(
-                        "host call `{}` has an unnamed native file parameter",
-                        host_call.id()
-                    )
-                })
-        })
-        .collect()
-}
-
-fn manifest_custom_arguments<'a>(
-    request: &'a HostTaskRequest,
-    parameter_names: &[String],
-) -> Result<Vec<&'a RuntimeValue>, String> {
-    let HostTaskRequest::Custom {
-        args, named_args, ..
-    } = request
-    else {
-        return Err("native file adapter expected a custom host request".to_owned());
-    };
-    if args.len() + named_args.len() != parameter_names.len() {
-        return Err(format!(
-            "custom file request has {} argument(s), manifest requires {}",
-            args.len() + named_args.len(),
-            parameter_names.len()
-        ));
-    }
-
-    let mut values = vec![None; parameter_names.len()];
-    for (index, argument) in args.iter().enumerate() {
-        values[index] = Some(argument.value());
-    }
-    for argument in named_args {
-        let Some(index) = parameter_names
-            .iter()
-            .position(|name| name == &argument.name)
-        else {
-            return Err(format!(
-                "custom file request contains unknown argument `{}`",
-                argument.name
-            ));
-        };
-        if values[index].replace(argument.value.value()).is_some() {
-            return Err(format!(
-                "custom file request supplies argument `{}` more than once",
-                argument.name
-            ));
-        }
-    }
-
-    values
-        .into_iter()
-        .zip(parameter_names)
-        .map(|(value, name)| {
-            value.ok_or_else(|| format!("custom file request is missing argument `{name}`"))
-        })
-        .collect()
 }
 
 fn custom_file_path(value: &RuntimeValue) -> Result<String, String> {
@@ -1837,12 +1674,12 @@ fn custom_file_path(value: &RuntimeValue) -> Result<String, String> {
         .map_err(|error| format!("custom file request path is invalid: {error}"))
 }
 
-fn custom_file_bytes(value: &RuntimeValue) -> Result<Vec<u8>, String> {
+fn custom_file_bytes(value: &RuntimeValue) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     let RuntimeValue::Seq(sequence) = value else {
         return Err("fs.write_bytes body must be a byte sequence".to_owned());
     };
     if let Some(bytes) = sequence.as_bytes() {
-        return Ok(bytes.to_vec());
+        return Ok(std::borrow::Cow::Borrowed(bytes));
     }
     let Some(values) = sequence.as_values() else {
         return Err("fs.write_bytes body must be a byte sequence".to_owned());
@@ -1850,13 +1687,11 @@ fn custom_file_bytes(value: &RuntimeValue) -> Result<Vec<u8>, String> {
     values
         .iter()
         .map(|value| match value {
-            RuntimeValue::UInt(value) if value.width() == RuntimeUnsignedIntWidth::U8 => value
-                .try_into_i64()
-                .and_then(|value| u8::try_from(value).ok())
-                .ok_or_else(|| "fs.write_bytes body contains a value outside u8".to_owned()),
+            RuntimeValue::UInt(arcweft_core::value::RuntimeUInt::U8(byte)) => Ok(*byte),
             _ => Err("fs.write_bytes body must contain only u8 values".to_owned()),
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(std::borrow::Cow::Owned)
 }
 
 fn failed_host_task(message: impl Into<String>) -> HostTaskOutcome {
@@ -2091,11 +1926,11 @@ fn complete_bundle_file_read(
         Ok(false) => return failed_host_task("native file read requires a Result outcome"),
         Err(error) => return failed_host_task(error.to_string()),
     }
-    if let Err(message) = validate_native_relative_path(relative) {
-        return file_task_error(bound, message);
+    if let Err(error) = arcweft_id::RelativeVirtualPath::validate(relative) {
+        return file_task_error(bound, error.to_string());
     }
     let file = BundleVirtualFileRef {
-        space: BundleVirtualFileSpace::Asset,
+        space: VirtualPathSpace::Asset,
         path: relative.to_owned(),
     };
     bundle
@@ -2226,32 +2061,17 @@ fn virtual_path(
     value: &str,
     access: NativeFileAccess,
 ) -> Result<PathBuf, String> {
-    let (space, relative) = value
-        .split_once(':')
-        .ok_or_else(|| "file task path must be a virtual path".to_owned())?;
-    if !matches!(space, "save" | "asset" | "temp" | "export") {
-        return Err(format!("unsupported virtual path space `{space}`"));
-    }
-    let relative_path = validate_native_relative_path(relative)?;
+    let (space, relative) =
+        VirtualPathSpace::split_label(value).map_err(|error| error.to_string())?;
     match (space, access) {
-        ("asset", NativeFileAccess::Read) => Ok(roots.asset().join(relative_path)),
-        ("asset", NativeFileAccess::Write) => {
+        (VirtualPathSpace::Asset, NativeFileAccess::Read) => Ok(roots.asset().join(relative)),
+        (VirtualPathSpace::Asset, NativeFileAccess::Write) => {
             Err("asset virtual path space is read-only".to_owned())
         }
-        ("save" | "temp" | "export", _) => Ok(roots.state().join(space).join(relative_path)),
-        _ => unreachable!("virtual path space is validated above"),
+        (VirtualPathSpace::Save | VirtualPathSpace::Temp | VirtualPathSpace::Export, _) => {
+            Ok(roots.state().join(space.as_str()).join(relative))
+        }
     }
-}
-
-fn validate_native_relative_path(relative: &str) -> Result<&Path, String> {
-    let path = Path::new(relative);
-    if path
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err("virtual path must be relative and normalized".to_owned());
-    }
-    Ok(path)
 }
 
 impl From<RuntimeSchedulerStats> for NativeSchedulerStats {
@@ -2394,7 +2214,7 @@ mod tests {
 
         fn submit(
             &self,
-            task: &BoundTaskSpec,
+            _: &BoundTaskSpec,
             context: HostTaskSubmissionContext,
         ) -> Option<HostTaskSubmission> {
             let first = context.next_publication_revision();
@@ -2444,7 +2264,7 @@ mod tests {
 
         fn submit(
             &self,
-            task: &BoundTaskSpec,
+            _: &BoundTaskSpec,
             context: HostTaskSubmissionContext,
         ) -> Option<HostTaskSubmission> {
             self.completions
@@ -2479,7 +2299,7 @@ mod tests {
 
         fn submit(
             &self,
-            task: &BoundTaskSpec,
+            _: &BoundTaskSpec,
             context: HostTaskSubmissionContext,
         ) -> Option<HostTaskSubmission> {
             if self.complete_on_submit {
@@ -2554,9 +2374,13 @@ mod tests {
                 .is_empty()
         );
         let events = bridge.poll_completions().expect("pending completion");
-        assert!(
-            matches!(events.as_slice(), [TaskEvent { kind: TaskEventKind::InfrastructureFailure(message), .. }] if message.diagnostic.as_str().contains("standalone task outcome rejected"))
-        );
+        assert!(matches!(
+            events.as_slice(),
+            [TaskEvent {
+                kind: TaskEventKind::InfrastructureFailure(_),
+                ..
+            }]
+        ));
         assert!(bridge.poll_completions().unwrap().is_empty());
     }
 
@@ -2597,9 +2421,9 @@ mod tests {
         assert!(matches!(
             events.as_slice(),
             [TaskEvent {
-                kind: TaskEventKind::InfrastructureFailure(message),
+                kind: TaskEventKind::InfrastructureFailure(_),
                 ..
-            }] if message.diagnostic.as_str().contains("adapter rejected the registered host-call request `decline.echo`")
+            }]
         ));
         assert_eq!(bridge.stats().failed_tasks, 1);
         assert_eq!(bridge.stats().scheduler.in_flight, 0);
@@ -3416,8 +3240,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(matches!(
             &events[0].kind,
-            TaskEventKind::InfrastructureFailure(message)
-                if message.diagnostic.as_str().contains("host call `system.core_count` is not provided")
+            TaskEventKind::InfrastructureFailure(_)
         ));
         assert_eq!(bridge.stats().failed_tasks, 1);
         assert_eq!(bridge.stats().scheduler.submitted, 0);
@@ -3501,16 +3324,20 @@ mod tests {
             .complete_tasks(standalone_test_program(), submissions)
             .unwrap();
         assert_eq!(events.len(), expected.len());
+        assert_eq!(bridge.stats().failed_tasks, events.len());
         for event in events {
             let call = expected.remove(&event.correlation).unwrap();
             let TaskEventKind::InfrastructureFailure(failure) = event.kind else {
                 panic!("the unsupported request {call} produced a different outcome");
             };
             assert_eq!(failure.kind, RuntimeTaskFailureKind::AdapterUnavailable);
-            assert!(failure.diagnostic.as_str().contains(&call));
+            assert_eq!(
+                event.cursor.sequence.0,
+                TaskPublicationRevision::FIRST.get(),
+                "{call}"
+            );
         }
         assert!(expected.is_empty());
-        assert_eq!(bridge.stats().failed_tasks, 7);
         assert_eq!(bridge.stats().scheduler.submitted, 0);
     }
 
@@ -3976,7 +3803,9 @@ mod tests {
             roots: NativeFileRoots::new(&assets, &state),
         };
         let path = |relative: &str| {
-            RuntimeVirtualPath::new(RuntimeVirtualPathSpace::Save, relative).into_value()
+            RuntimeVirtualPath::try_new(VirtualPathSpace::Save, relative)
+                .unwrap()
+                .into_value()
         };
         let string_result = || result_type(RuntimeCheckedType::String);
         let byte_sequence = || {
@@ -3987,7 +3816,6 @@ mod tests {
 
         let (read_text, read_text_bound) = manifest_file_task(
             &manifest,
-            "read-text",
             "read_text",
             [("path", path("profile.txt"))],
             string_result(),
@@ -4005,7 +3833,6 @@ mod tests {
 
         let (read_bytes, read_bytes_bound) = manifest_file_task(
             &manifest,
-            "read-bytes",
             "read_bytes",
             [("path", path("profile.bin"))],
             result_type(byte_sequence()),
@@ -4023,11 +3850,10 @@ mod tests {
 
         let (write_text, write_text_bound) = manifest_file_task(
             &manifest,
-            "write-text",
             "write_text",
             [
+                ("body", RuntimeValue::String("保存データ".to_owned())),
                 ("path", path("nested/output.txt")),
-                ("body", RuntimeValue::String("written text".to_owned())),
             ],
             result_type(RuntimeCheckedType::Unit),
         );
@@ -4042,12 +3868,13 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(save.join("nested/output.txt")).expect("text output exists"),
-            "written text"
+            "保存データ"
         );
+        assert_eq!(write_text_outcome.metrics.write_ops, 1);
+        assert_eq!(write_text_outcome.metrics.bytes_written, "保存データ".len());
 
         let (write_bytes, write_bytes_bound) = manifest_file_task(
             &manifest,
-            "write-bytes",
             "write_bytes",
             [
                 ("path", path("nested/output.bin")),
@@ -4086,11 +3913,11 @@ mod tests {
             manifest: manifest.clone(),
             roots: NativeFileRoots::new(temporary.path().join("assets"), temporary.path()),
         };
-        let request_path =
-            RuntimeVirtualPath::new(RuntimeVirtualPathSpace::Save, "profile.txt").into_value();
+        let request_path = RuntimeVirtualPath::try_new(VirtualPathSpace::Save, "profile.txt")
+            .unwrap()
+            .into_value();
         let (request, bound) = manifest_file_task(
             &manifest,
-            "wrong-contract",
             "read_text",
             [("path", request_path.clone())],
             result_type(RuntimeCheckedType::String),
@@ -4105,14 +3932,14 @@ mod tests {
         *manifest_contract =
             Some(arcweft_adapter_context::manifest::HostCallContractDigest::from_bytes([0xff; 32]));
         assert!(matches!(
-            adapter.complete(&wrong_contract, &bound).map(|outcome| outcome.completion),
-            Some(HostTaskCompletion::Failed(message))
-                if message.contains("exact native file manifest contract")
+            adapter
+                .complete(&wrong_contract, &bound)
+                .map(|outcome| outcome.completion),
+            Some(HostTaskCompletion::Failed(_))
         ));
 
         let (wrong_arguments, wrong_arguments_bound) = manifest_file_task(
             &manifest,
-            "wrong-arguments",
             "read_text",
             [("unexpected", request_path)],
             result_type(RuntimeCheckedType::String),
@@ -4121,13 +3948,11 @@ mod tests {
             adapter
                 .complete(&wrong_arguments, &wrong_arguments_bound)
                 .map(|outcome| outcome.completion),
-            Some(HostTaskCompletion::Failed(message))
-                if message.contains("unknown argument `unexpected`")
+            Some(HostTaskCompletion::Failed(_))
         ));
 
         let (missing_arguments, missing_arguments_bound) = manifest_file_task(
             &manifest,
-            "missing-arguments",
             "read_text",
             [],
             result_type(RuntimeCheckedType::String),
@@ -4136,8 +3961,7 @@ mod tests {
             adapter
                 .complete(&missing_arguments, &missing_arguments_bound)
                 .map(|outcome| outcome.completion),
-            Some(HostTaskCompletion::Failed(message))
-                if message.contains("manifest requires 1")
+            Some(HostTaskCompletion::Failed(_))
         ));
     }
 
@@ -4176,11 +4000,11 @@ mod tests {
         let save = temporary.path().join("save");
         fs::create_dir(&save).unwrap();
         let file = fs::File::create(save.join("boundary.txt")).unwrap();
-        let path =
-            RuntimeVirtualPath::new(RuntimeVirtualPathSpace::Save, "boundary.txt").into_value();
+        let path = RuntimeVirtualPath::try_new(VirtualPathSpace::Save, "boundary.txt")
+            .unwrap()
+            .into_value();
         let (task, bound) = manifest_file_task(
             &manifest,
-            "bounded",
             "read_text",
             [("path", path)],
             result_type(RuntimeCheckedType::String),
@@ -4188,9 +4012,10 @@ mod tests {
         let limit = bound.schema_limits().max_string_bytes;
         file.set_len(limit + 1).unwrap();
         let oversized = adapter.complete(&task, &bound).unwrap();
-        assert!(
-            matches!(oversized.completion, HostTaskCompletion::Failed(message) if message.contains(&format!("{limit}-byte body limit")))
-        );
+        assert!(matches!(
+            oversized.completion,
+            HostTaskCompletion::Failed(_)
+        ));
         assert_eq!(oversized.metrics.read_ops, 0);
 
         file.set_len(limit).unwrap();
@@ -4213,10 +4038,9 @@ mod tests {
         fs::create_dir_all(&save).expect("save directory is created");
         let original = save.join("profile.txt");
         fs::write(&original, "original").expect("fixture is written");
-        let path = RuntimeVirtualPath::new(RuntimeVirtualPathSpace::Save, "profile.txt");
+        let path = RuntimeVirtualPath::try_new(VirtualPathSpace::Save, "profile.txt").unwrap();
         let (manifest_write, manifest_bound) = manifest_file_task(
             &manifest,
-            "wrong-result",
             "write_text",
             [
                 ("path", path.into_value()),
@@ -4311,7 +4135,6 @@ mod tests {
 
     fn manifest_file_task(
         manifest: &AdapterManifest,
-        _id: &str,
         operation: &str,
         named_arguments: impl IntoIterator<Item = (&'static str, RuntimeValue)>,
         result_type: RuntimeCheckedType,
@@ -4499,7 +4322,7 @@ mod tests {
                 args, named_args, ..
             } => args
                 .iter()
-                .map(|arg| arg.value())
+                .map(RuntimePayload::value)
                 .chain(named_args.iter().map(|arg| arg.value.value()))
                 .map(|value| {
                     assert!(

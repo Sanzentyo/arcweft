@@ -373,7 +373,6 @@ impl HirSourceIndex {
         }) {
             return None;
         }
-        let expression_rows = ExpressionManifestRows::from_index(self);
         let Some(retained_style_expressions) =
             super::item_projection::retained_style_expression_owners(items, slots)
         else {
@@ -385,7 +384,6 @@ impl HirSourceIndex {
             mut desugared,
         }) = candidate_projection::validate_candidate_expressions(
             self,
-            &expression_rows,
             parsed,
             slots,
             expressions,
@@ -406,9 +404,22 @@ impl HirSourceIndex {
             let Ok(metadata) = slots.resolve_prepared(owner) else {
                 return false;
             };
-            let valid = match metadata.origin() {
+
+            match metadata.origin() {
                 HirOrigin::Source(source) => match parsed.attached_expression(source.syntax()) {
                     Ok(attached) => {
+                        if let HirExprKind::Pipe(pipe) = payload.kind() {
+                            let Some(generated) = desugaring::pipe_desugared_expressions(
+                                slots,
+                                expressions,
+                                statements,
+                                owner,
+                                pipe,
+                            ) else {
+                                return false;
+                            };
+                            desugared.extend(generated);
+                        }
                         if let (
                             HirExprKind::AttachedContentApplication(application),
                             ExpressionProjection::AttachedContentApplication(source),
@@ -445,7 +456,7 @@ impl HirSourceIndex {
                                 _ => true,
                             }
                             && expression_manifest_matches(
-                                &expression_rows,
+                                self,
                                 parsed,
                                 owner,
                                 payload.kind(),
@@ -481,7 +492,7 @@ impl HirSourceIndex {
                                 && metadata.source_site() == &expected_site
                                 && matches!(expected_site, HirSourceSite::Insertion(_))
                                 && missing_expression_payload_matches(payload)
-                                && expression_rows.owner_has_no_rows(owner)
+                                && !self.has_rows(SyntheticOwner::Expr(owner))
                         }),
                 },
                 HirOrigin::Synthetic(key) => {
@@ -495,10 +506,10 @@ impl HirSourceIndex {
                         && key.ordinal() == 0
                         && matches!(payload.kind(), HirExprKind::AttachedContentApplication(_));
                     (!candidate_role || provenance.contains(SyntheticOwner::Expr(owner)))
-                        && (expression_rows.has_owner(owner) == candidate_dialogue_source)
+                        && (self.has_typed_owner(SyntheticOwner::Expr(owner))
+                            == candidate_dialogue_source)
                 }
-            };
-            valid
+            }
         }) {
             return None;
         }
@@ -513,88 +524,6 @@ impl HirSourceIndex {
                 expr_recovery_operand_is_referenced(parsed, slots, expressions, *child)
             }))
         .then_some((provenance, source_components))
-    }
-}
-
-/// Validation-local grouping of the immutable expression source rows.
-///
-/// The committed [`HirSourceIndex`] remains the only source authority. This
-/// borrowed projection prevents the exhaustive validator from rescanning every
-/// source row once per expression owner.
-pub(super) struct ExpressionManifestRows<'index> {
-    source: &'index SourceDocumentIdentity,
-    requirements: BTreeMap<ExprId, BTreeMap<HirExprSourceRole, HirSourceRequirement>>,
-    components: BTreeMap<ExprId, BTreeMap<HirExprSourceRole, &'index HirSourceSite>>,
-    source_owners: BTreeSet<SyntheticOwner>,
-}
-
-impl<'index> ExpressionManifestRows<'index> {
-    fn from_index(index: &'index HirSourceIndex) -> Self {
-        let mut rows = Self {
-            source: &index.source,
-            requirements: BTreeMap::new(),
-            components: BTreeMap::new(),
-            source_owners: index.syntax_owners.keys().copied().collect(),
-        };
-        for (query, requirement) in index.requirements.iter() {
-            rows.source_owners.insert(query.owner());
-            if let HirSourceQuery::Expr { owner, role } = query {
-                rows.requirements
-                    .entry(*owner)
-                    .or_default()
-                    .insert(*role, *requirement);
-            }
-        }
-        for (query, site) in index.components.iter() {
-            rows.source_owners.insert(query.owner());
-            if let HirSourceQuery::Expr { owner, role } = query {
-                rows.components
-                    .entry(*owner)
-                    .or_default()
-                    .insert(*role, site);
-            }
-        }
-        rows
-    }
-
-    fn owner_has_no_rows(&self, owner: ExprId) -> bool {
-        !self.requirements.contains_key(&owner) && !self.components.contains_key(&owner)
-    }
-
-    pub(super) fn has_typed_owner(&self, owner: SyntheticOwner) -> bool {
-        self.source_owners.contains(&owner)
-    }
-
-    fn has_owner(&self, owner: ExprId) -> bool {
-        self.has_typed_owner(SyntheticOwner::Expr(owner))
-    }
-
-    fn requirements_match(
-        &self,
-        owner: ExprId,
-        expected: &BTreeMap<HirExprSourceRole, HirSourceRequirement>,
-    ) -> bool {
-        self.requirements
-            .get(&owner)
-            .map_or_else(|| expected.is_empty(), |actual| actual == expected)
-    }
-
-    fn components_match(
-        &self,
-        owner: ExprId,
-        expected: &BTreeMap<HirExprSourceRole, HirSourceSite>,
-    ) -> bool {
-        self.components.get(&owner).map_or_else(
-            || expected.is_empty(),
-            |actual| {
-                actual.len() == expected.len()
-                    && expected.iter().all(|(role, expected_site)| {
-                        actual
-                            .get(role)
-                            .is_some_and(|actual_site| *actual_site == expected_site)
-                    })
-            },
-        )
     }
 }
 
@@ -715,7 +644,7 @@ fn expr_recovery_operand_is_referenced(
 }
 
 fn expression_manifest_matches(
-    rows: &ExpressionManifestRows<'_>,
+    index: &HirSourceIndex,
     parsed: &ParsedSource,
     owner: ExprId,
     payload: &HirExprKind,
@@ -728,25 +657,20 @@ fn expression_manifest_matches(
     ) else {
         return false;
     };
-    if !rows.requirements_match(owner, &expected_requirements) {
-        return false;
-    }
-
     let Ok(expected_components) =
-        expression_component_sites(rows.source, parsed, owner, payload, attached)
+        expression_component_sites(&index.source, parsed, owner, payload, attached)
     else {
         return false;
     };
-    if expected_components
-        .keys()
-        .any(|role| !expected_requirements.contains_key(role))
-    {
-        return false;
-    }
-    rows.components_match(owner, &expected_components)
-        && expected_requirements.iter().all(|(role, requirement)| {
-            *requirement != HirSourceRequirement::Required || expected_components.contains_key(role)
-        })
+    index.matches_manifest(
+        SyntheticOwner::Expr(owner),
+        |query| match query {
+            HirSourceQuery::Expr { role, .. } => Some(role),
+            _ => None,
+        },
+        &expected_requirements,
+        &expected_components,
+    )
 }
 
 fn attached_target_is_call(attached: &AttachedExpressionNode) -> bool {
@@ -782,6 +706,13 @@ fn expression_component_sites(
     if let HirExprKind::Choice(_) = payload
         && let Some(choice) = attached.choice()
     {
+        use super::HirChoiceOptionSourcePart as Part;
+        use arcweft_lang_syntax::attachment::{
+            AttachedChoiceCompactAction as Action, AttachedChoiceItem as Item,
+            AttachedRequiredChoiceBody as Body, AttachedRequiredChoiceEntityReference as Target,
+            RequiredStatementExpressionNode as Required,
+        };
+
         if let Some(identity) = choice.id() {
             let span = identity.expression().whole_source_span();
             validate_component_source(source, span.source())?;
@@ -792,47 +723,42 @@ fn expression_component_sites(
                 HirSourceSite::from_attached_span(parsed.document(), &span)?,
             )?;
         }
-        if let arcweft_lang_syntax::attachment::AttachedRequiredChoiceBody::Present(body) =
-            choice.body()
+        let target_span = |target: &Target| match target {
+            Target::Reference(value) => value.expression().whole_source_span(),
+            Target::Missing(value) => value.source_span(),
+        };
+        let mut insert = |role, span: arcweft_source::SourceSpan| {
+            validate_component_source(source, span.source())?;
+            insert_expression_site(
+                &mut sites,
+                owner,
+                role,
+                HirSourceSite::from_attached_span(parsed.document(), &span)?,
+            )
+        };
+        if let Body::Present(body) = choice.body()
+            && let Some(Item::Fallback { target, .. }) = body.items().last()
         {
-            for (ordinal, item) in body.items().iter().enumerate() {
-                let arcweft_lang_syntax::attachment::AttachedChoiceItem::CompactArm(candidate) =
-                    item
-                else {
-                    continue;
-                };
-                let arm = u32::try_from(ordinal).expect("bounded Choice arm ordinal fits u32");
-                let mut parts = vec![
-                    (
-                        super::HirChoiceCompactArmSourcePart::Whole,
-                        candidate.syntax().source_span(),
-                    ),
-                    (
-                        super::HirChoiceCompactArmSourcePart::Identity,
-                        candidate.id().expression().whole_source_span(),
-                    ),
-                ];
-                if let arcweft_lang_syntax::attachment::AttachedChoiceCompactAction::Goto {
-                    target,
-                    ..
-                } = candidate.action()
-                {
-                    let span = match target.as_ref() {
-                        arcweft_lang_syntax::attachment::AttachedRequiredChoiceEntityReference::Reference(value) => value.expression().whole_source_span(),
-                        arcweft_lang_syntax::attachment::AttachedRequiredChoiceEntityReference::Missing(value) => value.source_span(),
-                    };
-                    parts.push((super::HirChoiceCompactArmSourcePart::GotoTarget, span));
+            insert(HirExprSourceRole::ChoiceFallbackTarget, target_span(target))?;
+        }
+        for (ordinal, item) in choice.candidate_items().into_iter().enumerate() {
+            let arm = u32::try_from(ordinal).expect("bounded Choice option ordinal fits u32");
+            let role = |part| HirExprSourceRole::ChoiceOption { arm, part };
+            insert(role(Part::Whole), item.syntax().source_span())?;
+            let id = match item {
+                Item::CompactArm(candidate) => {
+                    if let Action::Goto { target, .. } = candidate.action() {
+                        insert(role(Part::GotoTarget), target_span(target))?;
+                    }
+                    candidate.id().expression().whole_source_span()
                 }
-                for (part, span) in parts {
-                    validate_component_source(source, span.source())?;
-                    insert_expression_site(
-                        &mut sites,
-                        owner,
-                        HirExprSourceRole::ChoiceCompactArm { arm, part },
-                        HirSourceSite::from_attached_span(parsed.document(), &span)?,
-                    )?;
-                }
-            }
+                Item::Option(option) => match option.id() {
+                    Required::Expression(value) => value.syntax().source_span(),
+                    Required::Missing(missing) => missing.source_span(),
+                },
+                _ => unreachable!("only static candidate sites have source ordinals"),
+            };
+            insert(role(Part::Identity), id)?;
         }
     }
 
@@ -1048,20 +974,6 @@ fn candidate_dialogue_manifest_matches(
         return false;
     };
     let expected_requirements = candidate_dialogue_requirements(application, content);
-    let actual_requirements = index
-        .requirements
-        .iter()
-        .filter_map(|(query, requirement)| match *query {
-            HirSourceQuery::Expr {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, *requirement)),
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    if actual_requirements != expected_requirements {
-        return false;
-    }
     let Ok(expected_components) = candidate_dialogue_component_sites(
         &index.source,
         |query| match index.component_presence(query) {
@@ -1076,27 +988,15 @@ fn candidate_dialogue_manifest_matches(
     ) else {
         return false;
     };
-    if expected_components
-        .keys()
-        .any(|role| !expected_requirements.contains_key(role))
-    {
-        return false;
-    }
-    let actual_components = index
-        .components
-        .iter()
-        .filter_map(|(query, site)| match *query {
-            HirSourceQuery::Expr {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, site.clone())),
+    index.matches_manifest(
+        SyntheticOwner::Expr(owner),
+        |query| match query {
+            HirSourceQuery::Expr { role, .. } => Some(role),
             _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    actual_components == expected_components
-        && expected_requirements.iter().all(|(role, requirement)| {
-            *requirement != HirSourceRequirement::Required || expected_components.contains_key(role)
-        })
+        },
+        &expected_requirements,
+        &expected_components,
+    )
 }
 
 #[allow(

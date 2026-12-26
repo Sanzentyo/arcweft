@@ -3,7 +3,7 @@
 use super::RuntimePlanLowerStats;
 use arcweft_core::plan::{
     FlowOp, RuntimeFlow, RuntimeFunctionSiteBody, RuntimePlan, RuntimePlanTypeDeclaration,
-    RuntimePlanTypeProjection, RuntimeStandardMapCompletion,
+    RuntimePlanTypeProjection, RuntimeTransformCompletion,
 };
 use arcweft_core::runtime_id::RuntimePlanTypeId;
 use arcweft_core::value::{RuntimeExpr, RuntimeExprKind, RuntimeExpressionNode};
@@ -47,11 +47,8 @@ impl RuntimePlanLowerStats {
             let before = self.sequence_map_sum_fusions;
             for operation in operations {
                 match operation {
-                    FlowOp::StandardMap(control) => {
-                        if matches!(
-                            control.completion(),
-                            RuntimeStandardMapCompletion::Sum { .. }
-                        ) {
+                    FlowOp::StandardTransform(control) => {
+                        if matches!(control.completion(), RuntimeTransformCompletion::Sum { .. }) {
                             self.sequence_map_sum_fusions += 1;
                         }
                         if let Some(mapping) = plan.local_declarations().get(control.mapping()) {

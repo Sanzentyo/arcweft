@@ -1,7 +1,7 @@
 use super::dialogue::ProductDialogueTransaction;
 use super::{
-    ActiveDialogue, AwbcLineTaskPlanView, ProductDialogueClosing, ProductDialogueClosingState,
-    ProductDialoguePhase, ProductPendingLineOperation, ProductStepError,
+    ActiveDialogue, AwbcLineTaskPlanView, ProductDialoguePhase, ProductPendingLineOperation,
+    ProductStepError,
 };
 use crate::awbc::fiber::{
     FiberCursor, FiberState, FiberTerminalValue, PreparedYieldedInstruction,
@@ -39,7 +39,6 @@ use crate::time::LogicalDuration;
 use crate::value::ownership::RuntimeOwnedSlotId;
 use crate::value::{RuntimeHandleKind, RuntimeLocalBinding, RuntimeStoredValue, RuntimeValue};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
 
 pub(super) struct ProductActivationProgress {
     /// A committed VM terminal transition retains its cleanup execution batch.
@@ -395,7 +394,7 @@ impl super::AwbcProductStepExecutor {
         ),
         ProductStepError,
     > {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let receiver = self.dialogue_receiver(activation)?;
         self.dialogues.preflight_receiver_edit(receiver)?;
         let parent = self
@@ -498,7 +497,7 @@ impl super::AwbcProductStepExecutor {
             return Ok((ProductPublicationProgress::Pending, None));
         }
         let mut ledger = line.ledger().clone();
-        let mut commands = RuntimeCommandQueue::new(activation.clone(), line.command_sequence());
+        let mut commands = RuntimeCommandQueue::new(activation, line.command_sequence());
         let mut emitted_command = false;
         let local_handles = || {
             result_handles
@@ -798,7 +797,7 @@ impl super::AwbcProductStepExecutor {
             .unwrap_or_else(|| transaction.frame().line_task().cloned());
         let mut scheduled = transaction.line().begin_scheduled_completion_stage();
         let mut host_commands = RuntimeCommandQueue::new(
-            transaction.activation().clone(),
+            *transaction.activation(),
             transaction.line().command_sequence(),
         );
         if let Some(defer) = defer {
@@ -1115,7 +1114,7 @@ impl super::AwbcProductStepExecutor {
                 }
             }
         }
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let commands = transaction
             .line_mut()
             .inspect_record_commands(&activation, &host_commands)?;
@@ -1545,7 +1544,7 @@ impl super::AwbcProductStepExecutor {
         exit: crate::line_task::ScopeExit,
         batch: &mut super::ProductLineTaskExecutionBatch,
     ) -> Result<bool, ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         if transaction.line().deferred_exit().is_none()
             && transaction.line().deferred_registrations().is_empty()
         {
@@ -1749,7 +1748,7 @@ impl super::AwbcProductStepExecutor {
         pure_backend: &mut impl RuntimeCallBackend,
         budgets: &mut super::ProductStepBudgets,
     ) -> Result<ProductActivationProgress, ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let outcomes = self.take_activation_line_outcomes(transaction.frame_mut());
         let has_pending_operation = matches!(
             transaction.frame().phase,
@@ -2030,22 +2029,15 @@ impl super::AwbcProductStepExecutor {
                 crate::awbc::vm::step_with_execution_resources(
                     &self.program,
                     candidate.as_mut().expect("activation fiber remains owned"),
-                    VmStepOptions {
-                        max_instructions: 1,
-                    },
+                    VmStepOptions::SINGLE_INSTRUCTION,
                     crate::awbc::vm::VmExecutionResources {
-                        context: Some(&context),
-                        presentation: Some(&mut self.presentation),
-                        actions: Some(&mut self.actions),
                         registry: registry_access,
                         reached_flow_presentation,
                         line_presentation,
-                        presentation_custody: effect_checkpoint.as_ref().and_then(
-                            super::checkpoint::ProductExecutionCheckpoint::presentation_custody,
-                        ),
-                        instruction: effect_checkpoint
+                        ..effect_checkpoint
                             .as_ref()
-                            .map(super::checkpoint::ProductExecutionCheckpoint::instruction),
+                            .expect("the activation keeps its checkpoint until commit")
+                            .resources(&context, &mut self.presentation, &mut self.actions)
                     },
                     &mut host,
                 )
@@ -2686,7 +2678,7 @@ impl super::AwbcProductStepExecutor {
         pending: super::PendingHostCall,
         host_results: &mut Vec<crate::step::RuntimeHostCallResult>,
     ) -> Result<ProductActivationProgress, ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let (frame, _) = transaction.parts_mut();
         let (fiber, resume, destination) = match &mut frame.phase {
             ProductDialoguePhase::Activating {
@@ -2920,8 +2912,7 @@ impl super::AwbcProductStepExecutor {
                     RuntimeHandleOwnerSlot::LineScope,
                 )?);
                 let token = RuntimeLineHandleLedger::token_from_value(&value)?;
-                let mut commands =
-                    RuntimeCommandQueue::new(activation.clone(), line.command_sequence());
+                let mut commands = RuntimeCommandQueue::new(*activation, line.command_sequence());
                 let command = commands.push_acquire_actor(token.clone(), character, scope)?;
                 line.record_commands(activation, commands)?;
                 line.commit_ledger(ledger);
@@ -3122,8 +3113,7 @@ impl super::AwbcProductStepExecutor {
                     RuntimeHandleOwnerSlot::LineScope,
                 )?);
                 let token = RuntimeLineHandleLedger::token_from_value(&value)?;
-                let mut commands =
-                    RuntimeCommandQueue::new(activation.clone(), line.command_sequence());
+                let mut commands = RuntimeCommandQueue::new(*activation, line.command_sequence());
                 let command = commands.push_set_character_look(
                     token.clone(),
                     actor_token,
@@ -3159,7 +3149,7 @@ impl super::AwbcProductStepExecutor {
                     }
                     RuntimeVoiceLeaseAdmission::Start(ticket) => {
                         let mut commands =
-                            RuntimeCommandQueue::new(activation.clone(), line.command_sequence());
+                            RuntimeCommandQueue::new(*activation, line.command_sequence());
                         let command = commands.push_start_voice(ticket)?;
                         line.record_commands(activation, commands)?;
                         Ok(Some(ProductPendingLineOperation::StartVoice {
@@ -4267,7 +4257,7 @@ impl super::AwbcProductStepExecutor {
         &mut self,
         transaction: &mut ProductDialogueTransaction,
     ) -> Result<ProductActivationProgress, ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let (frame, line) = transaction.parts_mut();
         let owner_content = frame.content;
         let fiber = match &mut frame.phase {
@@ -4373,7 +4363,7 @@ impl super::AwbcProductStepExecutor {
         batch: &mut super::ProductLineTaskExecutionBatch,
         exit: crate::line_task::ScopeExit,
     ) -> Result<(bool, Option<crate::awbc::fiber::FiberTrap>), ProductStepError> {
-        let activation = transaction.activation().clone();
+        let activation = *transaction.activation();
         let (frame, line) = transaction.parts_mut();
         let owner_content = frame.content;
         let fiber = match &mut frame.phase {
@@ -4496,7 +4486,7 @@ impl super::AwbcProductStepExecutor {
                 host_result_take: None,
             });
         }
-        let mut line_task = LineTaskLiveState::new(&view, activation.clone());
+        let mut line_task = LineTaskLiveState::new(&view, *activation);
         let elapsed = LogicalDuration::from_nanos(frame.elapsed_nanos);
         line.advance_schedules(elapsed, &mut line_task)?;
         let reducer = progress_live_line_task_group(
@@ -4752,7 +4742,7 @@ impl super::AwbcProductStepExecutor {
                 .map(|handles| (activation, handles)),
         )?;
         let mut ledger = line.ledger().clone();
-        let mut commands = RuntimeCommandQueue::new(activation.clone(), line.command_sequence());
+        let mut commands = RuntimeCommandQueue::new(*activation, line.command_sequence());
         let mut emitted_command = false;
         let tokens = before
             .keys()
@@ -5230,13 +5220,13 @@ pub(super) fn physical_fiber_line_handle_slots<
                 Ok(())
             };
         insert(RuntimeDialogueOperand::Target, target.borrowed_view())?;
-        for binding in values.iter() {
+        for binding in values {
             insert(
                 RuntimeDialogueOperand::Value { slot: binding.slot },
                 binding.value.borrowed_view(),
             )?;
         }
-        for effect in effects.iter() {
+        for effect in effects {
             for (ordinal, value) in effect.captures.iter().enumerate() {
                 insert(
                     RuntimeDialogueOperand::EffectCapture {
@@ -5565,9 +5555,8 @@ mod tests {
         let target =
             RuntimeOpaqueValue::new_exact(&owner, RuntimeValue::String("alice".to_owned()));
 
-        let event =
-            build_dialogue_line_event(&program, activation.clone(), &line, content, &target, &[])
-                .expect("line event uses accepted content");
+        let event = build_dialogue_line_event(&program, activation, &line, content, &target, &[])
+            .expect("line event uses accepted content");
 
         assert_eq!(
             event,

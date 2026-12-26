@@ -591,7 +591,10 @@ fn runtime_backend_accepts_only_a_plan_qualified_helper_handle() {
     let mut backend = VmRuntimePureCallBackend::default();
 
     let value = backend
-        .call_i64(helper.function_ref(), RuntimeI64Args::new([9, 4, 0, 0], 2))
+        .call_i64(
+            helper.function_ref(),
+            RuntimeI64Args::from_slice(&[9, 4]).unwrap(),
+        )
         .expect("runtime helper call");
 
     assert_eq!(value, Some(13));
@@ -1673,7 +1676,7 @@ fn pure_trait_call_rejects_borrowed_receivers_and_host_calls() {
         .expect("host call request");
     assert!(matches!(
         VmPureFunctionBackend.evaluate(&request),
-        Err(RuntimeEvalError::UnsupportedPure { reason, .. }) if reason.contains("host calls")
+        Err(RuntimeEvalError::UnsupportedPure { .. })
     ));
 }
 
@@ -1700,7 +1703,7 @@ fn pure_trait_call_checks_selected_method_and_sealed_abi() {
         input.identity(),
         input.local(),
         input.passing(),
-        RuntimePureInputType::F64,
+        RuntimePureInputType::Float(arcweft_primitives::float::FloatFormat::F64),
     );
     let request =
         PureFunctionRequest::try_new(Arc::clone(&wrong_abi), wrong_abi.pure_helpers()[0].id, [])
@@ -1715,7 +1718,7 @@ fn pure_trait_call_checks_selected_method_and_sealed_abi() {
         .unwrap()
         .inventory
         .trait_methods[0]
-        .output_type = RuntimePureOutputType::F64;
+        .output_type = RuntimePureOutputType::Float(arcweft_primitives::float::FloatFormat::F64);
     let request = PureFunctionRequest::try_new(
         Arc::clone(&wrong_result),
         wrong_result.pure_helpers()[0].id,
@@ -1835,9 +1838,15 @@ fn executable_value_backend_moves_the_original_affine_formal_into_its_return() {
     let value = RuntimeValue::NeedHandle(fixture_need("need.executable.affine"));
     assert!(!value.ownership().permits_copy());
     let mut backend = VmRuntimePureCallBackend::default();
-    assert!(
-        matches!(backend.call_values(function, vec![RuntimeValue::NeedHandle(fixture_need("need.executable.sync-decline"))]), Err(RuntimeEvalError::UnsupportedPure { reason, .. }) if reason.contains("requires function-call control transfer"))
-    );
+    assert!(matches!(
+        backend.call_values(
+            function,
+            vec![RuntimeValue::NeedHandle(fixture_need(
+                "need.executable.sync-decline"
+            ))]
+        ),
+        Err(RuntimeEvalError::UnsupportedPure { .. })
+    ));
     let mut engine = crate::engine::Engine::for_function_invocation(function, vec![value]).unwrap();
     assert_eq!(
         engine

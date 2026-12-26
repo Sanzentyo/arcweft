@@ -133,7 +133,7 @@ impl ViewBoxShadowPassPlan {
         scale_x: f32,
         scale_y: f32,
     ) -> Self {
-        let uniform_scale = ((scale_x.abs() + scale_y.abs()) * 0.5).max(f32::EPSILON);
+        let uniform_scale = f32::midpoint(scale_x.abs(), scale_y.abs()).max(f32::EPSILON);
         for pass in &mut self.passes {
             pass.shadow.offset_x_px *= scale_x;
             pass.shadow.offset_y_px *= scale_y;

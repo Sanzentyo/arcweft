@@ -1,12 +1,8 @@
 use super::*;
+use crate::test_support::TestProject;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_manifest_model::RawDigest;
-use arcweft_runtime_host::RuntimeHostRunnerKind;
-use std::{
-    fs::{self, create_dir_all, write},
-    path::{Component, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 const TRUCK_METADATA: &str =
     include_str!("../../../arcweft-adapter-metadata/tests/fixtures/truck-rust.adapter.json");
@@ -74,6 +70,16 @@ fn failed_rebuild_preserves_generation_and_cache() {
         .expect_err("invalid source rejects construction");
 
     assert_eq!(failed.kind(), LspProfileDiagnosticKind::ProjectSourceParse);
+    assert_eq!(failed.resource(), Some("src/main.arcw"));
+    // A recoverable grammar error carries its original revision and exact range.
+    let invalid = "fn value() -> i32 { 10%3 }";
+    project.write("src/main.arcw", invalid);
+    let grammar = resolver
+        .resolve_for_document_path(&project.path("src/main.arcw"))
+        .expect_err("invalid expression cannot replace the accepted profile");
+    assert_eq!(grammar.kind(), LspProfileDiagnosticKind::ProjectSourceParse);
+    let span = grammar.source().expect("recoverable syntax error");
+    assert_eq!(&invalid[span.range().as_range()], "%");
     let retained = first
         .state()
         .current()
@@ -164,8 +170,11 @@ fn missing_manifest_is_reported_without_absolute_path() {
         diagnostic.kind(),
         LspProfileDiagnosticKind::WorkspaceManifestNotFound
     );
-    assert!(!diagnostic.message().contains(":/"));
-    assert!(!diagnostic.message().contains(":\\"));
+    assert!(
+        !diagnostic
+            .message()
+            .contains(project.root().to_string_lossy().as_ref())
+    );
 }
 
 #[test]
@@ -250,8 +259,11 @@ fn missing_external_module_metadata_diagnostic_keeps_profile_relative_resource()
         diagnostic.resource(),
         Some("generated/missing.adapter.json")
     );
-    assert!(!diagnostic.message().contains(":/"));
-    assert!(!diagnostic.message().contains(":\\"));
+    assert!(
+        !diagnostic
+            .message()
+            .contains(project.root().to_string_lossy().as_ref())
+    );
 }
 
 #[test]
@@ -279,8 +291,11 @@ fn invalid_external_module_metadata_diagnostic_keeps_profile_relative_resource()
 
     assert_eq!(diagnostic.profile_id(), Some("dev"));
     assert_eq!(diagnostic.resource(), Some("generated/bad.adapter.json"));
-    assert!(!diagnostic.message().contains(":/"));
-    assert!(!diagnostic.message().contains(":\\"));
+    assert!(
+        !diagnostic
+            .message()
+            .contains(project.root().to_string_lossy().as_ref())
+    );
 }
 
 fn minimal_manifest(project: &str, kind: &str, profile_extra: &str) -> String {
@@ -349,44 +364,4 @@ source = "src/main.arcw"
 external-modules = ["truck"]
 "#
     )
-}
-
-struct TestProject {
-    root: PathBuf,
-}
-
-impl TestProject {
-    fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("{name}-{unique}"));
-        create_dir_all(&root).expect("create test project root");
-        Self { root }
-    }
-
-    fn path(&self, path: &str) -> PathBuf {
-        self.root.join(path)
-    }
-
-    fn write(&self, path: &str, contents: &str) {
-        let path = self.path(path);
-        if let Some(parent) = path.parent() {
-            create_dir_all(parent).expect("create parent");
-        }
-        write(path, contents).expect("write fixture");
-    }
-}
-
-impl Drop for TestProject {
-    fn drop(&mut self) {
-        if self
-            .root
-            .components()
-            .any(|component| matches!(component, Component::Normal(_)))
-        {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
 }

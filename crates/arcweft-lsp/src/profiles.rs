@@ -24,6 +24,8 @@ pub(crate) use environment::{
     ProfileRegistrationOverlay, register_profile_environment_with_overlays,
 };
 pub(crate) use uri::file_path_from_uri;
+#[cfg(test)]
+pub(crate) use uri::file_uri_from_path;
 
 #[cfg(test)]
 mod tests;

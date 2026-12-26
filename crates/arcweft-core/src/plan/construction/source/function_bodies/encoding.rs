@@ -1,6 +1,5 @@
 use super::{
-    BodyOwner, Counts, DOMAIN, Error, Footprint, Namespaces, RuntimeFunctionBodySourceLimits,
-    charge, limit, reading,
+    BodyOwner, Counts, DOMAIN, Error, Namespaces, RuntimeFunctionBodySourceLimits, limit, reading,
 };
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
@@ -53,42 +52,14 @@ fn bodies(
         )
 }
 
-pub(in crate::plan) struct EncodedRuntimeFunctionBodySources {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-}
-impl EncodedRuntimeFunctionBodySources {
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.footprint.nodes
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimePlan {
     pub(in crate::plan) fn encode_function_body_sources(
         &self,
         limits: RuntimeFunctionBodySourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeFunctionBodySources, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let namespaces = Namespaces {
@@ -116,7 +87,7 @@ impl RuntimePlan {
                 length = length.checked_add(packet.len()).ok_or(Error::Arithmetic)?;
                 limit("encoded bytes", length, limits.encoded_bytes)?;
             }
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 1)?;
             let mut output = Writer {
                 bytes: Vec::with_capacity(length),
                 maximum: length,
@@ -145,10 +116,7 @@ impl RuntimePlan {
             }
             debug_assert_eq!(output.bytes.len(), length);
             debug_assert_eq!(emitted.footprint, counts.footprint);
-            Ok(EncodedRuntimeFunctionBodySources {
-                bytes: output.bytes,
-                footprint: counts.footprint,
-            })
+            Ok(EncodedSource::new(output.bytes, counts.footprint))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }

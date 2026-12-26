@@ -5,6 +5,7 @@ use super::{
     Engine, FlowControlStackEntryKind, FlowEvent, FlowExit, FlowFiberStatus, LineEffectRequest,
     RuntimeStepInput, RuntimeStepOutput,
 };
+use crate::effect::EffectControl;
 use crate::plan::{FlowRuntimeId, RuntimeFlowTransferTarget};
 use crate::pure::RuntimeCallBackend;
 use std::borrow::Borrow;
@@ -39,13 +40,22 @@ impl Engine {
         output: &mut RuntimeStepOutput,
         pure_backend: &mut impl RuntimeCallBackend,
     ) -> bool {
-        let Some(control) = output.effects.line.iter().find_map(control_from_effect) else {
+        let Some(control) = output
+            .effects
+            .line
+            .iter()
+            .find_map(LineEffectRequest::control)
+        else {
             return false;
         };
         match control {
-            FlowControl::Return(value) => self.return_value(value, output, pure_backend),
-            FlowControl::Failed(message) => {
-                self.fiber.frame.status = FlowFiberStatus::Failed(message)
+            EffectControl::Return(value) => self.return_value(value, output, pure_backend),
+            EffectControl::Failed(message) => {
+                self.fiber.frame.status =
+                    FlowFiberStatus::Failed(crate::step::RuntimeDiagnostic::trapped(
+                        crate::step::RuntimeTrapCode::ExplicitPanic,
+                        message,
+                    ));
             }
         }
         true
@@ -369,20 +379,5 @@ impl Engine {
         }
         output.flow_events.push(FlowEvent::Done);
         self.fiber.frame.status = FlowFiberStatus::Done(FlowExit::Done);
-    }
-}
-
-enum FlowControl {
-    Return(String),
-    Failed(String),
-}
-
-fn control_from_effect(effect: &LineEffectRequest) -> Option<FlowControl> {
-    match effect {
-        LineEffectRequest::Return(value) => Some(FlowControl::Return(value.clone())),
-        LineEffectRequest::Panic(message)
-        | LineEffectRequest::Fail(message)
-        | LineEffectRequest::Bail(message) => Some(FlowControl::Failed(message.clone())),
-        _ => None,
     }
 }

@@ -33,7 +33,7 @@ impl PreparedRuntimePatternSource<'_> {
                     });
                 }
             }
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let count = cursor.header()?;
             debug_assert_eq!(count, self.footprint.nodes);
             let mut offsets = Vec::with_capacity(count);
@@ -83,11 +83,10 @@ impl PreparedRuntimePatternSource<'_> {
                     Kind::Or(count) => RuntimePatternSeedKind::Or(take_children(&mut seeds, count)),
                     Kind::Record { fields, rest } => {
                         let fields = fields
-                            .chunks_exact(4)
-                            .map(|field| {
-                                let ordinal = u32::from_le_bytes(
-                                    field.try_into().expect("source field width"),
-                                );
+                            .iter()
+                            .copied()
+                            .map(u32::from_le_bytes)
+                            .map(|ordinal| {
                                 RuntimeRecordPatternFieldSeed::new(
                                     RuntimeRecordFieldSeedId::from_zero_based(ordinal - 1),
                                     seeds.pop().expect("prepared record child"),

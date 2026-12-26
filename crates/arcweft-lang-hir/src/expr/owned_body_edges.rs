@@ -500,7 +500,7 @@ fn append_choice_item<'choice>(
                 extend_path(&item_path, HirNestedExpressionPathSegment::ChoiceOptionBody),
             ));
         }
-        HirChoiceItem::CompactArm(_) | HirChoiceItem::Error => {}
+        HirChoiceItem::CompactArm(_) | HirChoiceItem::Fallback(_) | HirChoiceItem::Error => {}
     }
     Ok(())
 }

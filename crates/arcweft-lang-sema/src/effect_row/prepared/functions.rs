@@ -217,7 +217,7 @@ impl PreparedEffectGraph {
                 continue;
             }
             // Bill the signature comparison before inspecting its elements.
-            for _ in parameters.iter() {
+            for _ in parameters {
                 work.charge(DecisionWork::Visit)?;
             }
             for _ in 0..previous.scope.comparison_work() {

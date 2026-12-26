@@ -1,0 +1,7 @@
+fn add(x:i64)(y:i64) -> i64 { x + y }
+
+flow example() {
+    let bonus = 2i64
+    let values: Vec<i64> = [1i64,2i64]
+    // @example
+}

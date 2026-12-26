@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+arcweft-primitives.workspace = true
 arcweft-id = { workspace = true }
 blake3.workspace = true
 semver.workspace = true

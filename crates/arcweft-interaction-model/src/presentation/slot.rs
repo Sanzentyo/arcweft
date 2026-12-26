@@ -16,7 +16,8 @@ pub struct PresentationSlotAddress {
     resource: PresentationResourceKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PresentationSlotAddressError {
     #[error("presentation address has an unknown identity family")]
     Identity,

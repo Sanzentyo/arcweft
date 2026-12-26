@@ -42,7 +42,7 @@ fn input_action_event(
     sequence: u64,
 ) -> RuntimeDialogueInputActionEvent {
     RuntimeDialogueInputActionEvent::new(
-        activation.clone(),
+        *activation,
         input_action(action),
         InputEpoch::new(epoch),
         InputSequence::new(sequence),
@@ -341,7 +341,7 @@ fn reducer_restore_rejects_tampered_node_state_count() {
 fn content_event_kind_batch_rejects_duplicate_without_mutation() {
     let group = group(Vec::new(), Vec::new());
     let expected = activation(21);
-    let mut state = LineTaskLiveState::new(&group, expected.clone());
+    let mut state = LineTaskLiveState::new(&group, expected);
     let site = RuntimeDialogueEffectSiteId::from_zero_based(0).expect("effect site");
     let event = RuntimeDialogueContentEventKind::Effect(site);
     let before = state.snapshot();
@@ -359,7 +359,7 @@ fn content_event_kind_batch_rejects_duplicate_without_mutation() {
 fn consumed_content_event_survives_snapshot_restore_and_rejects_replay() {
     let group = group(Vec::new(), Vec::new());
     let id = activation(23);
-    let mut state = LineTaskLiveState::new(&group, id.clone());
+    let mut state = LineTaskLiveState::new(&group, id);
     let site = RuntimeDialogueEffectSiteId::from_zero_based(0).expect("effect site");
     let event = RuntimeDialogueContentEventKind::Effect(site);
     state
@@ -379,7 +379,7 @@ fn consumed_content_event_survives_snapshot_restore_and_rejects_replay() {
 fn input_action_cancellation_is_activation_scoped_and_event_ordered() {
     let group = cancellation_group(&["cancel.z", "cancel.b", "cancel.a"]);
     let current = activation(43);
-    let mut state = LineTaskLiveState::new(&group, current.clone());
+    let mut state = LineTaskLiveState::new(&group, current);
     let events = [
         input_action_event(&activation(42), "cancel.b", 1, 1),
         input_action_event(&current, "cancel.a", 8, 3),
@@ -427,7 +427,7 @@ fn dialogue_content_marks_do_not_select_input_action_cancellation() {
 fn consumed_input_action_survives_snapshot_restore_and_rejects_replay() {
     let group = group(Vec::new(), Vec::new());
     let id = activation(45);
-    let mut state = LineTaskLiveState::new(&group, id.clone());
+    let mut state = LineTaskLiveState::new(&group, id);
     let event = input_action_event(&id, "cancel", 3, 9);
     state
         .accept_input_action_events(std::slice::from_ref(&event))
@@ -518,7 +518,7 @@ fn scheduled_site() -> RuntimeLineHandleSiteId {
 }
 
 fn scheduled_token(id: &DialogueActivationId, issuance: u32) -> RuntimeLineHandleToken {
-    RuntimeLineHandleToken::new(id.clone(), scheduled_site(), issuance)
+    RuntimeLineHandleToken::new(*id, scheduled_site(), issuance)
 }
 
 #[test]
@@ -591,7 +591,7 @@ fn scheduled_lane_restore_rejects_state_outside_its_static_subtree() {
     let plan = ScheduledPlan::new(true);
     let id = activation(303);
     let token = scheduled_token(&id, 0);
-    let mut state = LineTaskLiveState::new(&plan, id.clone());
+    let mut state = LineTaskLiveState::new(&plan, id);
     state
         .mark_scheduled_ready(token.clone())
         .expect("runtime instance is ready");

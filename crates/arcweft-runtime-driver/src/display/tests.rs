@@ -1,26 +1,19 @@
 use super::*;
-use arcweft_core::{engine::ChoiceState, plan::ChoiceRuntimeOption};
+use arcweft_core::engine::ChoiceState;
 
 #[test]
-fn choices_preserve_a_missing_id_without_synthesizing_from_the_label() {
-    let status = FlowFiberStatus::Choice(ChoiceState::observed(
-        None,
-        vec![ChoiceRuntimeOption {
-            id: None,
-            label: "Listen".to_owned(),
-            target: None,
-            out: None,
-            effects: Vec::new(),
-        }],
-    ));
-
-    assert_eq!(
-        choices_from_status(&status),
-        vec![BundleChoice {
-            id: None,
-            label: "Listen".to_owned(),
-        }]
-    );
+fn choices_preserve_disabled_rows_and_their_public_id() {
+    let row = BundleChoice {
+        instance: arcweft_interaction_model::choice::ChoiceInstanceId::new(
+            std::num::NonZeroU64::MIN,
+        ),
+        id: arcweft_id::PublicId::try_new("choice.listen").unwrap(),
+        label: "Listen".to_owned(),
+        enabled: false,
+    };
+    let status = FlowFiberStatus::Choice(ChoiceState::observed(None, vec![row.clone()]));
+    assert!(row.selection().is_none());
+    assert_eq!(choices_from_status(&status), vec![row]);
 }
 
 mod dynamic_character_dialogue_context_tests {
@@ -461,6 +454,7 @@ mod dynamic_character_dialogue_context_tests {
             DialogueContentSpec::try_new(
                 RuntimeLineId::from_runtime_line_value(&runtime_line)
                     .expect("runtime line identity"),
+                arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
                 TextKey::try_new(format!("text.{line}")).expect("text key"),
                 &self.template,
                 checked_target,
@@ -700,7 +694,9 @@ mod dynamic_character_dialogue_context_tests {
         assert_eq!(first.rows[0].ruby().count(), 0);
         let target = store.latest_active().unwrap().0.advance_target().unwrap();
         assert!(matches!(
-            store.advance_dialogue(target).0,
+            store
+                .advance_dialogue(target, &arcweft_text_model::DialogueContentCatalog::new())
+                .0,
             BundlePresentationTransition::StageAdvanced { .. }
         ));
         let target = store.latest_active().unwrap().0.advance_target().unwrap();
@@ -1042,30 +1038,39 @@ mod dynamic_character_dialogue_context_tests {
             dynamic(RuntimeValueDigest::from_bytes([0x99; 32])),
             "dynamic_context_stale_generation",
         );
-        assert!(matches!(
+        assert_eq!(
             fixture.rejected(&stale_generation, &accepted),
-            DialogueRuntimeContextError::Rejected { reason, .. }
-                if reason.contains("generation does not match")
-        ));
+            DialogueRuntimeContextError::GenerationMismatch {
+                line: stale_generation.line().clone(),
+                expected: RuntimeValueDigest::from_bytes([0x99; 32]),
+                actual: fixture.schema.generation_digest(),
+            }
+        );
 
         let absent_character = fixture.spec(
             dynamic(fixture.schema.generation_digest()),
             "dynamic_context_unlisted_character",
         );
         let bob = fixture.value(&fixture.bob, false);
-        assert!(matches!(
+        assert_eq!(
             fixture.rejected(&absent_character, &bob),
-            DialogueRuntimeContextError::Rejected { .. }
-        ));
+            DialogueRuntimeContextError::DisplayName {
+                line: absent_character.line().clone(),
+                source: Box::new(arcweft_character::presentation_name::CharacterDisplayNameLookupError::UnknownCharacter { character: fixture.bob.clone() }),
+            }
+        );
 
         let exact_alice = fixture.spec(
             CharacterPresentationTargetEvidence::Exact(fixture.alice.clone()),
             "dynamic_context_checked_character_mismatch",
         );
-        assert!(matches!(
+        assert_eq!(
             fixture.rejected(&exact_alice, &bob),
-            DialogueRuntimeContextError::Rejected { reason, .. }
-                if reason == "dialogue target does not match the checked Character"
-        ));
+            DialogueRuntimeContextError::CharacterMismatch {
+                line: exact_alice.line().clone(),
+                expected: fixture.alice,
+                actual: Some(fixture.bob)
+            }
+        );
     }
 }

@@ -355,8 +355,12 @@ mod tests {
             Some(PatchCompatibility::ContentOnly)
         );
 
-        queue.reject(PatchEventSource::EmbeddingApi, "invalid patch");
+        queue.reject(PatchEventSource::FileWatch, "invalid patch");
         assert_eq!(queue.last_report().state, WindowedPatchState::Rejected);
-        assert_eq!(queue.last_report().message, "invalid patch");
+        assert_eq!(
+            queue.last_report().source,
+            Some(PatchEventSource::FileWatch)
+        );
+        assert_eq!(queue.last_report().compatibility, None);
     }
 }

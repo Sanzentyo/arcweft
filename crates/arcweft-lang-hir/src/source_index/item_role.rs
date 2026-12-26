@@ -15,6 +15,22 @@ use super::view_role::HirViewSourceRole;
 pub enum HirDeclarationSourceRole {
     Whole,
     Name,
+    /// Authored angle-delimited parameter group, absent for a nongeneric declaration.
+    GenericGroup,
+    /// Whole parameter, including its bounds.
+    GenericParameter {
+        ordinal: u32,
+    },
+    /// The binding token alone, independent of the bounds that follow it.
+    GenericParameterName {
+        ordinal: u32,
+    },
+    /// A complete predicate in source order across all `where` clauses.
+    WherePredicate {
+        ordinal: u32,
+    },
+    /// Authored identity, separate from any source-local binding.
+    PublicId,
     /// Complete accepted `verify.trusted(...)` attribute on a Proof.
     ProofTrustAttribute,
     /// Exact authored string expression carrying the trusted Proof reason.

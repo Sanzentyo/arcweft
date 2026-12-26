@@ -128,7 +128,7 @@ impl CharacterDialogueRolePayloadCodec {
 
         let schema = match self {
             Self::RichTextProperties => RICH_TEXT_SCHEMA
-                .get_or_init(|| CharacterDialogueRolePayloadSchema::try_rich_text_properties()),
+                .get_or_init(CharacterDialogueRolePayloadSchema::try_rich_text_properties),
         };
         schema.as_ref().map_err(Clone::clone)
     }

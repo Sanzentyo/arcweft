@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 
 use arcweft_lang_syntax::attachment::{
-    AttachedDeclarationPublicId, AttachedViewBody, AttachedViewExport, AttachedViewPartPath,
-    TypedItemNode,
+    AttachedViewBody, AttachedViewExport, AttachedViewPartPath, TypedItemNode,
 };
 use arcweft_lang_syntax::incremental::ParsedSource;
 use arcweft_source::SourceSpan;
@@ -143,9 +142,7 @@ impl HirViewDeclaration {
                 Ok(())
             }
             HirViewSourceRole::Export { ordinal, .. }
-                if usize::try_from(ordinal)
-                    .ok()
-                    .is_some_and(|ordinal| ordinal < self.exports().len()) =>
+                if usize::try_from(ordinal).is_ok_and(|ordinal| ordinal < self.exports().len()) =>
             {
                 Ok(())
             }
@@ -167,25 +164,12 @@ pub(super) fn exact_manifest(
     let Ok(expected) = view_manifest(parsed, owner, attached, retained) else {
         return false;
     };
-    let is_view_query = |candidate: &&HirSourceQuery| {
-        matches!(
-            candidate,
-            HirSourceQuery::Item {
-                owner: actual,
-                role: HirItemSourceRole::View(_),
-            } if *actual == owner
-        )
-    };
-    index
-        .requirements
-        .iter()
-        .filter(|(candidate, _)| is_view_query(candidate))
-        .eq(expected.requirements.iter())
-        && index
-            .components
-            .iter()
-            .filter(|(candidate, _)| is_view_query(candidate))
-            .eq(expected.components.iter())
+    index.item_manifest_matches(
+        owner,
+        |role| matches!(role, HirItemSourceRole::View(_)),
+        &expected.requirements,
+        &expected.components,
+    )
 }
 
 #[allow(
@@ -238,7 +222,7 @@ fn view_manifest(
         parsed,
         owner,
         HirViewSourceRole::ItemId,
-        retained_public_id_source(attached.header().public_id()),
+        attached.header().public_id().source_span(),
     )?;
     stage_body(&mut manifest, parsed, owner, attached.body())?;
     for (position, export) in attached.exports().enumerate() {
@@ -347,14 +331,6 @@ fn stage_export(
         )?;
     }
     Ok(())
-}
-
-fn retained_public_id_source(id: &AttachedDeclarationPublicId) -> Option<SourceSpan> {
-    match id {
-        AttachedDeclarationPublicId::Derived => None,
-        AttachedDeclarationPublicId::Explicit { syntax, .. }
-        | AttachedDeclarationPublicId::Recovered { syntax, .. } => Some(syntax.source_span()),
-    }
 }
 
 fn view_part_source(part: &AttachedViewPartPath) -> SourceSpan {

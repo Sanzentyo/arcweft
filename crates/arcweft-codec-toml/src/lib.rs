@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use arcweft_data::{
     BytesFormat, Codec, DataError, DataErrorKind, DecodeBudget, DecodeOptions, EncodeOptions,
@@ -21,11 +20,11 @@ pub struct TomlCodec;
 
 impl Codec for TomlCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("toml")
+        FormatId::new(arcweft_data::DataFormat::Toml.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/toml", "application/x-toml"]
+        arcweft_data::DataFormat::Toml.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -273,8 +272,9 @@ fn raw_to_toml_value(
             | TypeShape::Usize,
             RawValue::Unsigned(value),
         ) => unsigned_to_toml(*value),
-        (TypeShape::F32, RawValue::F32(value)) => Ok(TomlValue::Float(f64::from(*value))),
-        (TypeShape::F64, RawValue::F64(value)) => Ok(TomlValue::Float(*value)),
+        (TypeShape::Float(format), value) => {
+            value.finite_float_bits(Some(*format)).map(float_to_toml)
+        }
         (TypeShape::String | TypeShape::Char, RawValue::String(value)) => {
             Ok(TomlValue::String(value.clone()))
         }
@@ -634,6 +634,11 @@ fn unsigned_to_toml(value: u128) -> Result<TomlValue> {
         .map_err(|_| toml_integer_range_error())
 }
 
+fn float_to_toml(bits: arcweft_data::FloatBits) -> TomlValue {
+    bits.widen_to_f64()
+        .map_or_else(|| TomlValue::String(bits.to_string()), TomlValue::Float)
+}
+
 fn raw_seq_to_toml(
     values: &[RawValue],
     shape: ShapeRef<'_>,
@@ -827,7 +832,7 @@ fn toml_to_raw_value(
             repr,
             ..
         } => toml_enum_to_raw(value, variants, tag, *repr, access),
-        TypeShape::F32 | TypeShape::F64 => toml_float_to_raw(value, shape.as_ref()),
+        TypeShape::Float(_) => toml_float_to_raw(value, shape.as_ref()),
         TypeShape::I8
         | TypeShape::I16
         | TypeShape::I32
@@ -939,40 +944,21 @@ fn toml_integer_to_raw(value: &TomlValue, _shape: &TypeShape) -> Result<RawValue
 
 fn toml_float_to_raw(value: &TomlValue, shape: &TypeShape) -> Result<RawValue> {
     match value {
-        TomlValue::Float(value) => match shape {
-            TypeShape::F32 => {
-                value
-                    .to_string()
-                    .parse::<f32>()
-                    .map(RawValue::F32)
-                    .map_err(|error| {
-                        DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())
-                    })
-            }
-            TypeShape::F64 => Ok(RawValue::F64(*value)),
-            _ => unreachable!("caller passes float shape"),
-        },
-        TomlValue::Integer(value) => match shape {
-            TypeShape::F32 => {
-                value
-                    .to_string()
-                    .parse::<f32>()
-                    .map(RawValue::F32)
-                    .map_err(|error| {
-                        DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())
-                    })
-            }
-            TypeShape::F64 => {
-                value
-                    .to_string()
-                    .parse::<f64>()
-                    .map(RawValue::F64)
-                    .map_err(|error| {
-                        DataError::new(DataErrorKind::NumberOutOfRange, error.to_string())
-                    })
-            }
-            _ => unreachable!("caller passes float shape"),
-        },
+        TomlValue::String(text)
+            if matches!(shape, TypeShape::Float(arcweft_data::FloatFormat::F128)) =>
+        {
+            RawValue::parse_float(text, shape)
+        }
+        TomlValue::Float(_)
+            if matches!(shape, TypeShape::Float(arcweft_data::FloatFormat::F128)) =>
+        {
+            Err(DataError::invalid_type(
+                "decimal string for f128",
+                "TOML float",
+            ))
+        }
+        TomlValue::Float(value) => RawValue::from_float(*value, shape),
+        TomlValue::Integer(value) => RawValue::parse_float(&value.to_string(), shape),
         other => Err(DataError::invalid_type("float", toml_type_name(other))),
     }
 }
@@ -1006,8 +992,11 @@ fn raw_dynamic_to_toml(raw: &RawValue) -> Result<TomlValue> {
         RawValue::Bool(value) => Ok(TomlValue::Boolean(*value)),
         RawValue::Signed(value) => signed_to_toml(*value),
         RawValue::Unsigned(value) => unsigned_to_toml(*value),
-        RawValue::F32(value) => Ok(TomlValue::Float(f64::from(*value))),
-        RawValue::F64(value) => Ok(TomlValue::Float(*value)),
+        RawValue::F16(_)
+        | RawValue::BF16(_)
+        | RawValue::F32(_)
+        | RawValue::F64(_)
+        | RawValue::F128(_) => raw.finite_float_bits(None).map(float_to_toml),
         RawValue::String(value) => Ok(TomlValue::String(value.clone())),
         RawValue::Bytes(value) => bytes_to_toml(value, BytesFormat::Base64),
         RawValue::Seq(values) => values
@@ -1027,24 +1016,9 @@ pub fn to_toml(value: &Value, bytes_format: BytesFormat) -> Result<TomlValue> {
     match value {
         Value::Unit => Ok(TomlValue::String(String::new())),
         Value::Bool(value) => Ok(TomlValue::Boolean(*value)),
-        Value::Number(Number::I(value)) => {
-            i64::try_from(*value).map(TomlValue::Integer).map_err(|_| {
-                DataError::new(
-                    DataErrorKind::NumberOutOfRange,
-                    "TOML integer is i64-limited",
-                )
-            })
-        }
-        Value::Number(Number::U(value)) => {
-            i64::try_from(*value).map(TomlValue::Integer).map_err(|_| {
-                DataError::new(
-                    DataErrorKind::NumberOutOfRange,
-                    "TOML integer is i64-limited",
-                )
-            })
-        }
-        Value::Number(Number::F32(value)) => Ok(TomlValue::Float(f64::from(*value))),
-        Value::Number(Number::F64(value)) => Ok(TomlValue::Float(*value)),
+        Value::Number(Number::I(value)) => signed_to_toml(*value),
+        Value::Number(Number::U(value)) => unsigned_to_toml(*value),
+        Value::Number(number) => number.finite_float_bits(None).map(float_to_toml),
         Value::String(value) => Ok(TomlValue::String(value.clone())),
         Value::Char(value) => Ok(TomlValue::String(value.to_string())),
         Value::Bytes(bytes) => bytes_to_toml(bytes.as_slice(), bytes_format),
@@ -1133,15 +1107,7 @@ fn bytes_to_toml(bytes: &[u8], bytes_format: BytesFormat) -> Result<TomlValue> {
         BytesFormat::Binary | BytesFormat::Base64 => {
             Ok(TomlValue::String(BASE64_STANDARD.encode(bytes)))
         }
-        BytesFormat::Hex => {
-            let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
-            bytes.iter().try_for_each(|byte| {
-                write!(&mut encoded, "{byte:02x}").map_err(|error| {
-                    DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-                })
-            })?;
-            Ok(TomlValue::String(encoded))
-        }
+        BytesFormat::Hex => arcweft_data::codec::hex::encode(bytes).map(TomlValue::String),
         BytesFormat::Array => Ok(TomlValue::Array(
             bytes
                 .iter()
@@ -1168,7 +1134,7 @@ fn toml_to_bytes(value: &TomlValue, bytes_format: BytesFormat) -> Result<Vec<u8>
             let TomlValue::String(value) = value else {
                 return Err(DataError::invalid_type("hex string", toml_type_name(value)));
             };
-            decode_hex(value)
+            arcweft_data::codec::hex::decode(value)
         }
         BytesFormat::Array => {
             let TomlValue::Array(values) = value else {
@@ -1195,25 +1161,6 @@ fn toml_to_bytes(value: &TomlValue, bytes_format: BytesFormat) -> Result<Vec<u8>
                 .collect()
         }
     }
-}
-
-fn decode_hex(value: &str) -> Result<Vec<u8>> {
-    let chunks = value.as_bytes().chunks_exact(2);
-    if !chunks.remainder().is_empty() {
-        return Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "hex byte string has odd length",
-        ));
-    }
-    chunks
-        .map(|chunk| {
-            let text = std::str::from_utf8(chunk).map_err(|error| {
-                DataError::new(DataErrorKind::InvalidEncoding, error.to_string())
-            })?;
-            u8::from_str_radix(text, 16)
-                .map_err(|error| DataError::new(DataErrorKind::InvalidEncoding, error.to_string()))
-        })
-        .collect()
 }
 
 fn toml_null_error() -> DataError {

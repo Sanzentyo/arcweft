@@ -138,7 +138,7 @@ fn agent_project_graph_symbols(
         summary.debug_query_count,
     );
     let mut symbols = vec![AgentProjectGraphSymbol {
-        symbol_id: agent_project_summary_symbol_id(),
+        symbol_id: AgentProjectGraphSymbolId::summary(),
         public_id: None,
         qualified_name: Some("project".to_owned()),
         kind: "project_summary".to_owned(),
@@ -168,7 +168,8 @@ fn agent_project_graph_symbols(
         });
         for action in entity.agent_actions() {
             symbols.push(AgentProjectGraphSymbol {
-                symbol_id: agent_project_action_symbol_id(identity, action.action().as_str()),
+                symbol_id: agent_project_entity_symbol_id(identity)
+                    .action(action.action().as_str()),
                 public_id: None,
                 qualified_name: Some(action.action().as_str().to_owned()),
                 kind: "agent_action".to_owned(),
@@ -191,7 +192,9 @@ fn agent_project_graph_symbols(
             public_id: None,
             qualified_name: Some(name.clone()),
             kind: format!("project_{}", callable.kind().as_str()),
-            semantic_hash: Some(digest_hex(facts.interface_digest().as_bytes())),
+            semantic_hash: Some(
+                blake3::Hash::from_bytes(*facts.interface_digest().as_bytes()).to_string(),
+            ),
             flow_control: None,
             project_summary: None,
             summary: format!("Project {} callable `{}`", callable.kind().as_str(), name),
@@ -205,7 +208,9 @@ fn agent_project_graph_symbols(
             public_id: None,
             qualified_name: Some(name.clone()),
             kind: format!("environment_{}", environment_callable_kind(declaration)),
-            semantic_hash: Some(digest_hex(facts.interface_digest().as_bytes())),
+            semantic_hash: Some(
+                blake3::Hash::from_bytes(*facts.interface_digest().as_bytes()).to_string(),
+            ),
             flow_control: None,
             project_summary: None,
             summary: format!("Environment callable `{name}`"),
@@ -213,7 +218,7 @@ fn agent_project_graph_symbols(
     }
     for name in project.debug_queries().keys() {
         symbols.push(AgentProjectGraphSymbol {
-            symbol_id: agent_project_debug_query_symbol_id(name.as_str()),
+            symbol_id: AgentProjectGraphSymbolId::debug_query(name.as_str()),
             public_id: None,
             qualified_name: Some(name.as_str().to_owned()),
             kind: "debug_query".to_owned(),
@@ -233,7 +238,7 @@ fn agent_project_graph_edges(
         .entities()
         .keys()
         .map(|identity| AgentProjectGraphEdge {
-            from_symbol_id: agent_project_summary_symbol_id(),
+            from_symbol_id: AgentProjectGraphSymbolId::summary(),
             to_symbol_id: agent_project_entity_symbol_id(identity),
             edge_kind: "contains_entity".to_owned(),
         })
@@ -245,10 +250,8 @@ fn agent_project_graph_edges(
                 .iter()
                 .map(|action| AgentProjectGraphEdge {
                     from_symbol_id: agent_project_entity_symbol_id(identity),
-                    to_symbol_id: agent_project_action_symbol_id(
-                        identity,
-                        action.action().as_str(),
-                    ),
+                    to_symbol_id: agent_project_entity_symbol_id(identity)
+                        .action(action.action().as_str()),
                     edge_kind: "exposes_agent_action".to_owned(),
                 }),
         );
@@ -258,7 +261,7 @@ fn agent_project_graph_edges(
             .project_callables()
             .keys()
             .map(|declaration| AgentProjectGraphEdge {
-                from_symbol_id: agent_project_summary_symbol_id(),
+                from_symbol_id: AgentProjectGraphSymbolId::summary(),
                 to_symbol_id: agent_project_callable_symbol_id(declaration),
                 edge_kind: "contains_callable".to_owned(),
             }),
@@ -268,7 +271,7 @@ fn agent_project_graph_edges(
             .environment_lowerings()
             .keys()
             .map(|declaration| AgentProjectGraphEdge {
-                from_symbol_id: agent_project_summary_symbol_id(),
+                from_symbol_id: AgentProjectGraphSymbolId::summary(),
                 to_symbol_id: agent_environment_callable_symbol_id(declaration),
                 edge_kind: "contains_environment_callable".to_owned(),
             }),
@@ -278,8 +281,8 @@ fn agent_project_graph_edges(
             .debug_queries()
             .keys()
             .map(|name| AgentProjectGraphEdge {
-                from_symbol_id: agent_project_summary_symbol_id(),
-                to_symbol_id: agent_project_debug_query_symbol_id(name.as_str()),
+                from_symbol_id: AgentProjectGraphSymbolId::summary(),
+                to_symbol_id: AgentProjectGraphSymbolId::debug_query(name.as_str()),
                 edge_kind: "contains_debug_query".to_owned(),
             }),
     );
@@ -303,22 +306,15 @@ fn agent_project_graph_edges(
     Ok(edges)
 }
 
-fn agent_project_summary_symbol_id() -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new("project:summary")
-        .expect("canonical project summary symbol ID is non-empty")
-}
-
-fn agent_project_entity_symbol_id(id: &ProjectEntityId) -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new(match id {
-        ProjectEntityId::Public(public_id) => {
-            format!("project:entity:public:{}", public_id.as_str())
+/// Canonical graph identity of a public or structural project entity.
+#[must_use]
+pub fn agent_project_entity_symbol_id(id: &ProjectEntityId) -> AgentProjectGraphSymbolId {
+    match id {
+        ProjectEntityId::Public(id) => AgentProjectGraphSymbolId::public_entity(id),
+        ProjectEntityId::StructuralFlow(declaration) => {
+            AgentProjectGraphSymbolId::structural_flow(declaration.semantic_digest().as_bytes())
         }
-        ProjectEntityId::StructuralFlow(declaration) => format!(
-            "project:entity:flow:v1:{}",
-            digest_hex(declaration.semantic_digest().as_bytes())
-        ),
-    })
-    .expect("canonical project entity symbol ID is non-empty")
+    }
 }
 
 fn agent_project_entity_qualified_name(id: &ProjectEntityId) -> Option<String> {
@@ -330,40 +326,18 @@ fn agent_project_entity_qualified_name(id: &ProjectEntityId) -> Option<String> {
     }
 }
 
-fn agent_project_action_symbol_id(
-    entity_id: &ProjectEntityId,
-    action: &str,
-) -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new(format!(
-        "{}:action:{action}",
-        agent_project_entity_symbol_id(entity_id)
-    ))
-    .expect("canonical project action symbol ID is non-empty")
-}
-
-fn agent_project_callable_symbol_id(
+/// Canonical graph identity of an ordinary callable declaration.
+#[must_use]
+pub fn agent_project_callable_symbol_id(
     declaration: &CallableDeclarationKey,
 ) -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new(format!(
-        "project:callable:v1:{}",
-        digest_hex(declaration.semantic_digest().as_bytes())
-    ))
-    .expect("canonical project callable symbol ID is non-empty")
+    AgentProjectGraphSymbolId::callable(declaration.semantic_digest().as_bytes())
 }
 
 fn agent_environment_callable_symbol_id(
     declaration: &EnvironmentCallableId,
 ) -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new(format!(
-        "project:environment-callable:v1:{}",
-        digest_hex(declaration.semantic_digest().as_bytes())
-    ))
-    .expect("canonical environment callable symbol ID is non-empty")
-}
-
-fn agent_project_debug_query_symbol_id(name: &str) -> AgentProjectGraphSymbolId {
-    AgentProjectGraphSymbolId::new(format!("project:debug_query:{name}"))
-        .expect("canonical debug-query symbol ID is non-empty")
+    AgentProjectGraphSymbolId::environment_callable(declaration.semantic_digest().as_bytes())
 }
 
 fn agent_project_symbol_ref_id(
@@ -473,16 +447,6 @@ fn environment_callable_kind(declaration: &EnvironmentCallableId) -> &'static st
         EnvironmentCallableKind::Method => "method",
         EnvironmentCallableKind::RustFunction => "rust_function",
     }
-}
-
-fn digest_hex(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(64);
-    for byte in digest {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
 }
 
 fn agent_dynamic_control_flow_count(project: &ProjectSemanticIndex) -> usize {

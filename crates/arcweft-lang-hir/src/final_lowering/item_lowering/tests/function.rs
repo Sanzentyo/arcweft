@@ -1442,9 +1442,9 @@ fn function_lowering_allocates_curried_headers_contracts_and_body_in_source_orde
         return_type.raw().slot().get(),
         where_predicate.subject().raw().slot().get(),
         where_bound.raw().slot().get(),
-        requires.raw().slot().get(),
+        requires.expression().raw().slot().get(),
         result_local.raw().slot().get(),
-        ensures.raw().slot().get(),
+        ensures.expression().raw().slot().get(),
         tail.raw().slot().get(),
     ];
     assert!(
@@ -1843,8 +1843,8 @@ fn incremental_function_contract_cardinality_change_retires_the_item_graph_but_p
         expression_ids_in_scope(second, *second_body_scope),
         initial_body
     );
-    assert_retired(second, *removed_requires);
-    assert!(first.slots().resolve(*removed_requires).is_ok());
+    assert_retired(second, removed_requires.expression());
+    assert!(first.slots().resolve(removed_requires.expression()).is_ok());
 }
 
 #[test]
@@ -1933,7 +1933,7 @@ fn incremental_function_contract_replacement_retains_scopes_and_retires_replaced
         panic!("one revised precondition")
     };
     assert_ne!(new_requires_root, old_requires_root);
-    assert_retired(second, *old_requires_root);
+    assert_retired(second, old_requires_root.expression());
     let revised_requires = expression_ids_in_scope(second, requires_scope);
     for retired in initial_requires
         .iter()
@@ -1946,4 +1946,45 @@ fn incremental_function_contract_replacement_retains_scopes_and_retires_replaced
         initial_ensures
     );
     assert_eq!(expression_ids_in_scope(second, *body_scope), initial_body);
+}
+
+#[test]
+fn ordinary_contracts_retain_the_mode_and_the_exact_condition() {
+    use crate::item::HirContractMode;
+    let source = "fn bounded(value: i32) -> i32\nrequires prove value >= 0i32\nrequires debug true\nensures check result == value\nensures document false\nensures true\n{ value }\n";
+    let parsed = parse("arcweft-test://contract-modes", source);
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let mut database = HirDatabase::try_new().unwrap();
+    let module = lower(&mut database, &parsed, &module_key(&parsed));
+    let (_, item, function) = function(&module, 0);
+    assert_eq!(item.state(), &HirItemPoisonState::Clean);
+    let conditions = function
+        .requires()
+        .iter()
+        .chain(function.ensures())
+        .map(|condition| {
+            let span = module
+                .source_anchor(crate::source_index::HirSourceQuery::Expr {
+                    owner: condition.expression(),
+                    role: crate::source_index::HirExprSourceRole::Whole,
+                })
+                .unwrap()
+                .unwrap();
+            (condition.mode(), &source[span.range().as_range()])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        conditions,
+        [
+            (HirContractMode::Prove, "value >= 0i32"),
+            (HirContractMode::DebugCheck, "true"),
+            (HirContractMode::CheckRuntime, "result == value"),
+            (HirContractMode::DocumentOnly, "false"),
+            (HirContractMode::Default, "true"),
+        ]
+    );
 }

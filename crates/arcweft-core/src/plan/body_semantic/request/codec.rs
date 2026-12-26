@@ -7,7 +7,9 @@ use super::{
     RuntimeRequestValueSource, RuntimeTaskRequestSource, RuntimeTaskRequestTemplate,
 };
 use crate::runtime_id::RuntimePlanTypeId;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+#[cfg(test)]
+use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSourceFrame};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy)]
@@ -43,6 +45,7 @@ impl PreparedRuntimeTaskRequestEncoding<'_> {
         self.encoded_bytes
     }
 
+    #[cfg(test)]
     pub(crate) const fn storage_bytes(&self) -> usize {
         self.storage_bytes
     }
@@ -85,6 +88,7 @@ impl PreparedRuntimeTaskRequestEncoding<'_> {
 }
 
 impl ValidatedRuntimeTaskRequestSource<'_> {
+    #[cfg(test)]
     pub(crate) const fn storage_bytes(&self) -> usize {
         self.storage_bytes
     }
@@ -146,38 +150,21 @@ pub(crate) enum RuntimeTaskRequestCodecError {
 }
 
 impl RuntimeTaskRequestTemplate {
+    #[cfg(test)]
     pub(crate) fn encode(
         &self,
         limits: RuntimeTaskRequestCodecLimits,
     ) -> Result<Vec<u8>, RuntimeTaskRequestCodecError> {
-        let prepared = self.prepare_encoding(limits)?;
+        let prepared = self.prepare_encoding(limits, None)?;
         let mut output = Vec::with_capacity(prepared.encoded_bytes());
         prepared.append_to(&mut output)?;
         Ok(output)
     }
 
-    pub(crate) fn prepare_encoding(
+    pub(in crate::plan::body_semantic) fn prepare_encoding(
         &self,
         limits: RuntimeTaskRequestCodecLimits,
-    ) -> Result<PreparedRuntimeTaskRequestEncoding<'_>, RuntimeTaskRequestCodecError> {
-        self.count_encoding(limits, None)
-    }
-
-    pub(crate) fn prepare_encoding_with_meter(
-        &self,
-        limits: RuntimeTaskRequestCodecLimits,
-        meter: &mut TaskSemanticMeter,
-    ) -> Result<PreparedRuntimeTaskRequestEncoding<'_>, RuntimeTaskRequestCodecError> {
-        meter
-            .status()
-            .map_err(RuntimeTaskRequestCodecError::Resource)?;
-        self.count_encoding(limits, Some(meter))
-    }
-
-    fn count_encoding(
-        &self,
-        limits: RuntimeTaskRequestCodecLimits,
-        meter: Option<&mut TaskSemanticMeter>,
+        meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeTaskRequestEncoding<'_>, RuntimeTaskRequestCodecError> {
         let mut count = Writer {
             bytes: None,
@@ -241,6 +228,7 @@ impl RuntimeTaskRequestTemplate {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(
         bytes: &[u8],
         limits: RuntimeTaskRequestCodecLimits,
@@ -407,24 +395,24 @@ fn mapping_storage_bytes<Next>(
     Ok(storage_bytes)
 }
 
-struct Writer<'a> {
+struct Writer<'a, 'work> {
     bytes: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<&'a mut TaskSourceFrame<'work>>,
     length: usize,
     storage_bytes: usize,
     limits: RuntimeTaskRequestCodecLimits,
 }
-impl Writer<'_> {
+impl Writer<'_, '_> {
     fn put(&mut self, bytes: &[u8]) -> Result<(), RuntimeTaskRequestCodecError> {
-        if let Some(meter) = &mut self.meter {
-            meter
-                .charge_work(bytes.len() as u64)
-                .map_err(RuntimeTaskRequestCodecError::Resource)?;
-        }
         let length = self
             .length
             .checked_add(bytes.len())
             .ok_or(RuntimeTaskRequestCodecError::Arithmetic)?;
+        if let Some(meter) = &mut self.meter {
+            meter
+                .advance(bytes.len())
+                .map_err(RuntimeTaskRequestCodecError::Resource)?;
+        }
         check("bytes", length, self.limits.encoded_bytes)?;
         if let Some(output) = &mut self.bytes {
             output.extend_from_slice(bytes);

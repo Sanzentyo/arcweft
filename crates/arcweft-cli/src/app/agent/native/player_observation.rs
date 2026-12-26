@@ -3,7 +3,8 @@ mod request;
 pub(super) use request::{NativeFrameObservationRequest, NativeFrameSample};
 
 use super::image_mapping::{
-    agent_image_geometry_from_render_quad, agent_object_capture_refs_with_source,
+    agent_clamp_viewport_f32, agent_image_geometry_from_render_quad, agent_u32_to_f32,
+    with_object_captures,
 };
 use super::prepared_text_observation::PreparedTextObservationOwner;
 use super::{
@@ -15,17 +16,13 @@ use super::{
     agent_object_capture_refs, agent_object_id_color, agent_observe_layout_scene_graph,
     agent_observed_layers, agent_observed_scroll_regions, agent_observed_views,
     agent_observed_virtual_lists, agent_overlay_svg, agent_view_prepared_text_objects,
-    dedupe_agent_action_targets, hash_hex, native_host_policy_for_selection, report_path,
-    resolve_source_selection,
+    dedupe_agent_action_targets, hash_hex, report_path, resolve_source_selection,
 };
 use crate::app::bundle::compile_bundle_for_selection;
 use arcweft_agent_protocol::{
     diagnostic::{AgentDiagnostic, AgentDiagnosticSeverity},
     geometry::{AgentBBox, AgentCoordinateSpace, AgentViewport},
-    image::{
-        AgentCaptureSourceIdentity, AgentImageAlignment, AgentImageFit, AgentImageObjectParam,
-        AgentImageTransform,
-    },
+    image::{AgentImageAlignment, AgentImageFit, AgentImageObjectParam, AgentImageTransform},
     object::{
         AgentObservedImageContent, AgentObservedLayer, AgentObservedObject,
         AgentObservedObjectContent, AgentObservedView,
@@ -36,10 +33,10 @@ use arcweft_agent_protocol::{
     session::{AgentAssignment, AgentAudioState},
     view::{AgentObservedScrollRegion, AgentObservedVirtualList, AgentViewTree},
 };
-use arcweft_bundle::BundleVirtualFileSpace;
 use arcweft_core::plan::EntryRuntimeId;
 use arcweft_core::task::RuntimeTaskIngress;
 use arcweft_core::{effect::RuntimeAssertionFailure, engine::FlowFiberStatus};
+use arcweft_id::VirtualPathSpace;
 use arcweft_interaction_model::presentation::ImageObjectFit;
 use arcweft_interaction_model::presentation::{
     PresentationImage, PresentationImageParam, PresentationImageProxy,
@@ -128,7 +125,7 @@ pub(super) fn native_player_runtime_state_for_options(
         })?;
     let mut phases = Vec::new();
     let compiled =
-        compile_bundle_for_selection(&selection, vec![BundleVirtualFileSpace::Asset], &mut phases)?;
+        compile_bundle_for_selection(&selection, vec![VirtualPathSpace::Asset], &mut phases)?;
     let project_context = agent_mcp_project_context_from_project(&compiled.semantic_index)
         .map_err(|error| {
             eprintln!("error: failed to build native project context: {error}");
@@ -165,7 +162,8 @@ pub(super) fn native_player_runtime_state_for_options(
         eprintln!("error: player-backed observe session failed: {error}");
         ExitCode::FAILURE
     })?;
-    let mut host_policy = native_host_policy_for_selection(&selection)?;
+    let mut host_policy =
+        crate::app::project::native_host_policy_for_selection_with_adapter(&selection, None)?;
     if compiled
         .bundle
         .manifest
@@ -347,24 +345,15 @@ fn advance_player_runtime(
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         );
-        diagnostics.extend(
-            step.diagnostics
-                .iter()
-                .filter(|message| {
-                    !fx_diagnostics
-                        .iter()
-                        .any(|diagnostic| diagnostic.message.as_str() == message.as_str())
-                })
-                .cloned()
-                .map(|message| AgentDiagnostic {
-                    step: step.index,
-                    severity: AgentDiagnosticSeverity::Error,
-                    source: Some("runtime".to_owned()),
-                    code: None,
-                    effect_id: None,
-                    message,
-                }),
-        );
+        diagnostics.extend(step.diagnostics.iter().map(|diagnostic| AgentDiagnostic {
+            step: step.index,
+            severity: AgentDiagnosticSeverity::Error,
+            source: Some("runtime".to_owned()),
+            code: Some(diagnostic.code().to_owned()),
+            capture_scope: None,
+            effect_id: None,
+            message: diagnostic.to_string(),
+        }));
         append_fx_diagnostics(&mut diagnostics, fx_diagnostics, step.index);
         task_request_count = task_request_count.saturating_add(step.requested_tasks.len());
         runtime.task_events = complete_player_runtime_tasks(
@@ -425,6 +414,7 @@ fn agent_runtime_assertion_diagnostic(
         severity: AgentDiagnosticSeverity::Error,
         source: Some("runtime".to_owned()),
         code: Some(diagnostic.code().to_owned()),
+        capture_scope: None,
         effect_id: None,
         message: diagnostic.message().to_owned(),
     })
@@ -439,6 +429,7 @@ fn agent_fx_diagnostic(step: usize, diagnostic: &FxDiagnostic) -> AgentDiagnosti
         },
         source: Some("fx".to_owned()),
         code: Some(diagnostic.code.as_str().to_owned()),
+        capture_scope: None,
         effect_id: diagnostic
             .context
             .definition
@@ -539,8 +530,8 @@ fn prepare_player_runtime_frame(
 
 fn player_observe_viewport(options: &NativeFrameObservationRequest) -> RenderViewport {
     RenderViewport {
-        logical_width: u32_to_f32(options.viewport_width),
-        logical_height: u32_to_f32(options.viewport_height),
+        logical_width: agent_u32_to_f32(options.viewport_width),
+        logical_height: agent_u32_to_f32(options.viewport_height),
         physical_width: options.viewport_width.max(1),
         physical_height: options.viewport_height.max(1),
         scale_factor: 1.0,
@@ -599,10 +590,11 @@ fn player_observation_report(
         &objects,
     );
     let presentation_tree = AgentPresentationTree::from_layers_and_objects(&layers, &objects);
+    let final_status = step.status_label();
     let state_hash = hash_hex(
         format!(
             "{}:{}:{}:{}:{}:{}",
-            step.status_label,
+            final_status,
             step.index,
             objects.len(),
             diagnostics.len(),
@@ -650,7 +642,7 @@ fn player_observation_report(
         steps: step.index.saturating_add(1),
         capture_time_millis: options.sample.reported_millis(),
         task_requests: task_request_count,
-        final_status: step.status_label.clone(),
+        final_status,
         overlay_svg: None,
     })
 }
@@ -701,24 +693,31 @@ fn player_visual_evidence(
 fn push_missing_requested_scope_diagnostic(
     diagnostics: &mut Vec<AgentDiagnostic>,
     step: usize,
-    scope: &super::AgentCaptureScope,
+    scope: &super::AgentImageScope,
     layers: &[AgentObservedLayer],
     views: &[AgentObservedView],
     objects: &[AgentObservedObject],
 ) {
-    if let Some((kind, id)) = scope.missing_observed_target(layers, views, objects) {
+    use super::AgentImageScope;
+    let observed = match scope {
+        AgentImageScope::Viewport => true,
+        AgentImageScope::View { id } => views.iter().any(|view| &view.id == id),
+        AgentImageScope::Layer { id } => layers.iter().any(|layer| &layer.id == id),
+        AgentImageScope::Object { id } => objects.iter().any(|object| &object.id == id),
+    };
+    if !observed {
         diagnostics.push(AgentDiagnostic {
             step,
             severity: AgentDiagnosticSeverity::Error,
             source: Some("agent.observe".to_owned()),
             code: Some("AGENT_CAPTURE_MISSING_SCOPE".to_owned()),
             effect_id: None,
-            message: format!(
-                "no observed {kind} matches requested capture scope `{id}` after presentation handle filtering"
-            ),
+            capture_scope: Some(scope.clone()),
+            message: format!("capture scope {scope} is absent after presentation handle filtering"),
         });
     }
 }
+
 fn player_observed_viewport(prepared: &PlayerPreparedFrame) -> AgentViewport {
     AgentViewport {
         width: prepared.scene.viewport.physical_width,
@@ -886,7 +885,7 @@ fn player_observed_image_object(
     let geometry = agent_image_geometry_from_render_quad(quad, image.transform_matrix(), viewport);
     let bbox = geometry.bbox;
     let polygon = geometry.polygon;
-    Some(AgentObservedObject {
+    let object = AgentObservedObject {
         id: object_id.clone(),
         parent_id: None,
         entity: source
@@ -896,26 +895,9 @@ fn player_observed_image_object(
         role: "image".to_owned(),
         visible: true,
         enabled: true,
-        bbox: bbox.clone(),
+        bbox,
         polygon,
-        capture_refs: agent_object_capture_refs_with_source(
-            "cli",
-            step,
-            &object_id,
-            &bbox,
-            AgentCaptureSourceIdentity::Object {
-                id: object_id.clone(),
-                parent_id: None,
-                entity: source
-                    .map(|source| source.id.clone())
-                    .or_else(|| Some(image.id.clone())),
-                layer: layer.clone(),
-                role: "image".to_owned(),
-                object_layer: Some(layer.clone()),
-                object_depth,
-                rich_text: None,
-            },
-        ),
+        capture_refs: agent_object_capture_refs(&object_id),
         object_layer: Some(layer),
         object_depth,
         text: None,
@@ -958,7 +940,8 @@ fn player_observed_image_object(
                 .map(|source| bundle_image_proxies(&source.proxies))
                 .unwrap_or_default(),
         })),
-    })
+    };
+    Some(with_object_captures(object, step, 0))
 }
 
 fn bundle_image_params(
@@ -1056,7 +1039,7 @@ fn player_semantic_object(
         visible: node.visible(),
         enabled: node.enabled(),
         polygon: bbox.polygon(),
-        capture_refs: agent_object_capture_refs("cli", step, &id, &bbox),
+        capture_refs: agent_object_capture_refs(&id),
         bbox,
         object_layer: None,
         object_depth: None,
@@ -1070,7 +1053,7 @@ fn player_semantic_object(
     if let Some(label) = node.label().filter(|label| !label.is_empty()) {
         object.text.get_or_insert_with(|| label.to_owned());
     }
-    Some(object)
+    Some(with_object_captures(object, step, 0))
 }
 
 fn player_semantic_text(
@@ -1128,10 +1111,10 @@ fn agent_bbox_from_hit_rect(bounds: HitRect) -> Option<AgentBBox> {
     {
         return None;
     }
-    let x = non_negative_f32_to_u32(bounds.x.floor());
-    let y = non_negative_f32_to_u32(bounds.y.floor());
-    let width = non_negative_f32_to_u32(bounds.width.ceil()).max(1);
-    let height = non_negative_f32_to_u32(bounds.height.ceil()).max(1);
+    let x = agent_clamp_viewport_f32(bounds.x.floor(), u32::MAX);
+    let y = agent_clamp_viewport_f32(bounds.y.floor(), u32::MAX);
+    let width = agent_clamp_viewport_f32(bounds.width.ceil(), u32::MAX).max(1);
+    let height = agent_clamp_viewport_f32(bounds.height.ceil(), u32::MAX).max(1);
     Some(AgentBBox {
         space: AgentCoordinateSpace::Viewport,
         x,
@@ -1139,18 +1122,6 @@ fn agent_bbox_from_hit_rect(bounds: HitRect) -> Option<AgentBBox> {
         width,
         height,
     })
-}
-
-fn non_negative_f32_to_u32(value: f32) -> u32 {
-    if value <= 0.0 {
-        0
-    } else {
-        value.round().to_string().parse().unwrap_or(u32::MAX)
-    }
-}
-
-fn u32_to_f32(value: u32) -> f32 {
-    value.to_string().parse().unwrap_or(f32::MAX)
 }
 
 #[cfg(test)]

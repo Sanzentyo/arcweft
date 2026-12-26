@@ -6,11 +6,11 @@ use crate::identity::{ExprId, HirModuleId, LocalId, PatternId, ScopeId, StmtId, 
 use crate::proof_return::HirProofReturnSemanticClass;
 
 use super::{
-    HirContractOperandList, HirItemInvariantError, HirRequiredName, validate_contract_scopes,
-    validate_function_body, validate_function_signature, validate_locals, validate_module,
-    validate_optional_attached_content, validate_optional_expr, validate_parameters,
-    validate_predicate_body, validate_proof_body, validate_signature, validate_type,
-    validate_types,
+    HirContractCondition, HirContractOperandList, HirItemInvariantError, HirRequiredName,
+    validate_contract_scopes, validate_function_body, validate_function_signature, validate_locals,
+    validate_module, validate_optional_attached_content, validate_optional_expr,
+    validate_parameters, validate_predicate_body, validate_proof_body, validate_signature,
+    validate_type, validate_types,
 };
 
 /// Semantic role of a callable's dedicated trailing attached-content
@@ -329,8 +329,8 @@ pub struct HirFunctionSignature {
     generic_parameters: Box<[HirGenericParameter]>,
     parameter_groups: Box<[HirFunctionParameterGroup]>,
     where_predicates: Box<[HirWherePredicate]>,
-    requires: Box<[ExprId]>,
-    ensures: Box<[ExprId]>,
+    requires: Box<[HirContractCondition]>,
+    ensures: Box<[HirContractCondition]>,
     effects: Box<[HirContractOperandList]>,
     return_type: Option<TypeId>,
     attached_content: Option<HirCallableAttachedContentParameter>,
@@ -346,8 +346,8 @@ impl HirFunctionSignature {
         generic_parameters: Box<[HirGenericParameter]>,
         parameter_groups: Box<[HirFunctionParameterGroup]>,
         where_predicates: Box<[HirWherePredicate]>,
-        requires: Box<[ExprId]>,
-        ensures: Box<[ExprId]>,
+        requires: Box<[HirContractCondition]>,
+        ensures: Box<[HirContractCondition]>,
         effects: Box<[HirContractOperandList]>,
         return_type: Option<TypeId>,
         attached_content: Option<HirCallableAttachedContentParameter>,
@@ -425,8 +425,8 @@ pub struct HirFunctionItem {
     generic_parameters: Box<[HirGenericParameter]>,
     parameter_groups: Box<[HirFunctionParameterGroup]>,
     where_predicates: Box<[HirWherePredicate]>,
-    requires: Box<[ExprId]>,
-    ensures: Box<[ExprId]>,
+    requires: Box<[HirContractCondition]>,
+    ensures: Box<[HirContractCondition]>,
     effects: Box<[HirContractOperandList]>,
     return_type: Option<TypeId>,
     body: HirFunctionBody,
@@ -490,11 +490,11 @@ impl HirFunctionItem {
         &self.where_predicates
     }
 
-    pub const fn requires(&self) -> &[ExprId] {
+    pub const fn requires(&self) -> &[HirContractCondition] {
         &self.requires
     }
 
-    pub const fn ensures(&self) -> &[ExprId] {
+    pub const fn ensures(&self) -> &[HirContractCondition] {
         &self.ensures
     }
 

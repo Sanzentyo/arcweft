@@ -1,52 +1,4 @@
-// Inline-shape test adapter. Production Codec callers supply ShapeRef and ShapeAccess directly.
-use self::InlineCodecTestExt as Codec;
-
-trait InlineCodecTestExt {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>>;
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value>;
-}
-
-impl<C: arcweft_data::Codec + ?Sized> InlineCodecTestExt for C {
-    fn encode_value(
-        &self,
-        value: &arcweft_data::Value,
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::EncodeOptions,
-    ) -> arcweft_data::Result<Vec<u8>> {
-        options.encode_value(
-            self,
-            value,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-        )
-    }
-
-    fn decode_value(
-        &self,
-        input: &[u8],
-        shape: &arcweft_data::TypeShape,
-        options: &arcweft_data::DecodeOptions,
-    ) -> arcweft_data::Result<arcweft_data::Value> {
-        <C as arcweft_data::Codec>::decode_value(
-            self,
-            input,
-            arcweft_data::ShapeRef::Inline(shape),
-            &arcweft_data::EmptyShapeAccess,
-            options,
-        )
-    }
-}
+use arcweft_data::Codec;
 use std::collections::BTreeMap;
 
 use apache_avro::{
@@ -82,7 +34,11 @@ fn row_shape() -> TypeShape {
         fields: vec![
             FieldShape::new("active", "active", TypeShape::Bool),
             FieldShape::new("score", "score", TypeShape::U8),
-            FieldShape::new("ratio", "ratio", TypeShape::F64),
+            FieldShape::new(
+                "ratio",
+                "ratio",
+                TypeShape::Float(arcweft_data::FloatFormat::F64),
+            ),
             FieldShape::new("name", "name", TypeShape::String),
             FieldShape::new("initial", "initial", TypeShape::Char),
             FieldShape::new(
@@ -173,16 +129,16 @@ fn sample_rows() -> Value {
 fn avro_codec_roundtrips_shape_driven_rows() {
     let codec = AvroCodec::new(ROW_SCHEMA).expect("schema");
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let decoded = codec
-        .decode_value(&encoded, &row_shape(), &DecodeOptions::default())
+        .decode_inline(&encoded, &row_shape(), &DecodeOptions::default())
         .expect("decode");
     assert_eq!(decoded, sample_rows());
     assert_eq!(
         encoded,
         codec
-            .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+            .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
             .unwrap()
     );
 }
@@ -216,11 +172,11 @@ fn avro_streams_in_schema_order_with_nonfirst_null_and_fixed_bytes() {
                 ("last", Value::Number(Number::I(i128::from(integer)))),
             ]);
             let bytes = codec
-                .encode_value(&value, &shape, &EncodeOptions::default())
+                .encode_inline(&value, &shape, &EncodeOptions::default())
                 .unwrap();
             assert_eq!(
                 codec
-                    .decode_value(&bytes, &shape, &DecodeOptions::default())
+                    .decode_inline(&bytes, &shape, &DecodeOptions::default())
                     .unwrap(),
                 value
             );
@@ -252,10 +208,10 @@ fn avro_rejects_maps_when_the_format_cannot_preserve_entry_order() {
     )]);
     let codec = AvroCodec::new(schema).expect("schema");
     let error = codec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect_err("Avro maps are unordered");
     assert_eq!(error.kind(), &DataErrorKind::UnsupportedFormat);
-    assert_eq!(error.path().to_string(), "$.meta");
+    assert_eq!(error.path(), &arcweft_data::DataPath::root().field("meta"));
 }
 
 #[test]
@@ -270,7 +226,7 @@ fn avro_codec_rejects_unknown_and_missing_fields() {
     };
     first.insert("extra".to_owned(), Value::String("ignored".to_owned()));
     let error = codec
-        .encode_value(&with_extra, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&with_extra, &row_shape(), &EncodeOptions::default())
         .expect_err("unknown field");
     assert_eq!(error.kind(), &DataErrorKind::UnknownField);
 
@@ -279,7 +235,7 @@ fn avro_codec_rejects_unknown_and_missing_fields() {
         Value::Bool(true),
     )]))]);
     let error = codec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect_err("missing required field");
     assert_eq!(error.kind(), &DataErrorKind::MissingField);
 }
@@ -309,7 +265,7 @@ fn avro_codec_rejects_schema_mismatch_before_value_conversion() {
     ])]);
     let codec = AvroCodec::new(schema).expect("schema");
     let error = codec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect_err("schema mismatch");
     assert_eq!(error.kind(), &DataErrorKind::InvalidType);
 }
@@ -335,7 +291,7 @@ fn avro_codec_enforces_numeric_edge_policy() {
         ),
     ])]);
     let error = codec
-        .encode_value(&value, &row_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &row_shape(), &EncodeOptions::default())
         .expect_err("nan rejected");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
 
@@ -351,19 +307,19 @@ fn avro_codec_enforces_numeric_edge_policy() {
     ));
     let wide_codec = AvroCodec::new(wide_schema).expect("schema");
     let encoded = wide_codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([("score", Value::Number(Number::U(300)))])]),
             &wide_shape,
             &EncodeOptions::default(),
         )
         .expect("wide encode");
     let error = wide_codec
-        .decode_value(&encoded, &narrow_shape, &DecodeOptions::default())
+        .decode_inline(&encoded, &narrow_shape, &DecodeOptions::default())
         .expect_err("u8 overflow rejected");
     assert_eq!(error.kind(), &DataErrorKind::NumberOutOfRange);
 
     let error = wide_codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![record([("score", Value::Number(Number::F64(1.5)))])]),
             &wide_shape,
             &EncodeOptions::default(),
@@ -382,7 +338,7 @@ fn avro_codec_checks_input_limit_before_parse() {
         },
     };
     let error = codec
-        .decode_value(b"not a real file", &row_shape(), &options)
+        .decode_inline(b"not a real file", &row_shape(), &options)
         .expect_err("input limit");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -391,7 +347,7 @@ fn avro_codec_checks_input_limit_before_parse() {
 fn avro_codec_consumes_row_budget_during_stream_decode() {
     let codec = AvroCodec::new(ROW_SCHEMA).expect("schema");
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -400,7 +356,7 @@ fn avro_codec_consumes_row_budget_during_stream_decode() {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("row budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -409,7 +365,7 @@ fn avro_codec_consumes_row_budget_during_stream_decode() {
 fn avro_codec_consumes_record_field_budget_during_decode() {
     let codec = AvroCodec::new(ROW_SCHEMA).expect("schema");
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -418,7 +374,7 @@ fn avro_codec_consumes_record_field_budget_during_decode() {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("record field budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -427,7 +383,7 @@ fn avro_codec_consumes_record_field_budget_during_decode() {
 fn avro_codec_consumes_string_budget_before_arcweft_string_copy() {
     let codec = AvroCodec::new(ROW_SCHEMA).expect("schema");
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -436,7 +392,7 @@ fn avro_codec_consumes_string_budget_before_arcweft_string_copy() {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -445,7 +401,7 @@ fn avro_codec_consumes_string_budget_before_arcweft_string_copy() {
 fn avro_codec_consumes_bytes_budget_before_arcweft_bytes_copy() {
     let codec = AvroCodec::new(ROW_SCHEMA).expect("schema");
     let encoded = codec
-        .encode_value(&sample_rows(), &row_shape(), &EncodeOptions::default())
+        .encode_inline(&sample_rows(), &row_shape(), &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -454,7 +410,7 @@ fn avro_codec_consumes_bytes_budget_before_arcweft_bytes_copy() {
         },
     };
     let error = codec
-        .decode_value(&encoded, &row_shape(), &options)
+        .decode_inline(&encoded, &row_shape(), &options)
         .expect_err("bytes budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -487,7 +443,7 @@ fn avro_codec_preflights_nested_array_budget_before_avro_value() {
     )])]);
     let codec = AvroCodec::new(schema).expect("schema");
     let encoded = codec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -497,7 +453,7 @@ fn avro_codec_preflights_nested_array_budget_before_avro_value() {
     };
 
     let error = codec
-        .decode_value(&encoded, &shape, &options)
+        .decode_inline(&encoded, &shape, &options)
         .expect_err("nested array budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -527,7 +483,7 @@ fn avro_codec_preflights_nested_string_budget_before_avro_value() {
     )])]);
     let codec = AvroCodec::new(schema).expect("schema");
     let encoded = codec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -537,7 +493,7 @@ fn avro_codec_preflights_nested_string_budget_before_avro_value() {
     };
 
     let error = codec
-        .decode_value(&encoded, &shape, &options)
+        .decode_inline(&encoded, &shape, &options)
         .expect_err("nested string budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -569,7 +525,7 @@ fn avro_codec_preflights_nested_bytes_budget_before_avro_value() {
     )])]);
     let codec = AvroCodec::new(schema).expect("schema");
     let encoded = codec
-        .encode_value(&value, &shape, &EncodeOptions::default())
+        .encode_inline(&value, &shape, &EncodeOptions::default())
         .expect("encode");
     let options = DecodeOptions {
         limits: DecodeLimits {
@@ -579,7 +535,7 @@ fn avro_codec_preflights_nested_bytes_budget_before_avro_value() {
     };
 
     let error = codec
-        .decode_value(&encoded, &shape, &options)
+        .decode_inline(&encoded, &shape, &options)
         .expect_err("nested bytes budget");
     assert_eq!(error.kind(), &DataErrorKind::LimitExceeded);
 }
@@ -593,7 +549,7 @@ fn avro_codec_rejects_compressed_blocks_before_reader_materialization() {
     let codec = AvroCodec::new(r#""boolean""#).expect("codec schema");
 
     let error = codec
-        .decode_value(&encoded, &TypeShape::Bool, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::Bool, &DecodeOptions::default())
         .expect_err("compressed avro rejected");
     assert_eq!(error.kind(), &DataErrorKind::UnsupportedFormat);
 }
@@ -602,14 +558,14 @@ fn avro_codec_rejects_compressed_blocks_before_reader_materialization() {
 fn avro_codec_rejects_multiple_top_level_scalar_datums_without_collecting_all() {
     let codec = AvroCodec::new(r#""boolean""#).expect("schema");
     let encoded = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(vec![Value::Bool(true), Value::Bool(false)]),
             &TypeShape::seq(TypeShape::Bool),
             &EncodeOptions::default(),
         )
         .expect("encode scalar stream");
     let error = codec
-        .decode_value(&encoded, &TypeShape::Bool, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::Bool, &DecodeOptions::default())
         .expect_err("multiple scalar datums");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEncoding);
 }
@@ -619,10 +575,10 @@ fn avro_codec_roundtrips_payload_enums_as_variant_record_union() {
     let codec = AvroCodec::new(payload_enum_schema()).expect("schema");
     let value = payload_enum_rows();
     let encoded = codec
-        .encode_value(&value, &payload_enum_shape(), &EncodeOptions::default())
+        .encode_inline(&value, &payload_enum_shape(), &EncodeOptions::default())
         .expect("encode");
     let decoded = codec
-        .decode_value(&encoded, &payload_enum_shape(), &DecodeOptions::default())
+        .decode_inline(&encoded, &payload_enum_shape(), &DecodeOptions::default())
         .expect("decode");
     assert_eq!(decoded, value);
 }
@@ -645,7 +601,7 @@ fn avro_codec_rejects_payload_enum_schema_mismatch() {
     )
     .expect("schema");
     let error = codec
-        .encode_value(
+        .encode_inline(
             &payload_enum_rows(),
             &payload_enum_shape(),
             &EncodeOptions::default(),
@@ -665,7 +621,7 @@ fn avro_codec_rejects_unknown_or_missing_payload_enum_values() {
         },
     )])]);
     let error = codec
-        .encode_value(&unknown, &payload_enum_shape(), &EncodeOptions::default())
+        .encode_inline(&unknown, &payload_enum_shape(), &EncodeOptions::default())
         .expect_err("unknown variant");
     assert_eq!(error.kind(), &DataErrorKind::InvalidEnumTag);
 
@@ -677,7 +633,7 @@ fn avro_codec_rejects_unknown_or_missing_payload_enum_values() {
         },
     )])]);
     let error = codec
-        .encode_value(
+        .encode_inline(
             &missing_payload,
             &payload_enum_shape(),
             &EncodeOptions::default(),
@@ -713,7 +669,7 @@ fn avro_codec_rejects_native_enum_symbol_mismatch_explicitly() {
     ));
     let codec = AvroCodec::new(reversed_schema).expect("schema");
     let error = codec
-        .encode_value(
+        .encode_inline(
             &Value::Seq(Vec::new()),
             &reversed_shape,
             &EncodeOptions::default(),
@@ -777,19 +733,19 @@ fn payload_enum_rows() -> Value {
 fn avro_codec_supports_top_level_scalar_policy() {
     let codec = AvroCodec::new(r#""boolean""#).expect("schema");
     let encoded = codec
-        .encode_value(
+        .encode_inline(
             &Value::Bool(true),
             &TypeShape::Bool,
             &EncodeOptions::default(),
         )
         .expect("encode");
     let decoded = codec
-        .decode_value(&encoded, &TypeShape::Bool, &DecodeOptions::default())
+        .decode_inline(&encoded, &TypeShape::Bool, &DecodeOptions::default())
         .expect("decode");
     assert_eq!(decoded, Value::Bool(true));
 
     let seq_error = codec
-        .decode_value(
+        .decode_inline(
             &encoded,
             &TypeShape::seq(TypeShape::Bool),
             &DecodeOptions::default(),
@@ -798,5 +754,101 @@ fn avro_codec_supports_top_level_scalar_policy() {
     assert_eq!(seq_error, Value::Seq(vec![Value::Bool(true)]));
 }
 
-#[path = "shape_codec/encoding_limits.rs"]
+#[path = "../../../tests/support/encoding_limits.rs"]
 mod encoding_limits;
+
+#[test]
+fn encoded_output_limits_reject_truncation_and_accept_the_exact_boundary() {
+    let (row, value) = encoding_limits::record();
+    let rows = (TypeShape::seq(row), Value::Seq(vec![value]));
+    let codec = AvroCodec::new(
+        r#"{"type":"record","name":"Bounded","fields":[{"name":"text","type":"string"}]}"#,
+    )
+    .unwrap();
+    encoding_limits::assert_bounded(&codec, &rows);
+}
+
+#[test]
+fn avro_float_fields_preserve_exact_half_values_without_accepting_inexact_inputs() {
+    let codec = AvroCodec::new(
+        r#"{"type":"record","name":"Sample","fields":[{"name":"level","type":"float"}]}"#,
+    )
+    .unwrap();
+    let half = TypeShape::record(
+        "Sample",
+        [FieldShape::new(
+            "level",
+            "level",
+            TypeShape::Float(arcweft_data::FloatFormat::F16),
+        )],
+    );
+    let single = TypeShape::record(
+        "Sample",
+        [FieldShape::new(
+            "level",
+            "level",
+            TypeShape::Float(arcweft_data::FloatFormat::F32),
+        )],
+    );
+    let value = record([(
+        "level",
+        Value::Number(Number::F16(arcweft_data::F16::from_bits(0x3c01))),
+    )]);
+    let encoded = codec
+        .encode_inline(&value, &half, &EncodeOptions::default())
+        .unwrap();
+    assert_eq!(
+        codec
+            .decode_inline(&encoded, &half, &DecodeOptions::default())
+            .unwrap(),
+        value
+    );
+    let wider = record([("level", Value::Number(Number::F32(0.1)))]);
+    let encoded = codec
+        .encode_inline(&wider, &single, &EncodeOptions::default())
+        .unwrap();
+    assert!(
+        codec
+            .decode_inline(&encoded, &half, &DecodeOptions::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn avro_bfloat_and_binary128_are_exact_and_check_the_fixed_width() {
+    use arcweft_data::{BF16, F128, FloatFormat};
+    let schema = r#"{"type":"record","name":"Sample","fields":[{"name":"small","type":"float"},{"name":"wide","type":{"type":"fixed","name":"Quad","size":16}}]}"#;
+    let shape = TypeShape::record(
+        "Sample",
+        [
+            FieldShape::new("small", "small", TypeShape::Float(FloatFormat::BF16)),
+            FieldShape::new("wide", "wide", TypeShape::Float(FloatFormat::F128)),
+        ],
+    );
+    let value = record([
+        (
+            "small",
+            Value::Number(Number::BF16(BF16::from_bits(0x7f7f))),
+        ),
+        (
+            "wide",
+            Value::Number(Number::F128(F128::from_bits((0x7ffe << 112) | 1))),
+        ),
+    ]);
+    let codec = AvroCodec::new(schema).unwrap();
+    let encoded = codec
+        .encode_inline(&value, &shape, &EncodeOptions::default())
+        .unwrap();
+    assert_eq!(
+        codec
+            .decode_inline(&encoded, &shape, &DecodeOptions::default())
+            .unwrap(),
+        value
+    );
+    let wrong = AvroCodec::new(&schema.replace("16}", "8}")).unwrap();
+    assert!(
+        wrong
+            .encode_inline(&value, &shape, &EncodeOptions::default())
+            .is_err()
+    );
+}

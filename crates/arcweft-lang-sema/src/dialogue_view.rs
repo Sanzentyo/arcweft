@@ -7,45 +7,43 @@
 
 use crate::types::TypeKind;
 pub use arcweft_core::value::RuntimeDialogueOpaqueRole as DialogueRuntimeValueRole;
+use arcweft_core::value::{RuntimeDialogueViewField, RuntimeDialogueViewFieldType};
 use std::collections::BTreeMap;
 
 /// Attribute that assigns the dialogue View input role to a nominal record.
 pub const DIALOGUE_VIEW_ATTRIBUTE: &str = "dialogue_view";
 
 /// Canonical standard-prelude dialogue View input record.
-pub const STANDARD_DIALOGUE_VIEW_TYPE: &str = "DialogueView";
+pub const STANDARD_DIALOGUE_VIEW_TYPE: &str = DialogueRuntimeValueRole::View.standard_type_name();
 
 /// Canonical nested Character projection supplied to a dialogue View.
-pub const DIALOGUE_CHARACTER_TYPE: &str = "DialogueCharacter";
+pub const DIALOGUE_CHARACTER_TYPE: &str = DialogueRuntimeValueRole::Character.standard_type_name();
 
 /// Reserved engine-owned dialogue View resource.
 pub const STANDARD_DIALOGUE_VIEW_RESOURCE: &str = "std.view.dialogue";
 
 /// Canonical rich dialogue content value exposed by the standard prelude.
-pub const DIALOGUE_CONTENT_TYPE: &str = "DialogueContent";
+pub const DIALOGUE_CONTENT_TYPE: &str = DialogueRuntimeValueRole::Content.standard_type_name();
 
 /// Stable identity of one active dialogue occurrence.
-pub const DIALOGUE_OCCURRENCE_ID_TYPE: &str = "DialogueOccurrenceId";
+pub const DIALOGUE_OCCURRENCE_ID_TYPE: &str =
+    DialogueRuntimeValueRole::Occurrence.standard_type_name();
 
 /// Current lifecycle stage of one active dialogue occurrence.
 pub const DIALOGUE_OCCURRENCE_STAGE_TYPE: &str =
     DialogueRuntimeValueRole::Stage.standard_type_name();
 
 /// Current typed reveal state exposed to the authored View.
-pub const DIALOGUE_REVEAL_TYPE: &str = "DialogueReveal";
+pub const DIALOGUE_REVEAL_TYPE: &str = DialogueRuntimeValueRole::Reveal.standard_type_name();
 
 /// Typed primary interaction supplied by the dialogue runtime.
-pub const DIALOGUE_ACTION_TYPE: &str = "DialogueAction";
+pub const DIALOGUE_ACTION_TYPE: &str = DialogueRuntimeValueRole::Action.standard_type_name();
 
-/// Runtime-supplied projection of one dialogue View input record.
+/// Runtime-supplied projection of an input record or its nested Character.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DialogueProjectionCoordinate {
     Character(DialogueCharacterProjection),
-    Content,
-    Occurrence,
-    Stage,
-    Reveal,
-    PrimaryAction,
+    Field(RuntimeDialogueViewField),
 }
 
 /// Projection below `dialogue.character`.
@@ -56,57 +54,52 @@ pub enum DialogueCharacterProjection {
 }
 
 impl DialogueProjectionCoordinate {
-    /// Stable semantic coordinate tag used by checked semantic owners.
-    ///
-    /// This is deliberately owned by the dialogue-view coordinate algebra;
-    /// transcript consumers must not derive identity from the source field
-    /// spelling returned by [`Self::field`].
+    /// Keep nested Character coordinates distinct from root field ordinals.
     pub const fn semantic_tag(self) -> u8 {
         match self {
-            Self::Character(character) => 0x00 + character.semantic_tag(),
-            Self::Content => 0x10,
-            Self::Occurrence => 0x11,
-            Self::Stage => 0x12,
-            Self::Reveal => 0x13,
-            Self::PrimaryAction => 0x14,
+            Self::Character(character) => character.semantic_tag(),
+            Self::Field(field) => 0x0f + field as u8,
         }
     }
 
-    /// Canonical field that exposes this projection.
     pub const fn field(self) -> &'static str {
         match self {
-            Self::Character(_) => "character",
-            Self::Content => "content",
-            Self::Occurrence => "occurrence",
-            Self::Stage => "stage",
-            Self::Reveal => "reveal",
-            Self::PrimaryAction => "primary_action",
+            Self::Character(character) => character.field(),
+            Self::Field(field) => field.name(),
         }
     }
 
-    /// Resolves a field through the closed dialogue View projection contract.
     pub fn from_field(field: &str) -> Option<Self> {
-        match field {
-            "content" => Some(Self::Content),
-            "occurrence" => Some(Self::Occurrence),
-            "stage" => Some(Self::Stage),
-            "reveal" => Some(Self::Reveal),
-            "primary_action" => Some(Self::PrimaryAction),
-            _ => None,
-        }
+        RuntimeDialogueViewField::resolve(field).map(Self::Field)
     }
 
-    /// Semantic value type required for this projection.
     pub fn value_type(self) -> TypeKind {
         match self {
-            Self::Character(_) => TypeKind::Named(DIALOGUE_CHARACTER_TYPE.to_owned()),
-            Self::Content => TypeKind::Named(DIALOGUE_CONTENT_TYPE.to_owned()),
-            Self::Occurrence => TypeKind::Named(DIALOGUE_OCCURRENCE_ID_TYPE.to_owned()),
-            Self::Stage => TypeKind::Named(DIALOGUE_OCCURRENCE_STAGE_TYPE.to_owned()),
-            Self::Reveal => TypeKind::Named(DIALOGUE_REVEAL_TYPE.to_owned()),
-            Self::PrimaryAction => TypeKind::Named(DIALOGUE_ACTION_TYPE.to_owned()),
+            Self::Character(character) => character.value_type(),
+            Self::Field(field) => match field.value_type() {
+                RuntimeDialogueViewFieldType::Opaque(role) => {
+                    TypeKind::Named(role.standard_type_name().to_owned())
+                }
+                RuntimeDialogueViewFieldType::Bool => TypeKind::Bool,
+            },
         }
     }
+}
+
+/// Nominal field order shared by registration and editor presentation.
+pub fn dialogue_view_fields() -> [(&'static str, TypeKind); RuntimeDialogueViewField::ALL.len()] {
+    RuntimeDialogueViewField::ALL.map(|field| {
+        let projection = DialogueProjectionCoordinate::Field(field);
+        (projection.field(), projection.value_type())
+    })
+}
+
+pub fn dialogue_character_fields() -> [(&'static str, TypeKind); 2] {
+    [
+        DialogueCharacterProjection::Id,
+        DialogueCharacterProjection::DisplayName,
+    ]
+    .map(|projection| (projection.field(), projection.value_type()))
 }
 
 impl DialogueCharacterProjection {
@@ -200,13 +193,13 @@ impl DialogueViewModelRegistry {
 
     /// Resolves both the role-bearing root and its closed nested Character record.
     pub fn projection(&self, type_name: &str, field: &str) -> Option<DialogueProjectionCoordinate> {
-        if self.models.contains_key(type_name) {
-            return self.models[type_name].projection(field);
+        if let Some(model) = self.models.get(type_name) {
+            return model.projection(field);
         }
-        (type_name == DIALOGUE_CHARACTER_TYPE)
-            .then(|| DialogueCharacterProjection::from_field(field))
-            .flatten()
-            .map(DialogueProjectionCoordinate::Character)
+        if type_name != DIALOGUE_CHARACTER_TYPE {
+            return None;
+        }
+        DialogueCharacterProjection::from_field(field).map(DialogueProjectionCoordinate::Character)
     }
 
     /// Iterates role-bearing records in deterministic nominal-name order.
@@ -231,7 +224,9 @@ mod tests {
         assert_eq!(model.type_name(), STANDARD_DIALOGUE_VIEW_TYPE);
         assert_eq!(
             model.projection("content"),
-            Some(DialogueProjectionCoordinate::Content)
+            Some(DialogueProjectionCoordinate::Field(
+                arcweft_core::value::RuntimeDialogueViewField::Content
+            ))
         );
         assert_eq!(
             registry.projection("DialogueCharacter", "display_name"),

@@ -77,15 +77,15 @@ fn flat_choice_if_chain_survives_initial_parse_and_reparse_authority() {
     let initial_conditional = first_conditional(&initial);
     assert_eq!(initial_conditional.branches().len(), BRANCH_COUNT);
     assert!(initial_conditional.else_body().is_some());
-    assert!(
+    assert_eq!(
         initial_conditional
             .syntax()
             .syntax()
             .children()
             .iter()
             .filter(|child| child.kind() == SyntaxKind::ChoiceIfBranch)
-            .count()
-            == BRANCH_COUNT
+            .count(),
+        BRANCH_COUNT
     );
 
     let target = "condition_128";

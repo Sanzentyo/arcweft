@@ -2,7 +2,7 @@
 
 ## State
 
-```arcw
+```arcw design
 pub struct GameState {
     pub route: Ref<Flow>
     pub config: Config
@@ -69,7 +69,7 @@ fiber が所有する。継続中は通常 Flow と後続 event より優先し�
 
 ## Event
 
-```arcw
+```arcw design
 pub enum GameEvent {
     StartGame,
     TextAdvanced,
@@ -82,7 +82,7 @@ pub enum GameEvent {
 
 ## Reducer
 
-```arcw
+```arcw design
 pub fn update(state: &GameState, event: GameEvent)
     -> Result<Reduction<GameState>, ReducerError>
 effects {}
@@ -103,7 +103,7 @@ Reducer は通常の `fn` で、`await` 禁止。必要なら `Reduction` の co
 列として `Command` / `Task` を返す。root reducer であることは専用 keyword
 ではなく、次の typed entry binding が決める。
 
-```arcw
+```arcw design
 entry game @entry.game.main {
     state = GameState
     initializer = initial_game_state
@@ -117,7 +117,7 @@ entry game @entry.game.main {
 
 Flow は逐次進行で、suspend/resume 可能。
 
-```arcw
+```arcw design
 pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
     alice(id=@say.opening.greeting): おはよう。[p]
 
@@ -154,7 +154,7 @@ Server route の明示 binding や stateful Entry の typed startup と混同し
 
 View は状態から描画仕様を作る純粋関数。
 
-```arcw
+```arcw design
 pub view current_scene(state: GameState) -> Scene {
     scene {
         layer bg = image(asset = @asset:.bg.room, id = "image.scene.bg", x = 0px, y = 0px, width = 1280px, height = 720px, fit = "cover")
@@ -170,7 +170,7 @@ untyped fallbackは使わない。
 
 ## Reduction
 
-```arcw
+```arcw design
 pub struct Reduction<S> {
     pub state: S,
     pub commands: Vec<Command>,
@@ -181,7 +181,7 @@ Reducer は candidate state と順序付き command 列を `Reduction` として
 成功した値だけが一つの transaction として commit される。状態値そのものの
 更新は persistent chain を使う。
 
-```arcw
+```arcw design
 state
     .set(.config.text_speed, value.clamp(0.1, 3.0))
     .update(.affection[@character.alice], |v| v + 1)

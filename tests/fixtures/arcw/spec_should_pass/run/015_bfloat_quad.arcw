@@ -1,0 +1,8 @@
+entry cli @entry.main { goto @flow.main }
+
+flow main() -> f128 {
+    let factor: bf16 = const { std.bf16.sqrt(4bf16) }
+    let next = const { std.f128.from_bits(0x3fff_0000_0000_0000_0000_0000_0000_0001u128) }
+    let unit = (next - 1f128) / std.f128.epsilon
+    return std.bf16.to_f128(factor) * 21.0f128 * unit
+}

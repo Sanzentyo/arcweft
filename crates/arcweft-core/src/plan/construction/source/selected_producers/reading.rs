@@ -36,13 +36,13 @@ pub(super) struct Schema<'a> {
     payload: u32,
 }
 impl Schema<'_> {
-    pub fn bindings(&self) -> Bindings<'_> {
+    pub(super) fn bindings(&self) -> Bindings<'_> {
         match &self.request {
             Request::Asset { name, .. } => Bindings::Asset(Some(name)),
             Request::External { names, .. } => Bindings::External(Cursor::new(names)),
         }
     }
-    pub fn materialize(
+    pub(super) fn materialize(
         &self,
         source: &RuntimePlanSourceConstruction,
     ) -> Result<NeedProducerTaskPlan, Error> {
@@ -109,7 +109,7 @@ pub(super) enum Bindings<'a> {
     External(Cursor<'a>),
 }
 impl Bindings<'_> {
-    pub fn check_next(&mut self, actual: Option<&str>) -> Result<(), Error> {
+    pub(super) fn check_next(&mut self, actual: Option<&str>) -> Result<(), Error> {
         let valid = match self {
             Self::Asset(name) => name.take().is_some_and(|expected| {
                 crate::task::NeedProducerArgumentBinding::NamedOrPositional(expected)
@@ -143,42 +143,13 @@ pub(super) struct Argument<'a> {
     pub name: Option<&'a str>,
     pub value: &'a [u8],
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
     fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
-    }
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.raw(4)?.try_into().expect("source u32 width"),
-        ))
-    }
-    fn digest(&mut self) -> Result<[u8; 32], Error> {
-        Ok(self.raw(32)?.try_into().expect("source identity width"))
-    }
-    fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.u32()? as usize;
-        self.raw(n)
     }
     fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
@@ -227,7 +198,7 @@ impl<'a> Cursor<'a> {
                 let operation = self.nonempty_text()?;
                 counts.text(capability.len())?;
                 counts.text(operation.len())?;
-                let request_contract = self.digest()?;
+                let request_contract = self.fixed::<32>()?;
                 if request_contract != contract {
                     return Err(NeedProducerPlanError::ExternalContractMismatch.into());
                 }
@@ -250,7 +221,7 @@ impl<'a> Cursor<'a> {
             _ => return Err(self.invalid("request family")),
         })
     }
-    pub fn row(&mut self, counts: &mut Counts) -> Result<Row<'a>, Error> {
+    pub(super) fn row(&mut self, counts: &mut Counts) -> Result<Row<'a>, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -265,8 +236,8 @@ impl<'a> Cursor<'a> {
                 maximum: counts.limits.task_count,
             });
         }
-        let contract = self.digest()?;
-        let site = self.digest()?;
+        let contract = self.fixed::<32>()?;
+        let site = self.fixed::<32>()?;
         let policy =
             TaskPolicy::from_semantic_tag(self.byte()?).map_err(|_| self.invalid("task policy"))?;
         let restart = match self.byte()? {
@@ -334,8 +305,8 @@ impl<'a> Cursor<'a> {
             argument_count,
         })
     }
-    pub fn argument(&mut self) -> Result<Argument<'a>, Error> {
-        let identity = RuntimeRequestRoleIdentity::from_accepted_identity(self.digest()?);
+    pub(super) fn argument(&mut self) -> Result<Argument<'a>, Error> {
+        let identity = RuntimeRequestRoleIdentity::from_accepted_identity(self.fixed::<32>()?);
         let name = self.optional_text()?;
         let value = self.frame()?;
         Ok(Argument {
@@ -343,14 +314,5 @@ impl<'a> Cursor<'a> {
             name,
             value,
         })
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Error::Trailing {
-                offset: self.offset,
-            })
-        }
     }
 }

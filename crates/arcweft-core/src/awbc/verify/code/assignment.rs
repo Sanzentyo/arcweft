@@ -50,7 +50,7 @@ pub(super) fn verify_displacement(
     for field in target {
         target_ty = record_child_type(verifier.program, target_ty, *field, &at)?;
     }
-    let actual = initialization_at(state, base, &target);
+    let actual = initialization_at(state, base, target);
     if !admission.accepts(*initialization, actual) {
         return invalid_type(
             &at,
@@ -93,9 +93,9 @@ pub(super) fn verify_displacement(
     }
     let candidates = refined.as_deref().unwrap_or(fields);
     if actual == RuntimePlaceInitialization::Initialized {
-        for ((root, path), _) in &state.moved_fields {
+        for (root, path) in state.moved_fields.keys() {
             if *root == base
-                && path.starts_with(&target)
+                && path.starts_with(target)
                 && !candidates.iter().any(|field| {
                     field.initialization != RuntimePlaceInitialization::Initialized
                         && path[target.len()..].starts_with(&field.fields)

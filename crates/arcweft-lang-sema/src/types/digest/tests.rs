@@ -1,5 +1,5 @@
 use arcweft_character::id::{CharacterId, CharacterPartId};
-use arcweft_core::pattern::RuntimeSemanticTypeIdentityEncoder;
+use arcweft_core::pattern::{RuntimeSemanticTypeIdentityEncoder, RuntimeSemanticTypeTag};
 use arcweft_lang_syntax::{
     ast::{
         module_path::ModulePathRoot,
@@ -477,7 +477,7 @@ fn statement_ingress_uses_the_reserved_outer_and_exact_inner_tags() {
         (StandardStatementIngressTypeId::FrameBoundary, 2),
     ] {
         let mut expected = RuntimeSemanticTypeIdentityEncoder::new();
-        expected.write_tag(88);
+        expected.write_tag(RuntimeSemanticTypeTag::StatementIngress);
         expected.write_u8(inner_tag);
         assert_eq!(
             TypeKind::StatementIngress(ingress)
@@ -485,6 +485,36 @@ fn statement_ingress_uses_the_reserved_outer_and_exact_inner_tags() {
                 .expect("stable test type")
                 .as_bytes(),
             expected.finish().as_bytes()
+        );
+    }
+}
+
+#[test]
+fn float_identities_are_checked_and_distinct_from_agent_and_data_types() {
+    use arcweft_core::pattern::RuntimeCheckedType;
+    let mut seen = std::collections::BTreeSet::new();
+    for format in arcweft_primitives::float::FloatFormat::ALL {
+        let source = TypeKind::Float(format);
+        let checked = RuntimeCheckedType::Float(format);
+        let digest = source.semantic_identity_digest().unwrap();
+        assert_eq!(
+            digest.as_bytes(),
+            checked.semantic_identity_digest().as_bytes()
+        );
+        assert!(seen.insert(*digest.as_bytes()));
+    }
+    for source in [
+        TypeKind::Observation,
+        TypeKind::Predicate,
+        TypeKind::DebugStatePath,
+        TypeKind::ObservationFieldPath,
+        TypeKind::DataValue,
+        TypeKind::AgentValue,
+        TypeKind::TextCluster,
+    ] {
+        assert!(
+            seen.insert(*source.semantic_identity_digest().unwrap().as_bytes()),
+            "duplicate semantic type identity for {source:?}"
         );
     }
 }

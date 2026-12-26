@@ -77,43 +77,35 @@ impl Reflect for usize {
     }
 }
 
-impl Encode for f32 {
-    fn encode(&self) -> Result<Value> {
-        if self.is_finite() {
-            Ok(Value::Number(Number::F32(*self)))
-        } else {
-            Err(DataError::new(
-                DataErrorKind::InvalidEncoding,
-                "non-finite f32 is not serializable by default",
-            ))
+macro_rules! float_codec {
+    ($ty:ty,$kind:ident) => {
+        impl Encode for $ty {
+            fn encode(&self) -> Result<Value> {
+                if self.is_finite() {
+                    Ok(Value::Number(Number::$kind(*self)))
+                } else {
+                    Err(DataError::new(
+                        DataErrorKind::InvalidEncoding,
+                        format!(
+                            "non-finite {} is not serializable by default",
+                            Self::shape().type_name()
+                        ),
+                    ))
+                }
+            }
         }
-    }
-}
-
-impl Reflect for f32 {
-    fn shape() -> TypeShape {
-        TypeShape::F32
-    }
-}
-
-impl Encode for f64 {
-    fn encode(&self) -> Result<Value> {
-        if self.is_finite() {
-            Ok(Value::Number(Number::F64(*self)))
-        } else {
-            Err(DataError::new(
-                DataErrorKind::InvalidEncoding,
-                "non-finite f64 is not serializable by default",
-            ))
+        impl Reflect for $ty {
+            fn shape() -> TypeShape {
+                TypeShape::Float(crate::FloatFormat::$kind)
+            }
         }
-    }
+    };
 }
-
-impl Reflect for f64 {
-    fn shape() -> TypeShape {
-        TypeShape::F64
-    }
-}
+float_codec!(crate::F16, F16);
+float_codec!(crate::BF16, BF16);
+float_codec!(crate::F128, F128);
+float_codec!(f32, F32);
+float_codec!(f64, F64);
 
 impl Encode for bool {
     fn encode(&self) -> Result<Value> {
@@ -174,7 +166,7 @@ impl Reflect for Bytes {
 impl<T: Encode> Encode for Option<T> {
     fn encode(&self) -> Result<Value> {
         self.as_ref()
-            .map(|value| value.encode())
+            .map(Encode::encode)
             .transpose()
             .map(|value| Value::Option(value.map(Box::new)))
     }

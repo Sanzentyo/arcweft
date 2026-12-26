@@ -121,7 +121,7 @@ pub fn publish_resource_type_manifests_v1(
         types,
         codecs,
     ))
-    .map_err(|error| registry_report(error.issues(), &manifests))?;
+    .map_err(|error| registry_report(error.into_issues(), &manifests))?;
     let registry_digest = registry.digest();
     Ok(PublishedResourceTypeManifestSetV1 {
         manifests: manifests.into_boxed_slice(),
@@ -337,21 +337,21 @@ impl Location<'_> {
 }
 
 fn registry_report(
-    issues: &[ResourceRegistryIssue],
+    issues: Vec<ResourceRegistryIssue>,
     manifests: &[SourceBackedResourceTypeManifestV1],
 ) -> ResourceManifestReport {
     ResourceManifestReport::new(
         issues
-            .iter()
+            .into_iter()
             .map(|issue| registry_diagnostic(issue, manifests)),
     )
 }
 
 fn registry_diagnostic(
-    issue: &ResourceRegistryIssue,
+    issue: ResourceRegistryIssue,
     manifests: &[SourceBackedResourceTypeManifestV1],
 ) -> ResourceManifestDiagnostic {
-    let (code, primary, related) = match issue {
+    let (code, primary, related) = match &issue {
         ResourceRegistryIssue::UnsupportedManifestSchemaVersion { .. } => registry_root(),
         ResourceRegistryIssue::DuplicateCodec { codec } => {
             duplicate_locations(codec_locations(manifests, codec))
@@ -420,9 +420,9 @@ fn registry_diagnostic(
         }
     };
     let primary = primary.map_or_else(|| manifests[0].document().start_span(), Location::span);
-    ResourceManifestDiagnostic::new(
+    ResourceManifestDiagnostic::from_registry(
         code,
-        issue.to_string(),
+        issue,
         primary,
         related.map(|location| {
             ResourceManifestRelatedSpan::new("related declaration", location.span())

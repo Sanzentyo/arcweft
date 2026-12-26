@@ -992,12 +992,11 @@ pub enum ProfileTopologyLoadError {
         first: Box<LoadedProfileTopologyResource>,
         conflicting: Box<LoadedProfileTopologyResource>,
     },
-    #[error("module resource `{path}` has syntax errors: {diagnostics:?}")]
+    #[error("module resource `{path}` has syntax errors: {diagnostics}")]
     ModuleSyntax {
-        id: ProfileTopologyResourceId,
+        id: Box<ProfileTopologyResourceId>,
         path: PathBuf,
-        diagnostics: Box<[String]>,
-        truncated: bool,
+        diagnostics: super::ProfileModuleSyntaxDiagnostics,
     },
     #[error("module resource `{path}` has an invalid declaration: {source}")]
     ModuleDeclaration {

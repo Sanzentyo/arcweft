@@ -82,11 +82,7 @@ impl AwbcProductStepExecutor {
                 &before,
                 &Default::default(),
             )?;
-            let image = self.inert_rollback_image().map_err(|error| {
-                RuntimeProgramContinuationFailure::Snapshot {
-                    message: error.to_string(),
-                }
-            })?;
+            let image = self.inert_rollback_image()?;
             let owner = crate::task::RuntimeProgramOwner::Awbc(self.program_arc());
             let image_admission = self.validate_snapshot_target(
                 &image,

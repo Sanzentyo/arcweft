@@ -2,250 +2,18 @@
 //!
 //! This module owns the JSON Schema payloads for `tools/list`.
 
-use serde_json;
+use arcweft_agent_protocol::protocol::WaitRequest;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::model::McpToolDescriptor;
 use crate::repl_command::MCP_REPL_COMMAND_TOOL;
 
-/// Closed wire-key authority for `arcweft.script.run`.
-///
-/// The schema and transport parser both derive their accepted key set from
-/// [`Self::ALL`]. Unknown keys are rejected at the transport boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentScriptRunArgument {
-    Path,
-    ControllerEntry,
-    NativeSource,
-    Manifest,
-    Profile,
-    Entry,
-    Executor,
-    PureBackend,
-    PureWorkers,
-    PureBatchMinLen,
-    PureObjectArtifacts,
-    MathBackend,
-    MathWgpuMinElements,
-    NativeSteps,
-    NativeMode,
-    NativeMaxOps,
-    MaxSteps,
-    MaxOps,
-    ViewValues,
-    Signals,
-    State,
-    TraceOut,
-    BlobDir,
-    DebugDb,
-    RunId,
-    ViewportWidth,
-    ViewportHeight,
-    CaptureTime,
-}
+mod script_run;
 
-impl AgentScriptRunArgument {
-    /// Every accepted `arcweft.script.run` argument, in schema order.
-    pub const ALL: &'static [Self] = &[
-        Self::Path,
-        Self::ControllerEntry,
-        Self::NativeSource,
-        Self::Manifest,
-        Self::Profile,
-        Self::Entry,
-        Self::Executor,
-        Self::PureBackend,
-        Self::PureWorkers,
-        Self::PureBatchMinLen,
-        Self::PureObjectArtifacts,
-        Self::MathBackend,
-        Self::MathWgpuMinElements,
-        Self::NativeSteps,
-        Self::NativeMode,
-        Self::NativeMaxOps,
-        Self::MaxSteps,
-        Self::MaxOps,
-        Self::ViewValues,
-        Self::Signals,
-        Self::State,
-        Self::TraceOut,
-        Self::BlobDir,
-        Self::DebugDb,
-        Self::RunId,
-        Self::ViewportWidth,
-        Self::ViewportHeight,
-        Self::CaptureTime,
-    ];
-
-    /// Returns the exact wire key for this argument.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Path => "path",
-            Self::ControllerEntry => "controller_entry",
-            Self::NativeSource => "native_source",
-            Self::Manifest => "manifest",
-            Self::Profile => "profile",
-            Self::Entry => "entry",
-            Self::Executor => "executor",
-            Self::PureBackend => "pure_backend",
-            Self::PureWorkers => "pure_workers",
-            Self::PureBatchMinLen => "pure_batch_min_len",
-            Self::PureObjectArtifacts => "pure_object_artifacts",
-            Self::MathBackend => "math_backend",
-            Self::MathWgpuMinElements => "math_wgpu_min_elements",
-            Self::NativeSteps => "native_steps",
-            Self::NativeMode => "native_mode",
-            Self::NativeMaxOps => "native_max_ops",
-            Self::MaxSteps => "max_steps",
-            Self::MaxOps => "max_ops",
-            Self::ViewValues => "view_values",
-            Self::Signals => "signals",
-            Self::State => "state",
-            Self::TraceOut => "trace_out",
-            Self::BlobDir => "blob_dir",
-            Self::DebugDb => "debug_db",
-            Self::RunId => "run_id",
-            Self::ViewportWidth => "viewport_width",
-            Self::ViewportHeight => "viewport_height",
-            Self::CaptureTime => "capture_time",
-        }
-    }
-
-    /// Resolves a wire key through the closed argument authority.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|argument| argument.as_str() == value)
-    }
-
-    fn schema(self) -> serde_json::Value {
-        match self {
-            Self::Path => serde_json::json!({
-                "type": "string",
-                "description": "Path to a .awfagent source file or .awfb Agent controller bundle."
-            }),
-            Self::ControllerEntry => serde_json::json!({
-                "type": "string",
-                "pattern": "^entry\\.",
-                "default": "entry.agent.main"
-            }),
-            Self::NativeSource => serde_json::json!({
-                "type": "string",
-                "description": "Optional .arcw source to run the Agent script against using the native Agent session."
-            }),
-            Self::Manifest => serde_json::json!({
-                "type": "string",
-                "description": "Launch manifest path for profile-based native Agent session. Defaults to arcw.toml when profile is supplied."
-            }),
-            Self::Profile => serde_json::json!({
-                "type": "string",
-                "description": "Optional launch profile for the native Agent session. Mutually exclusive with native_source."
-            }),
-            Self::Entry => serde_json::json!({
-                "type": "string",
-                "pattern": "^entry\\.",
-                "description": "Exact canonical native launch entry. Required with native_source."
-            }),
-            Self::Executor => serde_json::json!({
-                "type": "string",
-                "enum": ["bytecode-vm", "aot"],
-                "default": "bytecode-vm"
-            }),
-            Self::PureBackend => serde_json::json!({
-                "type": "string",
-                "enum": ["auto", "vm", "aot", "jit"]
-            }),
-            Self::PureWorkers => serde_json::json!({
-                "oneOf": [
-                    { "type": "string", "enum": ["auto"] },
-                    { "type": "integer", "minimum": 1 }
-                ]
-            }),
-            Self::PureBatchMinLen => serde_json::json!({ "type": "integer", "minimum": 1 }),
-            Self::PureObjectArtifacts => serde_json::json!({
-                "type": "boolean",
-                "default": false
-            }),
-            Self::MathBackend => serde_json::json!({
-                "type": "string",
-                "enum": ["auto", "scalar", "glam", "ndarray", "wgpu"]
-            }),
-            Self::MathWgpuMinElements => serde_json::json!({
-                "type": "integer",
-                "minimum": 1
-            }),
-            Self::NativeSteps => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 8
-            }),
-            Self::NativeMode => serde_json::json!({
-                "type": "string",
-                "enum": ["one-op", "drain", "game", "server"],
-                "default": "drain"
-            }),
-            Self::NativeMaxOps => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 64
-            }),
-            Self::MaxSteps => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 256
-            }),
-            Self::MaxOps => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 1024
-            }),
-            Self::ViewValues => serde_json::json!({
-                "type": "object",
-                "description": "View root values keyed by binding name, using the same bool/string/integer value syntax as arcw --view-value."
-            }),
-            Self::Signals => serde_json::json!({
-                "type": "object",
-                "description": "Deterministic CLI-session signal values keyed by signal id, using JSON bool/string/integer values."
-            }),
-            Self::State => serde_json::json!({
-                "type": "object",
-                "description": "Deterministic CLI-session debug state values keyed by dotted state path, using JSON bool/string/integer values."
-            }),
-            Self::TraceOut => serde_json::json!({
-                "type": "string",
-                "description": "Optional .arcwx trace output path."
-            }),
-            Self::BlobDir => serde_json::json!({
-                "type": "string",
-                "description": "Optional directory for byte-backed capture blobs."
-            }),
-            Self::DebugDb => serde_json::json!({
-                "type": "string",
-                "description": "Optional Agent debug database path."
-            }),
-            Self::RunId => serde_json::json!({
-                "type": "string",
-                "default": "run.cli"
-            }),
-            Self::ViewportWidth => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 1280
-            }),
-            Self::ViewportHeight => serde_json::json!({
-                "type": "integer",
-                "minimum": 1,
-                "default": 720
-            }),
-            Self::CaptureTime => serde_json::json!({
-                "type": "number",
-                "minimum": 0
-            }),
-        }
-    }
-}
+pub use script_run::{
+    AgentScriptRunArgument, ScriptBindings, ScriptRunArgumentError, ScriptRunArguments,
+    ScriptRunMode, ScriptRunScalar,
+};
 
 pub fn agent_tool_descriptors() -> Vec<McpToolDescriptor> {
     vec![
@@ -278,6 +46,9 @@ pub fn agent_tool_descriptors() -> Vec<McpToolDescriptor> {
 }
 
 fn agent_repl_command_tool_descriptor() -> McpToolDescriptor {
+    use arcweft_agent_repl::command::{ReplCommandId, ReplCommandJsonOptions, ReplTracePolicy};
+
+    let defaults = ReplCommandJsonOptions::default();
     McpToolDescriptor {
         name: MCP_REPL_COMMAND_TOOL.to_owned(),
         title: Some("Run Arcweft Agent REPL Command".to_owned()),
@@ -286,11 +57,11 @@ fn agent_repl_command_tool_descriptor() -> McpToolDescriptor {
             "type": "object",
             "properties": {
                 "input": { "type": "string", "description": "Raw REPL input such as :tasks --all, :cancel all, :warm latest, or :codegen latest." },
-                "command_id": { "type": "integer", "minimum": 1, "default": 1 },
-                "trace_policy": { "type": "string", "enum": ["read_write", "read_only_trace"], "default": "read_write" },
-                "max_items": { "type": "integer", "minimum": 1, "default": 32 },
-                "max_string_bytes": { "type": "integer", "minimum": 1, "default": 240 },
-                "include_diagnostics": { "type": "boolean", "default": true }
+                "command_id": { "type": "integer", "minimum": 1, "default": ReplCommandId::default() },
+                "trace_policy": { "type": "string", "enum": [ReplTracePolicy::ReadWrite, ReplTracePolicy::ReadOnlyTrace], "default": ReplTracePolicy::default() },
+                "max_items": { "type": "integer", "minimum": 1, "default": defaults.max_items },
+                "max_string_bytes": { "type": "integer", "minimum": 1, "default": defaults.max_string_bytes },
+                "include_diagnostics": { "type": "boolean", "default": defaults.include_diagnostics }
             },
             "required": ["input"]
         }),
@@ -310,12 +81,73 @@ fn agent_script_run_tool_descriptor() -> McpToolDescriptor {
             "type": "object",
             "properties": properties,
             "additionalProperties": false,
-            "required": ["path"],
+            "required": [AgentScriptRunArgument::Path.as_str()],
             "dependentRequired": {
-                "native_source": ["entry"]
-            }
+                (AgentScriptRunArgument::NativeSource.as_str()): [AgentScriptRunArgument::Entry.as_str()],
+                (AgentScriptRunArgument::Entry.as_str()): [AgentScriptRunArgument::NativeSource.as_str()]
+            },
+            "not": { "required": [AgentScriptRunArgument::NativeSource.as_str(), AgentScriptRunArgument::Profile.as_str()] }
         }),
     }
+}
+
+#[derive(Clone, Copy)]
+enum ObservationTool {
+    Observe,
+    Capture,
+    Optional,
+}
+
+impl ObservationTool {
+    /// Share launch, sampling and capture constraints across all tools that
+    /// can observe a new session before executing their own operation.
+    fn schema(self, mut schema: serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let fields = &mut schema["properties"];
+        fields["source"] = json!({"type":"string", "minLength":1, "description":"Direct source path. Requires entry."});
+        fields["entry"] = json!({"type":"string", "pattern":"^entry\\..+"});
+        fields["manifest"] = json!({"type":"string", "minLength":1, "description":"Manifest path for profile selection."});
+        fields["profile"] = json!({"type":"string", "minLength":1, "description":"Profile selecting both source and entry."});
+        for key in ["steps", "capture_step", "max_ops"] {
+            fields[key] = json!({"type":"integer","minimum":1,"maximum":usize::MAX});
+        }
+        for (key, default) in [("viewport_width", 1280), ("viewport_height", 720)] {
+            fields[key] =
+                json!({"type":"integer","minimum":1,"maximum":u32::MAX,"default":default});
+        }
+        fields["capture_time"] = json!({"type":"number","minimum":0,"maximum":f32::MAX,"description":"Native animation sample time in seconds."});
+        let mut conflicts = vec![json!({"required":["source","profile"]})];
+        if matches!(self, Self::Observe | Self::Capture) {
+            let selectors = ["view", "layer", "object"];
+            for (index, key) in selectors.iter().enumerate() {
+                fields[*key] = json!({"type":"string","minLength":1});
+                for other in &selectors[..index] {
+                    conflicts.push(json!({"required":[key, other]}));
+                }
+            }
+            if matches!(self, Self::Capture) {
+                for key in selectors.into_iter().chain(["format", "capture"]) {
+                    conflicts.push(json!({"required":["uri", key]}));
+                }
+            }
+        }
+        schema["dependentRequired"] =
+            json!({"source":["entry"], "entry":["source"], "manifest":["profile"]});
+        schema["not"] = json!({"anyOf": conflicts});
+        if matches!(self, Self::Observe) {
+            schema["oneOf"] = json!([{"required":["source"]}, {"required":["profile"]}]);
+        }
+        schema
+    }
+}
+
+fn frame_count_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "integer",
+        "minimum": NonZeroU32::MIN,
+        "maximum": NonZeroU32::MAX,
+        "default": WaitRequest::default_frames(),
+    })
 }
 
 fn agent_wait_tool_descriptor() -> McpToolDescriptor {
@@ -323,23 +155,16 @@ fn agent_wait_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.wait".to_owned(),
         title: Some("Wait For Arcweft Predicate".to_owned()),
         description: "Steps the active native Agent session until a typed Agent predicate is stable or a logical timeout is reached. With source/profile, observes first.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before waiting. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-wait. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before waiting. Mutually exclusive with source." },
-                "entry": { "type": "string" },
-                "flow": { "type": "string" },
-                "viewport_width": { "type": "integer", "minimum": 1, "default": 1280 },
-                "viewport_height": { "type": "integer", "minimum": 1, "default": 720 },
                 "predicate": { "type": "object", "description": "Agent protocol Predicate JSON, using kind/probe/op/value fields." },
-                "timeout_millis": { "type": "integer", "minimum": 1 },
-                "stable_frames": { "type": "integer", "minimum": 1, "default": 1 },
-                "poll_frames": { "type": "integer", "minimum": 1, "default": 1 }
+                "timeout_millis": { "type": "integer", "minimum": NonZeroU64::MIN, "maximum": NonZeroU64::MAX },
+                "stable_frames": frame_count_schema(),
+                "poll_frames": frame_count_schema()
             },
             "required": ["predicate", "timeout_millis"]
-        }),
+        })),
     }
 }
 
@@ -348,18 +173,9 @@ fn agent_action_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.action".to_owned(),
         title: Some("Dispatch Arcweft Action".to_owned()),
         description: "Dispatches one enabled semantic Agent action from the latest observed frame, or observes a supplied source/profile first, then returns before/after frame state.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before dispatching. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-action. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before dispatching. Mutually exclusive with source." },
-                "entry": { "type": "string", "pattern": "^entry\\.", "description": "Exact canonical launch entry. Required with source." },
-                "steps": { "type": "integer", "minimum": 1 },
-                "capture_step": { "type": "integer", "minimum": 1 },
-                "max_ops": { "type": "integer", "minimum": 1 },
-                "viewport_width": { "type": "integer", "minimum": 1, "default": 1280 },
-                "viewport_height": { "type": "integer", "minimum": 1, "default": 720 },
                 "action_id": { "type": "string", "description": "Observed Agent action target id, such as action.advance_text.object.dialogue.0.0 or action.inspect.pulse." },
                 "kind": { "type": "string", "enum": ["advance_text", "select_choice", "invoke", "scroll"], "description": "Semantic action kind when action_id is not supplied." },
                 "target": { "type": "string", "description": "Target public id/object id. Required for select_choice and invoke when action_id is not supplied." },
@@ -372,11 +188,8 @@ fn agent_action_tool_descriptor() -> McpToolDescriptor {
             "anyOf": [
                 { "required": ["action_id"] },
                 { "required": ["kind"] }
-            ],
-            "dependentRequired": {
-                "source": ["entry"]
-            }
-        }),
+            ]
+        })),
     }
 }
 
@@ -394,22 +207,12 @@ fn agent_session_step_frames_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.session.step_frames".to_owned(),
         title: Some("Step Arcweft Session Frames".to_owned()),
         description: "Steps the active native Agent session by a deterministic frame count and returns the resulting frame summary.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before stepping. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-step. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before stepping. Mutually exclusive with source." },
-                "entry": { "type": "string", "pattern": "^entry\\.", "description": "Exact canonical launch entry. Required with source." },
-                "count": { "type": "integer", "minimum": 1, "default": 1 },
-                "viewport_width": { "type": "integer", "minimum": 1, "default": 1280 },
-                "viewport_height": { "type": "integer", "minimum": 1, "default": 720 },
-                "max_ops": { "type": "integer", "minimum": 1 }
-            },
-            "dependentRequired": {
-                "source": ["entry"]
+                "count": frame_count_schema(),
             }
-        }),
+        })),
     }
 }
 
@@ -418,33 +221,14 @@ fn agent_observe_tool_descriptor() -> McpToolDescriptor {
             name: "arcweft.observe".to_owned(),
             title: Some("Observe Arcweft".to_owned()),
             description: "Runs a bounded Agent observation and returns resource links for the frame, objects, and optional image capture.".to_owned(),
-            input_schema: serde_json::json!({
+            input_schema: ObservationTool::Observe.schema(serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "source": { "type": "string", "description": "Direct .arcw source path. Mutually exclusive with profile." },
-                    "manifest": { "type": "string", "description": "Launch manifest path for profile-based observation. Defaults to arcw.toml when profile is supplied." },
-                    "profile": { "type": "string", "description": "Launch profile to resolve before observing. Mutually exclusive with source." },
-                    "entry": { "type": "string", "pattern": "^entry\\.", "description": "Exact canonical launch entry. Required with source." },
                     "image": { "type": "string", "enum": ["overlay", "png", "raw-rgba"] },
                     "capture": { "type": "string", "enum": ["color", "object-id", "mask"], "default": "color" },
-                    "layer": { "type": "string" },
-                    "object": { "type": "string" },
                     "page": { "type": "integer", "minimum": 0, "description": "0-based rendered page index for native rich-text captures." },
-                    "capture_time": { "type": "number", "minimum": 0, "description": "Native animation sample time in seconds for rich-text effects, shaders, motion functions, typewriter visibility, animated proxy bounds, animated image frame selection, hit-testing, and image capture." },
-                    "viewport_width": { "type": "integer", "minimum": 1, "default": 1280, "description": "Observation viewport width in pixels." },
-                    "viewport_height": { "type": "integer", "minimum": 1, "default": 720, "description": "Observation viewport height in pixels." },
-                    "steps": { "type": "integer", "minimum": 1 },
-                    "capture_step": { "type": "integer", "minimum": 1, "description": "Observe and capture the rendered frame after this many runtime steps. Overrides steps when supplied." },
-                    "max_ops": { "type": "integer", "minimum": 1 }
-                },
-                "anyOf": [
-                    { "required": ["source"] },
-                    { "required": ["profile"] }
-                ],
-                "dependentRequired": {
-                    "source": ["entry"]
                 }
-            }),
+            })),
         }
 }
 
@@ -479,28 +263,15 @@ fn agent_capture_tool_descriptor() -> McpToolDescriptor {
             name: "arcweft.capture".to_owned(),
             title: Some("Capture Arcweft Image".to_owned()),
             description: "Captures the latest observed viewport, layer, or object as PNG or raw RGBA image content; with source, observes first and then captures.".to_owned(),
-            input_schema: serde_json::json!({
+            input_schema: ObservationTool::Capture.schema(serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "source": { "type": "string", "description": "Optional .arcw source to observe before capturing. Mutually exclusive with profile." },
-                    "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-capture. Defaults to arcw.toml when profile is supplied." },
-                    "profile": { "type": "string", "description": "Optional launch profile to resolve before capturing. Mutually exclusive with source." },
-                    "entry": { "type": "string" },
-                    "flow": { "type": "string" },
-                    "steps": { "type": "integer", "minimum": 1 },
-                    "capture_step": { "type": "integer", "minimum": 1, "description": "Observe before capturing after this many runtime steps. Overrides steps when supplied." },
-                    "max_ops": { "type": "integer", "minimum": 1 },
-                    "uri": { "type": "string", "description": "Optional arcweft:// image resource URI from resources/list or resources/templates/list. When supplied, it selects format, capture kind, and viewport/layer/object scope." },
+                    "uri": { "type": "string", "description": "Optional arcweft:// image resource URI from resources/list or resources/templates/list. When supplied, it selects format, capture kind, and viewport/view/layer/object scope." },
                     "format": { "type": "string", "enum": ["png", "raw-rgba"], "default": "png" },
                     "capture": { "type": "string", "enum": ["color", "object-id", "mask"], "default": "color" },
-                    "layer": { "type": "string" },
-                    "object": { "type": "string" },
                     "page": { "type": "integer", "minimum": 0, "description": "0-based rendered page index for native rich-text captures." },
-                    "capture_time": { "type": "number", "minimum": 0, "description": "Native animation sample time in seconds for rich-text effects, shaders, motion functions, typewriter visibility, animated proxy bounds, animated image frame selection, hit-testing, and image capture." },
-                    "viewport_width": { "type": "integer", "minimum": 1, "default": 1280, "description": "Observation viewport width in pixels when source is supplied." },
-                    "viewport_height": { "type": "integer", "minimum": 1, "default": 720, "description": "Observation viewport height in pixels when source is supplied." },
                 }
-            }),
+            })),
         }
 }
 
@@ -509,25 +280,14 @@ fn agent_hit_test_tool_descriptor() -> McpToolDescriptor {
             name: "arcweft.hit_test".to_owned(),
             title: Some("Hit-Test Arcweft".to_owned()),
             description: "Hit-tests the latest observed Agent frame, or observes a supplied source/profile first, and returns depth-sorted object/region hits with capture_refs for a viewport coordinate.".to_owned(),
-            input_schema: serde_json::json!({
+            input_schema: ObservationTool::Optional.schema(serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "source": { "type": "string", "description": "Optional .arcw source to observe before hit-testing. Mutually exclusive with profile." },
-                    "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-hit-test. Defaults to arcw.toml when profile is supplied." },
-                    "profile": { "type": "string", "description": "Optional launch profile to resolve before hit-testing. Mutually exclusive with source." },
-                    "entry": { "type": "string" },
-                    "flow": { "type": "string" },
-                    "steps": { "type": "integer", "minimum": 1 },
-                    "capture_step": { "type": "integer", "minimum": 1, "description": "Observe before hit-testing after this many runtime steps. Overrides steps when supplied." },
-                    "max_ops": { "type": "integer", "minimum": 1 },
-                    "capture_time": { "type": "number", "minimum": 0, "description": "Native animation sample time in seconds for rich-text effects, shaders, motion functions, typewriter visibility, animated proxy bounds, and animated image frame selection before hit-testing." },
-                    "viewport_width": { "type": "integer", "minimum": 1, "default": 1280 },
-                    "viewport_height": { "type": "integer", "minimum": 1, "default": 720 },
                     "x": { "type": "integer", "minimum": 0 },
                     "y": { "type": "integer", "minimum": 0 }
                 },
                 "required": ["x", "y"]
-            }),
+            })),
         }
 }
 
@@ -563,17 +323,9 @@ fn agent_get_state_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.get_state".to_owned(),
         title: Some("Get Arcweft State".to_owned()),
         description: "Reads the latest observed Agent state summary, or one dotted field from it. With source/profile, observes first.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before reading state. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-read. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before reading state. Mutually exclusive with source." },
-                "entry": { "type": "string" },
-                "flow": { "type": "string" },
-                "steps": { "type": "integer", "minimum": 1 },
-                "capture_step": { "type": "integer", "minimum": 1 },
-                "max_ops": { "type": "integer", "minimum": 1 },
                 "max_privacy": {
                     "type": "string",
                     "enum": ["public", "project", "sensitive", "secret"],
@@ -582,7 +334,7 @@ fn agent_get_state_tool_descriptor() -> McpToolDescriptor {
                 },
                 "path": { "type": "string", "description": "Optional dotted state summary path such as status, final_status, tick, state_hash, or render_hash." }
             }
-        }),
+        })),
     }
 }
 
@@ -591,17 +343,9 @@ fn agent_signal_get_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.signal_get".to_owned(),
         title: Some("Get Arcweft Signal".to_owned()),
         description: "Reads one signal value from the latest observed Agent frame. With source/profile, observes first.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before reading the signal. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-read. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before reading the signal. Mutually exclusive with source." },
-                "entry": { "type": "string" },
-                "flow": { "type": "string" },
-                "steps": { "type": "integer", "minimum": 1 },
-                "capture_step": { "type": "integer", "minimum": 1 },
-                "max_ops": { "type": "integer", "minimum": 1 },
                 "max_privacy": {
                     "type": "string",
                     "enum": ["public", "project", "sensitive", "secret"],
@@ -611,7 +355,7 @@ fn agent_signal_get_tool_descriptor() -> McpToolDescriptor {
                 "name": { "type": "string", "description": "Signal id without @, such as signal.current_flow." }
             },
             "required": ["name"]
-        }),
+        })),
     }
 }
 
@@ -620,17 +364,9 @@ fn agent_log_query_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.log_query".to_owned(),
         title: Some("Query Arcweft Logs".to_owned()),
         description: "Filters logs from the latest observed Agent frame by level and message substring. With source/profile, observes first.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before querying logs. Mutually exclusive with profile." },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-read. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before querying logs. Mutually exclusive with source." },
-                "entry": { "type": "string" },
-                "flow": { "type": "string" },
-                "steps": { "type": "integer", "minimum": 1 },
-                "capture_step": { "type": "integer", "minimum": 1 },
-                "max_ops": { "type": "integer", "minimum": 1 },
                 "level": { "type": "string", "description": "Optional exact log level filter." },
                 "contains": { "type": "string", "description": "Optional case-sensitive message substring filter." },
                 "max_privacy": {
@@ -641,7 +377,7 @@ fn agent_log_query_tool_descriptor() -> McpToolDescriptor {
                 },
                 "limit": { "type": "integer", "minimum": 0, "default": 50 }
             }
-        }),
+        })),
     }
 }
 
@@ -650,10 +386,9 @@ fn agent_rag_query_tool_descriptor() -> McpToolDescriptor {
         name: "arcweft.rag.query".to_owned(),
         title: Some("Query Arcweft Debug Context".to_owned()),
         description: "Builds an explainable RagContextPack from the current Agent Debug Bus session, or observes a supplied source/profile first.".to_owned(),
-        input_schema: serde_json::json!({
+        input_schema: ObservationTool::Optional.schema(serde_json::json!({
             "type": "object",
             "properties": {
-                "source": { "type": "string", "description": "Optional .arcw source to observe before querying and include as source/project RAG context. Mutually exclusive with profile." },
                 "sources": {
                     "description": "Additional .arcw files or directories to parse, lower, and include as source/project RAG context without observing them.",
                     "oneOf": [
@@ -661,13 +396,6 @@ fn agent_rag_query_tool_descriptor() -> McpToolDescriptor {
                         { "type": "array", "items": { "type": "string" } }
                     ]
                 },
-                "manifest": { "type": "string", "description": "Launch manifest path for profile-based observe-before-query. Defaults to arcw.toml when profile is supplied." },
-                "profile": { "type": "string", "description": "Optional launch profile to resolve before querying. Mutually exclusive with source." },
-                "entry": { "type": "string" },
-                "flow": { "type": "string" },
-                "steps": { "type": "integer", "minimum": 1 },
-                "capture_step": { "type": "integer", "minimum": 1 },
-                "max_ops": { "type": "integer", "minimum": 1 },
                 "query": { "type": "string", "description": "Natural-language or identifier query text." },
                 "roots": {
                     "type": "array",
@@ -710,7 +438,7 @@ fn agent_rag_query_tool_descriptor() -> McpToolDescriptor {
                 }
             },
             "required": ["query"]
-        }),
+        })),
     }
 }
 

@@ -6,7 +6,7 @@ and tooling inspection.
 
 ## Core ADT
 
-```arcw
+```arcw design
 Unit
 Never
 Option<T>
@@ -24,7 +24,7 @@ type position.
 
 The standard temporal combinator is:
 
-```arcw
+```arcw design
 timeout<T>(source: Need<T>, after: Duration) -> Need<Result<T, Timeout>>
 ```
 
@@ -34,71 +34,95 @@ requested `limit: Duration`. It is not producer failure or cancellation. See
 
 ## Numeric Standard Modules
 
-Numeric primitives are explicit-width types such as `i32`, `u64`, `f32`, and
-`f64`. The float standard modules expose constants, math functions, predicates,
-bit conversion, and explicit casts without implicit widening or narrowing:
+The five floating-point modules share a member set. Each numeric
+argument and result has the module's type unless a conversion names
+a different result type. The predicates return `bool`.
 
-```arcw
-std.f32.nan
-std.f32.infinity
-std.f32.epsilon
-std.f32.pi
-std.f32.sqrt(x)
-std.f32.powf(x, y)
-std.f32.atan2(y, x)
-std.f32.mul_add(a, b, c)
-std.f32.is_nan(x)
-std.f32.to_bits(x)
-std.f32.from_bits(bits)
-std.f32.to_f64(x)
+| Family | Members |
+|---|---|
+| Constants | `pi`, `epsilon`, `nan`, `infinity`, `neg_infinity` |
+| Unary operations | `abs`, `floor`, `ceil`, `round`, `trunc`, `fract`, `sqrt`, `sin`, `cos`, `tan`, `exp`, `exp2`, `ln`, `log2`, `log10` |
+| Two or three arguments | `powf(x, y)`, `atan2(y, x)`, `mul_add(a, b, c)` |
+| Predicates | `is_nan`, `is_infinite`, `is_finite`, `is_sign_positive`, `is_sign_negative` |
+| Bit identity | `to_bits`, `from_bits` with `u16`, `u32`, `u64` or `u128` at the matching width |
+| Numeric conversions | Each module offers conversions to the other four formats |
 
-std.f64.nan
-std.f64.infinity
-std.f64.epsilon
-std.f64.pi
-std.f64.sqrt(x)
-std.f64.powf(x, y)
-std.f64.atan2(y, x)
-std.f64.mul_add(a, b, c)
-std.f64.is_nan(x)
-std.f64.to_bits(x)
-std.f64.from_bits(bits)
-std.f64.to_f32(x)
+```arcw fragment flow
+let root = std.f16.sqrt(4.0f16)
+let scaled = std.f32.mul_add(std.f16.to_f32(root), 0.5f32, 1.0f32)
+let bits: u64 = std.f64.to_bits(std.f32.to_f64(scaled))
+let finite: bool = std.f64.is_finite(std.f64.from_bits(bits))
 ```
 
-The VM reference backend defines these functions. JIT/AOT backends may lower a
-subset directly and otherwise use the VM semantics as the correctness baseline.
+The [floating-point literal rules](literals-and-primitives.md) define
+rounding, overflow and expected types. Backends may lower operations
+directly when they preserve the VM result.
+
+## Sequence sums
+
+`values.sum()` accepts a numeric `Vec`, `Array`, `Slice` or `Seq`. For a
+floating-point element, the accumulator and result have the element's
+format. The fold starts at positive zero and adds each element in logical
+order. Each addition rounds in that format. An empty collection returns
+positive zero of the declared type. Integer collections retain their
+`i64` accumulator and result.
+
+```arcw fragment flow
+let weights: Vec<bf16> = [1.25bf16, 2bf16]
+let total: bf16 = weights.sum()
+let empty: Vec<f32> = []
+let zero = std.f32.to_bits(empty.sum()) == 0u32
+let values: Array<f16, 3> = [2048f16, 1f16, -2048f16]
+let rounded = values.sum() == 0f16
+let adjacent: Vec<f128> = [1f128, std.f128.epsilon]
+let precise = adjacent.sum() > 1f128
+```
+
+In the binary16 example, the sum of 2048 and 1 lies halfway between
+2048 and 2050. Ties round to even, so the last addition starts at 2048.
 
 ## Dense Matrix And Tensor Types
 
-Dense numeric matrix and tensor values are explicit about scalar width:
+Each dense type fixes its container and element format. Source declarations,
+adapter signatures, canonical input schemas, native values and AWBC use
+the same primitive type. Declaring a nominal type with that name would
+give the value a different identity.
 
-```arcw
-MatrixF32
-TensorF32
-MatrixF64
-TensorF64
+| Types | Matrix product | Matrix addition | Tensor addition |
+|---|---|---|---|
+| `MatrixF16`, `TensorF16` | `math.matmul_f16` | `math.matrix_add_f16` | `math.tensor_add_f16` |
+| `MatrixBF16`, `TensorBF16` | `math.matmul_bf16` | `math.matrix_add_bf16` | `math.tensor_add_bf16` |
+| `MatrixF128`, `TensorF128` | `math.matmul_f128` | `math.matrix_add_f128` | `math.tensor_add_f128` |
+| `MatrixF32`, `TensorF32` | `math.matmul_f32` | `math.matrix_add_f32` | `math.tensor_add_f32` |
+| `MatrixF64`, `TensorF64` | `math.matmul_f64` | `math.matrix_add_f64` | `math.tensor_add_f64` |
+
+```arcw module
+fn double(items: TensorF16) -> TensorF16 {
+    math.tensor_add_f16(items, items)
+}
 ```
-
-These are four distinct primitive types. Adapter signatures use the same type
-identity as source declarations; an adapter must not declare a separate opaque
-`TensorF32` nominal. Semantic typing, canonical input schemas, native values, and
-AWBC products preserve both container kind and scalar width.
+```arcw module
+fn double_bfloat(items: TensorBF16) -> TensorBF16 {
+    math.tensor_add_bf16(items, items)
+}
+```
+```arcw module
+fn double_quad(items: TensorF128) -> TensorF128 {
+    math.tensor_add_f128(items, items)
+}
+```
 
 Matrices have exactly two dimensions. Tensors have at least one dimension;
 zero-volume dimensions are allowed. Shape admission checks the dimension product
 for overflow and requires the stored element count to match it. Dense constants
 and saved values preserve scalar bits, including negative zero and NaN payloads.
 
-`math.matmul_f32`, `math.matrix_add_f32`, and `math.tensor_add_f32` operate on
-the `f32` types. `math.matmul_f64`, `math.matrix_add_f64`, and
-`math.tensor_add_f64` operate on the `f64` types. The `f64` forms keep `f64`
-storage through VM and CPU accelerator paths instead of widening or narrowing
-through `f32`.
-
-Explicit low-level Flow invocation values use path-free typed payload strings.
-They are accepted only by `arcw run --flow ... --value ...`; Entry execution
-and View environment injection do not consume this option:
+The scalar CPU kernels for `f16`, `bf16` and `f128` preserve the selected
+element type for each multiplication and addition in the matrix product.
+The explicit low-level Flow option `arcw run --flow ... --value ...` accepts
+`f16:0.5`, `seq/bf16:1,2`, `matrix/f128/1x2:1,2` and `tensor/f16/1x2:1,2`.
+All five formats work in each position. A leading `@` forces a string.
+Entry execution and View environment injection have separate inputs.
 
 ```bash
 arcw run math.arcw --flow flow.matmul --value lhs=matrix/f32/4x4:1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
@@ -109,6 +133,14 @@ arcw run math.arcw --flow flow.tensor64 --value t=tensor/f64/2x2:1.5,2.25,3.75,4
 The portable `wgpu` math backend is currently `f32`-only. `f64` matrix/tensor
 kernels use scalar, glam 4x4, or ndarray CPU backends.
 
+The browser adapter applies `BrowserWebGpuMathAutoPolicy` to `f32` operations.
+For matrix multiplication the threshold counts `rows × shared × cols` operations.
+For elementwise work it counts elements. A threshold of `None` disables the
+corresponding path, including when the work count saturates on Wasm.
+An enabled threshold is inclusive. Prepared buffers can be reused only when
+each dimension fits. Overflow in any input or output length, or a buffer
+larger than the device limits, selects the CPU fallback.
+
 ## Adapter-Contributed Tensor Ops
 
 Forward inference uses the same dense `TensorF32` runtime value, but inference
@@ -117,7 +149,7 @@ inject adapter-provided namespaces such as `conv2d` and `infer` into the
 type-checking environment, and execution resolves those calls through a
 runtime external-call adapter:
 
-```arcw
+```arcw design
 let features = conv2d.valid_f32(image, kernel, 1usize, 1usize)
 let hidden = infer.relu_f32(features)
 let pooled = infer.max_pool2d_f32(hidden, 2usize, 2usize, 2usize, 2usize)
@@ -139,7 +171,7 @@ adapter profile injects the corresponding symbols and methods.
 
 ## References and Handles
 
-```arcw
+```arcw design
 Id<T>
 Ref<T>
 Handle<T>
@@ -171,7 +203,7 @@ an emoji sequence each contribute to the count. It counts without allocating a
 sequence of characters. Display-oriented text units belong to `TextCluster`;
 this API does not measure rendered or grapheme clusters.
 
-```arcw
+```arcw fragment flow
 let text: String = "Aé🦀é"
 let count: usize = text.scalar_count() // 5
 let copied = text.to_string()
@@ -181,7 +213,7 @@ let copied = text.to_string()
 
 Arcweft uses Rust-like collection names for the default surface vocabulary:
 
-```arcw
+```arcw design
 Vec<T>
 VecDeque<T>
 SmallList<T, N>
@@ -216,20 +248,20 @@ not required just to call the methods.
 typed as `Array<T, 3>` when the expected type requires exactly three elements.
 Without an expected fixed-length type, the same literal defaults to `Vec<T>`.
 
-```arcw
+```arcw fragment flow
 let dynamic: Vec<i32> = [1, 2, 3]
 let fixed: Array<i32, 3> = [1, 2, 3]
 ```
 
 `[value; N]` is fixed-length array construction. `N` must be an integer constant.
 
-```arcw
+```arcw fragment flow
 let zeros: Array<i32, 4> = [0; 4]
 ```
 
 Length mismatch is a verifier/type-checking diagnostic:
 
-```arcw
+```arcw error flow sema.type.mismatch
 let bad: Array<i32, 2> = [1, 2, 3]  // error
 ```
 
@@ -247,7 +279,7 @@ specific inline-storage implementation.
 Compiler, runtime, presentation, and tooling code use explicit ID-bearing data
 structures instead of naked numeric indexes:
 
-```arcw
+```arcw design
 Arena<T>
 StableArena<T>
 ArenaId<T>
@@ -279,7 +311,7 @@ dependencies.
 
 These types describe deterministic state deltas and replay-visible logs:
 
-```arcw
+```arcw design
 StatePath
 Patch<T>
 PatchSet<T>
@@ -316,7 +348,7 @@ the language and runtime.
 Compiler, verifier, formatter, and LSP-facing APIs share source identity and
 diagnostic data:
 
-```arcw
+```arcw design
 SourceRange
 SourceSpan
 SourceAnchor
@@ -338,7 +370,7 @@ tooling manifests.
 
 Reservable containers provide explicit capacity APIs:
 
-```arcw
+```arcw fragment flow
 let items = Vec<String>.with_capacity(8)
 items.reserve(16)
 items.shrink()
@@ -356,7 +388,7 @@ tooling, parsing, localization, and trace preparation.
 Shared-memory-facing models must not store `Vec<T>`, `String`, hash maps, raw
 pointers, or host handles directly. Use descriptor types instead:
 
-```arcw
+```arcw design
 Bytes
 Blob
 BlobRef
@@ -375,7 +407,7 @@ buffers, but the core data format remains Sans I/O.
 
 Dialogue and presentation text use structured text data near the prelude:
 
-```arcw
+```arcw design
 TextKey
 Localized<T>
 LocaleMap<T>

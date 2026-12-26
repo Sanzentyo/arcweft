@@ -2,10 +2,54 @@
 
 use crate::{IdError, PublicId, TextKey};
 use core::{fmt, str::FromStr};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const LINE_FAMILY: &str = "say";
 const TEXT_FAMILY: &str = "text";
+
+/// How the final line ID was selected from the authored application.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogueLineIdOrigin {
+    ExplicitAbsolute,
+    ExplicitRelative,
+    ExplicitFamilyRelative,
+    Generated,
+}
+
+impl DialogueLineIdOrigin {
+    /// Generated ordinals are only meaningful inside one accepted generation.
+    pub const fn is_stable(self) -> bool {
+        !matches!(self, Self::Generated)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExplicitAbsolute => "explicit_absolute",
+            Self::ExplicitRelative => "explicit_relative",
+            Self::ExplicitFamilyRelative => "explicit_family_relative",
+            Self::Generated => "generated",
+        }
+    }
+}
+
+/// How the final localization text key was selected.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DialogueTextKeyOrigin {
+    Explicit,
+    Derived,
+}
+
+impl DialogueTextKeyOrigin {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Derived => "derived",
+        }
+    }
+}
 
 /// Maximum UTF-8 byte length of a durable dialogue line ID or text key.
 pub const MAX_DIALOGUE_ID_BYTES: u16 = 256;

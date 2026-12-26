@@ -19,8 +19,7 @@ impl RuntimeRetainedValueAdmission {
         &mut self,
         value: &crate::presentation::RuntimePresentationResourceValue,
     ) -> Result<(), AwbcRuntimeValueSnapshotError> {
-        self.with_program_owner(value.program_owner(), |admission| {
-            admission.task_source = Some(value.source.clone());
+        self.with_task_source(&value.source, |admission| {
             admission.validate_typed_in_invocation(
                 value.body(),
                 value.body_type(),

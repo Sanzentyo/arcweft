@@ -62,7 +62,7 @@ impl ImageTextureCache {
             Cow::Borrowed(frame.rgba.as_slice())
         } else {
             let mut rgba = frame.rgba.as_ref().clone();
-            for pixel in rgba.chunks_exact_mut(4) {
+            for pixel in rgba.as_chunks_mut::<4>().0 {
                 pixel[3] = (u32::from(pixel[3]) * u32::from(key.opacity_milli) / 1000)
                     .try_into()
                     .expect("opacity never raises the original u8 alpha");

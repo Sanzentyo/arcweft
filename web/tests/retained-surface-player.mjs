@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { assertPlayerHealthy, readPlayerCanvas, waitForPlayerStartup } from "./player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
-import { launchRetainedSurfaceBrowser, serveRetainedSurface } from "./retained-surface-browser.mjs";
+import {
+  launchRetainedSurfaceBrowser, primeRetainedSurface, serveRetainedSurface,
+} from "./retained-surface-browser.mjs";
 
 const [bundleArgument, moduleArgument, outputArgument] = process.argv.slice(2);
 assert.ok(bundleArgument && moduleArgument && outputArgument,
@@ -28,8 +31,10 @@ try {
       });
     }, fullFrameReference);
     await page.goto(server.url);
+    await waitForPlayerStartup(page);
     await page.waitForFunction(() => window.__arcweftFatal || window.surfaceRenderStats?.full_frames > 0);
-    await assertHealthy(page);
+    await assertPlayerHealthy(page);
+    await primeRetainedSurface(page);
     return page;
   }));
 
@@ -42,14 +47,19 @@ try {
   const steps = (count) => each((page) => advanceLogicalClockSteps(page, count));
   const receipt = [];
 
+  let previousPixels;
   async function compare(label) {
-    await each(assertHealthy);
-    const [actual, reference] = await each((page) => page.locator("#arcweft-canvas").screenshot());
+    await each(assertPlayerHealthy);
+    const [actual, reference] = await each(readPlayerCanvas);
     await writeFile(join(output, label + ".png"), actual);
     if (!actual.equals(reference)) {
       await writeFile(join(output, label + "-reference.png"), reference);
       assert.fail(label + " differs from the whole-frame reference");
     }
+    if (previousPixels && actual.equals(previousPixels)) {
+      assert.fail(label + " did not change the displayed pixels");
+    }
+    previousPixels = actual;
     const [incremental, full] = await each(stats);
     assert.equal(full.partial_frames, 0);
     receipt.push({ label, incremental, full });
@@ -92,7 +102,7 @@ try {
 
   await each((page) => page.setViewportSize({ width: 960, height: 540 }));
   await each((page) => page.waitForFunction(() =>
-    window.__arcweftLastFrameObservation?.viewport.physical_width === 960));
+    window.__arcweftFatal || window.__arcweftLastFrameObservation?.viewport.physical_width === 960));
   await compare("resized");
   assert.deepEqual(errors, []);
   const cpu = await each(profile);
@@ -108,10 +118,6 @@ try {
 } finally {
   await browser?.close();
   await server.close();
-}
-
-async function assertHealthy(page) {
-  assert.equal(await page.evaluate(() => window.__arcweftFatal?.message), undefined);
 }
 
 async function waitBacklog(page, open) {

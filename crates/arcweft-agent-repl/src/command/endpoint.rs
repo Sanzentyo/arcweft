@@ -19,25 +19,17 @@ use super::types::{
     ReplCommandId, ReplCommandResult, ReplInput, ReplTracePolicy,
 };
 
-/// Borrowed protocol request after a transport-specific DTO has been decoded.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Shared LSP request parameters and MCP tool arguments. The trace policy and
+/// limits are checked before the host may dispatch a command.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct ReplCommandEndpointRequest {
-    /// Raw REPL input parsed through the typed `parse_repl_input` boundary.
     pub input: String,
-    /// Stable command id used in deterministic command-result evidence.
+    #[serde(default)]
     pub command_id: ReplCommandId,
-    /// Trace policy chosen by the protocol request.
-    pub trace_policy: ReplCommandEndpointTracePolicy,
-}
-
-/// Transport-neutral trace policy for protocol command endpoints.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ReplCommandEndpointTracePolicy {
-    /// Commands and meta-command mutations are allowed.
-    #[default]
-    ReadWrite,
-    /// Read-only trace replay: session mutations and cell execution are rejected.
-    ReadOnlyTrace,
+    #[serde(default)]
+    pub trace_policy: ReplTracePolicy,
+    #[serde(flatten)]
+    pub options: super::ReplCommandJsonOptions,
 }
 
 /// Borrowed REPL command endpoint shared by protocol adapters.
@@ -58,24 +50,16 @@ impl ReplCommandEndpointRequest {
         Self {
             input: input.into(),
             command_id,
-            trace_policy: ReplCommandEndpointTracePolicy::ReadWrite,
+            trace_policy: ReplTracePolicy::ReadWrite,
+            options: super::ReplCommandJsonOptions::default(),
         }
     }
 
     /// Selects the request trace policy.
     #[must_use]
-    pub const fn with_trace_policy(mut self, trace_policy: ReplCommandEndpointTracePolicy) -> Self {
+    pub const fn with_trace_policy(mut self, trace_policy: ReplTracePolicy) -> Self {
         self.trace_policy = trace_policy;
         self
-    }
-}
-
-impl From<ReplCommandEndpointTracePolicy> for ReplTracePolicy {
-    fn from(value: ReplCommandEndpointTracePolicy) -> Self {
-        match value {
-            ReplCommandEndpointTracePolicy::ReadWrite => Self::ReadWrite,
-            ReplCommandEndpointTracePolicy::ReadOnlyTrace => Self::ReadOnlyTrace,
-        }
     }
 }
 
@@ -133,15 +117,7 @@ impl<'a> ReplCommandEndpoint<'a> {
     #[must_use]
     pub fn result(&mut self, request: &ReplCommandEndpointRequest) -> ReplCommandResult {
         match parse_repl_input(&request.input) {
-            Ok(ReplInput::Empty) => {
-                ReplCommandResult::ok(request.command_id, ReplCommandEvidence::Empty)
-            }
-            Ok(ReplInput::Cell(cell)) => {
-                self.cell_result(request.command_id, request.trace_policy, &cell)
-            }
-            Ok(ReplInput::Command(command)) => {
-                self.command_result(request.command_id, request.trace_policy, command)
-            }
+            Ok(input) => self.dispatch(request.command_id, request.trace_policy, input),
             Err(error) => ReplCommandResult::error(
                 request.command_id,
                 ReplCommandEvidence::Empty,
@@ -150,15 +126,30 @@ impl<'a> ReplCommandEndpoint<'a> {
         }
     }
 
+    /// Executes input that a host has already classified with the shared grammar.
+    #[must_use]
+    pub fn dispatch(
+        &mut self,
+        command_id: ReplCommandId,
+        policy: ReplTracePolicy,
+        input: ReplInput,
+    ) -> ReplCommandResult {
+        match input {
+            ReplInput::Empty => ReplCommandResult::ok(command_id, ReplCommandEvidence::Empty),
+            ReplInput::Cell(cell) => self.cell_result(command_id, policy, &cell),
+            ReplInput::Command(command) => self.command_result(command_id, policy, command),
+        }
+    }
+
     fn cell_result(
         &mut self,
         command_id: ReplCommandId,
-        trace_policy: ReplCommandEndpointTracePolicy,
+        trace_policy: ReplTracePolicy,
         cell: &ReplCellInput,
     ) -> ReplCommandResult {
         let mut context = ReplCommandContext::new(&mut *self.session)
             .with_next_command_id(command_id)
-            .with_trace_policy(trace_policy.into());
+            .with_trace_policy(trace_policy);
         if let Some(result) = context.reject_cell_submission_if_read_only(cell) {
             return result;
         }
@@ -175,12 +166,12 @@ impl<'a> ReplCommandEndpoint<'a> {
     fn command_result(
         &mut self,
         command_id: ReplCommandId,
-        trace_policy: ReplCommandEndpointTracePolicy,
+        trace_policy: ReplTracePolicy,
         command: ReplCommand,
     ) -> ReplCommandResult {
         let mut context = ReplCommandContext::new(&mut *self.session)
             .with_next_command_id(command_id)
-            .with_trace_policy(trace_policy.into());
+            .with_trace_policy(trace_policy);
         if let Some(loader) = self.loader.as_deref_mut() {
             context = context.with_loader(loader);
         }

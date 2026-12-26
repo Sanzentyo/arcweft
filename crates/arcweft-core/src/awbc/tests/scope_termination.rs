@@ -28,13 +28,16 @@ fn termination_program(terminator: AwbcTerminator, depth: u32) -> AwbcProgram {
 fn assert_scope_exit_is_required(terminator: AwbcTerminator) {
     for depth in [1, 2] {
         let mut program = termination_program(terminator.clone(), depth);
+        let error = program
+            .verify(Default::default(), Default::default())
+            .unwrap_err();
         assert!(matches!(
-            program.verify(Default::default(), Default::default()),
-            Err(AwbcVerifyError::ScopeDiscipline {
+            error,
+            AwbcVerifyError::ScopeDiscipline {
                 function: 0,
                 block: 0,
                 ..
-            })
+            }
         ));
         assert!(matches!(
             super::super::product_step::AwbcProductProgram::admit(
@@ -44,7 +47,7 @@ fn assert_scope_exit_is_required(terminator: AwbcTerminator) {
                 Default::default(),
                 None,
             ),
-            Err(super::super::product_step::AwbcProductStepBuildError::InvalidProgram { .. })
+            Err(super::super::product_step::AwbcProductStepBuildError::Verification(source)) if *source == error
         ));
         for index in (0..depth).rev() {
             program.instructions.push(AwbcInstruction::ExitScope {

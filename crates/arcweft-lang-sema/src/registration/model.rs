@@ -2110,7 +2110,7 @@ mod compile_time_scalar_tests {
         let missing = AcceptedNominalWorld::new(
             Arc::new(TypeCheckEnv::default()),
             standard_world().world().clone(),
-            standard_world().symbol_revision().clone(),
+            *standard_world().symbol_revision(),
             BTreeMap::new(),
             AcceptedNominalVisibilityIndex::default(),
         );
@@ -2142,7 +2142,7 @@ mod compile_time_scalar_tests {
         let wrong_world = AcceptedNominalWorld::new(
             Arc::new(wrong),
             standard_world().world().clone(),
-            standard_world().symbol_revision().clone(),
+            *standard_world().symbol_revision(),
             BTreeMap::new(),
             AcceptedNominalVisibilityIndex::default(),
         );

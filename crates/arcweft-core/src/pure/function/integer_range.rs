@@ -43,7 +43,7 @@ impl RuntimeIntegerRange {
                 Ok(value) => value,
                 Err(_) => return Self::Unknown,
             },
-            S::F32(_) | S::F64(_) => return Self::Unknown,
+            S::F16(_) | S::BF16(_) | S::F32(_) | S::F64(_) | S::F128(_) => return Self::Unknown,
         };
         Self::point(value)
     }

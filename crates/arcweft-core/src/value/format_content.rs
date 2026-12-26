@@ -5,7 +5,7 @@
 //! the two engines cannot silently choose different failure policies.
 
 use arcweft_id::LocaleTag;
-use fixed_decimal::{Decimal, FloatPrecision};
+use fixed_decimal::Decimal;
 use icu_decimal::DecimalFormatter;
 use icu_decimal::options::DecimalFormatterOptions;
 use icu_experimental::dimension::currency::{
@@ -458,8 +458,7 @@ fn format_failure(
 enum NumericKind {
     Signed(RuntimeSignedIntWidth),
     Unsigned(RuntimeUnsignedIntWidth),
-    F32,
-    F64,
+    Float(arcweft_primitives::float::FloatFormat),
 }
 
 impl NumericKind {
@@ -496,12 +495,13 @@ impl NumericKind {
                     .map(Self::Unsigned)
             })
             .or_else(|| {
-                (RuntimeCheckedType::F32.semantic_identity_digest() == semantic_type)
-                    .then_some(Self::F32)
-            })
-            .or_else(|| {
-                (RuntimeCheckedType::F64.semantic_identity_digest() == semantic_type)
-                    .then_some(Self::F64)
+                arcweft_primitives::float::FloatFormat::ALL
+                    .into_iter()
+                    .find(|format| {
+                        RuntimeCheckedType::Float(*format).semantic_identity_digest()
+                            == semantic_type
+                    })
+                    .map(Self::Float)
             })
     }
 
@@ -517,20 +517,17 @@ impl NumericKind {
                 .to_string()
                 .parse()
                 .map_err(|error| format!("fmt integer is outside decimal limits: {error}")),
-            (Self::F32, RuntimeValue::F32(value)) if value.is_finite() => {
-                // f32 must take its own shortest round-trip text. Widening to
-                // f64 first would expose the binary approximation of 0.1f32.
-                value
-                    .to_string()
+            (Self::Float(format), value) => {
+                let Some(bits) = value.float_bits().filter(|bits| bits.format() == format) else {
+                    return Err("fmt numeric value does not match its checked type".to_owned());
+                };
+                if !bits.is_finite() {
+                    return Err(format!("fmt cannot format non-finite {format}"));
+                }
+                bits.to_string()
                     .parse()
-                    .map_err(|error| format!("fmt f32 is outside decimal limits: {error}"))
+                    .map_err(|error| format!("fmt {format} is outside decimal limits: {error}"))
             }
-            (Self::F64, RuntimeValue::F64(value)) if value.is_finite() => {
-                Decimal::try_from_f64(*value, FloatPrecision::RoundTrip)
-                    .map_err(|error| format!("fmt f64 is outside decimal limits: {error}"))
-            }
-            (Self::F32, RuntimeValue::F32(_)) => Err("fmt cannot format non-finite f32".to_owned()),
-            (Self::F64, RuntimeValue::F64(_)) => Err("fmt cannot format non-finite f64".to_owned()),
             _ => Err("fmt numeric value does not match its checked type".to_owned()),
         }
     }

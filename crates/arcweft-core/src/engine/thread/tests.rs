@@ -580,7 +580,8 @@ fn program_copy_capture_rejection_keeps_the_original_need_and_identity_frontier(
                 step.output
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.message.contains("affine value"))
+                    .any(|diagnostic| diagnostic.trap_code()
+                        == Some(crate::step::RuntimeTrapCode::CopyOfAffineValue))
             );
             assert_eq!(engine.next_fiber_id, before);
             assert_eq!(submissions.len(), 1);

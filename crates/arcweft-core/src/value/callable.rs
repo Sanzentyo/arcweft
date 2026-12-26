@@ -21,9 +21,8 @@ mod specialization;
 #[cfg(test)]
 mod tests;
 pub(crate) use application::{
-    RuntimeCallableApplication, RuntimeCallableBodyReference, RuntimeCallableGroupInspection,
-    RuntimeCallableInvocation, RuntimeCallableMaterializedArgument,
-    RuntimeCallableZeroArgInvocationProof,
+    RuntimeCallableApplication, RuntimeCallableBodyReference, RuntimeCallableInvocation,
+    RuntimeCallableMaterializedArgument, RuntimeCallableZeroArgInvocationProof,
 };
 pub use application::{RuntimeCallablePendingGroup, RuntimeCallablePendingSnapshot};
 pub use input_order::{RuntimeInputOrder, RuntimeInputOrderError};
@@ -41,6 +40,7 @@ impl<T> RuntimeCallableOwnedInputError<T> {
         Self { reason, owned }
     }
 
+    #[cfg(test)]
     pub(crate) const fn reason(&self) -> &RuntimeCallableValueError {
         &self.reason
     }
@@ -65,7 +65,7 @@ pub struct RuntimeCallableValue {
     retained_order: RuntimeInputOrder,
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimeCallableValueError {
     #[error(transparent)]
     InputOrder(#[from] RuntimeInputOrderError),
@@ -192,6 +192,7 @@ impl RuntimeCallableValue {
 
     /// Duplicates a callable only after its complete retained graph is proven
     /// unrestricted. Repeated callback consumers use this explicit boundary.
+    #[cfg(test)]
     pub(crate) fn try_duplicate_unrestricted(&self) -> Result<Self, RuntimeCallableValueError> {
         if !self.ownership().permits_copy() {
             return Err(RuntimeCallableValueError::AffineCallableCopy { state: self.state });

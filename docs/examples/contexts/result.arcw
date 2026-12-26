@@ -1,0 +1,8 @@
+fn load_config() -> Result<String, String> { .Ok("loaded") }
+
+fn load_cached_config() -> Result<String,String> { .Ok("cached") }
+
+flow example() -> Result<String, String> {
+    // @example
+    return .Ok("done")
+}

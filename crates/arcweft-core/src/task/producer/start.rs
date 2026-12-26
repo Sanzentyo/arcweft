@@ -5,7 +5,7 @@ use super::{
     HostRestartPolicy, NeedProducerInstance, NeedProducerRuntimeArgument, NeedProducerSpec,
     RuntimeTaskProducerSourceError, TaskSpec,
 };
-use crate::plan::task_source::{RuntimeTaskSource, RuntimeTaskSourceProgram, RuntimeTaskSourceRef};
+use crate::plan::task_source::{RuntimeTaskSource, RuntimeTaskSourceRef};
 use crate::program_types::RuntimeFunctionEffectInstantiation;
 use crate::value::{
     AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimePayload,
@@ -54,9 +54,10 @@ impl<V, P, S> RuntimeNeedProducerStart<V, P, S> {
 }
 
 impl RuntimeTaskSourceRef<'_> {
+    #[cfg(test)]
     pub(crate) fn selected_start(
         &self,
-        program: &RuntimeTaskSourceProgram,
+        program: &crate::plan::task_source::RuntimeTaskSourceProgram,
         generation: super::GenerationId,
         arguments: Vec<NeedProducerRuntimeArgument>,
         binding: Option<&RuntimeFunctionEffectInstantiation>,
@@ -144,13 +145,16 @@ impl PreparedRuntimeSelectedProducer<'_, '_> {
     }
 }
 
-impl<V: RuntimeStoredValue, P: RuntimeStoredValue, S: crate::task::TaskExecutionSource>
-    RuntimeNeedProducerStart<V, P, S>
-{
+impl<V, P, S> RuntimeNeedProducerStart<V, P, S> {
     pub(super) fn admit_retained(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        V: RuntimeStoredValue,
+        P: RuntimeStoredValue,
+        S: crate::task::TaskExecutionSource,
+    {
         let result = admission.with_program_owner(self.source().program_owner(), |admission| {
             let limits = crate::plan::RuntimeTaskPlanSealLimits::default();
             let mut meter = admission.task_source_meter(limits)?;

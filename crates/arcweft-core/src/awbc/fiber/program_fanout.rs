@@ -30,7 +30,7 @@ impl<V, N> FiberProgramFanoutState<V, N> {
                 .collection(count)
                 .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         }
-        let program = frame.program;
+        let program = frame.program();
         let row = program
             .task_plans
             .get(self.plan.index())
@@ -103,14 +103,14 @@ impl<V, N> FiberProgramFanoutState<V, N> {
             if value.is_some() == all_started {
                 return Err(FiberStateError::InvalidFrame);
             }
-            if let Some(value) = value {
-                if self.items.len() > 1 {
-                    view(value).admit_ownership(
-                        crate::value::ownership::RuntimeValueOwnershipRequirement::Unrestricted,
-                        resources,
-                        0,
-                    )?;
-                }
+            if let Some(value) = value
+                && self.items.len() > 1
+            {
+                view(value).admit_ownership(
+                    crate::value::ownership::RuntimeValueOwnershipRequirement::Unrestricted,
+                    resources,
+                    0,
+                )?;
             }
         }
         let item = match program

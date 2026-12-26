@@ -325,7 +325,7 @@ fn payload_matches(expected: ExpectedPayload, actual: ExpectedPayload) -> bool {
         )
 }
 
-fn root_module<'a>(fixture: &'a Fixture) -> &'a HirModule {
+fn root_module(fixture: &Fixture) -> &HirModule {
     fixture
         .project
         .analysis_view()
@@ -378,7 +378,7 @@ const CALL_FREE_ROWS: &[SourceRow] = &[
     },
     SourceRow {
         matrix: MATRIX[3],
-        source: "flow main() -> String { let value = true else { return \"missing\" } return \"done\" }\n",
+        source: "flow main() -> String { let value = true else { return \"missing\" }; return \"done\" }\n",
     },
     SourceRow {
         matrix: MATRIX[4],

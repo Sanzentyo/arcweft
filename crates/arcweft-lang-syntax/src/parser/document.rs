@@ -9,9 +9,9 @@ use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
 
 use super::cursor::{DocumentParser, is_trivia_kind};
 use super::expression::emit_expression;
-use super::fragment::ParseOptions;
+use super::fragment::{ParseCompletion, ParseOptions};
 use super::item::{classify_top_level_item, is_declaration_item_kind};
-use super::lexer::{DocumentLexer, LexToken};
+use super::lexer::{BLOCK_COMMENT_END, DocumentLexer, LexToken};
 use super::pattern::emit_pattern;
 use super::statement::emit_statement_fragment;
 use super::type_ref::emit_type;
@@ -47,10 +47,29 @@ fn parse_document_with_budget(
     // the canonical grammar entry makes a future option an explicit parser
     // migration instead of letting the transaction silently discard it.
     let ParseOptions {} = options;
-    let tokens = DocumentLexer::new(document.text()).lex();
+    let mut lexer = DocumentLexer::new(document.text());
+    let tokens = lexer.lex();
     build_document_root(document, &tokens, budget, |tokens, events, budget| {
         start_event(events, budget, SyntaxKind::ItemList, SyntaxRole::Element(0));
         emit_logical_lines(document.text(), tokens, events, budget)?;
+        if let Some(opener) = lexer.unclosed_comment() {
+            let end = document.text().len();
+            let insertion = SourceRange::new(end, end);
+            let diagnostic = PendingSyntaxDiagnostic::new(
+                "syntax.comment.missing_close",
+                insertion,
+                "unterminated block comment",
+            )
+            .with_related_range(opener)
+            .with_related_message("block comment starts here")
+            .with_expected([BLOCK_COMMENT_END])
+            .with_suggestions([PendingSyntaxSuggestion::replacement(
+                "close the block comment",
+                insertion,
+                BLOCK_COMMENT_END,
+            )]);
+            push_event(events, budget, SyntaxEvent::Diagnostic(diagnostic));
+        }
         finish_event(events, budget);
         Ok(())
     })
@@ -63,15 +82,16 @@ pub(super) enum FragmentGrammar {
     Type,
     Pattern,
     Statement,
+    FunctionBody,
 }
 
 /// Parses one source-free fragment through the shared lexer and grammar.
 pub(super) fn parse_unbound_fragment(
     source: &str,
     grammar: FragmentGrammar,
-) -> Result<GrammarBuild, GrammarBuildError> {
-    let tokens = DocumentLexer::new(source).lex();
-    build_document_root_text(
+) -> Result<(GrammarBuild, ParseCompletion), GrammarBuildError> {
+    let (tokens, lexical) = DocumentLexer::new(source).lex_fragment();
+    let build = build_document_root_text(
         source,
         &tokens,
         GrammarBudget::default(),
@@ -91,11 +111,21 @@ pub(super) fn parse_unbound_fragment(
                 FragmentGrammar::Statement => {
                     emit_statement_fragment(&mut parser, tokens.len(), SyntaxRole::Element(0));
                 }
+                FragmentGrammar::FunctionBody => {
+                    super::statement::emit_unbraced_block_until(
+                        &mut parser,
+                        tokens.len(),
+                        SyntaxKind::FunctionItem,
+                        SyntaxKind::Block,
+                        SyntaxRole::Element(0),
+                    );
+                }
             }
             while parser.bump().is_some() {}
             Ok(())
         },
-    )
+    )?;
+    Ok((build, lexical))
 }
 
 fn build_document_root(

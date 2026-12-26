@@ -45,7 +45,7 @@ There is one `flow` entry-point model.
 
 The canonical dialogue form is a direct character call with a content block:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -53,7 +53,7 @@ alice()[
 
 With common options:
 
-```arcw
+```arcw design
 alice(
     id = @say.opening.greeting,
     voice = auto,
@@ -67,7 +67,7 @@ alice(
 `alice` is a character alias in scope. If a character is referenced directly by
 entity ID, use a delimited reference or parentheses before applying options:
 
-```arcw
+```arcw fragment dialogue
 @<character.alice>(voice=auto)[
     おはよう。[p]
 ]
@@ -83,13 +83,13 @@ entity ID, use a delimited reference or parentheses before applying options:
 
 The compact form:
 
-```arcw
+```arcw fragment dialogue
 alice: おはよう。[p]
 ```
 
 is sugar for:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -97,14 +97,14 @@ alice()[
 
 Options are written in parentheses as ordinary character-call options:
 
-```arcw
+```arcw design
 alice(id=@say.opening.greeting, look=.smile, voice=auto):
     おはよう。[p]
 ```
 
 is sugar for:
 
-```arcw
+```arcw design
 alice(
     id = @say.opening.greeting,
     look = .smile,
@@ -117,10 +117,12 @@ alice(
 `@` is the entity-reference marker. `#` is reserved for Rust-like attributes
 such as `#[derive(...)]`.
 
-Line IDs may also be relative in the `id` option. Relative line IDs are resolved
-using the current flow, speaker, and named-scope path.
+The `id` option accepts relative line IDs. In the following example the
+enclosing Flow is `@flow.opening`. The Flow and named scopes determine the
+line ID. The speaker determines the automatic recording for that location,
+and the locale selects the audio file.
 
-```arcw
+```arcw fragment dialogue
 scope rain {
     alice(id=@.comment, voice=auto):
         雨、強くなってきたね。[p]
@@ -129,9 +131,9 @@ scope rain {
 
 ```text
 alice(id=@.comment)
-  -> @say.opening.alice.rain.comment
-  -> @text.opening.alice.rain.comment
-  -> @voice.ja-JP.alice.opening.rain.comment
+  -> @say.flow.opening.rain.comment
+  -> @text.flow.opening.rain.comment
+  -> @voice.alice.opening.rain.comment
 ```
 
 The long direct-call form is preferred when the line has a custom dialogue View,
@@ -141,16 +143,15 @@ timed cues, cancellation, local variables, or custom hooks.
 
 ## Minimal dialogue flow
 
-```arcw
-mod crate.game.routes.opening
+This complete module shows two lines, a choice, and both destinations.
+Each relative line ID follows its enclosing Flow and named scope.
 
-use crate.game.prelude.*
-use self.characters.{alice}
+```arcw module
+pub character alice { display = "アリス" }
+pub character @character.narration 地の文 { display = "地の文" }
+entry cli @entry.main { goto @flow.opening }
 
-pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
-    bg(@asset:.bg.room, fade = 300ms)
-    show(@character.alice, .normal, at = .center, fade = 200ms)
-
+flow opening() {
     scope rain {
         地の文(id=@.sound):
             扉の向こうから、雨の音がした。[p]
@@ -166,17 +167,24 @@ pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
         }
     }
 }
+
+flow alice_intro() {
+    alice(id=@.story): 昨日もこんな雨だったよ。[p]
+}
+
+flow quiet_intro() {
+    地の文(id=@.silence): しばらく二人で雨の音を聞いた。[p]
+}
 ```
 
-This is a typed `flow`. Speaker lines are concise `FlowItem` forms, while
-stage operations are normal effectful calls. The `scope` names are lexical
-scopes and ID namespaces, so `@.sound`, `@.comment`, `@.first`, `@.listen`, and
-`@.silent` normalize to stable fully qualified IDs.
+The `rain` and `dream` scopes also delimit local variables. A speaker can
+change between revisions without changing the IDs that translation and
+read history use. A different speaker can require another voice recording.
 
 Named scopes make compact source IDs practical while keeping registry IDs
 stable and fully qualified.
 
-```arcw
+```arcw design
 scope dream {
     let can_enter = {
         let affection_ok = state.affection[@character.alice] >= 3
@@ -190,13 +198,13 @@ scope dream {
 }
 ```
 
-The relative IDs normalize as follows:
+For the example above, the relative IDs expand to the following paths.
 
 ```text
-@say.opening.narrator.rain.sound
-@text.opening.narrator.rain.sound
-@say.opening.alice.rain.comment
-@text.opening.alice.rain.comment
+@say.flow.opening.rain.sound
+@text.flow.opening.rain.sound
+@say.flow.opening.rain.comment
+@text.flow.opening.rain.comment
 @choice.opening.dream.first
 @choice.opening.dream.first.listen
 @text.choice.opening.dream.first.listen
@@ -206,7 +214,7 @@ If a relative line or choice ID appears outside a named scope, the scope segment
 is omitted:
 
 ```text
-alice(id=@.greeting) -> @say.opening.alice.greeting
+alice(id=@.greeting) -> @say.flow.opening.greeting
 choice @.first       -> @choice.opening.first
 ```
 
@@ -215,9 +223,47 @@ choice @.first       -> @choice.opening.first
 
 ## Choice option state and value form
 
-The compact arm form is sugar. `->` advances the flow with `goto`; `=>` outputs a value from the choice expression.
+A finite menu can contain compact arms, static `option` blocks with a
+string label and a `select { goto ... }` action, and nested conditional
+groups. The option IDs must be unique after relative IDs are expanded,
+including IDs in different branches. Display labels may repeat.
 
-```arcw
+```arcw module
+entry cli @entry.main { goto @flow.opening }
+
+flow opening() -> String {
+    let arrived = true
+    let opened = false
+    choice @.letter {
+        if arrived {
+            option @.read {
+                label = "手紙を読む"
+                visible = arrived
+                enabled = true
+                select { goto @flow.read }
+            }
+        }
+        @.reply "返事を書く" if opened -> @flow.reply
+        else -> @flow.no_letter
+    }
+}
+
+flow read() -> String { return "読んだ" }
+flow reply() -> String { return "書いた" }
+flow no_letter() -> String { return "まだ届いていない" }
+```
+
+Here the player can read the letter and can see the disabled reply.
+Set `arrived` to false to take the fallback immediately. The fallback
+also covers an empty result from a visibility filter. With no fallback,
+a known empty set produces `sema.choice.empty`. A runtime-only empty
+set fails before suspension. A saved menu retains its evaluated conditions
+and [presentation identity](../02-runtime/product-awbc-runtime-step-parity.md#choice).
+
+The compact arm form `->` advances the Flow with `goto`. The value form
+`=>` supplies the value of the choice expression.
+
+```arcw fragment routes
 let next_flow = choice @choice.opening.first {
     @choice.opening.listen "聞いてみる" => @flow.alice_intro
     @choice.opening.silent "黙っている" => @flow.quiet_intro
@@ -226,9 +272,9 @@ let next_flow = choice @choice.opening.first {
 goto next_flow
 ```
 
-Use full `option` blocks when the view needs visible/enabled state, disabled reasons, badges, hotkeys, or a multi-statement selected action.
+The extended option design also includes disabled reasons, badges, hotkeys, custom views and multi-statement actions. The following design examples go beyond the finite menu above.
 
-```arcw
+```arcw design
 let can_enter_alice = state.affection[@character.alice] >= 3
 
 choice @choice.opening.first {
@@ -256,7 +302,7 @@ choice @choice.opening.first {
 
 Inline arm `if` is enabled-state sugar. A block `if` controls whether an option exists at all.
 
-```arcw
+```arcw design
 choice @choice.opening.first {
     if state.flags.contains(.alice_route_discovered) {
         @choice.opening.listen "聞いてみる" -> @flow.alice_intro
@@ -268,7 +314,7 @@ choice @choice.opening.first {
 
 Dynamic options use ordinary `for` over lists, sequences, or sorted map entries.
 
-```arcw
+```arcw design
 choice @choice.opening.routes {
     for route in opening_routes(state) {
         option route.choice_id {
@@ -290,7 +336,7 @@ choice @choice.opening.routes {
 
 `choice ... with { ... }` attaches a choice lifecycle plan. `with:` is indentation sugar, as with dialogue line plans.
 
-```arcw
+```arcw design
 choice @choice.opening.first {
     @choice.opening.listen "聞いてみる" -> @flow.alice_intro
     @choice.opening.silent "黙っている" -> @flow.quiet_intro
@@ -333,7 +379,7 @@ localized text, a text key, or rich text carrying localization identity. A plain
 runtime `String` is displayable, but tools should warn when it is used where a
 localizable choice label is expected.
 
-```arcw
+```arcw design
 choice @choice.opening.routes {
     option route in opening_routes(state) {
         id = route.choice_id
@@ -356,7 +402,7 @@ choice @choice.opening.routes {
 Relative choice IDs are resolved from the current flow and named scope path.
 Relative option IDs are resolved under the current choice ID.
 
-```arcw
+```arcw fragment routes
 scope dream {
     choice @.first {
         @.listen "聞いてみる" -> @flow.alice_intro
@@ -377,7 +423,7 @@ choice @.first -> @choice.opening.dream.first
 
 The canonical detailed dialogue shape is an explicit character content call:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -386,7 +432,7 @@ alice()[
 The call accepts a content body directly. A line plan can be attached with
 canonical `with { ... }` or indentation sugar `with:`.
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -397,7 +443,7 @@ with:
 
 The same line-plan attachment works with colon syntax:
 
-```arcw
+```arcw design
 alice:
     おはよう。[p]
 with:
@@ -422,7 +468,7 @@ alice2(voice=auto): text
 
 Use the canonical direct-call form when the line exports handles or values:
 
-```arcw
+```arcw design
 let (actor, voice) = alice(voice=auto)[
     聞いて。[p]
 ]
@@ -438,7 +484,7 @@ with:
 
 Scenario code is declared with ordinary `flow` items.
 
-```arcw
+```arcw design
 pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
     alice: おはよう。[p]
 }
@@ -446,7 +492,7 @@ pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
 
 Reusable scenario snippets are ordinary `flow` declarations:
 
-```arcw
+```arcw design
 pub flow alice_enters {
     show(@character.alice, .normal, at = .right, fade = 220ms)
     move(@character.alice, to = .center, time = 300ms, ease = cubic.out)
@@ -465,7 +511,7 @@ ordinary `flow` declarations.
 
 ## Character line forms
 
-```arcw
+```arcw design
 alice: おはよう。
 
 alice(look=.smile): おはよう。
@@ -485,7 +531,7 @@ Meaning:
 | `alice:` | speaker is `@character.alice`; line ID, text key, voice, and dialogue View are inferred |
 | `look=.smile` | expression cue before text display |
 | `voice=@voice...` | explicit voice binding |
-| `voice=auto` | derive voice cue from line ID, locale, and speaker |
+| `voice=auto` | resolve the line location and speaker to a recording, then select the localized audio |
 | `id=@say...` | explicit line entity ID |
 
 The implicit target is the standard authored dialogue View unless the character,
@@ -493,7 +539,7 @@ line, or project defaults override it.
 
 Configured dialogue values are allowed in the same position:
 
-```arcw
+```arcw design
 let alice2 = alice(look=.smile, voice=auto, view=@view.SideDialogue)
 
 alice2: おはよう。[p]
@@ -511,9 +557,11 @@ and it does not mutate `@character.alice`.
 
 Point actions and typed content calls are special only in dialogue text mode.
 
-Dialogue text mode begins only in these places:
+The [speaker declarations](../examples/contexts/narration.arcw) for this
+fragment bind `alice`, `地の文` and `narrator`. The lines show the inline,
+indented and bracketed forms that enter dialogue text mode.
 
-```arcw
+```arcw fragment narration
 alice: inline dialogue text here
 
 alice:
@@ -552,7 +600,7 @@ attributes, or parser-specific syntax.
 
 Arcweft prelude defines a built-in narrator-like character:
 
-```arcw
+```arcw module
 pub character narrator {
     display = "Narrator"
 }
@@ -568,7 +616,7 @@ narrator
 
 All of these are equivalent by default:
 
-```arcw
+```arcw design
 narrator: 扉の向こうから、雨の音がした。[p]
 地の文: 扉の向こうから、雨の音がした。[p]
 地: 扉の向こうから、雨の音がした。[p]
@@ -593,7 +641,7 @@ view = "view.NarrationDialogue"
 Scenario staging is expressed as ordinary effectful calls inside `flow` bodies.
 Presentation targets are passed as entity-reference arguments.
 
-```arcw
+```arcw design
 bg(@asset:.bg.school_evening, fade = 600ms)
 show(@character.alice, .normal, at = .center, layer = @layer.characters, fade = 200ms)
 face(@character.alice, .smile, crossfade = 120ms)
@@ -607,7 +655,7 @@ visible presentation value is the lifetime of the returned handle unless the
 handle is explicitly detached, moved into another scope, or cleared through the
 matching clear API.
 
-```arcw
+```arcw design
 scope opening_view {
     let room = bg(@asset:.bg.school_evening, fade = 600ms)
     let alice_on_stage = show(@character.alice, .normal, at = .center)
@@ -640,7 +688,7 @@ These identities require no declaration lookup and issue no occupant, handle,
 or lexical resource lease. A slot-reference constructor checks the selected
 argument roles and the slot's resource family against its exact result owner.
 
-```arcw
+```arcw fragment flow
 let room = bg(@asset:.bg.room, target = @target.scene, slot = @slot.background.main)
 let background_slot = ref.bg(target = @target.scene, slot = @slot.background.main)
 let removed_background = clear.bg(target = @target.scene, slot = @slot.background.main)
@@ -661,7 +709,7 @@ show(character, expression)
 If more than one background or one instance of the same character must coexist,
 the author must specify a different `target` or `slot`:
 
-```arcw
+```arcw design
 let far = bg(@asset:.bg.city_far, slot = @slot.background.far)
 let near = bg(@asset:.bg.city_near, slot = @slot.background.near)
 
@@ -684,7 +732,7 @@ for simultaneous values.
 
 ## Complex direct-call line
 
-```arcw
+```arcw design
 alice(id=@say.opening.dream_hint, voice=auto, look=.smile)[
     今日は少しだけ、#[fmt("変な夢", color=rgb("#a8b5ff"), on_error=InlineFailure.fallback("変な夢"))]を見たんだ。[p]
 ]
@@ -700,7 +748,7 @@ with {
 
 Colon sugar can attach the same line plan with `with { ... }`:
 
-```arcw
+```arcw design
 alice(id=@say.opening.dream_hint, voice=auto, look=.smile):
     今日は少しだけ、#[fmt("変な夢", color=rgb("#a8b5ff"), on_error=InlineFailure.fallback("変な夢"))]を見たんだ。[p]
 with {

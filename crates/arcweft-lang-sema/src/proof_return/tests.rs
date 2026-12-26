@@ -476,6 +476,111 @@ fn local_alias_chain_and_generic_alias_to_unit_are_unit() {
 }
 
 #[test]
+fn nested_alias_substitutions_are_local_to_the_target_and_restore_the_caller() {
+    use crate::types::TypeKind;
+
+    let fixture = Fixture::new(
+        "type Flip<T, U> = (U, T)\n\
+         type Outer<T> = (Flip<i32, T>, T)\n\
+         type ResultType = (Outer<bool>, Outer<i64>)\n",
+    );
+    let (_, root) = fixture.alias("ResultType");
+    let report = fixture.report(root);
+    let ResolvedTypeRefOutcome::Complete(product) = report.outcome() else {
+        panic!("expected two independent alias expansions");
+    };
+    let outer =
+        |ty: TypeKind| TypeKind::Tuple(vec![TypeKind::Tuple(vec![ty.clone(), TypeKind::I32]), ty]);
+    assert_eq!(
+        product.recovered(),
+        &TypeKind::Tuple(vec![outer(TypeKind::Bool), outer(TypeKind::I64)])
+    );
+    let [first_inner, first_outer, second_inner, second_outer] = product.aliases() else {
+        panic!("each outer alias must expand its own nested alias");
+    };
+    for (inner, outer, ty) in [
+        (first_inner, first_outer, TypeKind::Bool),
+        (second_inner, second_outer, TypeKind::I64),
+    ] {
+        assert_eq!(outer.arguments(), std::slice::from_ref(&ty));
+        assert_eq!(inner.arguments(), &[TypeKind::I32, ty]);
+    }
+}
+
+#[test]
+fn alias_expansion_depth_accepts_the_limit_and_reports_one_over() {
+    use crate::nominal::{NominalResolutionLimitKind, NominalTypeDiagnosticKind};
+    use crate::types::TypeKind;
+    use std::fmt::Write as _;
+
+    let limit = NominalResolutionLimits::PRODUCTION.alias_expansion_depth();
+    let mut source = String::from("type Layer0<T> = T\n");
+    for level in 1..=limit {
+        writeln!(source, "type Layer{level}<T> = Layer{}<T>", level - 1).unwrap();
+    }
+    writeln!(source, "type Exact = Layer{}<i64>", limit - 1).unwrap();
+    writeln!(source, "type Over = Layer{limit}<i64>").unwrap();
+    let fixture = Fixture::new(&source);
+
+    let (_, exact) = fixture.alias("Exact");
+    let report = fixture.report(exact);
+    let ResolvedTypeRefOutcome::Complete(product) = report.outcome() else {
+        panic!("the maximum alias depth is inclusive");
+    };
+    assert_eq!(product.recovered(), &TypeKind::I64);
+    assert_eq!(product.aliases().len(), usize::from(limit));
+    assert!(
+        product
+            .aliases()
+            .iter()
+            .all(|alias| alias.normalized() == &TypeKind::I64)
+    );
+
+    let (_, over) = fixture.alias("Over");
+    let report = fixture.report(over);
+    assert!(matches!(
+        report.outcome(),
+        ResolvedTypeRefOutcome::Poisoned(_)
+    ));
+    let [diagnostic] = report.diagnostics() else {
+        panic!("the failed expansion must propagate one cause");
+    };
+    assert_eq!(
+        diagnostic.kind(),
+        &NominalTypeDiagnosticKind::Limit {
+            kind: NominalResolutionLimitKind::AliasExpansionDepth,
+            observed: u64::from(limit) + 1,
+            maximum: u64::from(limit),
+        }
+    );
+}
+
+#[test]
+fn a_type_at_the_production_depth_preserves_its_complete_shape() {
+    use crate::types::TypeKind;
+
+    let wrappers = usize::from(NominalResolutionLimits::PRODUCTION.recursive_type_depth()) - 1;
+    let fixture = Fixture::new(&format!(
+        "type Exact = {}i64{}\n",
+        "Vec<".repeat(wrappers),
+        ">".repeat(wrappers)
+    ));
+    let (_, root) = fixture.alias("Exact");
+    let report = fixture.report(root);
+    let ResolvedTypeRefOutcome::Complete(product) = report.outcome() else {
+        panic!("the maximum type depth is inclusive");
+    };
+    let mut ty = product.recovered();
+    for _ in 0..wrappers {
+        let TypeKind::Vec(inner) = ty else {
+            panic!("missing vector layer")
+        };
+        ty = inner;
+    }
+    assert_eq!(ty, &TypeKind::I64);
+}
+
+#[test]
 fn presentation_type_annotations_resolve_through_generic_aliases_and_reject_wrong_arity() {
     use crate::nominal::{BuiltinTypeConstructor, NominalTypeDiagnosticCode};
     use crate::types::TypeKind;

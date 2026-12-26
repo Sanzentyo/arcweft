@@ -7,11 +7,11 @@ use arcweft_source::identity::SourceSnapshotId;
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName, SourceRange};
 
 use super::{
-    AstNode, AttachedFlowContractMode, AttachedFlowContractOperands, AttachedFlowIdSyntax,
+    AstNode, AttachedContractMode, AttachedFlowContractOperands, AttachedFlowIdSyntax,
     AttachedFlowIdentity, AttachedFlowReturnSyntax, AttachedFlowSignatureRecovery,
     AttachedRequiredFlowBody, FlowItemKind,
 };
-use crate::attachment::node::{LetChoiceStatementKind, OnStatementKind, ThreadExpressionKind};
+use crate::attachment::node::{LetStatementKind, OnStatementKind, ThreadExpressionKind};
 use crate::attachment::{
     AttachedChoiceCompactAction, AttachedChoiceItem, AttachedChoiceMatchArmBody,
     AttachedChoiceOptionField, AttachedChoicePlanItem, AttachedChoiceSuiteSource,
@@ -67,6 +67,41 @@ fn attach(text: &str) -> Arc<SyntaxSnapshotData> {
         document,
     )
     .unwrap()
+}
+
+#[test]
+fn postfix_candidates_preserve_sibling_ownership_until_semantic_selection() {
+    use AttachedThreadFlowItemFamily::{DialogueApplication, For, Scope, Statement};
+
+    // Bare identifiers can be indices. Only an explicit line plan selects
+    // dialogue syntax here, and it belongs to the second expression.
+    for (tail, expected) in [
+        (
+            "alice[second] { work() }",
+            &[Statement, Statement, Scope][..],
+        ),
+        ("for item in [true, false] { work() }", &[Statement, For]),
+        (
+            "alice[second] with { out () }",
+            &[Statement, DialogueApplication],
+        ),
+    ] {
+        for separator in ["; ", "\n    "] {
+            let source = format!("flow main() {{\n    alice[first]{separator}{tail}\n}}\n");
+            let snapshot = attach(&source);
+            let declaration = flow(&snapshot).semantics().unwrap();
+            let AttachedRequiredFlowBody::Present(body) = declaration.body() else {
+                panic!("Flow body must be present");
+            };
+            assert!(!body.has_recovery(), "{source}");
+            let families = body
+                .items()
+                .iter()
+                .map(AttachedThreadFlowItem::family)
+                .collect::<Vec<_>>();
+            assert_eq!(families, expected, "{source}");
+        }
+    }
 }
 
 #[test]
@@ -151,15 +186,15 @@ fn flow_contract_attachment_preserves_heterogeneous_order_modes_and_keyword_site
     );
     assert!(matches!(
         clauses[0].mode(),
-        Some(AttachedFlowContractMode::Prove(_))
+        Some(AttachedContractMode::Prove(_))
     ));
     assert!(matches!(
         clauses[2].mode(),
-        Some(AttachedFlowContractMode::Check(_))
+        Some(AttachedContractMode::Check(_))
     ));
     assert!(matches!(
         clauses[4].mode(),
-        Some(AttachedFlowContractMode::Debug(_))
+        Some(AttachedContractMode::Debug(_))
     ));
 
     let no_effect = &clauses[5];
@@ -878,13 +913,20 @@ fn direct_and_let_choice_share_one_choice_expression_owner() {
     );
 
     let AttachedThreadFlowItem::Statement(binding) = &body.items()[1] else {
-        panic!("LetChoice must remain an ordinary Statement flow category");
+        panic!("Choice binding must remain an ordinary Statement flow category");
     };
-    assert_eq!(binding.kind(), SyntaxKind::LetChoiceStatement);
-    let binding = binding.cast::<LetChoiceStatementKind>().unwrap();
-    let binding = binding.semantics().unwrap();
-    assert_eq!(binding.pattern().syntax().source_text(), "selected");
-    let bound_expression = binding.expression();
+    let binding = binding.cast::<LetStatementKind>().unwrap();
+    assert_eq!(
+        binding.pattern().unwrap().syntax().source_text(),
+        "selected"
+    );
+    let Some(crate::attachment::LetInitializerNode::Expression(initializer)) =
+        binding.initializer().unwrap()
+    else {
+        panic!("Choice must be an ordinary let initializer");
+    };
+    let initializer = initializer.semantic().unwrap();
+    let bound_expression = initializer.choice().unwrap();
     assert_eq!(
         bound_expression.syntax().kind(),
         SyntaxKind::ChoiceExpression
@@ -898,12 +940,12 @@ fn direct_and_let_choice_share_one_choice_expression_owner() {
         body.items()[2],
         AttachedThreadFlowItem::Include(_)
     ));
-    assert!(
+    assert_eq!(
         snapshot
             .nodes()
             .filter(|node| node.kind() == SyntaxKind::ChoiceExpression)
-            .count()
-            == 2
+            .count(),
+        2
     );
 }
 

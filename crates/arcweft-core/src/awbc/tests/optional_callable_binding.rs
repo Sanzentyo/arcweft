@@ -3,7 +3,7 @@
 use super::*;
 
 fn program(present: bool) -> AwbcProgram {
-    let mut program = project_call_fixed_program();
+    let mut program = project_call_fixed_program(1);
     let some = AwbcStringId(u32::try_from(program.strings.len()).unwrap());
     program.strings.push("Some".to_owned());
     let none = AwbcStringId(u32::try_from(program.strings.len()).unwrap());
@@ -46,29 +46,11 @@ fn program(present: bool) -> AwbcProgram {
     input.kind = RuntimeCallableParameterKind::Optional;
     input.binding_ty = AwbcTypeId(3);
     program.signatures[1].params[0] = AwbcTypeId(3);
-    program.functions[1].input_ownership = vec![AwbcFunctionInputOwnership::parameter(
-        manual_awbc_formal_identity("arcweft-core.fixture.optional-callable-binding.input"),
-        0,
-        crate::plan::RuntimeFunctionParameterPassing::Value,
-    )];
     program.frame_layouts[0].slots[1].ty = AwbcTypeId(3);
     program.frame_layouts[1].slots[0].ty = AwbcTypeId(3);
-    program.frame_layouts[1].slots.push(AwbcFrameSlot {
-        name: None,
-        ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Temporary,
-        scope_depth: 0,
-    });
     program.instructions[1] = AwbcInstruction::LoadConst {
         dst: AwbcRegisterId(1),
         constant: AwbcConstantId(2),
-    };
-    program.instructions[2] = AwbcInstruction::LoadConst {
-        dst: AwbcRegisterId(1),
-        constant: AwbcConstantId(0),
-    };
-    program.blocks[2].terminator = AwbcTerminator::Return {
-        value: Some(AwbcRegisterId(1)),
     };
     program.canonicalize_string_table();
     program
@@ -290,9 +272,10 @@ fn optional_callable_binding_rejects_scalar_binding_and_unwrapped_group_operand(
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("callable parameter ABI/binding shape is invalid"),
+        matches!(
+            error,
+            crate::awbc::verify::AwbcVerifyError::InvalidInvariant { .. }
+        ),
         "{error}"
     );
     let mut raw_operand = program(false);

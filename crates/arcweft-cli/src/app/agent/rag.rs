@@ -1,24 +1,23 @@
+use super::script::trace::ValidatedScriptTrace;
 use super::{
     AgentPublicId, AgentRagCommand, AgentRagContextReadOptions, AgentRagExplainOptions,
-    AgentRagIndexOptions, AgentRagQueryOptions, AgentScriptTraceReport, AgentTraceRecord, BTreeMap,
-    BTreeSet, ChunkId, ChunkSourceKind, DebugChunk, DebugDiagnostic, DebugGraphEdge,
-    DebugGraphSymbol, DebugSession, DebugSessionStatus, DebugSourceAnchor, DebugSourceFile,
-    DebugStore, EmbeddingModelDescriptor, EntitySymbol, ExitCode, FusionConfig,
-    MAX_LOCAL_EMBEDDING_DIMENSIONS, Path, PathBuf, PrivacyClass, ProjectCallableSymbol,
-    ProjectSemanticIndex, RagContextItem, RagContextPack, RagQuery, SearchChannel, SearchHit,
-    SemaPublicId, SessionId, SourceAnchor, StableHash, agent_trace_kind_name, fs,
-    local_hash_query_embedding, print_json, read_and_validate_agent_trace_records,
-    reciprocal_rank_fusion, validate_agent_trace,
+    AgentRagIndexOptions, AgentRagQueryOptions, BTreeMap, BTreeSet, ChunkId, ChunkSourceKind,
+    DebugChunk, DebugDiagnostic, DebugGraphEdge, DebugGraphSymbol, DebugSession,
+    DebugSessionStatus, DebugSourceAnchor, DebugSourceFile, DebugStore, EmbeddingModelDescriptor,
+    EntitySymbol, ExitCode, MAX_LOCAL_EMBEDDING_DIMENSIONS, Path, PathBuf, PrivacyClass,
+    ProjectCallableSymbol, ProjectSemanticIndex, RagContextItem, RagContextPack, RagQuery,
+    SearchChannel, SemaPublicId, SessionId, SourceAnchor, StableHash, agent_trace_kind_name, fs,
+    local_hash_query_embedding, print_json,
 };
 
 pub(in crate::app::agent) mod source_index;
+pub(super) use arcweft_rag::context::RagCandidate;
+use arcweft_rag::context::{allowed_candidates, context_pack, unique_candidates};
 use source_index::{
     AgentProgramGraphSummary, AgentRagCandidateMeta, AgentSourceRagIndex, agent_content_hash,
     agent_program_graph_symbol, agent_program_source_file_graph_edge,
-    agent_program_summary_rag_candidate, agent_rag_candidate, agent_rag_program_hash,
-    agent_rag_roots, agent_rag_source_paths, agent_source_rag_index, agent_trace_rag_ranked_lists,
-    agent_trace_rag_seed, agent_trace_record_entity_ids, agent_trace_record_privacy,
-    search_channel_label, truncate_utf8,
+    agent_program_summary_rag_candidate, agent_rag_candidate, agent_rag_root, agent_rag_sources,
+    agent_trace_record_entity_ids,
 };
 pub(super) fn agent_rag_command(command: AgentRagCommand) -> Result<(), ExitCode> {
     match command {
@@ -56,7 +55,7 @@ pub(super) fn agent_rag_query_command(options: &AgentRagQueryOptions) -> Result<
     match agent_rag_query_result(options) {
         Ok(result) => {
             if let Some(path) = &options.debug_db
-                && let Err(error) = persist_agent_rag_query_result(path, &result)
+                && let Err(error) = persist_agent_rag_query_result(path, &result, "cli")
             {
                 eprintln!("{}: {error}", path.display());
                 return Err(ExitCode::FAILURE);
@@ -111,8 +110,8 @@ pub(super) fn agent_rag_explain_command(options: &AgentRagExplainOptions) -> Res
                 items: audit
                     .pack
                     .items
-                    .into_iter()
-                    .map(agent_rag_explain_item_report)
+                    .iter()
+                    .map(RagContextItem::summary)
                     .collect(),
             };
             if options.json {
@@ -189,19 +188,12 @@ pub(super) fn agent_rag_index_report(
     if options.source.is_empty() {
         return Err("agent rag index requires at least one --source file or directory".to_owned());
     }
-    let source_paths = agent_rag_source_paths(&options.source)?;
-    if source_paths.is_empty() {
+    let source_indexes = agent_rag_sources(&options.source)?;
+    let Some(first) = source_indexes.first() else {
         return Err("agent rag index found no .arcw source files".to_owned());
-    }
-    let source_indexes = source_paths
-        .iter()
-        .map(|path| agent_source_rag_index(path).map(|index| (path, index)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let seed_parts = source_indexes
-        .iter()
-        .map(|(_, index)| index.seed.clone())
-        .collect::<Vec<_>>();
-    let program_hash = agent_rag_program_hash(&seed_parts)?;
+    };
+    let program_hash = first.source_file.program_hash.clone();
+    let source_index_refs = source_indexes.iter().collect::<Vec<_>>();
     let store = DebugStore::open(&options.debug_db)
         .map_err(|error| format!("failed to open RAG debug DB: {error}"))?;
     store
@@ -211,23 +203,13 @@ pub(super) fn agent_rag_index_report(
     let mut source_reports = Vec::new();
     let mut indexed_chunks = 0usize;
     let mut skipped_unchanged_chunks = 0usize;
-    for (source_path, source_index) in &source_indexes {
-        let (report, indexed_for_source, skipped_for_source) = agent_rag_index_source(
-            &store,
-            &program_hash,
-            source_path,
-            source_index,
-            options.changed,
-            source_indexes.len() > 1,
-        )?;
+    for source_index in &source_indexes {
+        let (report, indexed_for_source, skipped_for_source) =
+            agent_rag_index_source(&store, source_index, options.changed)?;
         indexed_chunks = indexed_chunks.saturating_add(indexed_for_source);
         skipped_unchanged_chunks = skipped_unchanged_chunks.saturating_add(skipped_for_source);
         source_reports.push(report);
     }
-    let source_index_refs = source_indexes
-        .iter()
-        .map(|(_, index)| index)
-        .collect::<Vec<_>>();
     let (indexed_program_chunks, skipped_program_chunks) = agent_rag_index_program_summary_chunk(
         &store,
         &program_hash,
@@ -278,44 +260,34 @@ pub(super) fn agent_rag_index_report(
     })
 }
 
-pub(super) fn agent_rag_index_source(
+fn agent_rag_index_source(
     store: &DebugStore,
-    program_hash: &StableHash,
-    source_path: &Path,
     source_index: &AgentSourceRagIndex,
     changed_only: bool,
-    scope_public_ids: bool,
 ) -> Result<(AgentRagIndexedSourceReport, usize, usize), String> {
-    let mut source_file = source_index.source_file.clone();
-    source_file.program_hash = program_hash.clone();
-    store
-        .upsert_source_file(&source_file)
-        .map_err(|error| format!("failed to index RAG source file: {error}"))?;
-
+    let program_hash = &source_index.source_file.program_hash;
+    agent_rag_index_graph(store, source_index)?;
     let mut indexed_chunks = 0usize;
     let mut skipped_unchanged_chunks = 0usize;
     for candidate in &source_index.candidates {
         if changed_only
             && store
-                .chunk_content_hash_exists(&candidate.chunk.content_hash)
+                .chunk_is_indexed(program_hash, &candidate.chunk)
                 .map_err(|error| format!("failed to check existing RAG chunk: {error}"))?
         {
             skipped_unchanged_chunks = skipped_unchanged_chunks.saturating_add(1);
             continue;
         }
-        let mut chunk = candidate.chunk.clone();
-        chunk.program_hash = Some(program_hash.clone());
         store
-            .upsert_chunk(&chunk)
+            .upsert_chunk(&candidate.chunk)
             .map_err(|error| format!("failed to index RAG chunk: {error}"))?;
         indexed_chunks = indexed_chunks.saturating_add(1);
     }
 
-    agent_rag_index_graph(store, program_hash, source_index, scope_public_ids)?;
     Ok((
         AgentRagIndexedSourceReport {
-            path: source_path.display().to_string(),
-            source_hash: source_index.source_hash.clone(),
+            path: source_index.source_file.path.clone(),
+            source_hash: source_index.source_file.content_hash.as_str().to_owned(),
             candidate_chunks: source_index.candidates.len(),
             indexed_chunks,
             skipped_unchanged_chunks,
@@ -336,7 +308,7 @@ pub(super) fn agent_rag_index_program_summary_chunk(
     let candidate = agent_program_summary_rag_candidate(program_hash, source_indexes)?;
     if changed_only
         && store
-            .chunk_content_hash_exists(&candidate.chunk.content_hash)
+            .chunk_is_indexed(program_hash, &candidate.chunk)
             .map_err(|error| format!("failed to check existing RAG program summary: {error}"))?
     {
         return Ok((0, 1));
@@ -349,57 +321,21 @@ pub(super) fn agent_rag_index_program_summary_chunk(
     Ok((1, 0))
 }
 
-pub(super) fn agent_rag_index_graph(
-    store: &DebugStore,
-    program_hash: &StableHash,
-    source_index: &AgentSourceRagIndex,
-    scope_public_ids: bool,
-) -> Result<(), String> {
-    for symbol in &source_index.graph_symbols {
-        let mut symbol = symbol.clone();
-        symbol.program_hash = program_hash.clone();
-        if scope_public_ids {
-            agent_scope_graph_symbol_public_id(&mut symbol, source_index);
-        }
+fn agent_rag_index_graph(store: &DebugStore, source: &AgentSourceRagIndex) -> Result<(), String> {
+    store
+        .upsert_source_file(&source.source_file)
+        .map_err(|error| format!("failed to index RAG source file: {error}"))?;
+    for symbol in &source.graph_symbols {
         store
-            .upsert_graph_symbol(&symbol)
+            .upsert_graph_symbol(symbol)
             .map_err(|error| format!("failed to index RAG graph symbol: {error}"))?;
     }
-    for edge in &source_index.graph_edges {
-        let mut edge = edge.clone();
-        edge.program_hash = program_hash.clone();
+    for edge in &source.graph_edges {
         store
-            .upsert_graph_edge(&edge)
+            .upsert_graph_edge(edge)
             .map_err(|error| format!("failed to index RAG graph edge: {error}"))?;
     }
     Ok(())
-}
-
-pub(super) fn agent_scope_graph_symbol_public_id(
-    symbol: &mut DebugGraphSymbol,
-    source_index: &AgentSourceRagIndex,
-) {
-    if symbol.kind == "source_file" {
-        return;
-    }
-    let Some(public_id) = &symbol.public_id else {
-        return;
-    };
-    let source_public_id = public_id.as_str().to_owned();
-    symbol.metadata.insert(
-        "source_public_id".to_owned(),
-        serde_json::json!(source_public_id),
-    );
-    if symbol.qualified_name.is_none() {
-        symbol.qualified_name = Some(source_public_id.clone());
-    }
-    symbol.public_id = Some(
-        AgentPublicId::new(format!(
-            "{}.{}",
-            source_index.source_key_prefix, source_public_id
-        ))
-        .expect("source-scoped graph public id is nonempty"),
-    );
 }
 
 pub(super) fn agent_rag_index_program_graph(
@@ -512,8 +448,7 @@ pub(super) fn agent_rag_context_read_report(
                 options.chunk_id.trim()
             )
         })?;
-    let (body, body_truncated) = truncate_utf8(&item.body, options.max_bytes);
-    item.body = body;
+    let body_truncated = item.truncate_body(options.max_bytes);
     Ok(AgentRagContextReadReport {
         path: options.debug_db.display().to_string(),
         query_id: query_id.to_owned(),
@@ -546,18 +481,6 @@ pub(super) fn agent_rag_persisted_audit(
         })
 }
 
-pub(super) fn agent_rag_explain_item_report(item: RagContextItem) -> AgentRagExplainItemReport {
-    AgentRagExplainItemReport {
-        chunk_id: item.chunk_id,
-        kind: item.kind,
-        title: item.title,
-        fused_score: item.fused_score,
-        channels: item.channels,
-        entity_ids: item.entity_ids,
-        source_anchor: item.source_anchor,
-    }
-}
-
 pub(super) fn agent_rag_query_input_label(options: &AgentRagQueryOptions) -> String {
     match (&options.trace, options.source.as_slice()) {
         (Some(trace), []) => trace.display().to_string(),
@@ -573,15 +496,151 @@ pub(super) fn agent_rag_query_input_label(options: &AgentRagQueryOptions) -> Str
     }
 }
 
-#[derive(Clone)]
-pub(super) struct AgentRagCandidate {
-    pub(super) chunk: DebugChunk,
-    pub(super) preferred_channel: SearchChannel,
+/// Validated query inputs common to the command line and MCP.
+#[derive(Clone, serde::Serialize)]
+pub(super) struct AgentRagQueryConfig {
+    pub(super) roots: Vec<AgentPublicId>,
+    pub(super) graph_depth: u32,
+    pub(super) limit: usize,
+    pub(super) max_context_bytes: usize,
+    pub(super) max_privacy: PrivacyClass,
+    pub(super) local_embedding: Option<EmbeddingModelDescriptor>,
+}
+
+/// Cache provenance includes every admitted input to scoring or selection.
+/// Exclude mutable database bookkeeping and provider display metadata.
+#[derive(serde::Serialize)]
+struct RagCandidateIdentity<'a> {
+    id: &'a ChunkId,
+    kind: ChunkSourceKind,
+    source_key: &'a str,
+    title: &'a str,
+    content_hash: &'a StableHash,
+    semantic_hash: Option<&'a StableHash>,
+    source_anchor: Option<&'a DebugSourceAnchor>,
+    entity_ids: &'a [AgentPublicId],
+    privacy: PrivacyClass,
+    preferred_channel: SearchChannel,
+    provider_scores: Vec<(SearchChannel, u64)>,
+}
+
+impl<'a> From<&'a RagCandidate> for RagCandidateIdentity<'a> {
+    fn from(candidate: &'a RagCandidate) -> Self {
+        let chunk = &candidate.chunk;
+        Self {
+            id: &chunk.id,
+            kind: chunk.source_kind,
+            source_key: &chunk.source_key,
+            title: &chunk.title,
+            content_hash: &chunk.content_hash,
+            semantic_hash: chunk.semantic_hash.as_ref(),
+            source_anchor: chunk.source_anchor.as_ref(),
+            entity_ids: &chunk.entity_ids,
+            privacy: chunk.privacy,
+            preferred_channel: candidate.preferred_channel,
+            provider_scores: candidate
+                .scores()
+                .map(|(channel, score)| (channel, score.to_bits()))
+                .collect(),
+        }
+    }
+}
+
+impl AgentRagQueryConfig {
+    pub(super) fn execute(
+        self,
+        text: &str,
+        inputs: &[PathBuf],
+        debug_db: Option<&Path>,
+        mut candidates: Vec<RagCandidate>,
+    ) -> Result<AgentRagQueryResult, String> {
+        let mut source_indexes = agent_rag_sources(inputs)?;
+        if self.graph_depth > 0
+            && !self.roots.is_empty()
+            && PrivacyClass::Project.is_allowed_by(self.max_privacy)
+        {
+            let roots = self
+                .roots
+                .iter()
+                .map(AgentPublicId::as_str)
+                .collect::<BTreeSet<_>>();
+            for source in &mut source_indexes {
+                arcweft_rag::context::score_source_graph(
+                    &mut source.candidates,
+                    &source.graph_symbols,
+                    &source.graph_edges,
+                    &roots,
+                    self.graph_depth,
+                );
+            }
+        }
+        let program_hash = if let Some(first) = source_indexes.first() {
+            let refs = source_indexes.iter().collect::<Vec<_>>();
+            let hash = first.source_file.program_hash.clone();
+            candidates.extend(
+                source_indexes
+                    .iter()
+                    .flat_map(|index| index.candidates.iter().cloned()),
+            );
+            candidates.push(agent_program_summary_rag_candidate(&hash, &refs)?);
+            Some(hash)
+        } else {
+            None
+        };
+        if let Some(path) = debug_db {
+            candidates.extend(agent_rag_debug_db_candidates(path, text, &self)?);
+        }
+        let candidates = unique_candidates(candidates);
+        let admitted = allowed_candidates(&candidates, self.max_privacy);
+        let query = self.into_query(text, program_hash, &admitted);
+        let pack = context_pack(query, &admitted);
+        Ok(AgentRagQueryResult {
+            pack,
+            candidates,
+            source_indexes,
+        })
+    }
+
+    fn into_query(
+        self,
+        text: &str,
+        program_hash: Option<StableHash>,
+        candidates: &[&RagCandidate],
+    ) -> RagQuery {
+        let mut inputs = candidates
+            .iter()
+            .copied()
+            .map(RagCandidateIdentity::from)
+            .collect::<Vec<_>>();
+        inputs.sort_unstable_by_key(|input| input.id);
+        let mut hasher = blake3::Hasher::new();
+        serde_json::to_writer(&mut hasher, &("arcweft.rag.context.v1", inputs))
+            .expect("candidate identities contain only serializable scalar fields and lists");
+        let context_hash = StableHash::from_blake3_bytes(hasher.finalize().into());
+        let program_hash = program_hash.unwrap_or_else(|| context_hash.clone());
+        let seed = serde_json::to_vec(&(
+            "arcweft.rag.query.v1",
+            text,
+            &program_hash,
+            &context_hash,
+            &self,
+        ))
+        .expect("query identity contains only strings, lists, enums and integer limits");
+        RagQuery {
+            query_id: agent_content_hash(seed),
+            text: text.to_owned(),
+            program_hash,
+            roots: self.roots,
+            graph_depth: self.graph_depth,
+            limit: self.limit,
+            max_context_bytes: self.max_context_bytes,
+        }
+    }
 }
 
 pub(super) struct AgentRagQueryResult {
     pub(super) pack: RagContextPack,
-    pub(super) candidates: Vec<AgentRagCandidate>,
+    pub(super) candidates: Vec<RagCandidate>,
     pub(super) source_indexes: Vec<AgentSourceRagIndex>,
 }
 
@@ -675,7 +734,7 @@ pub(super) fn agent_rag_index_session_metadata(
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct AgentRagExplainReport {
+pub(super) struct AgentRagExplainReport<'a> {
     pub(super) path: String,
     pub(super) query_id: String,
     pub(super) session_id: Option<String>,
@@ -686,18 +745,7 @@ pub(super) struct AgentRagExplainReport {
     pub(super) query: RagQuery,
     pub(super) item_count: usize,
     pub(super) truncated: bool,
-    pub(super) items: Vec<AgentRagExplainItemReport>,
-}
-
-#[derive(serde::Serialize)]
-pub(super) struct AgentRagExplainItemReport {
-    pub(super) chunk_id: ChunkId,
-    pub(super) kind: ChunkSourceKind,
-    pub(super) title: String,
-    pub(super) fused_score: f64,
-    pub(super) channels: BTreeSet<SearchChannel>,
-    pub(super) entity_ids: Vec<AgentPublicId>,
-    pub(super) source_anchor: Option<DebugSourceAnchor>,
+    pub(super) items: Vec<arcweft_debug_model::rag::RagItemSummary<'a>>,
 }
 
 #[derive(serde::Serialize)]
@@ -733,154 +781,112 @@ pub(super) fn agent_rag_query_result(
     if options.local_embedding && options.debug_db.is_none() {
         return Err("agent rag query --local-embedding requires --debug-db".to_owned());
     }
-    if options.local_embedding {
-        agent_rag_local_embedding_model(options)?;
-    }
-    let roots = agent_rag_roots(&options.roots)?;
-    let mut candidates = Vec::new();
-    let mut seed_parts = Vec::new();
-    let mut source_indexes = Vec::new();
-    if let Some(trace) = &options.trace {
-        let records = read_and_validate_agent_trace_records(trace)?;
-        let trace_report = validate_agent_trace(trace, &records, None)?;
-        seed_parts.push(agent_trace_rag_seed(trace, &records));
-        candidates.extend(agent_trace_rag_candidates(&trace_report, &records)?);
-    }
-    let source_paths = agent_rag_source_paths(&options.source)?;
-    for source in &source_paths {
-        let source_index = agent_source_rag_index(source)?;
-        seed_parts.push(source_index.seed.clone());
-        candidates.extend(source_index.candidates.clone());
-        source_indexes.push(source_index);
-    }
-    if let Some(debug_db) = &options.debug_db {
-        let debug_candidates = agent_rag_debug_db_candidates(debug_db, options)?;
-        seed_parts.extend(agent_rag_debug_db_seed_parts(debug_db, &debug_candidates));
-        candidates.extend(debug_candidates);
-    }
-    let program_hash = agent_rag_program_hash(&seed_parts)?;
-    if !source_indexes.is_empty() {
-        let source_index_refs = source_indexes.iter().collect::<Vec<_>>();
-        candidates.push(agent_program_summary_rag_candidate(
-            &program_hash,
-            &source_index_refs,
-        )?);
-    }
-    let candidates = agent_rag_deduplicate_candidates(candidates);
-    let query_candidates = agent_rag_query_allowed_candidates(options, &candidates);
-    let query = RagQuery {
-        query_id: agent_content_hash(format!(
-            "{}:{}:{}:{}:{}:{}",
-            query_text,
-            program_hash.as_str(),
-            options.graph_depth,
-            options.limit,
-            options.max_context_bytes,
-            options.max_privacy.as_str()
-        )),
-        text: query_text.to_owned(),
-        program_hash,
-        roots,
+    let config = AgentRagQueryConfig {
+        roots: options
+            .roots
+            .iter()
+            .map(|root| agent_rag_root(root))
+            .collect::<Result<_, _>>()?,
         graph_depth: options.graph_depth,
         limit: options.limit,
         max_context_bytes: options.max_context_bytes,
+        max_privacy: options.max_privacy,
+        local_embedding: options
+            .local_embedding
+            .then(|| agent_rag_local_embedding_model(options))
+            .transpose()?,
     };
-    let pack = agent_trace_rag_pack_from_candidates(options, query, &query_candidates);
-    Ok(AgentRagQueryResult {
-        pack,
+    let candidates = if let Some(trace) = &options.trace {
+        let validated =
+            ValidatedScriptTrace::read(trace, None).map_err(|error| error.to_string())?;
+        agent_trace_rag_candidates(&validated)?
+    } else {
+        Vec::new()
+    };
+    config.execute(
+        query_text,
+        &options.source,
+        options.debug_db.as_deref(),
         candidates,
-        source_indexes,
-    })
+    )
 }
 
-pub(super) fn agent_rag_debug_db_candidates(
+fn agent_rag_debug_db_candidates(
     path: &Path,
-    options: &AgentRagQueryOptions,
-) -> Result<Vec<AgentRagCandidate>, String> {
+    query_text: &str,
+    config: &AgentRagQueryConfig,
+) -> Result<Vec<RagCandidate>, String> {
     let store = DebugStore::open(path)
         .map_err(|error| format!("agent rag query failed to open debug DB: {error}"))?;
-    let search_limit = options.limit.saturating_mul(8).max(32);
+    let search_limit = config.limit.saturating_mul(8).max(32);
     let mut candidates = Vec::new();
-    let mut seen = BTreeSet::new();
-    if options.local_embedding {
-        let vector_results =
-            agent_rag_debug_db_vector_results(&store, path, options, search_limit)?;
+    if let Some(model) = &config.local_embedding {
+        let vector_results = agent_rag_debug_db_vector_results(
+            &store,
+            path,
+            query_text,
+            model,
+            search_limit,
+            config.max_privacy,
+        )?;
         if vector_results.is_empty() {
-            agent_rag_record_local_embedding_fallback(&store, path, options)?;
+            agent_rag_record_local_embedding_fallback(&store, path, query_text, model)?;
         }
-        for result in vector_results {
-            if seen.insert(result.chunk.id.clone()) {
-                candidates.push(AgentRagCandidate {
-                    chunk: result.chunk,
-                    preferred_channel: result.hit.channel,
-                });
-            }
+        candidates.extend(vector_results.into_iter().map(search_candidate));
+    }
+    let denied = |error: arcweft_debug_sqlite::store::DebugStoreError| {
+        agent_rag_debug_db_search_error(path, &error)
+    };
+    let max = config.max_privacy;
+    candidates.extend(
+        store
+            .entity_chunk_search(query_text, &config.roots, search_limit, max)
+            .map_err(denied)?
+            .into_iter()
+            .map(|chunk| RagCandidate::new(chunk, SearchChannel::Lexical)),
+    );
+    candidates.extend(
+        store
+            .lexical_chunk_search_with_max_privacy(query_text, search_limit, max)
+            .map_err(denied)?
+            .into_iter()
+            .map(search_candidate),
+    );
+    let mut add = |hits: Result<Vec<arcweft_debug_sqlite::store::ChunkSearchResult>, _>| -> Result<(), String> {
+        candidates.extend(hits.map_err(denied)?.into_iter().map(agent_rag_candidate_from_search_result));
+        Ok(())
+    };
+    add(store.graph_search_with_depth_and_max_privacy(
+        query_text,
+        config.graph_depth,
+        search_limit,
+        max,
+    ))?;
+    if config.graph_depth > 0 {
+        for root in config.roots.iter().collect::<BTreeSet<_>>() {
+            add(store.graph_from_root(root, config.graph_depth, search_limit, max))?;
         }
     }
-    let terms = std::iter::once(options.query.trim().to_owned())
-        .chain(options.roots.iter().map(|root| root.trim().to_owned()))
-        .filter(|term| !term.is_empty())
-        .collect::<Vec<_>>();
-    for term in terms {
-        let mut results = store
-            .lexical_chunk_search_with_max_privacy(&term, search_limit, options.max_privacy)
-            .map_err(|error| agent_rag_debug_db_search_error(path, &error))?;
-        results.extend(
-            store
-                .graph_search_with_depth_and_max_privacy(
-                    &term,
-                    options.graph_depth,
-                    search_limit,
-                    options.max_privacy,
-                )
-                .map_err(|error| agent_rag_debug_db_search_error(path, &error))?
-                .into_iter()
-                .map(|result| agent_rag_candidate_from_search_result(result, "graph"))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        results.extend(
-            store
-                .history_search_with_max_privacy(&term, search_limit, options.max_privacy)
-                .map_err(|error| agent_rag_debug_db_search_error(path, &error))?
-                .into_iter()
-                .map(|result| agent_rag_candidate_from_search_result(result, "history"))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        results.extend(
-            store
-                .diagnostic_search_with_max_privacy(&term, search_limit, options.max_privacy)
-                .map_err(|error| agent_rag_debug_db_search_error(path, &error))?
-                .into_iter()
-                .map(|result| agent_rag_candidate_from_search_result(result, "diagnostic"))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        results.extend(
-            store
-                .test_result_search_with_max_privacy(&term, search_limit, options.max_privacy)
-                .map_err(|error| agent_rag_debug_db_search_error(path, &error))?
-                .into_iter()
-                .map(|result| agent_rag_candidate_from_search_result(result, "test"))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        for result in results {
-            if seen.insert(result.chunk.id.clone()) {
-                candidates.push(AgentRagCandidate {
-                    chunk: result.chunk,
-                    preferred_channel: result.hit.channel,
-                });
-            }
-        }
-    }
+    add(store.history_search_with_max_privacy(query_text, search_limit, max))?;
+    add(store.diagnostic_search_with_max_privacy(query_text, search_limit, max))?;
+    add(store.test_result_search_with_max_privacy(query_text, search_limit, max))?;
     Ok(candidates)
 }
 
-pub(super) fn agent_rag_record_local_embedding_fallback(
+fn search_candidate(result: arcweft_debug_sqlite::store::DebugChunkSearchResult) -> RagCandidate {
+    let mut candidate = RagCandidate::new(result.chunk, result.hit.channel);
+    if let Some(score) = result.hit.score {
+        candidate.record_score(result.hit.channel, score);
+    }
+    candidate
+}
+
+fn agent_rag_record_local_embedding_fallback(
     store: &DebugStore,
     path: &Path,
-    options: &AgentRagQueryOptions,
+    query: &str,
+    model: &EmbeddingModelDescriptor,
 ) -> Result<(), String> {
-    let model = agent_rag_local_embedding_model(options)?;
-    let query = options.query.trim();
     let diagnostic_id = format!(
         "agent-rag-local-embedding-fallback:{}",
         agent_content_hash(format!(
@@ -930,20 +936,18 @@ pub(super) fn agent_rag_record_local_embedding_fallback(
         })
 }
 
-pub(super) fn agent_rag_debug_db_vector_results(
+fn agent_rag_debug_db_vector_results(
     store: &DebugStore,
     path: &Path,
-    options: &AgentRagQueryOptions,
+    query: &str,
+    model: &EmbeddingModelDescriptor,
     search_limit: usize,
+    max_privacy: PrivacyClass,
 ) -> Result<Vec<arcweft_debug_sqlite::store::DebugChunkSearchResult>, String> {
-    let model = agent_rag_local_embedding_model(options)?;
-    let query_vector = local_hash_query_embedding(options.query.trim(), model.dimensions);
+    let query_vector = local_hash_query_embedding(query, model.dimensions);
     store
-        .vector_search_with_max_privacy(&model, &query_vector, search_limit, options.max_privacy)
-        .map_err(|error| agent_rag_debug_db_search_error(path, &error))?
-        .into_iter()
-        .map(|result| agent_rag_candidate_from_search_result(result, "vector"))
-        .collect()
+        .vector_chunk_search_with_max_privacy(model, &query_vector, search_limit, max_privacy)
+        .map_err(|error| agent_rag_debug_db_search_error(path, &error))
 }
 
 pub(super) fn agent_rag_local_embedding_model(
@@ -984,220 +988,51 @@ pub(super) fn agent_rag_debug_db_search_error(
     )
 }
 
-pub(super) fn agent_rag_candidate_from_search_result(
+fn agent_rag_candidate_from_search_result(
     result: arcweft_debug_sqlite::store::ChunkSearchResult,
-    source_prefix: &str,
-) -> Result<arcweft_debug_sqlite::store::DebugChunkSearchResult, String> {
-    let source_kind = match result.source_kind.as_str() {
-        "source" => ChunkSourceKind::Source,
-        "symbol" => ChunkSourceKind::Symbol,
-        "graph_summary" | "graph_edge" | "graph_symbol" => ChunkSourceKind::GraphSummary,
-        "diagnostic" => ChunkSourceKind::Diagnostic,
-        "test_result" => ChunkSourceKind::TestResult,
-        "agent_trace" => ChunkSourceKind::AgentTrace,
-        "history" => ChunkSourceKind::History,
-        "documentation" => ChunkSourceKind::Documentation,
-        other => {
-            return Err(format!(
-                "agent rag query debug DB result has unsupported source_kind `{other}`"
-            ));
-        }
-    };
-    let content_hash = agent_content_hash(&result.body);
-    let mut metadata = BTreeMap::new();
-    metadata.insert(
-        "search_channel".to_owned(),
-        serde_json::json!(search_channel_label(result.hit.channel)),
-    );
-    metadata.insert(
-        "search_score".to_owned(),
-        serde_json::to_value(result.hit.score).map_err(|error| {
-            format!("agent rag query failed to serialize debug DB search score: {error}")
-        })?,
-    );
-    Ok(arcweft_debug_sqlite::store::DebugChunkSearchResult {
-        hit: result.hit.clone(),
-        chunk: DebugChunk {
+) -> RagCandidate {
+    let content_hash = StableHash::from_blake3_bytes(blake3::hash(result.body.as_bytes()).into());
+    let mut candidate = RagCandidate::new(
+        DebugChunk {
             id: result.hit.chunk_id,
             program_hash: None,
-            source_kind,
-            source_key: format!("{source_prefix}:{}", result.source_key),
+            source_kind: result.source_kind.chunk_kind(),
+            source_key: format!("{}:{}", result.source_kind.as_str(), result.source_key),
             title: result.title,
             body: result.body,
-            content_hash: StableHash::new(content_hash)
-                .expect("generated content hash is non-empty"),
+            content_hash,
             semantic_hash: None,
             source_anchor: None,
             entity_ids: Vec::new(),
             privacy: result.privacy,
-            metadata,
+            metadata: BTreeMap::new(),
             created_unix_ms: 0,
         },
-    })
-}
-
-pub(super) fn agent_rag_debug_db_seed_parts(
-    path: &Path,
-    candidates: &[AgentRagCandidate],
-) -> Vec<String> {
-    if candidates.is_empty() {
-        return vec![format!(
-            "debug-db-empty:{}",
-            agent_content_hash(path.display().to_string())
-        )];
-    }
-    let mut seed_parts = candidates
-        .iter()
-        .map(|candidate| {
-            format!(
-                "debug-db:{}:{}",
-                candidate.chunk.id.as_str(),
-                candidate.chunk.content_hash.as_str()
-            )
-        })
-        .collect::<Vec<_>>();
-    seed_parts.sort();
-    seed_parts
-}
-
-pub(super) fn agent_rag_deduplicate_candidates(
-    candidates: Vec<AgentRagCandidate>,
-) -> Vec<AgentRagCandidate> {
-    let mut seen = BTreeSet::new();
-    candidates
-        .into_iter()
-        .filter(|candidate| seen.insert(candidate.chunk.id.clone()))
-        .collect()
-}
-
-pub(super) fn agent_trace_rag_pack_from_candidates(
-    options: &AgentRagQueryOptions,
-    query: RagQuery,
-    candidates: &[AgentRagCandidate],
-) -> RagContextPack {
-    let fused = reciprocal_rank_fusion(
-        &agent_trace_rag_ranked_lists(candidates, &query),
-        &FusionConfig::default(),
-        candidates.len(),
+        result.hit.channel,
     );
-    let by_id = candidates
-        .iter()
-        .map(|candidate| (candidate.chunk.id.clone(), &candidate.chunk))
-        .collect::<BTreeMap<_, _>>();
-    let mut items = Vec::new();
-    let mut used_bytes = 0usize;
-    let mut truncated = false;
-    let mut selected_semantic_hashes = BTreeSet::new();
-    let mut selected_source_anchors = Vec::new();
-    for hit in fused {
-        if items.len() >= options.limit {
-            break;
-        }
-        let Some(chunk) = by_id.get(&hit.chunk_id).copied() else {
-            continue;
-        };
-        if !agent_rag_select_context_chunk(
-            chunk,
-            &mut selected_semantic_hashes,
-            &mut selected_source_anchors,
-        ) {
-            continue;
-        }
-        let remaining = options.max_context_bytes.saturating_sub(used_bytes);
-        if remaining == 0 {
-            truncated = true;
-            break;
-        }
-        let (body, body_truncated) = truncate_utf8(&chunk.body, remaining);
-        truncated |= body_truncated;
-        used_bytes = used_bytes.saturating_add(body.len());
-        items.push(RagContextItem {
-            chunk_id: chunk.id.clone(),
-            kind: chunk.source_kind,
-            title: chunk.title.clone(),
-            body,
-            fused_score: hit.fused_score,
-            channels: hit.channels,
-            entity_ids: chunk.entity_ids.clone(),
-            source_anchor: chunk.source_anchor.clone(),
-        });
-        if body_truncated {
-            break;
-        }
+    if let Some(score) = result.hit.score {
+        candidate.record_score(result.hit.channel, score);
     }
-    RagContextPack {
-        schema_version: 1,
-        query,
-        items,
-        truncated,
-    }
-}
-
-pub(in crate::app) fn agent_rag_select_context_chunk(
-    chunk: &DebugChunk,
-    selected_semantic_hashes: &mut BTreeSet<StableHash>,
-    selected_source_anchors: &mut Vec<DebugSourceAnchor>,
-) -> bool {
-    if chunk
-        .semantic_hash
-        .as_ref()
-        .is_some_and(|hash| selected_semantic_hashes.contains(hash))
-    {
-        return false;
-    }
-    if chunk.source_anchor.as_ref().is_some_and(|anchor| {
-        selected_source_anchors
-            .iter()
-            .any(|selected| agent_rag_source_anchors_overlap(selected, anchor))
-    }) {
-        return false;
-    }
-
-    if let Some(hash) = &chunk.semantic_hash {
-        selected_semantic_hashes.insert(hash.clone());
-    }
-    if let Some(anchor) = &chunk.source_anchor {
-        selected_source_anchors.push(anchor.clone());
-    }
-    true
-}
-
-pub(super) fn agent_rag_source_anchors_overlap(
-    left: &DebugSourceAnchor,
-    right: &DebugSourceAnchor,
-) -> bool {
-    left.path == right.path
-        && ((left.start_byte == right.start_byte && left.end_byte == right.end_byte)
-            || (left.start_byte < right.end_byte && right.start_byte < left.end_byte))
-}
-
-pub(super) fn agent_rag_query_allowed_candidates(
-    options: &AgentRagQueryOptions,
-    candidates: &[AgentRagCandidate],
-) -> Vec<AgentRagCandidate> {
-    candidates
-        .iter()
-        .filter(|candidate| candidate.chunk.privacy.is_allowed_by(options.max_privacy))
-        .cloned()
-        .collect()
+    candidate
 }
 
 pub(super) fn persist_agent_rag_query_result(
     path: &Path,
     result: &AgentRagQueryResult,
+    transport: &str,
 ) -> Result<(), String> {
     let store = DebugStore::open(path)
         .map_err(|error| format!("agent rag query failed to open debug DB: {error}"))?;
     store
         .upsert_program(&result.pack.query.program_hash, None, None, 0)
         .map_err(|error| format!("agent rag query failed to index RAG program: {error}"))?;
-    let session_id = agent_rag_query_session_id("cli", &result.pack.query.query_id)?;
+    let session_id = agent_rag_query_session_id(transport, &result.pack.query.query_id)?;
     store
         .upsert_session(&DebugSession {
             session_id: session_id.clone(),
             program_hash: Some(result.pack.query.program_hash.clone()),
             profile: "rag".to_owned(),
-            transport: "cli".to_owned(),
+            transport: transport.to_owned(),
             started_unix_ms: 0,
             ended_unix_ms: Some(0),
             status: DebugSessionStatus::Finished,
@@ -1206,24 +1041,16 @@ pub(super) fn persist_agent_rag_query_result(
         .map_err(|error| format!("agent rag query failed to record RAG session: {error}"))?;
     for candidate in &result.candidates {
         let mut chunk = candidate.chunk.clone();
-        chunk.program_hash = Some(result.pack.query.program_hash.clone());
+        chunk
+            .program_hash
+            .get_or_insert_with(|| result.pack.query.program_hash.clone());
         store
             .upsert_chunk(&chunk)
             .map_err(|error| format!("agent rag query failed to index RAG chunk: {error}"))?;
     }
     if !result.source_indexes.is_empty() {
-        for source_index in &result.source_indexes {
-            let mut source_file = source_index.source_file.clone();
-            source_file.program_hash = result.pack.query.program_hash.clone();
-            store
-                .upsert_source_file(&source_file)
-                .map_err(|error| format!("agent rag query failed to index source file: {error}"))?;
-            agent_rag_index_graph(
-                &store,
-                &result.pack.query.program_hash,
-                source_index,
-                result.source_indexes.len() > 1,
-            )?;
+        for source in &result.source_indexes {
+            agent_rag_index_graph(&store, source)?;
         }
         let source_index_refs = result.source_indexes.iter().collect::<Vec<_>>();
         agent_rag_index_program_graph(&store, &result.pack.query.program_hash, &source_index_refs)?;
@@ -1285,17 +1112,15 @@ pub(super) fn agent_rag_query_session_metadata(
     ])
 }
 
-pub(super) fn agent_trace_rag_candidates(
-    trace_report: &AgentScriptTraceReport,
-    records: &[AgentTraceRecord],
-) -> Result<Vec<AgentRagCandidate>, String> {
+fn agent_trace_rag_candidates(trace: &ValidatedScriptTrace) -> Result<Vec<RagCandidate>, String> {
+    let records = &trace.records;
     let mut candidates = Vec::with_capacity(records.len() + 1);
-    candidates.push(agent_trace_rag_json_candidate(
+    candidates.push(agent_rag_json_candidate(
         "trace.summary",
         "Agent trace summary",
         ChunkSourceKind::GraphSummary,
         SearchChannel::Summary,
-        &serde_json::to_value(trace_report)
+        &serde_json::to_value(&trace.report)
             .map_err(|error| format!("failed to serialize trace summary: {error}"))?,
         Vec::new(),
         PrivacyClass::Project,
@@ -1304,7 +1129,9 @@ pub(super) fn agent_trace_rag_candidates(
         records
             .iter()
             .map(|record| {
-                agent_trace_rag_json_candidate(
+                let value = serde_json::to_value(record)
+                    .map_err(|error| format!("failed to serialize trace record: {error}"))?;
+                agent_rag_json_candidate(
                     &format!("trace.record.{}", record.sequence),
                     &format!(
                         "Trace record {} {}",
@@ -1313,10 +1140,13 @@ pub(super) fn agent_trace_rag_candidates(
                     ),
                     ChunkSourceKind::AgentTrace,
                     SearchChannel::Trace,
-                    &serde_json::to_value(record)
-                        .map_err(|error| format!("failed to serialize trace record: {error}"))?,
-                    agent_trace_record_entity_ids(record),
-                    agent_trace_record_privacy(record),
+                    &value,
+                    agent_trace_record_entity_ids(
+                        Some(record.run_id.as_str()),
+                        record.session_id.as_ref().map(SessionId::as_str),
+                        Some(agent_trace_kind_name(record.kind)),
+                    ),
+                    PrivacyClass::for_payload(&value),
                 )
             })
             .collect::<Result<Vec<_>, _>>()?,
@@ -1324,7 +1154,7 @@ pub(super) fn agent_trace_rag_candidates(
     Ok(candidates)
 }
 
-pub(super) fn agent_trace_rag_json_candidate(
+pub(super) fn agent_rag_json_candidate(
     source_key: &str,
     title: &str,
     source_kind: ChunkSourceKind,
@@ -1332,7 +1162,7 @@ pub(super) fn agent_trace_rag_json_candidate(
     value: &serde_json::Value,
     entity_ids: Vec<AgentPublicId>,
     privacy: PrivacyClass,
-) -> Result<AgentRagCandidate, String> {
+) -> Result<RagCandidate, String> {
     let body = serde_json::to_string_pretty(value)
         .map_err(|error| format!("failed to serialize RAG candidate body: {error}"))?;
     Ok(agent_rag_candidate(

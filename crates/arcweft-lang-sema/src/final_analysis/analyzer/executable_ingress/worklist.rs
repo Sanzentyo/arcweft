@@ -259,13 +259,12 @@ impl PreparedExecutableIngressWorklist {
         contributor: ItemId,
     ) -> Result<(), FinalSemanticAnalysisError> {
         let new_declaration = !self.facts.declarations.contains_key(&declaration);
-        if new_declaration {
-            if u64::try_from(self.facts.declarations.len())
+        if new_declaration
+            && u64::try_from(self.facts.declarations.len())
                 .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?
                 >= self.limits.max_declarations
-            {
-                return Err(FinalSemanticAnalysisError::AccountingOverflow);
-            }
+        {
+            return Err(FinalSemanticAnalysisError::AccountingOverflow);
         }
         if let Some(proof) = self.facts.declarations.get(&declaration)
             && proof.event_digest != event_digest
@@ -300,13 +299,13 @@ impl PreparedExecutableIngressWorklist {
             .is_some_and(|proof| proof.checked);
         let needs_pending = new_contributor || !checked;
         let insert_pending = needs_pending && !self.pending.contains_key(&declaration);
-        if needs_pending && !self.pending.contains_key(&declaration) {
-            if u64::try_from(self.pending.len())
+        if needs_pending
+            && !self.pending.contains_key(&declaration)
+            && u64::try_from(self.pending.len())
                 .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?
                 >= self.limits.max_declarations
-            {
-                return Err(FinalSemanticAnalysisError::AccountingOverflow);
-            }
+        {
+            return Err(FinalSemanticAnalysisError::AccountingOverflow);
         }
 
         let new_contributor_count = u64::from(new_contributor);

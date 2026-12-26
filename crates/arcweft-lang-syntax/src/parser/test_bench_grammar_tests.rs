@@ -118,32 +118,35 @@ fn missing_plan_header_parts_and_bodies_recover_before_following_proofs() {
     );
     let built = parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
     let entries = built.index().entries();
-    let codes = built
-        .diagnostics()
-        .iter()
-        .map(PendingSyntaxDiagnostic::code)
-        .collect::<Vec<_>>();
-
     assert_eq!(kind_count(entries, SyntaxKind::TestItem), 3);
     assert_eq!(kind_count(entries, SyntaxKind::BenchItem), 2);
     assert_eq!(kind_count(entries, SyntaxKind::MissingExpression), 2);
     assert_eq!(kind_count(entries, SyntaxKind::MissingName), 1);
     assert_eq!(kind_count(entries, SyntaxKind::MissingBody), 2);
     assert_eq!(kind_count(entries, SyntaxKind::ProofItem), 1);
-    for expected in [
-        "syntax.test.missing_id",
-        "syntax.test.missing_kind",
-        "syntax.test.missing_body",
-        "syntax.bench.missing_id",
-        "syntax.bench.missing_body",
-    ] {
-        assert!(codes.contains(&expected), "missing {expected}: {codes:?}");
-    }
-    assert!(built.diagnostics().iter().all(|diagnostic| {
-        !diagnostic.code().starts_with("syntax.test.missing_")
-            && !diagnostic.code().starts_with("syntax.bench.missing_")
-            || diagnostic.range().is_empty()
-    }));
+    let after = |prefix: &str| {
+        let at = source.find(prefix).unwrap() + prefix.len();
+        SourceRange::new(at, at)
+    };
+    let before = |text: &str| {
+        let at = source.find(text).unwrap();
+        SourceRange::new(at, at)
+    };
+    let diagnostics = built
+        .diagnostics()
+        .iter()
+        .map(|issue| (issue.code(), issue.range()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        [
+            ("syntax.test.missing_id", after("test ")),
+            ("syntax.test.missing_kind", after("test @test.no_kind ")),
+            ("syntax.test.missing_body", before("bench {}")),
+            ("syntax.bench.missing_id", after("bench ")),
+            ("syntax.bench.missing_body", before("proof next")),
+        ]
+    );
     assert_eq!(built.green().to_string(), source);
 }
 

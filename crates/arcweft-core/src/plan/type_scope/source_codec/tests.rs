@@ -223,7 +223,7 @@ fn parent_append_keeps_prefix_and_pointer_and_never_reserves_capacity() {
 fn encoding_and_decoding_consume_the_original_bank_without_clearing_its_error() {
     let scope = RuntimeTypeScope::root();
     let bytes = encode(&scope);
-    let work = 3 * u64::try_from(bytes.len()).unwrap();
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
     for decoding in [false, true] {
         let mut exact = TaskSemanticMeter::new(1 + work, u64::MAX);
         exact.charge_work(1).unwrap();

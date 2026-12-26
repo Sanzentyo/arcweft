@@ -15,6 +15,7 @@ arcweft-presentation = { workspace = true }
 arcweft-source = { workspace = true }
 arcweft-text-model = { workspace = true }
 arcweft-view = { workspace = true }
+blake3.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 

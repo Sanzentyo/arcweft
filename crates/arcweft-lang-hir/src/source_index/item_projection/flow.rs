@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use arcweft_lang_syntax::attachment::source_file::AttachedDelimiterState;
 use arcweft_lang_syntax::attachment::{
-    AttachedCallableParameterKind, AttachedFlowContractClause, AttachedFlowContractList,
-    AttachedFlowContractMode, AttachedFlowContractOperands, AttachedFlowDeclaration,
+    AttachedCallableParameterKind, AttachedContractMode, AttachedFlowContractClause,
+    AttachedFlowContractList, AttachedFlowContractOperands, AttachedFlowDeclaration,
     AttachedFlowIdSyntax, AttachedFlowIdentity, AttachedFlowPublicId, AttachedFlowReturnSyntax,
     AttachedFlowSignature, AttachedFlowSignatureRecovery, AttachedGenericParameter,
     AttachedRequiredFlowBody,
@@ -450,10 +450,7 @@ fn project_contracts(
                 no_effect_keyword.clone(),
             )?;
         }
-        if let Some(mode) = clause
-            .mode()
-            .and_then(AttachedFlowContractMode::source_span)
-        {
+        if let Some(mode) = clause.mode().and_then(AttachedContractMode::source_span) {
             manifest.required(
                 parsed,
                 owner,
@@ -552,25 +549,12 @@ fn exact_flow_manifest(
     let Ok(expected) = flow_manifest(parsed, owner, attached) else {
         return false;
     };
-    let is_flow_item_query = |query: &&HirSourceQuery| {
-        matches!(
-            query,
-            HirSourceQuery::Item {
-                owner: actual,
-                role: HirItemSourceRole::Flow(_),
-            } if *actual == owner
-        )
-    };
-    index
-        .requirements
-        .iter()
-        .filter(|(query, _)| is_flow_item_query(query))
-        .eq(expected.requirements.iter())
-        && index
-            .components
-            .iter()
-            .filter(|(query, _)| is_flow_item_query(query))
-            .eq(expected.components.iter())
+    index.item_manifest_matches(
+        owner,
+        |role| matches!(role, HirItemSourceRole::Flow(_)),
+        &expected.requirements,
+        &expected.components,
+    )
 }
 
 /// Re-derives the four-state semantic identity and its recovery bit from the
@@ -1005,7 +989,7 @@ fn flow_contracts_match(
                 HirFlowContractClause::Invariant(retained),
                 AttachedFlowContractClause::Invariant { condition, .. },
             ) => {
-                if retained.mode() != contract_mode(condition.mode())
+                if retained.mode() != HirContractMode::from(condition.mode())
                     || !source_expression_matches(
                         slots,
                         arenas.expressions,
@@ -1179,15 +1163,6 @@ fn flow_contracts_match(
         }
     }
     Some(issues)
-}
-
-const fn contract_mode(mode: &AttachedFlowContractMode) -> HirContractMode {
-    match mode {
-        AttachedFlowContractMode::Default => HirContractMode::Default,
-        AttachedFlowContractMode::Prove(_) => HirContractMode::Prove,
-        AttachedFlowContractMode::Check(_) => HirContractMode::CheckRuntime,
-        AttachedFlowContractMode::Debug(_) => HirContractMode::DebugCheck,
-    }
 }
 
 fn flow_scope_graph_matches(

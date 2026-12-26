@@ -17,7 +17,7 @@ use crate::grammar::assertion_projection::PendingAssertionProjection;
 use crate::grammar::attribute_projection::PendingOuterAttributeProjection;
 use crate::grammar::build::GrammarEventPath;
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::contract_projection::PendingFlowContractClauseProjection;
+use crate::grammar::contract_projection::PendingContractClauseProjection;
 use crate::grammar::declaration_projection::{
     PendingCharacterDeclarationProjection, PendingDeclarationHeaderProjection,
     PendingLayerDeclarationProjection,
@@ -44,7 +44,7 @@ pub struct SyntaxDatabaseId(NonZeroU64);
 impl SyntaxDatabaseId {
     pub(crate) fn allocate() -> Option<Self> {
         NEXT_DATABASE_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .ok()
@@ -166,7 +166,7 @@ pub(crate) struct AttachedNodeRecord {
     entry_projection: Option<PendingEntryDeclarationProjection>,
     style_projection: Option<PendingStyleDeclarationProjection>,
     method_receiver_projection: Option<PendingMethodReceiverProjection>,
-    contract_clause_projection: Option<PendingFlowContractClauseProjection>,
+    contract_clause_projection: Option<PendingContractClauseProjection>,
     flow_declaration_projection: Option<PendingFlowDeclarationProjection>,
     view_export_projection: Option<PendingViewExportProjection>,
     view_fragment_projection: Option<PendingViewFragmentProjection>,
@@ -201,7 +201,7 @@ pub(super) struct AttachedNodeRecordParts {
     pub(super) entry_projection: Option<PendingEntryDeclarationProjection>,
     pub(super) style_projection: Option<PendingStyleDeclarationProjection>,
     pub(super) method_receiver_projection: Option<PendingMethodReceiverProjection>,
-    pub(super) contract_clause_projection: Option<PendingFlowContractClauseProjection>,
+    pub(super) contract_clause_projection: Option<PendingContractClauseProjection>,
     pub(super) flow_declaration_projection: Option<PendingFlowDeclarationProjection>,
     pub(super) view_export_projection: Option<PendingViewExportProjection>,
     pub(super) view_fragment_projection: Option<PendingViewFragmentProjection>,
@@ -529,7 +529,7 @@ impl SyntaxSnapshotData {
     pub(crate) fn contract_clause_projection(
         self: &Arc<Self>,
         id: SyntaxNodeId,
-    ) -> Option<&PendingFlowContractClauseProjection> {
+    ) -> Option<&PendingContractClauseProjection> {
         self.record(id).contract_clause_projection.as_ref()
     }
 
@@ -822,9 +822,7 @@ impl SyntaxNodeHandle {
         self.snapshot.method_receiver_projection(self.id)
     }
 
-    pub(crate) fn contract_clause_projection(
-        &self,
-    ) -> Option<&PendingFlowContractClauseProjection> {
+    pub(crate) fn contract_clause_projection(&self) -> Option<&PendingContractClauseProjection> {
         self.snapshot.contract_clause_projection(self.id)
     }
 

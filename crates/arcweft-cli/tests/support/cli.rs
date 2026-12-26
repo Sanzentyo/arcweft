@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::io;
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, Output};
 
 pub fn arcw_command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -24,36 +24,23 @@ impl CommandOutput {
     }
 
     #[must_use]
-    pub fn status(&self) -> &ExitStatus {
-        &self.output.status
+    pub fn stdout(&self) -> &[u8] {
+        &self.output.stdout
     }
 
-    #[must_use]
-    pub fn stdout(&self) -> String {
-        String::from_utf8_lossy(&self.output.stdout).into_owned()
+    #[track_caller]
+    pub fn assert_exit(&self, code: i32) {
+        assert_eq!(self.output.status.code(), Some(code), "{:?}", self.output);
     }
 
-    #[must_use]
-    pub fn stderr(&self) -> String {
-        String::from_utf8_lossy(&self.output.stderr).into_owned()
-    }
-
+    #[track_caller]
     pub fn assert_success(&self) {
-        assert!(
-            self.status().success(),
-            "command failed with {}\nstdout:\n{}\nstderr:\n{}",
-            self.status(),
-            self.stdout(),
-            self.stderr()
-        );
+        self.assert_exit(0);
     }
 
-    pub fn assert_failure(&self) {
-        assert!(
-            !self.status().success(),
-            "command unexpectedly succeeded\nstdout:\n{}\nstderr:\n{}",
-            self.stdout(),
-            self.stderr()
-        );
+    #[track_caller]
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(self.stdout())
+            .unwrap_or_else(|error| panic!("invalid command JSON: {error}\n{:?}", self.output))
     }
 }

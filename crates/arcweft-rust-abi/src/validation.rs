@@ -498,6 +498,9 @@ impl<'a> TypeTreeValidator<'a> {
             | ArcweftRustTypeRef::U64
             | ArcweftRustTypeRef::U128
             | ArcweftRustTypeRef::USize
+            | ArcweftRustTypeRef::F16
+            | ArcweftRustTypeRef::BF16
+            | ArcweftRustTypeRef::F128
             | ArcweftRustTypeRef::F32
             | ArcweftRustTypeRef::F64
             | ArcweftRustTypeRef::String

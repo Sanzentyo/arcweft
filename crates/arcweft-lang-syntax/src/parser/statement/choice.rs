@@ -9,7 +9,7 @@ use super::super::cursor::DocumentParser;
 use super::super::expression::{CompletedNode, emit_entity_reference, emit_expression};
 use super::super::pattern::emit_pattern;
 use super::super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     find_matching_close_before, find_statement_terminator, first_significant, token_text,
     trimmed_end,
 };
@@ -19,14 +19,12 @@ use super::indentation::{
     physical_line_end, physical_line_owner_start, starts_physical_line, token_indent,
     trailing_braced_body_interval, trailing_owner_body_token,
 };
-use super::{
-    emit_item_expression, emit_statement_with_role, find_match_arm_end, top_level_operator,
-};
+use super::{emit_statement_with_role, find_match_arm_end, top_level_operator};
 use crate::expressions::{ExpressionProjection, PendingExpressionProjection};
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
-use option::{emit_choice_option_field, is_choice_option_field_head};
+use option::{OptionFieldHead, emit_choice_option_field};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ChoiceBodyIntroducer {
@@ -246,14 +244,19 @@ fn emit_indented_choice_body(
         }
         let start = parser.cursor();
         let continues_else = parser.current_text() == Some("if");
-        let item_end = indented_item_end(
+        let boundary = indented_item_end(
             parser,
             start,
             interval.end(),
             suite_indent,
             is_choice_item_head,
-            |_, spelling| continues_else && spelling == Some("else"),
+            |next, spelling| {
+                continues_else
+                    && spelling == Some("else")
+                    && !is_choice_fallback(parser, next, interval.end())
+            },
         );
+        let item_end = boundary.content_end();
         let significant_end = trimmed_end(parser, start, item_end);
         if indent_cursor.observe(parser, start) == suite_indent {
             let semantic_end = if matches!(parser.current_text(), Some("for" | "option")) {
@@ -271,12 +274,7 @@ fn emit_indented_choice_body(
                 "Choice item indentation must match the first item",
             );
         }
-        let consumed_end = if token_text(parser, item_end) == Some(";") {
-            item_end.saturating_add(1).min(interval.end())
-        } else {
-            item_end
-        };
-        bump_until(parser, consumed_end);
+        bump_until(parser, boundary.consumed_end());
         ordinal = ordinal
             .checked_add(1)
             .expect("the grammar budget keeps Choice item ordinals within u32");
@@ -313,8 +311,9 @@ fn emit_indented_suite_issue(
 
 fn is_choice_item_head(kind: Option<SyntaxKind>, spelling: Option<&str>) -> bool {
     kind == Some(SyntaxKind::EntityReferenceToken)
-        || spelling
-            .is_some_and(|spelling| matches!(spelling, "let" | "if" | "for" | "match" | "option"))
+        || spelling.is_some_and(|spelling| {
+            matches!(spelling, "let" | "if" | "for" | "match" | "option" | "else")
+        })
 }
 
 fn nested_choice_body_introducer(
@@ -358,7 +357,7 @@ fn emit_choice_body(
     role: SyntaxRole,
 ) {
     parser.start(SyntaxKind::ChoiceBody, role);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
 
@@ -418,7 +417,9 @@ fn find_choice_item_terminator(
         else {
             break;
         };
-        if token_text(parser, continuation) != Some("else") {
+        if token_text(parser, continuation) != Some("else")
+            || is_choice_fallback(parser, continuation, end)
+        {
             break;
         }
         let Some(next) = find_statement_terminator(parser, continuation, end) else {
@@ -499,6 +500,40 @@ fn choice_if_else_tokens(parser: &DocumentParser<'_, '_>, start: usize, end: usi
     separators
 }
 
+/// A terminal choice fallback is a sibling even after a multiline if.
+fn is_choice_fallback(parser: &DocumentParser<'_, '_>, head: usize, end: usize) -> bool {
+    token_text(parser, head) == Some("else")
+        && first_significant(parser, head.saturating_add(1), end)
+            .and_then(|next| token_text(parser, next))
+            == Some("->")
+}
+
+fn emit_choice_goto_target(parser: &mut DocumentParser<'_, '_>, end: usize) {
+    debug_assert!(parser.at("->"));
+    parser.bump();
+    bump_trivia_before(parser, end);
+    if parser.cursor() < end && parser.current_kind() == Some(SyntaxKind::EntityReferenceToken) {
+        emit_entity_reference(parser, SyntaxRole::Target);
+    } else {
+        emit_missing_expression(
+            parser,
+            SyntaxRole::Target,
+            "syntax.choice.compact_missing_target",
+            "Choice goto action requires an entity reference",
+        );
+    }
+    bump_trivia_before(parser, end);
+    if parser.cursor() < end {
+        emit_recovery(
+            parser,
+            end,
+            SyntaxRole::Recovery(0),
+            "syntax.choice.trailing_target",
+            "unexpected tokens after Choice goto target",
+        );
+    }
+}
+
 fn emit_choice_item(
     parser: &mut DocumentParser<'_, '_>,
     end: usize,
@@ -509,18 +544,28 @@ fn emit_choice_item(
         Some("let") => {
             emit_statement_with_role(
                 parser,
-                end,
+                super::StatementEnd::Boundary(end),
                 item_kind,
                 SyntaxRole::ChoiceItem(ordinal),
                 super::StatementBodyContext::Ordinary,
             );
+        }
+        Some("else") if is_choice_fallback(parser, parser.cursor(), end) => {
+            parser.start(
+                SyntaxKind::ChoiceGotoAction,
+                SyntaxRole::ChoiceItem(ordinal),
+            );
+            parser.bump();
+            bump_trivia_before(parser, end);
+            emit_choice_goto_target(parser, end);
+            parser.finish();
         }
         Some("if") => emit_choice_if(parser, end, item_kind, SyntaxRole::ChoiceItem(ordinal)),
         Some("for") => emit_choice_for(parser, end, item_kind, ordinal),
         Some("match") => emit_choice_match(parser, end, item_kind, ordinal),
         Some("option") => emit_choice_option(parser, end, item_kind, ordinal),
         _ if parser.current_kind() == Some(SyntaxKind::EntityReferenceToken) => {
-            emit_choice_compact_arm(parser, end, item_kind, ordinal);
+            emit_choice_compact_arm(parser, end, ordinal);
         }
         _ => emit_recovery(
             parser,
@@ -551,7 +596,7 @@ fn emit_choice_if(
         parser.start(SyntaxKind::ChoiceIfBranch, SyntaxRole::Branch(ordinal));
         parser.bump();
         bump_trivia_before(parser, condition_end);
-        emit_item_expression(parser, condition_end, SyntaxRole::Condition, item_kind);
+        emit_expression(parser, condition_end, SyntaxRole::Condition);
         bump_until(parser, condition_end);
         if let Some((_, body_end)) = body {
             emit_choice_body(parser, body_end, item_kind, SyntaxRole::ThenBranch);
@@ -620,7 +665,7 @@ fn emit_choice_for(
             "missing `in` in Choice `for` item",
         );
     }
-    emit_item_expression(parser, header_end, SyntaxRole::Initializer, item_kind);
+    emit_expression(parser, header_end, SyntaxRole::Initializer);
     bump_until(parser, header_end);
     match body {
         Some(ChoiceBodyIntroducer::Braced(open)) => {
@@ -656,7 +701,7 @@ fn emit_choice_match(
     parser.start(SyntaxKind::ChoiceMatchItem, SyntaxRole::ChoiceItem(ordinal));
     parser.bump();
     bump_trivia_before(parser, scrutinee_end);
-    emit_item_expression(parser, scrutinee_end, SyntaxRole::Scrutinee, item_kind);
+    emit_expression(parser, scrutinee_end, SyntaxRole::Scrutinee);
     bump_until(parser, scrutinee_end);
     if let Some((_, body_end)) = body {
         emit_choice_match_body(parser, body_end, item_kind);
@@ -674,7 +719,7 @@ fn emit_choice_match(
 
 fn emit_choice_match_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
     parser.start(SyntaxKind::ChoiceBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
     while parser.cursor() < close {
@@ -762,7 +807,7 @@ fn emit_choice_option(
     parser.start(SyntaxKind::ChoiceOption, SyntaxRole::ChoiceItem(ordinal));
     parser.bump();
     bump_trivia_before(parser, header_end);
-    emit_item_expression(parser, header_end, SyntaxRole::PublicId, item_kind);
+    emit_expression(parser, header_end, SyntaxRole::PublicId);
     bump_until(parser, header_end);
     match body {
         Some(ChoiceBodyIntroducer::Braced(open)) => {
@@ -806,7 +851,7 @@ fn emit_choice_option_for(
     bump_until(parser, in_token);
     parser.bump();
     bump_trivia_before(parser, header_end);
-    emit_item_expression(parser, header_end, SyntaxRole::Initializer, item_kind);
+    emit_expression(parser, header_end, SyntaxRole::Initializer);
     bump_until(parser, header_end);
     match body {
         Some(ChoiceBodyIntroducer::Braced(open)) => {
@@ -832,7 +877,7 @@ fn emit_choice_option_for(
 
 fn emit_choice_option_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
     parser.start(SyntaxKind::ChoiceOptionBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
     while parser.cursor() < close {
@@ -892,14 +937,15 @@ fn emit_indented_choice_option_body(
             break;
         }
         let start = parser.cursor();
-        let field_end = indented_item_end(
+        let boundary = indented_item_end(
             parser,
             start,
             interval.end(),
             suite_indent,
-            is_choice_option_field_head,
+            |_, spelling| spelling.and_then(OptionFieldHead::parse).is_some(),
             |_, _| false,
         );
+        let field_end = boundary.content_end();
         let significant_end = trimmed_end(parser, start, field_end);
         if indent_cursor.observe(parser, start) == suite_indent {
             emit_choice_option_field(parser, significant_end, item_kind, ordinal);
@@ -912,12 +958,7 @@ fn emit_indented_choice_option_body(
                 "Choice option field indentation must match the first field",
             );
         }
-        let consumed_end = if token_text(parser, field_end) == Some(";") {
-            field_end.saturating_add(1).min(interval.end())
-        } else {
-            field_end
-        };
-        bump_until(parser, consumed_end);
+        bump_until(parser, boundary.consumed_end());
         ordinal = ordinal
             .checked_add(1)
             .expect("the grammar budget keeps Choice option fields within u32");
@@ -927,12 +968,7 @@ fn emit_indented_choice_option_body(
     parser.finish();
 }
 
-fn emit_choice_compact_arm(
-    parser: &mut DocumentParser<'_, '_>,
-    end: usize,
-    item_kind: SyntaxKind,
-    ordinal: u32,
-) {
+fn emit_choice_compact_arm(parser: &mut DocumentParser<'_, '_>, end: usize, ordinal: u32) {
     parser.start(
         SyntaxKind::ChoiceCompactArm,
         SyntaxRole::ChoiceItem(ordinal),
@@ -944,7 +980,7 @@ fn emit_choice_compact_arm(
         Some(SyntaxKind::StringToken | SyntaxKind::RawStringToken)
     ) {
         let label_end = parser.cursor().saturating_add(1).min(end);
-        emit_item_expression(parser, label_end, SyntaxRole::Label(0), item_kind);
+        emit_expression(parser, label_end, SyntaxRole::Label(0));
         bump_until(parser, label_end);
     } else {
         emit_missing_expression(
@@ -966,7 +1002,7 @@ fn emit_choice_compact_arm(
     if parser.at("if") {
         parser.bump();
         bump_trivia_before(parser, head_end);
-        emit_item_expression(parser, head_end, SyntaxRole::Condition, item_kind);
+        emit_expression(parser, head_end, SyntaxRole::Condition);
         bump_until(parser, head_end);
     } else if parser.cursor() < head_end {
         emit_recovery(
@@ -981,19 +1017,7 @@ fn emit_choice_compact_arm(
         Some("->") => {
             parser.start(SyntaxKind::ChoiceGotoAction, SyntaxRole::Plan);
             bump_until(parser, action.expect("known compact action"));
-            parser.bump();
-            bump_trivia_before(parser, end);
-            if parser.current_kind() == Some(SyntaxKind::EntityReferenceToken) {
-                emit_entity_reference(parser, SyntaxRole::Target);
-            } else {
-                emit_missing_expression(
-                    parser,
-                    SyntaxRole::Target,
-                    "syntax.choice.compact_missing_target",
-                    "compact Choice goto action requires an entity reference",
-                );
-            }
-            bump_until(parser, end);
+            emit_choice_goto_target(parser, end);
             parser.finish();
         }
         Some("=>") => {
@@ -1001,7 +1025,7 @@ fn emit_choice_compact_arm(
             bump_until(parser, action.expect("known compact action"));
             parser.bump();
             bump_trivia_before(parser, end);
-            emit_item_expression(parser, end, SyntaxRole::Value, item_kind);
+            emit_expression(parser, end, SyntaxRole::Value);
             bump_until(parser, end);
             parser.finish();
         }
@@ -1021,11 +1045,11 @@ fn finish_choice_delimited_body(
     message: &'static str,
 ) {
     if parser.at("}") {
-        emit_close_delimiter(parser, SyntaxKind::CloseBraceNode, "}", code);
+        emit_close_delimiter(parser, FixedPunctuation::CLOSE_BRACE, code);
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();

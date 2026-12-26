@@ -8,9 +8,72 @@ use crate::shape::MapKind;
 pub enum Number {
     I(i128),
     U(u128),
+    F16(arcweft_primitives::float::F16),
+    BF16(arcweft_primitives::float::BF16),
+    F128(arcweft_primitives::float::F128),
     F32(f32),
     F64(f64),
 }
+
+// Both trees transport the same exact scalar through a codec. Only Number
+// can participate in typed arithmetic, RawValue also holds non-number nodes.
+macro_rules! float_interchange {
+    ($ty:ty) => {
+        impl $ty {
+            #[must_use]
+            pub const fn float_bits(&self) -> Option<crate::FloatBits> {
+                use crate::FloatBits;
+                Some(match self {
+                    Self::F16(n) => FloatBits::F16(n.to_bits()),
+                    Self::BF16(n) => FloatBits::BF16(n.to_bits()),
+                    Self::F32(n) => FloatBits::F32(n.to_bits()),
+                    Self::F64(n) => FloatBits::F64(n.to_bits()),
+                    Self::F128(n) => FloatBits::F128(n.to_bits()),
+                    _ => return None,
+                })
+            }
+
+            /// Check the numeric family, declared format and finite-only data contract.
+            /// A dynamic value keeps its own format when no schema is supplied.
+            pub fn finite_float_bits(
+                &self,
+                expected: Option<crate::FloatFormat>,
+            ) -> Result<crate::FloatBits> {
+                let bits = self
+                    .float_bits()
+                    .filter(|bits| expected.is_none_or(|format| format == bits.format()))
+                    .ok_or_else(|| {
+                        DataError::invalid_type(
+                            expected.map_or("float", crate::FloatFormat::as_str),
+                            self.type_name(),
+                        )
+                    })?;
+                if !bits.is_finite() {
+                    return Err(DataError::new(
+                        crate::DataErrorKind::InvalidEncoding,
+                        "non-finite floats are not valid Arcweft data values",
+                    ));
+                }
+                Ok(bits)
+            }
+        }
+
+        impl From<crate::FloatBits> for $ty {
+            fn from(bits: crate::FloatBits) -> Self {
+                use crate::FloatBits;
+                match bits {
+                    FloatBits::F16(n) => Self::F16(crate::F16::from_bits(n)),
+                    FloatBits::BF16(n) => Self::BF16(crate::BF16::from_bits(n)),
+                    FloatBits::F32(n) => Self::F32(f32::from_bits(n)),
+                    FloatBits::F64(n) => Self::F64(f64::from_bits(n)),
+                    FloatBits::F128(n) => Self::F128(crate::F128::from_bits(n)),
+                }
+            }
+        }
+    };
+}
+float_interchange!(Number);
+float_interchange!(crate::raw::RawValue);
 
 impl Number {
     #[must_use]
@@ -18,6 +81,9 @@ impl Number {
         match self {
             Self::I(_) => "signed integer",
             Self::U(_) => "unsigned integer",
+            Self::F16(_) => "f16",
+            Self::BF16(_) => "bf16",
+            Self::F128(_) => "f128",
             Self::F32(_) => "f32",
             Self::F64(_) => "f64",
         }
@@ -134,6 +200,9 @@ impl Value {
             Self::Bool(value) => Some(value.to_string()),
             Self::Number(Number::I(value)) => Some(value.to_string()),
             Self::Number(Number::U(value)) => Some(value.to_string()),
+            Self::Number(Number::F16(value)) => Some(crate::format_f16(*value)),
+            Self::Number(Number::BF16(value)) => Some(crate::format_bf16(*value)),
+            Self::Number(Number::F128(value)) => Some(crate::format_f128(*value)),
             Self::Number(Number::F32(value)) => Some(value.to_string()),
             Self::Number(Number::F64(value)) => Some(value.to_string()),
             Self::String(value) => Some(value.clone()),

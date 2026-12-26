@@ -6,12 +6,11 @@ use arcweft_core::awbc::schema::{
     AwbcUnsignedIntKind, AwbcVariantCase, AwbcVariantIdentity,
 };
 use arcweft_core::pattern::{
-    RuntimeBuiltinVariantIdentity, RuntimeCheckedType, RuntimePattern, RuntimePatternKind,
-    RuntimePatternRest, RuntimeRecordPatternField, RuntimeVariantIdentity,
+    RuntimeBuiltinVariantIdentity, RuntimePattern, RuntimePatternKind, RuntimePatternRest,
+    RuntimeRecordPatternField,
 };
 use arcweft_core::plan::{
-    RuntimeAgentTypeProjection, RuntimeFunctionInputBinding, RuntimePlan, RuntimePlanSequenceKind,
-    RuntimePlanTypeProjection,
+    RuntimeAgentTypeProjection, RuntimeFunctionInputBinding, RuntimePlan, RuntimePlanTypeProjection,
 };
 use arcweft_core::runtime_id::{RuntimeLocalDeclarationId, RuntimePlanTypeId};
 
@@ -397,8 +396,7 @@ fn plan_type_shape(
             arcweft_core::value::RuntimeUnsignedIntWidth::U128 => AwbcUnsignedIntKind::U128,
             arcweft_core::value::RuntimeUnsignedIntWidth::USize => AwbcUnsignedIntKind::USize,
         }),
-        RuntimePlanTypeProjection::F32 => AwbcRuntimeTypeShape::F32,
-        RuntimePlanTypeProjection::F64 => AwbcRuntimeTypeShape::F64,
+        RuntimePlanTypeProjection::Float(format) => AwbcRuntimeTypeShape::Float(*format),
         RuntimePlanTypeProjection::String => AwbcRuntimeTypeShape::String,
         RuntimePlanTypeProjection::Color => AwbcRuntimeTypeShape::Color,
         RuntimePlanTypeProjection::Char => AwbcRuntimeTypeShape::Char,
@@ -452,9 +450,7 @@ fn plan_type_shape(
             error_payload,
             ..
         } => AwbcRuntimeTypeShape::Variant {
-            owner: AwbcVariantIdentity::Builtin(
-                arcweft_core::pattern::RuntimeBuiltinVariantIdentity::Result,
-            ),
+            owner: AwbcVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Result),
             arguments: Vec::new(),
             cases: vec![
                 AwbcVariantCase {
@@ -468,9 +464,7 @@ fn plan_type_shape(
             ],
         },
         RuntimePlanTypeProjection::Option { some_payload, .. } => AwbcRuntimeTypeShape::Variant {
-            owner: AwbcVariantIdentity::Builtin(
-                arcweft_core::pattern::RuntimeBuiltinVariantIdentity::Option,
-            ),
+            owner: AwbcVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Option),
             arguments: Vec::new(),
             cases: vec![
                 AwbcVariantCase {
@@ -721,215 +715,4 @@ pub(crate) fn admitted_variant_case_name(
 ) -> arcweft_core::awbc::schema::AwbcStringId {
     variant_case_name(inventory, plan, ty, ordinal)
         .expect("AWBC type preflight retains every checked variant case")
-}
-
-pub(crate) fn intern_runtime_type(
-    inventory: &mut AwbcInventory,
-    ty: &RuntimeCheckedType,
-) -> AwbcTypeId {
-    let projected = match ty {
-        RuntimeCheckedType::PresentationResource(kind) => {
-            AwbcRuntimeTypeShape::PresentationResource(*kind)
-        }
-        RuntimeCheckedType::ExecutableRef(identity) => {
-            return inventory
-                .semantic_type(*identity)
-                .expect("executable type reference was admitted by plan type preflight");
-        }
-        RuntimeCheckedType::Never => AwbcRuntimeTypeShape::Never,
-        RuntimeCheckedType::Unit => AwbcRuntimeTypeShape::Unit,
-        RuntimeCheckedType::Bool => AwbcRuntimeTypeShape::Bool,
-        RuntimeCheckedType::Signed(width) => AwbcRuntimeTypeShape::Int(match width {
-            arcweft_core::value::RuntimeSignedIntWidth::I8 => AwbcSignedIntKind::I8,
-            arcweft_core::value::RuntimeSignedIntWidth::I16 => AwbcSignedIntKind::I16,
-            arcweft_core::value::RuntimeSignedIntWidth::I32 => AwbcSignedIntKind::I32,
-            arcweft_core::value::RuntimeSignedIntWidth::I64 => AwbcSignedIntKind::I64,
-            arcweft_core::value::RuntimeSignedIntWidth::I128 => AwbcSignedIntKind::I128,
-            arcweft_core::value::RuntimeSignedIntWidth::ISize => AwbcSignedIntKind::ISize,
-        }),
-        RuntimeCheckedType::Unsigned(width) => AwbcRuntimeTypeShape::UInt(match width {
-            arcweft_core::value::RuntimeUnsignedIntWidth::U8 => AwbcUnsignedIntKind::U8,
-            arcweft_core::value::RuntimeUnsignedIntWidth::U16 => AwbcUnsignedIntKind::U16,
-            arcweft_core::value::RuntimeUnsignedIntWidth::U32 => AwbcUnsignedIntKind::U32,
-            arcweft_core::value::RuntimeUnsignedIntWidth::U64 => AwbcUnsignedIntKind::U64,
-            arcweft_core::value::RuntimeUnsignedIntWidth::U128 => AwbcUnsignedIntKind::U128,
-            arcweft_core::value::RuntimeUnsignedIntWidth::USize => AwbcUnsignedIntKind::USize,
-        }),
-        RuntimeCheckedType::F32 => AwbcRuntimeTypeShape::F32,
-        RuntimeCheckedType::F64 => AwbcRuntimeTypeShape::F64,
-        RuntimeCheckedType::String => AwbcRuntimeTypeShape::String,
-        RuntimeCheckedType::Color => AwbcRuntimeTypeShape::Color,
-        RuntimeCheckedType::Char => AwbcRuntimeTypeShape::Char,
-        RuntimeCheckedType::Duration => AwbcRuntimeTypeShape::Duration,
-        RuntimeCheckedType::Progress => AwbcRuntimeTypeShape::Progress,
-        RuntimeCheckedType::DenseNumeric(dense) => (*dense).into(),
-        RuntimeCheckedType::EntityReference(reference) => {
-            AwbcRuntimeTypeShape::EntityRef(reference.as_ref().map(|child| {
-                inventory
-                    .semantic_type(*child)
-                    .expect("checked reference payload belongs to the admitted type inventory")
-            }))
-        }
-        RuntimeCheckedType::AgentValue => AwbcRuntimeTypeShape::AgentValue,
-        RuntimeCheckedType::Bytes => AwbcRuntimeTypeShape::Bytes,
-        RuntimeCheckedType::Sequence(item) => AwbcRuntimeTypeShape::Sequence {
-            // `RuntimeCheckedType` represents a kind-erased value predicate.
-            // Keep it distinct from the exact Vec family used by callable rest bindings.
-            kind: RuntimePlanSequenceKind::Seq,
-            item: intern_runtime_type(inventory, item),
-        },
-        RuntimeCheckedType::Map { kind, key, value } => AwbcRuntimeTypeShape::Map {
-            kind: *kind,
-            key: intern_runtime_type(inventory, key),
-            value: intern_runtime_type(inventory, value),
-        },
-        RuntimeCheckedType::Array { item, length } => AwbcRuntimeTypeShape::Array {
-            item: intern_runtime_type(inventory, item),
-            length: (*length).into(),
-        },
-        RuntimeCheckedType::Tuple(items) => AwbcRuntimeTypeShape::Tuple(
-            items
-                .iter()
-                .map(|item| intern_runtime_type(inventory, item))
-                .collect(),
-        ),
-        RuntimeCheckedType::Record(fields) => AwbcRuntimeTypeShape::Record {
-            public_id: None,
-            fields: fields
-                .iter()
-                .map(|field| AwbcRecordField {
-                    field: field.field(),
-                    name: Some(inventory.intern_string(field.diagnostic_name())),
-                    ty: intern_runtime_type(inventory, field.ty()),
-                })
-                .collect(),
-        },
-        RuntimeCheckedType::Choice(alternatives) => AwbcRuntimeTypeShape::Choice(
-            alternatives
-                .iter()
-                .map(|item| intern_runtime_type(inventory, item))
-                .collect(),
-        ),
-        RuntimeCheckedType::Nominal {
-            nominal,
-            layout,
-            arguments,
-            ..
-        } => AwbcRuntimeTypeShape::Nominal {
-            public_id: inventory.intern_string(nominal.as_str()),
-            layout: *layout.as_bytes(),
-            arguments: arguments
-                .iter()
-                .map(|argument| intern_runtime_type(inventory, argument))
-                .collect(),
-        },
-        RuntimeCheckedType::Opaque { owner } => AwbcRuntimeTypeShape::Opaque {
-            producer: inventory.intern_string(owner.producer().as_str()),
-            admission: owner.admission(),
-            value_class: owner.value_class(),
-            persistence: owner.persistence(),
-            arguments: Vec::new(),
-        },
-        RuntimeCheckedType::Variant {
-            owner,
-            arguments,
-            cases,
-        } => intern_variant_type(inventory, owner, arguments, cases),
-        RuntimeCheckedType::Result { ok, error } => AwbcRuntimeTypeShape::Variant {
-            owner: AwbcVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Result),
-            arguments: Vec::new(),
-            cases: vec![
-                AwbcVariantCase {
-                    name: inventory.intern_string("Ok"),
-                    payload: Some(intern_runtime_type(
-                        inventory,
-                        &RuntimeCheckedType::Tuple(vec![ok.as_ref().clone()]),
-                    )),
-                },
-                AwbcVariantCase {
-                    name: inventory.intern_string("Err"),
-                    payload: Some(intern_runtime_type(
-                        inventory,
-                        &RuntimeCheckedType::Tuple(vec![error.as_ref().clone()]),
-                    )),
-                },
-            ],
-        },
-        RuntimeCheckedType::Option(item) => AwbcRuntimeTypeShape::Variant {
-            owner: AwbcVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Option),
-            arguments: Vec::new(),
-            cases: vec![
-                AwbcVariantCase {
-                    name: inventory.intern_string("Some"),
-                    payload: Some(intern_runtime_type(
-                        inventory,
-                        &RuntimeCheckedType::Tuple(vec![item.as_ref().clone()]),
-                    )),
-                },
-                AwbcVariantCase {
-                    name: inventory.intern_string("None"),
-                    payload: None,
-                },
-            ],
-        },
-        RuntimeCheckedType::Agent(agent) => AwbcRuntimeTypeShape::Agent(match agent {
-            RuntimeAgentTypeProjection::Probe(result) => {
-                AwbcAgentTypeShape::Probe(intern_runtime_type(inventory, result))
-            }
-            RuntimeAgentTypeProjection::DataShape(result) => {
-                AwbcAgentTypeShape::DataShape(intern_runtime_type(inventory, result))
-            }
-            _ => AwbcAgentTypeShape::Leaf(agent.operational_type()),
-        }),
-    };
-    let semantic_identity = match ty {
-        RuntimeCheckedType::Nominal {
-            semantic_identity, ..
-        }
-        | RuntimeCheckedType::Variant {
-            owner:
-                RuntimeVariantIdentity::Nominal {
-                    semantic_identity, ..
-                },
-            ..
-        } => *semantic_identity,
-        RuntimeCheckedType::Opaque { owner } => owner.semantic_identity(),
-        _ => ty.semantic_identity_digest(),
-    };
-    inventory
-        .intern_semantic_type(semantic_identity, projected)
-        .expect("one checked runtime type has one canonical AWBC shape")
-}
-
-fn intern_variant_type(
-    inventory: &mut AwbcInventory,
-    owner: &RuntimeVariantIdentity,
-    arguments: &[RuntimeCheckedType],
-    cases: &[arcweft_core::pattern::RuntimeCheckedVariantCase],
-) -> AwbcRuntimeTypeShape {
-    AwbcRuntimeTypeShape::Variant {
-        owner: match owner {
-            RuntimeVariantIdentity::Nominal {
-                nominal, layout, ..
-            } => AwbcVariantIdentity::Nominal {
-                public_id: inventory.intern_string(nominal.as_str()),
-                layout: *layout.as_bytes(),
-            },
-            RuntimeVariantIdentity::Builtin(owner) => AwbcVariantIdentity::Builtin(*owner),
-        },
-        arguments: arguments
-            .iter()
-            .map(|argument| intern_runtime_type(inventory, argument))
-            .collect(),
-        cases: cases
-            .iter()
-            .map(|case| AwbcVariantCase {
-                name: inventory.intern_string(&case.name),
-                payload: case
-                    .payload
-                    .as_deref()
-                    .map(|payload| intern_runtime_type(inventory, payload)),
-            })
-            .collect(),
-    }
 }

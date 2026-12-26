@@ -680,7 +680,8 @@ impl<P, U> PreparedCallGraphDelta<P, U> {
     /// code never reconstructs node state from candidate records.
     pub(crate) fn site_states(
         &self,
-    ) -> Result<Box<[(CheckedCallSite, PreparedCallGraphSiteState)]>, CallConstraintInvariant> {
+    ) -> Result<BTreeMap<CheckedCallSite, PreparedCallGraphSiteState>, CallConstraintInvariant>
+    {
         if self.touched_nodes.len() != self.nodes.len()
             || self.touched_sites.len() != self.nodes.len()
             || self
@@ -711,7 +712,7 @@ impl<P, U> PreparedCallGraphDelta<P, U> {
                 return Err(CallConstraintInvariant::MissingOrStalePreparedNode);
             }
         }
-        Ok(rows.into_iter().collect::<Vec<_>>().into_boxed_slice())
+        Ok(rows)
     }
 }
 
@@ -838,7 +839,7 @@ fn canonical_delta_nodes<P, U>(
         {
             return None;
         }
-        if delta
+        delta
             .nodes
             .get(node_id)
             .and_then(|node| match &node.payload {
@@ -851,11 +852,7 @@ fn canonical_delta_nodes<P, U>(
                 PreparedCallNodePayload::SelectedContinuation(_) => None,
                 PreparedCallNodePayload::SelectedTerminal(_)
                 | PreparedCallNodePayload::Unselected(_) => Some(()),
-            })
-            .is_none()
-        {
-            return None;
-        }
+            })?;
     }
     if delta
         .touched_sites
@@ -932,11 +929,10 @@ fn dependency_replay_keys<P, U>(
         .dependencies
         .iter()
         .map(|dependency| {
-            ordinals
-                .get(&dependency.0.node)
-                .copied()
-                .map(DependencyReplayKey::Local)
-                .unwrap_or(DependencyReplayKey::Baseline(dependency.0.node.0))
+            ordinals.get(&dependency.0.node).copied().map_or(
+                DependencyReplayKey::Baseline(dependency.0.node.0),
+                DependencyReplayKey::Local,
+            )
         })
         .collect::<Vec<_>>();
     keys.sort_unstable();
@@ -1655,7 +1651,7 @@ impl<P, U> PreparedCallGraph<P, U> {
                 });
             }
         };
-        if let Err(violation) = self.preflight_active_delta(&active) {
+        if let Err(violation) = self.preflight_active_delta(active) {
             return Err(PreparedCallGraphCloseFailure {
                 violation: violation.into(),
                 checkpoint,
@@ -1697,7 +1693,7 @@ impl<P, U> PreparedCallGraph<P, U> {
                 });
             }
         };
-        if let Err(violation) = self.preflight_active_delta(&active) {
+        if let Err(violation) = self.preflight_active_delta(active) {
             return Err(PreparedCallGraphCloseFailure {
                 violation: violation.into(),
                 checkpoint,
@@ -1738,7 +1734,7 @@ impl<P, U> PreparedCallGraph<P, U> {
                 });
             }
         };
-        if let Err(violation) = self.preflight_active_delta(&active) {
+        if let Err(violation) = self.preflight_active_delta(active) {
             return Err(PreparedCallGraphCloseFailure {
                 violation: violation.into(),
                 checkpoint,

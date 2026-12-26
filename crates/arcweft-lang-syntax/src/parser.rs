@@ -12,6 +12,7 @@ mod declaration;
 #[cfg(test)]
 mod dialogue_expression_tests;
 mod document;
+mod lint_directive;
 pub(crate) use document::parse_document;
 #[cfg(test)]
 pub(crate) use document::parse_document_with_global_count;
@@ -45,7 +46,6 @@ mod pattern_projection;
 mod predicate_proof;
 #[cfg(test)]
 mod predicate_proof_tests;
-pub mod recovery;
 mod resource_grammar;
 #[cfg(test)]
 mod resource_grammar_tests;
@@ -80,9 +80,14 @@ mod view_grammar;
 #[cfg(test)]
 mod view_grammar_tests;
 
+pub use crate::grammar::event::{
+    PendingSyntaxDiagnostic as FragmentDiagnostic, PendingSyntaxEdit as FragmentEdit,
+    PendingSyntaxSuggestion as FragmentSuggestion,
+};
 pub use fragment::{ExpectedToken, ParseCompletion, ParseOptions};
 pub use unbound_fragment::{
-    AttachedFragment, ExpressionFragment, FragmentDiagnostic, FragmentKind, PatternFragment,
-    StatementFragment, TypeFragment, UnboundFragment, parse_expression_fragment,
-    parse_pattern_fragment, parse_statement_fragment, parse_type_fragment,
+    AttachedFragment, ExpressionFragment, FragmentKind, FunctionBodyFragment, FunctionBodyShape,
+    PatternFragment, StatementFragment, TypeFragment, UnboundFragment, parse_expression_fragment,
+    parse_function_body_fragment, parse_pattern_fragment, parse_statement_fragment,
+    parse_type_fragment,
 };

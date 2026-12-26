@@ -121,10 +121,7 @@ fn requests(record: RuntimeValue) -> Vec<LineEffectRequest> {
             message: "message.original".into(),
         },
     ];
-    for profile in [
-        RuntimeAssertionProfile::Always,
-        RuntimeAssertionProfile::DebugOnly,
-    ] {
+    for profile in RuntimeAssertionProfile::ALL {
         effects.push(E::Assert(RuntimeAssertion::new(
             RuntimeAssertionGuardId::try_from_bytes([7; 16]).unwrap(),
             "condition.original".into(),
@@ -302,7 +299,14 @@ fn define(
 #[test]
 fn static_effect_sources_restore_every_kind_optional_role_and_full_semantics() {
     let plan = fixture(2);
-    assert_eq!(effects(&plan).count(), 29);
+    let profiles = effects(&plan)
+        .filter_map(|effect| match effect {
+            LineEffectRequest::Assert(assertion) => Some(assertion.profile()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(profiles, RuntimeAssertionProfile::ALL);
+
     let (mut source, functions) = restore_source(&plan, meter());
     for (function, handle) in plan.function_sites().iter().zip(&functions) {
         define(&plan, &mut source, handle, function);
@@ -432,8 +436,12 @@ fn static_effect_sources_reject_every_truncation_and_malformed_metadata_before_r
                 bad[at..at + 16].fill(0);
                 mutations.push(bad);
                 let mut bad = bytes.clone();
-                bad[at + 16] = 2;
-                mutations.push(bad);
+                for tag in u8::MIN..=u8::MAX {
+                    if !RuntimeAssertionProfile::ALL.iter().any(|p| p.tag() == tag) {
+                        bad[at + 16] = tag;
+                        mutations.push(bad.clone());
+                    }
+                }
             }
             LineEffectRequest::Call(call) => {
                 let mut bad = bytes.clone();
@@ -592,7 +600,9 @@ fn static_effect_sources_preserve_output_prefixes_and_use_the_finite_original_ba
                 .encode_static_source(limits(), &resources(), &mut meter())
                 .unwrap()
                 .append_to(&mut too_small),
-            Err(Error::OutputCapacity { .. })
+            Err(Error::Framing(
+                crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+            ))
         ));
         assert_eq!(too_small, before);
         let mut output = Vec::with_capacity(bytes.len() + 1);

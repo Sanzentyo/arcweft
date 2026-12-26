@@ -10,7 +10,7 @@ use super::declaration::emit_retained_declaration_header;
 use super::expression::emit_expression;
 use super::lexer::{LexToken, typed_entity_reference};
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_open_delimiter, expected, find_matching_close,
+    bump_until, emit_close_delimiter, emit_open_delimiter, find_matching_close,
     find_statement_terminator, token_count, trimmed_end,
 };
 use crate::grammar::budget::GrammarBudget;
@@ -21,7 +21,8 @@ use crate::grammar::declaration_projection::{
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
 use crate::grammar::kinds::{
-    LayerKindSyntaxValue, LayerMemberSyntaxKind, LayerPolicySyntaxValue, SyntaxKind, SyntaxRole,
+    FixedPunctuation, LayerKindSyntaxValue, LayerMemberSyntaxKind, LayerPolicySyntaxValue,
+    SyntaxKind, SyntaxRole,
 };
 use crate::id_ref::{AuthoredIdRoot, SyntaxIdRefSyntax};
 
@@ -61,7 +62,7 @@ fn emit_layer_kind(parser: &mut DocumentParser<'_, '_>) -> (PendingLayerColon, P
     } else {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::COLON.expected(),
             at,
         });
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -138,15 +139,14 @@ fn emit_layer_body(parser: &mut DocumentParser<'_, '_>) -> PendingLayerBodyProje
     }
 
     parser.start(SyntaxKind::LayerBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{");
     let body_end = close.unwrap_or_else(|| token_count(parser));
     let members = emit_layer_members(parser, body_end);
     bump_until(parser, body_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.layer.missing_body_close",
     );
     parser.finish();
@@ -160,7 +160,7 @@ fn emit_missing_body(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::OPEN_BRACE.expected(),
         at,
     });
     parser.finish();
@@ -522,7 +522,7 @@ fn emit_assignment(parser: &mut DocumentParser<'_, '_>) -> PendingLayerAssignmen
     } else {
         let at = parser.current_offset();
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::EQUALS.expected(),
             at,
         });
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(

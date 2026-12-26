@@ -247,9 +247,8 @@ fn effect_fields(zeta_value: String, alpha_value: String, payload_value: String)
             CheckedStatementPayload::EvaluatedEffect(reference) => report
                 .expression(reference.site_root())
                 .and_then(|expression| expression.evaluated_effect())
-                .map(|effect| {
+                .inspect(|effect| {
                     assert_eq!(effect.reference(), *reference);
-                    effect
                 }),
             _ => None,
         })

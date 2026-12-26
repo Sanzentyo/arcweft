@@ -288,11 +288,11 @@ mod tests {
                 .capabilities()
                 .is_available(DesktopFeature::KnownDirectoryGrant)
         );
-        assert!(
+        assert_eq!(
             backend
                 .capabilities()
-                .is_available(DesktopFeature::GlobalPointerObserve)
-                == cfg!(feature = "global-pointer")
+                .is_available(DesktopFeature::GlobalPointerObserve),
+            cfg!(feature = "global-pointer")
         );
     }
 

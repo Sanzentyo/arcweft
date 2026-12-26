@@ -18,8 +18,9 @@ use lsp_types::{
 
 use super::{
     ArcweftLspSession,
-    tests::{TestProject, file_uri, open_text, position_after},
+    tests::{open_text, position_after},
 };
+use crate::test_support::{TestProject, file_uri};
 use crate::{
     config::LspConfig,
     profiles::{
@@ -140,7 +141,7 @@ impl StampMatrixFixture {
             ),
         ] {
             std::fs::write(
-                project.path(&format!("assets/zundamon.awchar/layers/{name}")),
+                project.path(format!("assets/zundamon.awchar/layers/{name}")),
                 image,
             )
             .expect("character image");

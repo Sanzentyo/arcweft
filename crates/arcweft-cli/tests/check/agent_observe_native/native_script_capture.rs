@@ -36,7 +36,7 @@ entry agent @entry.agent.main {{ controller = progressed_viewport }}
             .args(["agent", "script", "run"])
             .arg(&controller)
             .arg("--native-source")
-            .arg(&self.path)
+            .arg(self.path())
             .arg("--entry")
             .arg(self.entry.public_label().as_str())
             .args([

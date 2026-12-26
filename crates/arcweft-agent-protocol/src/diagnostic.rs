@@ -11,6 +11,9 @@ pub struct AgentDiagnostic {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect_id: Option<String>,
+    /// Exact requested target when an observation cannot resolve a capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_scope: Option<crate::image::AgentImageScope>,
     pub message: String,
 }
 

@@ -5,8 +5,8 @@ use arcweft_runtime_codegen::policy::{
 
 use crate::command::{
     BuiltinReplCommandHandler, CodegenCommand, ReplCommand, ReplCommandContext,
-    ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplCommandEffect, ReplCommandEvidence,
-    ReplCommandHandler, ReplCommandResult, ReplCommandStatus, ReplCommandTarget, WarmCommand,
+    ReplCommandEvidence, ReplCommandHandler, ReplCommandResult, ReplCommandStatus,
+    ReplCommandTarget, WarmCommand,
 };
 use crate::{
     ReplCellId, ReplExecutableSnapshot, ReplGenerationEvidence, ReplGenerationId, ReplSession,
@@ -227,7 +227,7 @@ impl ReplTierPolicy {
             self.codegen.preferred.as_str(),
             self.codegen.allow_vm_fallback,
             self.codegen.optimization.as_str(),
-            &self.codegen.target.triple,
+            self.codegen.target.triple,
             backends
         )
     }
@@ -626,6 +626,9 @@ where
         context: &mut ReplCommandContext<'_>,
         command: ReplCommand,
     ) -> ReplCommandResult {
+        if let Some(rejected) = context.reject_command_if_read_only(&command) {
+            return rejected;
+        }
         match command {
             ReplCommand::Warm(command) => self.handle_warm(context, command),
             ReplCommand::Codegen(command) => self.handle_codegen(context, command),
@@ -641,12 +644,6 @@ impl<H> ReplTierCommandHandler<H> {
         command: WarmCommand,
     ) -> ReplCommandResult {
         let command_id = context.allocate_command_id();
-        if !context
-            .trace_policy()
-            .permits_command(ReplCommandEffect::BackgroundMutation)
-        {
-            return read_only_rejected(command_id, ":warm");
-        }
         let request_id = self.manager.allocate_request_id();
         let snapshot = context.session().executable_snapshot();
         let generation = context.session().generation_evidence();
@@ -676,12 +673,6 @@ impl<H> ReplTierCommandHandler<H> {
         _command: CodegenCommand,
     ) -> ReplCommandResult {
         let command_id = context.allocate_command_id();
-        if !context
-            .trace_policy()
-            .permits_command(ReplCommandEffect::BackgroundMutation)
-        {
-            return read_only_rejected(command_id, ":codegen");
-        }
         let generation = context.session().generation_evidence();
         let invalidations = self.manager.collect_invalidations(context.session());
         let status = self.manager.codegen_status(true, &invalidations);
@@ -762,18 +753,4 @@ fn invalidation_reason_label(reason: ReplTierInvalidationReason) -> &'static str
         ReplTierInvalidationReason::GenerationChanged => "generation_changed",
         ReplTierInvalidationReason::TierStatusRecorded => "tier_status_recorded",
     }
-}
-
-fn read_only_rejected(
-    command_id: crate::command::ReplCommandId,
-    command: &str,
-) -> ReplCommandResult {
-    ReplCommandResult::rejected(
-        command_id,
-        ReplCommandEvidence::Empty,
-        ReplCommandDiagnostic::error(
-            ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
-            format!("read-only trace mode rejects mutating command `{command}`"),
-        ),
-    )
 }

@@ -6,6 +6,7 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright";
+import { assertNoPlayerFailure } from "../tests/player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "../tests/manual-logical-clock.mjs";
 
 const mime = new Map([
@@ -46,7 +47,7 @@ async function startServer(bundle) {
 
 async function readState(page) {
   const state = await page.evaluate(() => ({
-    fatal: window.__arcweftFatal?.message,
+    fatal: window.__arcweftFatal,
     tick: window.__arcweftLastObservation?.logical_tick,
     images: window.__arcweftLastFrameObservation?.images?.map((image) => ({
       id: image.authored_id, opacity_milli: image.opacity_milli,
@@ -57,7 +58,7 @@ async function readState(page) {
       bounds: item.owner?.object_bounds,
     })),
   }));
-  if (state.fatal) throw new Error(state.fatal);
+  assertNoPlayerFailure(state.fatal);
   if (!state.text) throw new Error("The player has no prepared frame");
   return state;
 }

@@ -296,6 +296,26 @@ fn specialization_sources_preserve_types_constant_and_bound_lengths_effects_stat
 }
 
 #[test]
+fn specialization_effects_share_the_enclosing_source_block_budget() {
+    let plan = fixture();
+    let bytes = encode(&plan);
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
+    let mut bank = TaskSemanticMeter::new(work, u64::MAX);
+    let encoding = plan
+        .prepare_specialization_sources_encoding(limits(&plan), &mut bank)
+        .unwrap();
+    assert_eq!(encoding.encoded_bytes(), bytes.len());
+    assert_eq!(bank.totals(), (work, 0));
+
+    let mut bank = TaskSemanticMeter::new(work - 1, u64::MAX);
+    assert!(
+        plan.prepare_specialization_sources_encoding(limits(&plan), &mut bank)
+            .is_err()
+    );
+    assert_eq!(bank.status(), Err(TaskSemanticEncodingError::SemanticWork));
+}
+
+#[test]
 fn specialization_source_combined_limits_and_prefix_capacity_are_exact() {
     let plan = fixture();
     let bytes = encode(&plan);
@@ -421,7 +441,9 @@ fn specialization_sources_reject_truncation_tags_ordinals_namespaces_refs_and_fo
     let (mut source, _, _) = construction(&plan);
     assert!(matches!(
         source.preflight_specialization_sources(&bad, limits(&plan)),
-        Err(Error::Trailing)
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
 }
 
@@ -443,6 +465,7 @@ fn late_effect_owner_failure_poisons_the_original_context_after_an_earlier_real_
                 decision_nodes: 100,
                 overrides: 100,
             },
+            None,
         )
         .unwrap();
     let mut frame = Vec::with_capacity(prepared.encoded_bytes());
@@ -560,7 +583,10 @@ fn specialization_empty_source_and_original_work_failure_do_not_allocate_relatio
     let (mut source, _, _) = graph::source_with_meter(
         &plan,
         &graph::encode(&plan),
-        TaskSemanticMeter::new(prelude_work + 3 * bytes.len() as u64 - 1, u64::MAX),
+        TaskSemanticMeter::new(
+            prelude_work + 3 * (bytes.len() as u64).div_ceil(32) - 1,
+            u64::MAX,
+        ),
     );
     assert!(source.meter.status().is_ok());
     let first = source

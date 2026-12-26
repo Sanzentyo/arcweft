@@ -383,14 +383,26 @@ flow main() -> i64 { return 0i64 }
 "#,
     )
     .expect_err("retirement transfers the affine handle");
+    use arcweft_lang_sema::final_analysis::{CheckedLocalUseError, FinalSemanticAnalysisError};
+    let failure = error.project().semantic_error().unwrap();
     assert!(
-        error.project().diagnostics().iter().any(|diagnostic| {
-            diagnostic
+        matches!(
+            failure,
+            FinalSemanticAnalysisError::LocalUse(CheckedLocalUseError::Unavailable { .. })
+        ),
+        "{failure:?}"
+    );
+    let diagnostic = error
+        .project()
+        .diagnostics()
+        .iter()
+        .find(|issue| {
+            issue
                 .diagnostic()
                 .code()
-                .is_some_and(|code| code.as_str() == "sema.final_analysis")
-                && diagnostic.diagnostic().message().contains("unavailable")
-        }),
-        "{error:?}"
-    );
+                .is_some_and(|code| code.as_str() == failure.diagnostic_code())
+        })
+        .unwrap();
+    let span = diagnostic.diagnostic().labels()[0].span();
+    assert!(span.range().end() > span.range().start());
 }

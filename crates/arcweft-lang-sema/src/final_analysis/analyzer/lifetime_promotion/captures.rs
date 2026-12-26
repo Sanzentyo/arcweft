@@ -32,28 +32,20 @@ use crate::{
     types::{TypeKind, TypeProjectionError},
 };
 
-#[path = "captures/invocation.rs"]
 mod invocation;
 
-#[path = "captures/bindings.rs"]
 mod bindings;
 
-#[path = "captures/continuation.rs"]
 mod continuation;
 
-#[path = "captures/inputs.rs"]
 mod inputs;
 
-#[path = "captures/localization.rs"]
 mod localization;
 
-#[path = "captures/projection.rs"]
 mod projection;
 
-#[path = "captures/worklist.rs"]
 mod worklist;
 
-#[path = "captures/structural.rs"]
 mod structural;
 
 use self::invocation::StorageLexicalSite;
@@ -695,7 +687,7 @@ impl Analyzer<'_, '_, '_> {
         // the caller's fact transaction before demanding its result sites.
         let expected = self.registered_callable_result(declaration)?;
         let yields = self
-            .check_function_body_type(context, module, body, &expected)
+            .check_function_body_type(context, module, body, function.return_type(), &expected)
             .map_err(|error| error.into_public(*tail))?;
         if yields != 0 {
             return Err(FinalSemanticAnalysisError::InvalidFunctionExecution { owner: item });

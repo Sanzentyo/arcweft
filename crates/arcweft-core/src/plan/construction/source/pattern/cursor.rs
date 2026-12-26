@@ -64,7 +64,7 @@ pub(super) enum Kind<'a> {
     Tuple(usize),
     Or(usize),
     Record {
-        fields: &'a [u8],
+        fields: &'a [[u8; 4]],
         rest: WireRest,
     },
     Sequence {
@@ -83,7 +83,7 @@ impl Kind<'_> {
     pub(super) fn children(&self) -> usize {
         match self {
             Self::Tuple(n) | Self::Or(n) | Self::Sequence { items: n, .. } => *n,
-            Self::Record { fields, .. } => fields.len() / 4,
+            Self::Record { fields, .. } => fields.len(),
             Self::Variant { payload, .. } => usize::from(*payload),
             Self::Whole(_) => 1,
             Self::Bind { .. }
@@ -101,36 +101,9 @@ impl Kind<'_> {
     }
 }
 
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    pub(super) offset: usize,
-    limits: RuntimePatternSourceLimits,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error, RuntimePatternSourceLimits>;
 
 impl<'a> Cursor<'a> {
-    pub(super) fn new(bytes: &'a [u8], limits: RuntimePatternSourceLimits) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            limits,
-        }
-    }
-    fn slice(&mut self, length: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(length).ok_or(Error::Arithmetic)?;
-        let bytes = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(bytes)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.slice(1)?[0])
-    }
-    fn u32(&mut self) -> Result<u32, Error> {
-        Ok(u32::from_le_bytes(
-            self.slice(4)?.try_into().expect("four source bytes"),
-        ))
-    }
     fn boolean(&mut self) -> Result<bool, Error> {
         match self.byte()? {
             0 => Ok(false),
@@ -152,7 +125,7 @@ impl<'a> Cursor<'a> {
     }
     fn literal(&mut self) -> Result<&'a [u8], Error> {
         let length = self.u32()? as usize;
-        self.slice(length)
+        self.raw(length)
     }
     fn rest(&mut self) -> Result<WireRest, Error> {
         Ok(match self.byte()? {
@@ -163,7 +136,7 @@ impl<'a> Cursor<'a> {
         })
     }
     pub(super) fn header(&mut self) -> Result<usize, Error> {
-        if self.slice(DOMAIN.len())? != DOMAIN {
+        if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(Error::Domain);
         }
         let actual = self.byte()?;
@@ -202,9 +175,9 @@ impl<'a> Cursor<'a> {
             }
             Tag::Record => {
                 let count = self.count()?;
-                let fields = self.slice(count.checked_mul(4).ok_or(Error::Arithmetic)?)?;
-                for field in fields.chunks_exact(4) {
-                    let actual = u32::from_le_bytes(field.try_into().expect("source field width"));
+                let fields = self.words(count)?;
+                for &field in fields {
+                    let actual = u32::from_le_bytes(field);
                     reference("record field", actual, u32::MAX as usize)?;
                 }
                 Kind::Record {
@@ -224,13 +197,5 @@ impl<'a> Cursor<'a> {
             Tag::Typed => Kind::Typed(self.local()?),
         };
         Ok(Row { ty, kind })
-    }
-    pub(super) fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

@@ -70,10 +70,6 @@ impl PreparedTypedBindingPattern {
         &self.scrutinee
     }
 
-    pub(crate) const fn annotation(&self) -> TypeId {
-        self.annotation
-    }
-
     pub(in crate::final_analysis) fn seal(
         &self,
         resolved_types: &BTreeMap<TypeId, TypeKind>,

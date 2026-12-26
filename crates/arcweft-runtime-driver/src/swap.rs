@@ -567,8 +567,14 @@ impl SwapCompatibility {
         !matches!(self, Self::ContentOnly)
     }
 
+    /// An in-flight executor keeps its issuing program across content swaps
+    /// and across code changes that require a parallel entry generation.
     pub const fn keeps_old_generation(self) -> bool {
-        matches!(self, Self::CodeGenerational)
+        matches!(self, Self::ContentOnly | Self::CodeGenerational)
+    }
+
+    pub const fn replaces_executable(self) -> bool {
+        matches!(self, Self::CodeCompatible)
     }
 
     pub const fn from_patch_compatibility(compatibility: PatchCompatibility) -> Self {

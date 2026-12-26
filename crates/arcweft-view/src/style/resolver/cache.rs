@@ -239,8 +239,7 @@ pub(super) fn computed_revision(
     for facts in &key.facts {
         revision ^= facts
             .target
-            .map(|target| u64::from(target.semantic_tag()))
-            .unwrap_or(u64::MAX);
+            .map_or(u64::MAX, |target| u64::from(target.semantic_tag()));
         revision = revision.wrapping_mul(0x0000_0100_0000_01b3);
         for part in [
             facts

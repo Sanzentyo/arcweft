@@ -119,8 +119,7 @@ impl RuntimeCheckedType {
                 Self::Never
                 | Self::Unit
                 | Self::Bool
-                | Self::F32
-                | Self::F64
+                | Self::Float(_)
                 | Self::String
                 | Self::Color
                 | Self::Char

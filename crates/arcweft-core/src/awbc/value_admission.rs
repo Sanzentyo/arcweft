@@ -15,13 +15,15 @@ use crate::entry::{
 };
 use crate::pattern::{RuntimeOpaqueTypeAdmission, RuntimeVariantIdentity};
 use crate::plan::RuntimeAgentTypeProjection;
-use crate::program_types::RuntimeValueTypeContext;
+use crate::program_types::{CallableValueRelation, RuntimeValueTypeContext};
+#[cfg(test)]
+use crate::value::RuntimeIterator;
 use crate::value::{
-    RuntimeIterator, RuntimeRange, RuntimeRangeIterator, RuntimeReductionProducer,
-    RuntimeScalarView as Scalar, RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView as View,
+    RuntimeRange, RuntimeRangeIterator, RuntimeReductionProducer, RuntimeScalarView as Scalar,
+    RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView as View,
 };
 
-/// Failure to admit a finite persistent value under an executable program type.
+/// Failure to admit a value under an executable program type and encoding.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum AwbcValueAdmissionError {
     #[error("AWBC program has no runtime type {ty:?}")]
@@ -86,43 +88,35 @@ impl AwbcProgram {
         value: View<'_>,
         limits: RuntimeSchemaLimits,
     ) -> Result<(), AwbcValueAdmissionError> {
-        let row = self
-            .runtime_types
-            .get(ty.index())
-            .ok_or(AwbcValueAdmissionError::UnknownType { ty })?;
-        let binding = value
-            .construction_instantiation()
-            .filter(|(identity, _)| !row.scope().is_root() && *identity == row.semantic_identity())
-            .map(|(_, binding)| binding);
-        crate::program_types::RuntimeFunctionEffectInstantiation::with_value_relation(
-            self,
-            ValueAdmissionOrigin::Live,
-            binding,
+        self.with_bound_value(
+            ty,
+            value,
             &ValidationWork::new(limits),
-            |context| {
-                let mut validation = AwbcValueValidation {
-                    program: self,
-                    work: context.validation_work(),
-                    origin: ValueAdmissionOrigin::Live,
-                    context,
-                };
-                value_encoding::validate_live_view(
-                    value,
-                    limits,
-                    &mut validation,
-                    Expected::Type(ty),
-                )
+            ValueAdmissionOrigin::Live,
+            |validation, expected| {
+                value_encoding::validate_live_view(value, limits, validation, expected)
             },
         )
-        .map_err(|source| AwbcValueAdmissionError::Value { ty, source })?
-        .ok_or_else(|| AwbcValueAdmissionError::Value {
+    }
+
+    /// A closed constant is an executable literal. Hash the exact same
+    /// typed traversal that checks its layout and resource limits.
+    pub(super) fn const_value_digest(
+        &self,
+        ty: AwbcTypeId,
+        value: &RuntimeValue,
+        limits: RuntimeSchemaLimits,
+    ) -> Result<RuntimeValueDigest, AwbcValueAdmissionError> {
+        let value = value.view();
+        self.with_bound_value(
             ty,
-            source: RuntimeSchemaError::Type {
-                path: "$".to_owned(),
-                expected: "admitted AWBC type binding",
-                actual: value.type_name(),
+            value,
+            &ValidationWork::new(limits),
+            ValueAdmissionOrigin::Live,
+            |validation, expected| {
+                value_encoding::validate_and_hash_const(value, limits, validation, expected)
             },
-        })
+        )
     }
 
     /// Validates a decoded private snapshot candidate before publication.
@@ -147,7 +141,22 @@ impl AwbcProgram {
         work: &ValidationWork,
         origin: ValueAdmissionOrigin,
     ) -> Result<(), AwbcValueAdmissionError> {
-        let limits = work.limits();
+        self.with_bound_value(ty, value, work, origin, |validation, expected| {
+            value_encoding::validate_snapshot_view(value, work.limits(), validation, expected)
+        })
+    }
+
+    fn with_bound_value<R>(
+        &self,
+        ty: AwbcTypeId,
+        value: View<'_>,
+        work: &ValidationWork,
+        origin: ValueAdmissionOrigin,
+        inspect: impl FnOnce(
+            &mut AwbcValueValidation<'_, &mut CallableValueRelation<'_, '_, Self>>,
+            Expected,
+        ) -> Result<R, RuntimeSchemaError>,
+    ) -> Result<R, AwbcValueAdmissionError> {
         let row = self
             .runtime_types
             .get(ty.index())
@@ -168,12 +177,7 @@ impl AwbcProgram {
                     origin,
                     context,
                 };
-                value_encoding::validate_snapshot_view(
-                    value,
-                    limits,
-                    &mut validation,
-                    Expected::Type(ty),
-                )
+                inspect(&mut validation, Expected::Type(ty))
             },
         )
         .map_err(|source| AwbcValueAdmissionError::Value { ty, source })?
@@ -441,8 +445,26 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<AwbcTypeId>> AwbcValue
         match (row.shape(), value) {
             (Type::Unit, View::Scalar(Scalar::Unit))
             | (Type::Bool, View::Scalar(Scalar::Bool(_)))
-            | (Type::F32, View::Scalar(Scalar::F32(_)))
-            | (Type::F64, View::Scalar(Scalar::F64(_)))
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F16),
+                View::Scalar(Scalar::F16(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::BF16),
+                View::Scalar(Scalar::BF16(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F128),
+                View::Scalar(Scalar::F128(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F32),
+                View::Scalar(Scalar::F32(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F64),
+                View::Scalar(Scalar::F64(_)),
+            )
             | (Type::String, View::Scalar(Scalar::String(_)))
             | (Type::Color, View::Scalar(Scalar::Color(_)))
             | (Type::Char, View::Scalar(Scalar::Char(_)))
@@ -453,9 +475,7 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<AwbcTypeId>> AwbcValue
             {
                 Ok(Children::None)
             }
-            (shape, View::DenseNumeric(actual))
-                if shape.dense_numeric_type() == Some(actual.ty()) =>
-            {
+            (Type::DenseNumeric(ty), View::DenseNumeric(actual)) if *ty == actual.ty() => {
                 Ok(Children::None)
             }
             (Type::Int(kind), View::Scalar(Scalar::Int(actual)))
@@ -495,7 +515,7 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<AwbcTypeId>> AwbcValue
             (Type::AgentValue, value) if value.is_agent_value_node() => {
                 Ok(Children::Repeated(Expected::Type(ty)))
             }
-            (Type::Bytes { .. }, View::Sequence(_)) => Ok(Children::Repeated(Expected::Byte)),
+            (Type::Bytes, View::Sequence(_)) => Ok(Children::Repeated(Expected::Byte)),
             (Type::Sequence { item, .. }, View::Sequence(_)) => {
                 Ok(Children::Repeated(Expected::Type(*item)))
             }

@@ -7,10 +7,9 @@ use arcweft_lang_hir::{
     leaf::{HirPath, HirPathRoot, HirPathSegment},
 };
 use arcweft_lang_sema::dialogue_view::{
-    DIALOGUE_CHARACTER_TYPE, DialogueCharacterProjection, DialogueProjectionCoordinate,
-    STANDARD_DIALOGUE_VIEW_TYPE,
+    DIALOGUE_CHARACTER_TYPE, STANDARD_DIALOGUE_VIEW_TYPE, dialogue_character_fields,
+    dialogue_view_fields,
 };
-use arcweft_lang_sema::types::TypeKind;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,44 +18,18 @@ pub(crate) struct DialogueViewTypeMetadata {
 }
 
 impl DialogueViewTypeMetadata {
-    pub(crate) fn fields() -> [(&'static str, TypeKind); 6] {
-        [
-            (
-                "character",
-                TypeKind::Named(DIALOGUE_CHARACTER_TYPE.to_owned()),
-            ),
-            projection_field(DialogueProjectionCoordinate::Content),
-            projection_field(DialogueProjectionCoordinate::Occurrence),
-            projection_field(DialogueProjectionCoordinate::Stage),
-            projection_field(DialogueProjectionCoordinate::Reveal),
-            projection_field(DialogueProjectionCoordinate::PrimaryAction),
-        ]
-    }
-
-    pub(crate) fn character_fields() -> [(&'static str, TypeKind); 2] {
-        [
-            DialogueCharacterProjection::Id,
-            DialogueCharacterProjection::DisplayName,
-        ]
-        .map(|projection| (projection.field(), projection.value_type()))
-    }
-
     pub(crate) fn declaration(&self) -> String {
-        let fields = Self::fields()
-            .map(|(field, ty)| format!("    {field}: {}", type_label(&ty)))
+        let fields = dialogue_view_fields()
+            .map(|(field, ty)| format!("    {field}: {ty}"))
             .join("\n");
-        let character_fields = Self::character_fields()
-            .map(|(field, ty)| format!("    {field}: {}", type_label(&ty)))
+        let character_fields = dialogue_character_fields()
+            .map(|(field, ty)| format!("    {field}: {ty}"))
             .join("\n");
         format!(
             "pub struct {DIALOGUE_CHARACTER_TYPE} {{\n{character_fields}\n}}\n\n#[dialogue_view]\npub struct {} {{\n{fields}\n}}",
             self.name
         )
     }
-}
-
-fn projection_field(projection: DialogueProjectionCoordinate) -> (&'static str, TypeKind) {
-    (projection.field(), projection.value_type())
 }
 
 pub(crate) fn dialogue_view_types(
@@ -119,18 +92,10 @@ fn is_dialogue_view_attribute(path: &HirPath) -> bool {
     )
 }
 
-fn type_label(ty: &TypeKind) -> String {
-    match ty {
-        TypeKind::String => "String".to_owned(),
-        TypeKind::Named(name) => name.clone(),
-        other => format!("{other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
     use arcweft_lang_sema::dialogue_view::STANDARD_DIALOGUE_VIEW_TYPE;
-    use arcweft_runtime_host::RuntimeHostRunnerKind;
 
     use super::{LspProfile, dialogue_view_types};
 

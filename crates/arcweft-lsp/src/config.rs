@@ -1,4 +1,4 @@
-use arcweft_runtime_host::RuntimeHostRunnerKind;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 
 /// Static server configuration supplied by the embedding process.
 #[derive(Clone, Debug, Eq, PartialEq)]

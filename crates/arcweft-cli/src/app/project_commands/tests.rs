@@ -1,10 +1,10 @@
 use super::{
-    CompileEmit, ProfileOptions, ProjectBuildPersistentReuseEvidence, ProjectCommandReport,
-    ProjectCommandSession, RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION,
-    compile_accepted_project_runtime_plan, compile_project_command,
-    compile_project_command_in_session, decode_runtime_plan_artifact, encode_runtime_plan_artifact,
-    project_build_artifact_key, project_build_input_digest, project_cache_root,
-    read_cached_project_bundle, runtime_plan_fingerprint, write_project_build_artifacts,
+    CompileEmit, NoProjectCompileCache, ProfileOptions, ProjectBuildPersistentReuseEvidence,
+    ProjectCommandReport, ProjectCommandSession, ProjectCompileRequest,
+    RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION, RuntimePlanArtifactEnvelope, RuntimePlanArtifactError,
+    compile_accepted_project_runtime_plan, project_build_artifact_key, project_build_input_digest,
+    project_cache_root, read_cached_project_bundle, runtime_artifact_fingerprint,
+    write_project_build_artifacts,
 };
 use arcweft_bundle::{ArcweftBundle, BundleFormat};
 use arcweft_compiler::incremental::runtime_plan_artifact_key;
@@ -53,34 +53,41 @@ fn compile_emit_owns_output_path_policy() {
 #[test]
 fn runtime_plan_cache_envelope_rejects_wrong_schema_and_fingerprint() {
     let key = runtime_plan_test_key("accepted");
-    let encoded =
-        encode_runtime_plan_artifact(key).expect("canonical runtime plan receipt encodes");
-    let decoded =
-        decode_runtime_plan_artifact(key, &encoded).expect("canonical runtime plan decodes");
+    let receipt = RuntimePlanArtifactEnvelope::for_key(key).unwrap();
+    let encoded = receipt.encode().unwrap();
+    let decoded = RuntimePlanArtifactEnvelope::decode(key, &encoded).unwrap();
+    assert_eq!(decoded, receipt);
     assert_eq!(decoded.schema_version, RUNTIME_PLAN_ARTIFACT_SCHEMA_VERSION);
+    assert_eq!(
+        decoded.artifact_fingerprint.as_bytes(),
+        &key.digest().as_bytes()
+    );
 
     let mut wrong_schema: serde_json::Value =
         serde_json::from_slice(&encoded).expect("runtime plan JSON");
     wrong_schema["schema_version"] = serde_json::json!(0);
     let wrong_schema = serde_json::to_vec(&wrong_schema).expect("wrong-schema JSON");
-    assert!(
-        decode_runtime_plan_artifact(key, &wrong_schema)
-            .expect_err("old runtime-plan schema must be rejected")
-            .contains("unsupported runtime-plan artifact schema")
-    );
+    assert!(matches!(
+        RuntimePlanArtifactEnvelope::decode(key, &wrong_schema),
+        Err(RuntimePlanArtifactError::UnsupportedSchema { actual: 0 })
+    ));
 
     let foreign = runtime_plan_test_key("foreign");
-    assert!(
-        decode_runtime_plan_artifact(foreign, &encoded)
-            .expect_err("foreign artifact key must not join cached plan")
-            .contains("fingerprint does not match")
-    );
+    assert!(matches!(
+        RuntimePlanArtifactEnvelope::decode(foreign, &encoded),
+        Err(RuntimePlanArtifactError::FingerprintMismatch { expected, actual })
+            if expected.as_bytes() == &foreign.digest().as_bytes()
+                && actual == receipt.artifact_fingerprint
+    ));
 
     let mut zero_fingerprint: serde_json::Value =
         serde_json::from_slice(&encoded).expect("runtime plan JSON");
     zero_fingerprint["artifact_fingerprint"] = serde_json::json!(vec![0_u8; 32]);
     let zero_fingerprint = serde_json::to_vec(&zero_fingerprint).expect("zero-fingerprint JSON");
-    assert!(decode_runtime_plan_artifact(key, &zero_fingerprint).is_err());
+    assert!(matches!(
+        RuntimePlanArtifactEnvelope::decode(key, &zero_fingerprint),
+        Err(RuntimePlanArtifactError::Json(error)) if error.is_data()
+    ));
 }
 
 fn runtime_plan_test_key(source: &str) -> RuntimePlanArtifactKey {
@@ -142,22 +149,44 @@ return "done"
         manifest: root.join("arcw.toml"),
     };
 
-    let dev =
-        compile_project_command(&profile, VerificationMode::Dev).expect("dev project compiles");
+    let dev = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("dev project compiles");
+    let flow = dev
+        .compiled
+        .analysis_lease()
+        .semantic_index()
+        .flow_control_summaries()
+        .keys()
+        .find(|flow| flow.public_id().as_str() == "flow.opening")
+        .expect("declared opening flow")
+        .canonical_key();
+    let expected_id = format!("diagnostic.release.dynamic_goto.{flow}");
     assert!(
-        !dev.verification
+        dev.verification
             .diagnostics
             .iter()
-            .any(|diagnostic| { diagnostic.id.starts_with("diagnostic.release.dynamic_goto") })
+            .all(|diagnostic| diagnostic.id != expected_id)
     );
-    let release = compile_project_command(&profile, VerificationMode::Release)
+    let release = ProjectCompileRequest::new(&profile, VerificationMode::Release, false)
+        .compile(&mut NoProjectCompileCache)
         .expect("release project compiles before release diagnostics");
 
     assert!(release.verification.has_errors());
-    assert!(release.verification.diagnostics.iter().any(|diagnostic| {
-        diagnostic.id.starts_with("diagnostic.release.dynamic_goto")
-            && diagnostic.message.contains("flow.opening")
-    }));
+    let mut dynamic = release
+        .verification
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .id
+                .starts_with("diagnostic.release.dynamic_goto.")
+        });
+    let diagnostic = dynamic.next().expect("dynamic opening transfer");
+    assert_eq!(diagnostic.id, expected_id);
+    assert_eq!(diagnostic.severity, super::Severity::Error);
+    assert_eq!(diagnostic.related_ids, [flow]);
+    assert!(dynamic.next().is_none());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -175,8 +204,10 @@ return "support"
     )
     .expect("support module writes");
 
-    let state = compile_project_command(&profile, VerificationMode::Dev).expect("project compiles");
-    let report = ProjectCommandReport::from_state(&state);
+    let state = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("project compiles");
+    let report = ProjectCommandReport::from_state(&state).expect("portable project report");
 
     assert_eq!(report.modules.len(), 2);
     assert_eq!(report.flows, 3);
@@ -191,8 +222,9 @@ return "support"
 fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
     let (root, profile) = cache_test_project("persistent-query-evidence");
     let target_root = root.join("target").join("debug");
-    let first =
-        compile_project_command(&profile, VerificationMode::Dev).expect("first project compiles");
+    let first = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("first project compiles");
     let mut phases = Vec::new();
     let lowered = compile_accepted_project_runtime_plan(
         first.loaded.sources(),
@@ -206,11 +238,11 @@ fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
         Arc::ptr_eq(&lowered.compiled, &first.compiled),
         "runtime-product lowering must retain the exact accepted CompiledProject Arc"
     );
-    let first_report = ProjectCommandReport::from_state(&first);
+    let first_report = ProjectCommandReport::from_state(&first).expect("portable project report");
     let first_artifacts = write_project_build_artifacts(&first, &first_report, &target_root)
         .expect("first artifacts write");
     let runtime_plan_key = runtime_plan_artifact_key(&first.snapshot, &first.compiled);
-    let runtime_plan = decode_runtime_plan_artifact(
+    let runtime_plan = RuntimePlanArtifactEnvelope::decode(
         runtime_plan_key,
         &fs::read(&first_artifacts.plan_path).expect("runtime-plan artifact reads"),
     )
@@ -218,8 +250,8 @@ fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
     let bundle =
         ArcweftBundle::from_format_slice(BundleFormat::Awfb, &first_artifacts.bundle_bytes)
             .expect("project build AWFB decodes");
-    let expected_runtime_artifact =
-        runtime_plan_fingerprint(runtime_plan_key).expect("canonical runtime artifact identity");
+    let expected_runtime_artifact = runtime_artifact_fingerprint(runtime_plan_key)
+        .expect("canonical runtime artifact identity");
     assert_eq!(runtime_plan.artifact_fingerprint, expected_runtime_artifact);
     assert_eq!(
         bundle.manifest.runtime.artifact_fingerprint, expected_runtime_artifact,
@@ -230,7 +262,7 @@ fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
         QueryKind::BundleIndex,
         QueryKind::BundleIndex.artifact_kind(),
         "program-awfb",
-        project_build_input_digest(&first).expect("project build input digest"),
+        project_build_input_digest(&first, runtime_plan_key, &bundle.virtual_files),
     );
     assert!(
         read_cached_project_bundle(
@@ -245,7 +277,7 @@ fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
         read_cached_project_bundle(
             &first_artifacts.cache_root,
             bundle_key,
-            runtime_plan_fingerprint(runtime_plan_test_key("foreign"))
+            runtime_artifact_fingerprint(runtime_plan_test_key("foreign"))
                 .expect("foreign runtime artifact identity"),
         )
         .is_none(),
@@ -270,13 +302,14 @@ fn cache_build_writes_persistent_query_evidence_and_preserves_awfb_root() {
             )
     }));
 
-    let second =
-        compile_project_command(&profile, VerificationMode::Dev).expect("second project compiles");
-    let second_report = ProjectCommandReport::from_state(&second);
+    let second = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("second project compiles");
+    let second_report = ProjectCommandReport::from_state(&second).expect("portable project report");
     let second_artifacts = write_project_build_artifacts(&second, &second_report, &target_root)
         .expect("second artifacts write");
     let second_runtime_plan_key = runtime_plan_artifact_key(&second.snapshot, &second.compiled);
-    let second_runtime_plan = decode_runtime_plan_artifact(
+    let second_runtime_plan = RuntimePlanArtifactEnvelope::decode(
         second_runtime_plan_key,
         &fs::read(&second_artifacts.plan_path).expect("second runtime-plan artifact reads"),
     )
@@ -342,29 +375,19 @@ fn cache_watch_in_memory_hits_take_precedence_over_corrupt_disk_records() {
     let session = Arc::new(Mutex::new(
         ProjectCommandSession::try_new().expect("project command session"),
     ));
-    let first = compile_project_command_in_session(
-        &profile,
-        VerificationMode::Dev,
-        &mut compile_cache,
-        Arc::clone(&session),
-        None,
-    )
-    .expect("first watch build compiles");
-    let first_report = ProjectCommandReport::from_state(&first);
+    let first = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile_in_session(&mut compile_cache, Arc::clone(&session), None)
+        .expect("first watch build compiles");
+    let first_report = ProjectCommandReport::from_state(&first).expect("portable project report");
     write_project_build_artifacts(&first, &first_report, &target_root)
         .expect("first watch artifacts write");
     corrupt_persistent_query_records(&project_cache_root(&target_root));
     let mut selection = first.selection.clone();
     selection.refresh().expect("project selection reloads");
 
-    let second = compile_project_command_in_session(
-        &profile,
-        VerificationMode::Dev,
-        &mut compile_cache,
-        session,
-        Some(selection),
-    )
-    .expect("second watch build compiles");
+    let second = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile_in_session(&mut compile_cache, session, Some(selection))
+        .expect("second watch build compiles");
     assert!(
         second
             .compiled
@@ -373,7 +396,7 @@ fn cache_watch_in_memory_hits_take_precedence_over_corrupt_disk_records() {
             .iter()
             .all(|unit| unit.cache_status().is_hit())
     );
-    let second_report = ProjectCommandReport::from_state(&second);
+    let second_report = ProjectCommandReport::from_state(&second).expect("portable project report");
     let second_artifacts = write_project_build_artifacts(&second, &second_report, &target_root)
         .expect("second watch artifacts write");
     assert!(second_artifacts.snapshot.queries().iter().any(|query| {
@@ -397,16 +420,18 @@ fn cache_watch_in_memory_hits_take_precedence_over_corrupt_disk_records() {
 fn cache_clean_build_records_corrupt_object_rebuild_reason() {
     let (root, profile) = cache_test_project("corrupt-object-rebuild");
     let target_root = root.join("target").join("debug");
-    let first =
-        compile_project_command(&profile, VerificationMode::Dev).expect("first project compiles");
-    let first_report = ProjectCommandReport::from_state(&first);
+    let first = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("first project compiles");
+    let first_report = ProjectCommandReport::from_state(&first).expect("portable project report");
     write_project_build_artifacts(&first, &first_report, &target_root)
         .expect("first artifacts write");
     corrupt_persistent_query_objects(&project_cache_root(&target_root));
 
-    let second =
-        compile_project_command(&profile, VerificationMode::Dev).expect("second project compiles");
-    let second_report = ProjectCommandReport::from_state(&second);
+    let second = ProjectCompileRequest::new(&profile, VerificationMode::Dev, false)
+        .compile(&mut NoProjectCompileCache)
+        .expect("second project compiles");
+    let second_report = ProjectCommandReport::from_state(&second).expect("portable project report");
     let second_artifacts = write_project_build_artifacts(&second, &second_report, &target_root)
         .expect("second artifacts write");
     assert!(second_artifacts.snapshot.queries().iter().any(|query| {

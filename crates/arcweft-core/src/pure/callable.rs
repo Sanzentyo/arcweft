@@ -8,8 +8,8 @@ use crate::plan::RuntimeFunctionSiteBody;
 use crate::runtime_id::RuntimeCallableStateId;
 use crate::task::RuntimeProgramOwner;
 use crate::value::{
-    RuntimeCallArgument, RuntimeCallableApplication, RuntimeCallableValue,
-    RuntimeCallableValueError, RuntimeEvalError, RuntimeExpr, RuntimeValue, runtime_value_label,
+    RuntimeCallArgument, RuntimeCallableApplication, RuntimeCallableValue, RuntimeEvalError,
+    RuntimeExpr, RuntimeValue, runtime_value_label,
 };
 
 use super::PureEvaluator;

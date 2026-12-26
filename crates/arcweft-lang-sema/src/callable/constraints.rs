@@ -158,7 +158,7 @@ pub(crate) struct CandidateConstraintSourceContext<'probe, 'control, D: Constrai
         &'probe mut TypeConstraintContext<'control, CandidateConstraintWorkSession<'control>, D>,
 }
 
-impl<'probe, 'control, D: ConstraintDomain> CandidateConstraintSourceContext<'probe, 'control, D> {
+impl<'control, D: ConstraintDomain> CandidateConstraintSourceContext<'_, 'control, D> {
     pub(crate) fn original_context(
         &self,
     ) -> Result<
@@ -1046,24 +1046,6 @@ where
     }
 }
 
-impl PreparedConstraintAuthority {
-    /// Consume an already canonical component without constructing an inference
-    /// transaction or preparing its sources again. The actual client graph is
-    /// checked against both this callable authority and the component lease.
-    pub(super) fn materialize_component<'control, D, C>(
-        self,
-        owner: ConstraintMaterialization<D>,
-        context: &mut TypeConstraintContext<'control, CandidateConstraintWorkSession<'control>, D>,
-        client: C,
-    ) -> Result<CompletedCandidateAlternatives<D>, TypeConstraintFailure<D>>
-    where
-        D: ConstraintDomain,
-        C: TypeConstraintClient<D>,
-    {
-        CandidateConstraintCallbacks::new(context, self, client)?.finish_materialization(owner)
-    }
-}
-
 fn materialization_immediate_from_failure<D: ConstraintDomain>(
     failure: TypeConstraintFailure<D>,
 ) -> MaterializationImmediateFailure<D> {
@@ -1124,7 +1106,7 @@ impl TypeConstraintClient<crate::types::NoConstraintClient> for NoSourceConstrai
 
     fn open_probe_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _source: ConstraintSourceId<()>,
         _reads: Option<&PreparedEffectReadScope>,
     ) -> Result<Self::ProbeCheckpoint, SourceCheckpointFailure<crate::types::NoConstraintClient>>
@@ -1134,7 +1116,7 @@ impl TypeConstraintClient<crate::types::NoConstraintClient> for NoSourceConstrai
 
     fn close_probe_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _checkpoint: Self::ProbeCheckpoint,
         disposition: ProbeCheckpointDisposition,
     ) -> Result<Option<()>, SourceCheckpointFailure<crate::types::NoConstraintClient>> {
@@ -1143,7 +1125,7 @@ impl TypeConstraintClient<crate::types::NoConstraintClient> for NoSourceConstrai
 
     fn open_materialization_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _sources: &[ConstraintSourceId<()>],
     ) -> Result<
         Self::MaterializationCheckpoint,
@@ -1178,7 +1160,7 @@ impl TypeConstraintClient<crate::types::NoConstraintClient> for NoSourceConstrai
 
     fn close_materialization_checkpoint(
         &mut self,
-        work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+        _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
         _checkpoint: Self::MaterializationCheckpoint,
         _sealed: Option<Self::PreparedSealedBranchValue>,
     ) -> Result<Option<()>, SourceCheckpointFailure<crate::types::NoConstraintClient>> {
@@ -1700,7 +1682,7 @@ pub(crate) mod tests {
 
         fn open_probe_checkpoint(
             &mut self,
-            work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+            _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
             _source: ConstraintSourceId<u8>,
             _reads: Option<&PreparedEffectReadScope>,
         ) -> Result<Self::ProbeCheckpoint, SourceCheckpointFailure<Domain>> {
@@ -1716,7 +1698,7 @@ pub(crate) mod tests {
 
         fn close_probe_checkpoint(
             &mut self,
-            work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+            _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
             _checkpoint: Self::ProbeCheckpoint,
             disposition: ProbeCheckpointDisposition,
         ) -> Result<Option<()>, SourceCheckpointFailure<Domain>> {
@@ -1735,7 +1717,7 @@ pub(crate) mod tests {
 
         fn open_materialization_checkpoint(
             &mut self,
-            work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+            _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
             sources: &[ConstraintSourceId<u8>],
         ) -> Result<Self::MaterializationCheckpoint, SourceCheckpointFailure<Domain>> {
             self.counts
@@ -1849,7 +1831,7 @@ pub(crate) mod tests {
 
         fn close_materialization_checkpoint(
             &mut self,
-            work: &mut crate::callable::CandidateConstraintWorkSession<'_>,
+            _: &mut crate::callable::CandidateConstraintWorkSession<'_>,
             _checkpoint: Self::MaterializationCheckpoint,
             sealed: Option<Self::PreparedSealedBranchValue>,
         ) -> Result<Option<Sealed>, SourceCheckpointFailure<Domain>> {
@@ -1947,19 +1929,14 @@ pub(crate) mod tests {
                 0,
                 initialization(TypeConstraintParameterScope::empty()),
                 Client::new(counts, mode),
-                |mut driver| {
-                    let result = match driver.probe_prepared_source(
-                        prepared(),
-                        ConstraintAcceptance::PatternAcceptsActual,
-                    ) {
-                        Ok(()) => driver.finish().map(|_| ()),
-                        Err(error) => {
-                            let _ = driver.finish();
-                            Err(error)
-                        }
-                    };
-
-                    result
+                |mut driver| match driver
+                    .probe_prepared_source(prepared(), ConstraintAcceptance::PatternAcceptsActual)
+                {
+                    Ok(()) => driver.finish().map(|_| ()),
+                    Err(error) => {
+                        let _ = driver.finish();
+                        Err(error)
+                    }
                 },
             )
             .expect("prepared initialization");

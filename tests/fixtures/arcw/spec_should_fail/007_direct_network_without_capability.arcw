@@ -1,4 +1,4 @@
-flow main {
-    let r = await fetch("https://example.com")
-    return r
+flow main() -> String {
+    let response = fetch("https://example.com")
+    return response
 }

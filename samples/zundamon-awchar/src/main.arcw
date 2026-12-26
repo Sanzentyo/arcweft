@@ -1,4 +1,6 @@
-mod crate
+pub character zundamon {
+    display = "ずんだもん"
+}
 
 struct GameState {
     started: bool
@@ -30,9 +32,7 @@ entry game @entry.main {
 }
 
 flow main(state: GameState) {
-    show(@character.zundamon, look = .normal)
-    zundamon: "通常の表情なのだ。"
+    zundamon(id=@.normal, look=.normal): 通常の表情なのだ。[p]
 
-    show(@character.zundamon, look = .smile)
-    zundamon: "笑顔に切り替えても、PSDキャンバスアンカーは固定なのだ。"
+    zundamon(id=@.smile, look=.smile): 笑顔に切り替えても、PSDキャンバスアンカーは固定なのだ。[p]
 }

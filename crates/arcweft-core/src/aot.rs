@@ -109,7 +109,7 @@ impl AotLinearOp {
             }),
             FlowOp::Noop => Some(Self::Noop),
             FlowOp::ReceiveAction { .. }
-            | FlowOp::StandardMap(_)
+            | FlowOp::StandardTransform(_)
             | FlowOp::LetElse { .. }
             | FlowOp::FormatOperandAttempt { .. }
             | FlowOp::LineOperation { .. }
@@ -270,7 +270,7 @@ pub(crate) fn aot_linear_supported_op(op: &FlowOp) -> bool {
             | RuntimeEffectExpr::Assert { .. } => false,
         },
         FlowOp::ReceiveAction { .. }
-        | FlowOp::StandardMap(_)
+        | FlowOp::StandardTransform(_)
         | FlowOp::LetElse { .. }
         | FlowOp::FormatOperandAttempt { .. }
         | FlowOp::LineOperation { .. }
@@ -328,7 +328,7 @@ impl AotOpClass {
             | FlowOp::ExitScopeBind { .. }
             | FlowOp::Noop => Self::Linear,
             FlowOp::LetElse { .. }
-            | FlowOp::StandardMap(_)
+            | FlowOp::StandardTransform(_)
             | FlowOp::FormatOperandAttempt { .. }
             | FlowOp::If { .. }
             | FlowOp::IfLet { .. }
@@ -365,7 +365,7 @@ impl AotProgramStats {
         for op in ops {
             self.record_op(op);
             match op {
-                FlowOp::StandardMap(control) => self.record_ops(control.body()),
+                FlowOp::StandardTransform(control) => self.record_ops(control.body()),
                 FlowOp::LetElse { else_ops, .. } => self.record_ops(else_ops),
                 FlowOp::FormatOperandAttempt { body, .. } => self.record_ops(body),
                 FlowOp::If {

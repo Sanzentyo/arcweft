@@ -223,27 +223,17 @@ fn resolve_trait_method<'a>(
     project: HirAnalysisProjectView<'a>,
     checked: &RuntimeTraitMethodFact,
 ) -> Result<(&'a HirModule, &'a HirImplFunction), RuntimePlanLowerError> {
+    let declaration = checked.declaration();
     let module = project
-        .modules()
-        .find_map(|(_, module)| {
-            (module.module_id() == checked.implementation().module()).then_some(module)
-        })
+        .module(declaration.implementation().module())
         .ok_or_else(|| RuntimePlanLowerError::new("runtime trait method module is absent"))?;
-    let item = module
-        .resolve_item(checked.implementation())
-        .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
-    let HirItemKind::Impl(implementation) = item.kind() else {
-        return Err(RuntimePlanLowerError::new(
-            "checked runtime trait method owner is not an Impl",
-        ));
-    };
-    let Some(HirImplMember::Function(function)) =
-        implementation.members().get(usize::from(checked.member()))
-    else {
-        return Err(RuntimePlanLowerError::new(
-            "checked runtime trait method member is not a function",
-        ));
-    };
+    let function = declaration
+        .resolve_at(module, checked.implementation(), checked.member())
+        .ok_or_else(|| {
+            RuntimePlanLowerError::new(
+                "checked runtime trait method does not match its source declaration",
+            )
+        })?;
     Ok((module, function))
 }
 
@@ -283,7 +273,7 @@ pub(super) fn define_trait_methods(
                     .with_control_locals(
                         &definition.locals.control.pipes,
                         &definition.locals.control.tries,
-                        &definition.locals.control.map_functions,
+                        &definition.locals.control.transform_functions,
                     )
                     .with_scope_locals(&definition.locals.control.scopes)
                     .with_specialized_operand_locals(&definition.locals.specialized_operands)

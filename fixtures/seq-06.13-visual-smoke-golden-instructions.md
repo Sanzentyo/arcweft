@@ -63,12 +63,16 @@ mean_abs_channel_delta <= 0.25
 alpha_coverage_pixel_count_delta <= 1% of group area
 ```
 
-## Commands after overlay apply
+## Local GPU checks
+
+Run the player scene tests on a machine with a native wgpu adapter.
 
 ```bash
-cargo test -p arcweft-render-wgpu --test view_compositor_gpu_smoke_timestamps --all-features -- --ignored --nocapture
+cargo nextest run --locked -p arcweft-render-wgpu --test view_scene_player_path --run-ignored only --test-threads 1 --no-tests fail
 ```
 
-The included ignored test is a fixture contract. It should be promoted once the
-Arcweft GPU readback harness can save and compare native/web captures at the
-same logical timestamps.
+These checks read back an offscreen frame. They compare a gradient mask with and
+without a curved clip, check opacity during screen blending, and verify the bounds
+of a filtered backdrop. A nested multiply blend tests the effect of isolation.
+The timestamp series above is a separate recipe for paired Native and Web
+captures. It has no pinned reference images here.

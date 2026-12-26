@@ -27,6 +27,7 @@ arcweft-source = { workspace = true }
 arcweft-tooling = { workspace = true }
 
 blake3.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

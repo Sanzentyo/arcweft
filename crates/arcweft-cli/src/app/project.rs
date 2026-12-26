@@ -30,7 +30,7 @@ use arcweft_launch::{
 use arcweft_manifest_model::{BuildSpec, PackageId, PackageSpec, PackageVersion};
 use arcweft_project::{
     layout::AuthoredResourceRoots,
-    sources::{ProjectSourceFile, ProjectSources},
+    sources::{ProjectSourceFile, ProjectSourcePathError, ProjectSources},
 };
 use arcweft_project_loader::{
     environment::{
@@ -39,8 +39,8 @@ use arcweft_project_loader::{
     },
     project::LoadedProject,
     topology::{
-        LoadedProfileTopology, ProfileTopologyLoadRequest, ProfileTopologyOwnerId,
-        load_profile_topology, reload_profile_topology,
+        LoadedProfileTopology, ProfileTopologyLoadRequest, ProfileTopologyOverlaySeed,
+        ProfileTopologyOwnerId, load_profile_topology, reload_profile_topology,
     },
 };
 use arcweft_runtime_accelerator::{
@@ -653,6 +653,14 @@ fn load_profile_topology_at(
     manifest_path: &Path,
     selection: LaunchProfileSelection<'_>,
 ) -> Result<LoadedProfileSelection, CliTopologyLoadError> {
+    load_profile_topology_with_overlays(manifest_path, selection, &[])
+}
+
+fn load_profile_topology_with_overlays(
+    manifest_path: &Path,
+    selection: LaunchProfileSelection<'_>,
+    overlays: &[ProfileTopologyOverlaySeed],
+) -> Result<LoadedProfileSelection, CliTopologyLoadError> {
     let manifest = fs::canonicalize(manifest_path).map_err(|error| {
         eprintln!(
             "error: failed to resolve profile manifest {}: {error}",
@@ -686,7 +694,7 @@ fn load_profile_topology_at(
             &manifest,
             owner.clone(),
             selection,
-            &[],
+            overlays,
             standard::standard_registry(),
             Arc::new(arcweft_resource_model::registry::ResourceTypeRegistry::empty()),
         ),
@@ -756,11 +764,11 @@ impl ProjectDiagnosticOutput {
         if json { Self::Json } else { Self::Human }
     }
 
-    fn emit(self, error: &ProjectCompileError) -> ExitCode {
+    pub(in crate::app) fn emit(self, error: &ProjectCompileError) -> ExitCode {
         match self {
             Self::Human => print_project_compile_error(error),
             Self::Json => {
-                let report = crate::output::ProjectCompileFailureReport::from_error(error);
+                let report = arcweft_compiler::project::ProjectCompileFailureReport::from(error);
                 if let Err(code) = super::shared::print_json(&report) {
                     return code;
                 }
@@ -802,6 +810,64 @@ pub(in crate::app) fn analyze_selection(
             Ok((analysis, Arc::clone(sources.root_module().document())))
         },
     )
+}
+
+/// Check a proposed source edit without changing any file or mutating the
+/// caller's accepted compiler or syntax snapshot.
+pub(in crate::app) fn analyze_overlays(
+    selection: &SourceSelection,
+    replacements: &BTreeMap<PathBuf, String>,
+    output: ProjectDiagnosticOutput,
+) -> Result<Arc<ProjectAnalysisLease>, ExitCode> {
+    if let SourceSelection::Profile { topology, .. } = selection {
+        let seeds = replacements
+            .iter()
+            .map(|(path, text)| {
+                ProfileTopologyOverlaySeed::try_new(path.clone(), Arc::<str>::from(text.as_str()))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| {
+                eprintln!("error: invalid source edit: {error}");
+                ExitCode::FAILURE
+            })?;
+        let revised = load_profile_topology_with_overlays(
+            topology.loaded_project().sources().manifest_path(),
+            LaunchProfileSelection::Explicit(topology.selected_profile().id().as_str()),
+            &seeds,
+        )
+        .map_err(|_| ExitCode::FAILURE)?
+        .into_selection();
+        return analyze_selection(&revised, output).map(|(analysis, _)| analysis);
+    }
+
+    let Some(source) = replacements
+        .get(selection.path())
+        .filter(|_| replacements.len() == 1)
+    else {
+        eprintln!("error: the proposed edit does not belong to the selected source");
+        return Err(ExitCode::FAILURE);
+    };
+    let semantic = semantic_context_for_selection(selection, None)?;
+    let package = PackageId::new(selection.package_identity()?).map_err(|error| {
+        eprintln!("error: invalid package ID for edited source: {error}");
+        ExitCode::FAILURE
+    })?;
+    let input = direct_project_from_text(
+        selection.path(),
+        &package,
+        semantic.base(),
+        semantic.adapter_manifests(),
+        source.clone(),
+    )?;
+    with_project_compiler(None, |session| {
+        analyze_project(
+            session,
+            input.sources(),
+            input.parsed_sources(),
+            input.context(),
+        )
+        .map_err(|error| output.emit(&error))
+    })
 }
 
 type ProcessProjectSources<T> = fn(
@@ -887,7 +953,7 @@ fn emit_project_source_lints(sources: &ProjectSources, analysis: &ProjectAnalysi
             .expect("compiled project modules originate from the accepted project sources");
         let diagnostic_source = DiagnosticSource::new(source.document());
         for lint in compiled_module.syntax_lints() {
-            emitter.emit(&lint.diagnostic(source.document()), &diagnostic_source);
+            emitter.emit(lint.diagnostic(), &diagnostic_source);
         }
     }
 }
@@ -962,6 +1028,16 @@ fn direct_project_compilation_input_with_env(
             ExitCode::FAILURE
         })
     })?;
+    direct_project_from_text(path, package_id, env, adapter_manifests, source)
+}
+
+fn direct_project_from_text(
+    path: &Path,
+    package_id: &PackageId,
+    env: &TypeCheckEnv,
+    adapter_manifests: &[AdapterManifest],
+    source: String,
+) -> Result<DirectProjectCompilationInput, ExitCode> {
     let document = Arc::new(source_document_for_path(path, source)?);
     let sources = direct_project_sources(path, package_id, &document)?;
     let mut syntax = SyntaxDatabase::try_new().map_err(|error| {
@@ -1002,16 +1078,18 @@ fn direct_project_sources(
     package_id: &PackageId,
     document: &Arc<SourceDocument>,
 ) -> Result<ProjectSources, ExitCode> {
+    let package = PackageSpec {
+        id: package_id.clone(),
+        version: PackageVersion::new("0.0.0").expect("static direct version is valid"),
+    };
     let manifest_document = Arc::new(
         SourceDocument::try_new(
-            SourceDocumentId::try_new(format!(
-                "arcweft-direct-manifest://{}",
-                blake3::hash(path.to_string_lossy().as_bytes()).to_hex()
-            ))
-            .map_err(|error| {
-                eprintln!("error: direct source manifest identity is invalid: {error}");
-                ExitCode::FAILURE
-            })?,
+            arcweft_launch::accepted::SourceBackedManifest::primary_document_id(&package).map_err(
+                |error| {
+                    eprintln!("error: direct source manifest identity is invalid: {error}");
+                    ExitCode::FAILURE
+                },
+            )?,
             SourceName::Memory,
             "",
         )
@@ -1025,10 +1103,7 @@ fn direct_project_sources(
         path.parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf(),
-        PackageSpec {
-            id: package_id.clone(),
-            version: PackageVersion::new("0.0.0").expect("static direct version is valid"),
-        },
+        package,
         BuildSpec::default(),
         manifest_document,
         [ProjectSourceFile::new(
@@ -1257,6 +1332,11 @@ pub(in crate::app) fn source_document_for_path(
     )
 }
 
+pub(in crate::app) fn report_source_path_error(error: ProjectSourcePathError) -> ExitCode {
+    eprintln!("error: invalid project source path: {error}");
+    ExitCode::FAILURE
+}
+
 pub(in crate::app) fn print_project_compile_error(error: &ProjectCompileError) {
     let emitter = DiagnosticEmitter::stderr();
     for diagnostic in error.diagnostics() {
@@ -1268,12 +1348,14 @@ fn emit_project_compile_diagnostic(
     emitter: &DiagnosticEmitter,
     diagnostic: &ProjectCompileDiagnostic,
 ) {
-    if let Some(source) = diagnostic.source() {
-        let diagnostic_source = DiagnosticSource::new(source.document());
-        emitter.emit(diagnostic.diagnostic(), &diagnostic_source);
-        return;
+    if diagnostic.sources().is_empty() {
+        emitter.emit_without_source(diagnostic.diagnostic());
+    } else {
+        emitter.emit(
+            diagnostic.diagnostic(),
+            &DiagnosticSource::Project(diagnostic),
+        );
     }
-    emitter.emit_without_source(diagnostic.diagnostic());
 }
 
 pub(in crate::app) fn semantic_context_for_selection(
@@ -1384,12 +1466,6 @@ pub(in crate::app) fn adapter_manifest_for_selection(
         return Err(ExitCode::from(2));
     };
     Ok(manifest.clone())
-}
-
-pub(in crate::app) fn native_host_policy_for_selection(
-    selection: &SourceSelection,
-) -> Result<HostCallPolicy, ExitCode> {
-    native_host_policy_for_selection_with_adapter(selection, None)
 }
 
 pub(in crate::app) fn native_host_policy_for_selection_with_adapter(

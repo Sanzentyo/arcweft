@@ -28,9 +28,9 @@ use crate::dialogue_application::{
 use crate::expr::{
     HirArrayRepeatExpr, HirAwaitExpr, HirBinaryExpr, HirBorrowExpr, HirBracketSequenceExpr,
     HirCallInvocation, HirDereferenceExpr, HirExpr, HirExprError, HirExprKind,
-    HirExpressionRecoveryIssue, HirGenericExprIssue, HirIfExpr, HirIndexExpr, HirPipeExpr,
-    HirPlaceholderKind, HirPoisonState, HirRangeExpr, HirRecoveryIssue, HirSelectExpr,
-    HirSelectedMember, HirTryExpr, HirTupleExpr, HirUnaryExpr, literal_recovery_issue,
+    HirExpressionRecoveryIssue, HirGenericExprIssue, HirIfExpr, HirIndexExpr, HirPlaceholderKind,
+    HirPoisonState, HirRangeExpr, HirRecoveryIssue, HirSelectExpr, HirSelectedMember, HirTryExpr,
+    HirTupleExpr, HirUnaryExpr, literal_recovery_issue,
 };
 use crate::identity::{ExprId, ScopeId, SyntheticKey, SyntheticOwner, SyntheticRole};
 use crate::leaf::{HirPathValue, HirShortVariantName};
@@ -49,9 +49,7 @@ use crate::final_lowering::path_projection::{
 };
 
 use super::super::HirAttachedContentApplicationFamilyKind;
-use super::super::{
-    binary_operator, borrow_kind, project_lifetime_path, project_numeric_sequence, unary_operator,
-};
+use super::super::{binary_operator, borrow_kind, project_lifetime_path, project_numeric_sequence};
 
 struct DialogueCandidateInput<'attached> {
     attached: Option<&'attached AttachedExpressionNode>,
@@ -696,7 +694,7 @@ impl StagedHirModuleTransaction<'_> {
                 let [left, right] = children.as_ref() else {
                     return Err(HirInvariantFailure::InvalidArenaCommit.into());
                 };
-                (HirExprKind::Pipe(HirPipeExpr::new(*left, *right)), recovery)
+                self.lower_pipe(expression, scope, *left, *right, recovery)?
             }
             ExpressionProjection::Try { .. } => {
                 let (children, recovery) = self.lower_candidate_children(node, scope, cursor)?;
@@ -838,7 +836,7 @@ impl StagedHirModuleTransaction<'_> {
                     return Err(HirInvariantFailure::InvalidArenaCommit.into());
                 };
                 (
-                    HirExprKind::Unary(HirUnaryExpr::new(unary_operator(*operator), *operand)),
+                    HirExprKind::Unary(HirUnaryExpr::new((*operator).into(), *operand)),
                     recovery,
                 )
             }
@@ -1125,14 +1123,14 @@ impl CandidateCursor {
         Ok(ordinal)
     }
 
-    fn take_type_ordinal(&mut self) -> Result<u32, HirLowerFailure> {
+    fn take_type_key(&mut self) -> Result<SyntheticKey, HirLowerFailure> {
         let ordinal = self.next_type;
-        SyntheticKey::try_new(SyntheticOwner::Expr(self.owner), self.role, ordinal)
+        let key = SyntheticKey::try_new(SyntheticOwner::Expr(self.owner), self.role, ordinal)
             .map_err(|_| HirInvariantFailure::InvalidSlotCommit)?;
         self.next_type = ordinal
             .checked_add(1)
             .ok_or(HirInvariantFailure::InvalidSlotCommit)?;
-        Ok(ordinal)
+        Ok(key)
     }
 
     pub(crate) fn take_pattern_ordinal(&mut self) -> Result<u32, HirLowerFailure> {

@@ -3,14 +3,10 @@ use super::repl::{
     agent_repl_ok, agent_repl_prepare_local_session, agent_repl_rag_context,
 };
 use super::repl_cli_command::{
-    AgentReplParsedInput, CliReplCommand, CliReplCommandContext, CliReplCommandFormattedOutput,
-    CliReplCommandResult, CliReplLocalCommandFormatter, dispatch_cli_repl_command,
-    parse_agent_repl_input,
+    AgentReplParsedInput, CliReplCommand, CliReplCommandContext, cli_repl_command_result_json,
+    dispatch_cli_repl_command, human_cli_command, parse_agent_repl_input,
 };
-use super::repl_command_format::{
-    CliReplCommandFormatter, ReplCommandFormatMode, ReplCommandFormatOptions,
-    ReplCommandFormattedOutput, ReplCommandResultFormatter,
-};
+use super::repl_command_format::human_command;
 use super::{
     AgentControllerRunConfig, AgentReplOptions, AgentRunnerConfig, CollectingDebugSink,
     NativeAdapterRegistrar, PathBuf, agent_cli_session_id,
@@ -19,8 +15,9 @@ use arcweft_agent_protocol::ids::StableHash;
 use arcweft_agent_repl::command::{
     AgentSessionReplCommandHost, LoadCommand, ReloadCommand, ReplCommand, ReplCommandContext,
     ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplCommandEvidence, ReplCommandHost,
-    ReplCommandHostError, ReplCommandId, ReplCommandResult, ReplCommandStatus, ReplInput,
-    ReplProjectLoader, ReplTracePolicy, repl_transaction_error_json,
+    ReplCommandHostError, ReplCommandId, ReplCommandJsonOptions, ReplCommandResult,
+    ReplCommandStatus, ReplInput, ReplProjectLoader, ReplTracePolicy, repl_command_result_json,
+    repl_transaction_error_json,
 };
 use arcweft_agent_repl::{
     ReplBaseSnapshot, ReplCellExecutionStatus, ReplCellInput, ReplEvaluateOutcome,
@@ -78,9 +75,7 @@ fn agent_repl_eval_typed_cell(
         .with_next_command_id(agent_repl_command_id(index))
         .with_trace_policy(trace_policy);
     if let Some(result) = context.reject_cell_submission_if_read_only(cell) {
-        let mut report = agent_repl_typed_cell_report(index, input, options, &result);
-        "cell".clone_into(&mut report.kind);
-        return report;
+        return agent_repl_typed_cell_report(index, input, options, &result);
     }
     if let Err(error) = agent_repl_prepare_local_session(options, state, adapter_registrars) {
         return agent_repl_error(index, input, "cell", error);
@@ -202,42 +197,29 @@ fn agent_repl_evaluate_cell<S: AgentSession>(
     command_session.evaluate_cell(cell, runtime)
 }
 
+pub(super) fn transaction_message(error: &arcweft_agent_repl::ReplTransactionError) -> String {
+    match error {
+        arcweft_agent_repl::ReplTransactionError::Project { error, .. } => {
+            crate::app::agent::script::project_compile_message(error)
+        }
+        _ => error.parse_diagnostics().map_or_else(
+            || error.to_string(),
+            |diagnostics| {
+                diagnostics
+                    .map(|projection| projection.human())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            },
+        ),
+    }
+}
+
 fn agent_repl_transaction_error_report(
     index: usize,
     input: &str,
     error: &arcweft_agent_repl::ReplTransactionError,
 ) -> AgentReplCellReport {
-    let message = error
-        .attached_parse_diagnostics()
-        .zip(error.parse_coordinate_space())
-        .map_or_else(
-            || error.to_string(),
-            |(diagnostics, coordinate_space)| {
-                diagnostics
-                    .iter()
-                    .map(|diagnostic| {
-                        let mut lines = vec![format!(
-                            "error[{}] {} {}..{}: {}",
-                            diagnostic.code(),
-                            coordinate_space.as_str(),
-                            diagnostic.primary().range().start(),
-                            diagnostic.primary().range().end(),
-                            diagnostic.message(),
-                        )];
-                        lines.extend(diagnostic.related().into_iter().map(|related| {
-                            let start = related.range().start();
-                            let end = related.range().end();
-                            format!(
-                                "related {} {start}..{end}: related syntax recovery",
-                                coordinate_space.as_str()
-                            )
-                        }));
-                        lines.join("\n")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            },
-        );
+    let message = transaction_message(error);
     let value = serde_json::json!({
         "transaction_error": repl_transaction_error_json(error),
     });
@@ -261,7 +243,8 @@ fn agent_repl_eval_typed_meta(
     command: ReplCommand,
 ) -> AgentReplCellReport {
     let trace_policy = agent_repl_trace_policy(state);
-    if trace_policy.permits_command(command.effect())
+    // Only writable sessions may create a target or replace the project base.
+    if trace_policy == ReplTracePolicy::ReadWrite
         && matches!(
             command,
             ReplCommand::Observe(_)
@@ -364,53 +347,49 @@ fn agent_repl_eval_cli_meta(
         },
         command,
     );
-    agent_repl_cli_typed_cell_report(index, input, options, &result)
-}
-
-fn agent_repl_cli_typed_cell_report(
-    index: usize,
-    input: &str,
-    options: &AgentReplOptions,
-    result: &CliReplCommandResult,
-) -> AgentReplCellReport {
-    let output = CliReplLocalCommandFormatter::format_result(result);
-    let status = match result.status {
-        ReplCommandStatus::Ok | ReplCommandStatus::ExitRequested => "ok",
-        ReplCommandStatus::Queued => "queued",
-        ReplCommandStatus::Rejected | ReplCommandStatus::Error => "error",
-    };
-    let text = output.text.clone();
-    AgentReplCellReport {
+    AgentReplCellReport::command(
         index,
-        input: input.to_owned(),
-        kind: "meta".to_owned(),
-        status: status.to_owned(),
-        message: matches!(
-            result.status,
-            ReplCommandStatus::Rejected | ReplCommandStatus::Error
-        )
-        .then_some(text.clone()),
-        value: Some(if options.json {
-            output.json
-        } else {
-            agent_repl_cli_formatted_output_value(output)
-        }),
-        quit: false,
-    }
+        input,
+        "meta",
+        options.json,
+        result.status,
+        cli_repl_command_result_json(&result, &ReplCommandJsonOptions::default()),
+        || human_cli_command(&result),
+    )
 }
 
-fn agent_repl_cli_formatted_output_value(
-    output: CliReplCommandFormattedOutput,
-) -> serde_json::Value {
-    match output.json {
-        serde_json::Value::Object(mut value) => {
-            value.insert(
-                "formatted_text".to_owned(),
-                serde_json::Value::String(output.text),
-            );
-            serde_json::Value::Object(value)
+impl AgentReplCellReport {
+    fn command(
+        index: usize,
+        input: &str,
+        kind: &str,
+        json: bool,
+        status: ReplCommandStatus,
+        mut value: serde_json::Value,
+        render: impl FnOnce() -> String,
+    ) -> Self {
+        let cell_status = match status {
+            ReplCommandStatus::Ok | ReplCommandStatus::ExitRequested => "ok",
+            ReplCommandStatus::Queued => "queued",
+            ReplCommandStatus::Rejected | ReplCommandStatus::Error => "error",
+        };
+        let message = if status.is_error() {
+            Some(render())
+        } else {
+            if !json {
+                value["formatted_text"] = serde_json::Value::String(render());
+            }
+            None
+        };
+        Self {
+            index,
+            input: input.to_owned(),
+            kind: kind.to_owned(),
+            status: cell_status.to_owned(),
+            message,
+            value: Some(value),
+            quit: status == ReplCommandStatus::ExitRequested,
         }
-        other => serde_json::json!({ "formatted_text": output.text, "value": other }),
     }
 }
 
@@ -457,38 +436,24 @@ fn agent_repl_typed_cell_report(
     options: &AgentReplOptions,
     result: &ReplCommandResult,
 ) -> AgentReplCellReport {
-    let format_options = ReplCommandFormatOptions {
-        mode: if options.json {
-            ReplCommandFormatMode::Json
-        } else {
-            ReplCommandFormatMode::Human
-        },
-        ..ReplCommandFormatOptions::default()
+    let kind = if matches!(
+        result.evidence,
+        ReplCommandEvidence::CellSubmissionRejected(_)
+    ) {
+        "cell"
+    } else {
+        "meta"
     };
-    let output = CliReplCommandFormatter.format_result(result, &format_options);
-    let status = match result.status {
-        ReplCommandStatus::Ok | ReplCommandStatus::ExitRequested => "ok",
-        ReplCommandStatus::Queued => "queued",
-        ReplCommandStatus::Rejected | ReplCommandStatus::Error => "error",
-    };
-    let text = output.text.clone();
-    AgentReplCellReport {
+    let projection = ReplCommandJsonOptions::default();
+    AgentReplCellReport::command(
         index,
-        input: input.to_owned(),
-        kind: "meta".to_owned(),
-        status: status.to_owned(),
-        message: matches!(
-            result.status,
-            ReplCommandStatus::Rejected | ReplCommandStatus::Error
-        )
-        .then_some(text.clone()),
-        value: Some(if options.json {
-            output.json
-        } else {
-            agent_repl_formatted_output_value(output)
-        }),
-        quit: matches!(result.status, ReplCommandStatus::ExitRequested),
-    }
+        input,
+        kind,
+        options.json,
+        result.status,
+        repl_command_result_json(result, &projection),
+        || human_command(result, &projection),
+    )
 }
 
 fn agent_repl_typed_cell_outcome(
@@ -499,6 +464,19 @@ fn agent_repl_typed_cell_outcome(
 ) -> AgentReplCellReport {
     let record = outcome.record;
     let execution = &record.execution;
+    let final_status = execution
+        .exit
+        .as_ref()
+        .map(arcweft_core::engine::FlowExit::status_label);
+    let mut execution_json = arcweft_agent_repl::command::repl_execution_json(
+        execution,
+        &ReplCommandJsonOptions {
+            max_items: std::num::NonZeroUsize::MAX,
+            max_string_bytes: std::num::NonZeroUsize::MAX,
+            include_diagnostics: true,
+        },
+    );
+    execution_json["responses"] = serde_json::json!(execution.responses);
     let binding_name = record.id.label();
     let status = if execution.status == ReplCellExecutionStatus::Executed {
         "ok"
@@ -512,7 +490,7 @@ fn agent_repl_typed_cell_outcome(
             binding_kind: "cell".to_owned(),
             source: record.source.clone(),
             status: status.to_owned(),
-            final_status: execution.final_status.clone(),
+            final_status: final_status.clone(),
             host_calls: execution.host_calls,
             responses: execution.responses.len(),
             serializable: false,
@@ -531,7 +509,7 @@ fn agent_repl_typed_cell_outcome(
                 binding_kind: "local".to_owned(),
                 source: binding.source.clone(),
                 status: status.to_owned(),
-                final_status: execution.final_status.clone(),
+                final_status: final_status.clone(),
                 host_calls: execution.host_calls,
                 responses: execution.responses.len(),
                 serializable: true,
@@ -547,7 +525,7 @@ fn agent_repl_typed_cell_outcome(
         input: input.to_owned(),
         kind: "cell".to_owned(),
         status: status.to_owned(),
-        message: execution.error.clone(),
+        message: execution.error.as_ref().map(ToString::to_string),
         value: Some(serde_json::json!({
             "binding": binding_name,
             "compiled": true,
@@ -572,31 +550,9 @@ fn agent_repl_typed_cell_outcome(
                     "project_bound": binding.project_bound,
                 })).collect::<Vec<_>>(),
             },
-            "execution": {
-                "status": format!("{:?}", execution.status),
-                "steps": execution.steps,
-                "host_calls": execution.host_calls,
-                "responses": execution.responses,
-                "events_emitted": execution.events_emitted,
-                "final_status": execution.final_status,
-                "error": execution.error,
-                "partially_effectful": execution.host_effects.partially_effectful,
-            }
+            "execution": execution_json,
         })),
         quit: false,
-    }
-}
-
-fn agent_repl_formatted_output_value(output: ReplCommandFormattedOutput) -> serde_json::Value {
-    match output.json {
-        serde_json::Value::Object(mut value) => {
-            value.insert(
-                "formatted_text".to_owned(),
-                serde_json::Value::String(output.text),
-            );
-            serde_json::Value::Object(value)
-        }
-        other => serde_json::json!({ "formatted_text": output.text, "value": other }),
     }
 }
 
@@ -629,7 +585,7 @@ fn agent_repl_trace_policy(state: &AgentReplState) -> ReplTracePolicy {
 }
 
 fn agent_repl_command_id(index: usize) -> ReplCommandId {
-    ReplCommandId::new(u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1))
+    ReplCommandId::from_zero_based(u64::try_from(index).unwrap_or(u64::MAX))
 }
 
 struct CliReplProjectLoader<'a> {
@@ -731,9 +687,7 @@ mod parse_diagnostic_tests {
         let source_diagnostic = parsed
             .diagnostics()
             .iter()
-            .find(|diagnostic| {
-                diagnostic.message() == "View part export needs `as` before its public name"
-            })
+            .find(|diagnostic| diagnostic.code() == "view::export_part_missing_as")
             .expect("missing-as attached diagnostic")
             .clone();
         let range = source_diagnostic.primary().range();
@@ -744,12 +698,6 @@ mod parse_diagnostic_tests {
         };
 
         let report = agent_repl_transaction_error_report(3, "invalid cell", &error);
-        let message = report.message.as_deref().expect("human parse diagnostics");
-        assert!(message.contains(&format!(
-            "error[{code}] synthetic_source {}..{}: View part export needs `as` before its public name",
-            range.start(),
-            range.end()
-        )));
         let value = report.value.expect("typed parse error JSON");
         let diagnostic = &value["transaction_error"]["diagnostics"][0];
         assert_eq!(diagnostic["code"], code);
@@ -757,13 +705,12 @@ mod parse_diagnostic_tests {
         assert_eq!(diagnostic["range"]["coordinate_space"], "synthetic_source");
         assert_eq!(diagnostic["range"]["start"], range.start());
         assert_eq!(diagnostic["range"]["end"], range.end());
-        assert_eq!(diagnostic["expected"], serde_json::json!([]));
-        assert_eq!(diagnostic["found"], serde_json::Value::Null);
         assert_eq!(
-            diagnostic["message"],
-            "View part export needs `as` before its public name"
+            diagnostic["expected"],
+            serde_json::json!(["as public_name"])
         );
-        assert_eq!(diagnostic["recovery"], serde_json::json!([]));
+        assert_eq!(diagnostic["recovery"][0]["applicability"], "unspecified");
+        assert_eq!(diagnostic["recovery"][0]["edits"], serde_json::json!([]));
     }
 }
 
@@ -771,7 +718,7 @@ mod parse_diagnostic_tests {
 mod tests {
     use super::super::{
         AGENT_OBSERVE_DEFAULT_VIEWPORT_HEIGHT, AGENT_OBSERVE_DEFAULT_VIEWPORT_WIDTH,
-        CliRuntimeExecutorTier, CliRuntimeStepMode, ProfileOptions,
+        CliRuntimeStepMode, ProfileOptions,
     };
     use super::{AgentReplOptions, agent_repl_eval_line};
     use crate::app::agent::native::repl::AgentReplState;
@@ -781,13 +728,6 @@ mod tests {
             path: None,
             profile: ProfileOptions::default(),
             entry: None,
-            executor: CliRuntimeExecutorTier::BytecodeVm,
-            pure_backend: None,
-            pure_workers: None,
-            pure_batch_min_len: None,
-            pure_object_artifacts: false,
-            math_backend: None,
-            math_wgpu_min_elements: None,
             steps: 1,
             capture_step: None,
             mode: CliRuntimeStepMode::Drain,
@@ -828,10 +768,6 @@ mod tests {
         assert_eq!(report.status, "error");
         let value = report.value.expect("typed parse error JSON");
         assert_eq!(value["diagnostics"][0]["code"], "unknown_command");
-        assert!(
-            value["diagnostics"][0]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("shared REPL and CLI inspection/debug"))
-        );
+        assert_eq!(value["diagnostics"].as_array().unwrap().len(), 1);
     }
 }

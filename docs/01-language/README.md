@@ -1,5 +1,7 @@
 # 01-language
 
+コード例の種類と検査方法は[言語仕様の例を検査する](../00-overview/code-fences.md#言語仕様の例を検査する)を参照。
+
 - [文法サマリ](grammar.md)
 - [Converged Language, Content, and Presentation Surface](converged-language-surface.md)
 - [Flow-Integrated Scenario Syntax / Dialogue Sugar](scenario-surface-syntax.md)

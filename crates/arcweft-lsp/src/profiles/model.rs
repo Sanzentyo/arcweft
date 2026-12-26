@@ -3,10 +3,10 @@ use super::{
     state::{AcceptedProfileEnvironment, LspProfileState},
     uri::file_uri_from_path,
 };
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 use arcweft_adapter_context::{manifest::AdapterManifest, standard};
 use arcweft_character::catalog::CharacterCatalog;
 use arcweft_launch::resolve::ResolvedLaunchProfile;
-use arcweft_runtime_host::RuntimeHostRunnerKind;
 use arcweft_source::{SourceDocument, SourceDocumentIdentity};
 use arcweft_verify_lsp::{ArcweftLspContext, ArcweftLspProfileContextBuilder};
 use lsp_types::Uri;

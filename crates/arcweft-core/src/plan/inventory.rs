@@ -59,7 +59,7 @@ pub struct RuntimePlanInventory {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum RuntimeLocalTypeContextError {
+pub enum RuntimeLocalTypeContextError {
     #[error("rollback has unknown local {local}")]
     UnknownLocal {
         local: crate::runtime_id::RuntimeLocalDeclarationId,
@@ -295,8 +295,7 @@ impl RuntimePlanInventory {
             RuntimePlanTypeProjection::Unsigned(width) => {
                 Some(RuntimeCheckedType::Unsigned(*width))
             }
-            RuntimePlanTypeProjection::F32 => Some(RuntimeCheckedType::F32),
-            RuntimePlanTypeProjection::F64 => Some(RuntimeCheckedType::F64),
+            RuntimePlanTypeProjection::Float(format) => Some(RuntimeCheckedType::Float(*format)),
             RuntimePlanTypeProjection::String => Some(RuntimeCheckedType::String),
             RuntimePlanTypeProjection::Color => Some(RuntimeCheckedType::Color),
             RuntimePlanTypeProjection::Char => Some(RuntimeCheckedType::Char),

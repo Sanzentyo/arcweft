@@ -52,7 +52,7 @@ impl Clone for RuntimeActionMailbox<AwbcRuntimeValueSnapshot> {
     }
 }
 
-impl<P: RuntimeStoredValue> RuntimeActionMailbox<P> {
+impl<P> RuntimeActionMailbox<P> {
     pub(crate) fn visit_value_roots<E>(
         &self,
         mut visit: impl FnMut(&P) -> Result<(), E>,
@@ -67,7 +67,10 @@ impl<P: RuntimeStoredValue> RuntimeActionMailbox<P> {
     pub(crate) fn admit_retained(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        P: RuntimeStoredValue,
+    {
         admission.validate_metadata_collection(self.messages.len())?;
         self.admit_messages(admission)
     }
@@ -75,7 +78,10 @@ impl<P: RuntimeStoredValue> RuntimeActionMailbox<P> {
     fn admit_messages(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        P: RuntimeStoredValue,
+    {
         for message in &self.messages {
             Self::validate_declaration(message.payload_type, &message.declaration, admission)?;
             admission.validate_owned_typed_borrowed(
@@ -261,9 +267,8 @@ impl RuntimeActionMailbox {
             admission.validate_metadata(declaration)?;
             Ok::<_, AwbcRuntimeValueSnapshotError>(declaration.clone())
         })();
-        let declaration = result.map_err(|error| {
+        let declaration = result.inspect_err(|error| {
             admission.retain_failure(error.clone());
-            error
         })?;
         Ok(declaration)
     }

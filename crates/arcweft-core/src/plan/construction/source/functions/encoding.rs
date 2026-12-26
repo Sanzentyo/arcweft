@@ -1,9 +1,7 @@
 //! Borrowed original headers and prepared input patterns share one bank.
 
 use super::super::pattern::PreparedRuntimePatternEncoding;
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimeFunctionSourceLimits, charge, limit, reference,
-};
+use super::{Counts, DOMAIN, Error, Footprint, RuntimeFunctionSourceLimits, limit, reference};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
     RuntimeFunctionCaptureMode as Capture, RuntimeFunctionInputBinding,
@@ -159,7 +157,7 @@ impl RuntimeFunctionSiteTable {
                     patterns.push(pattern);
                 }
             }
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             Ok(PreparedRuntimeFunctionEncoding {
                 table: self,
                 patterns,

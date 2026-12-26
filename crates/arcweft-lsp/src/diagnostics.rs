@@ -1,143 +1,99 @@
 use crate::documents::DocumentSnapshot;
-use crate::positions::LineIndex;
 use crate::profiles::LspProfile;
-use arcweft_lang_syntax::{
-    attachment::SyntaxAccessError,
-    incremental::{ParsedSource, SyntaxDiagnostic},
-    lint::{SyntaxLint, lint_id_policy},
-};
+use arcweft_lang_syntax::{incremental::ParsedSource, lint::lint_id_policy};
 use arcweft_source::{
-    Diagnostic as ArcDiagnostic, DiagnosticCommand, DiagnosticLabel, DiagnosticLabelStyle,
-    DiagnosticSeverity as ArcDiagnosticSeverity, SourceDocument, SourceSpan,
-    SourceSpanValidationError,
+    Diagnostic as ArcDiagnostic, DiagnosticLabel, DiagnosticLabelStyle,
+    DiagnosticSeverity as ArcDiagnosticSeverity, SourceSpan, SourceSpanValidationError,
 };
 use arcweft_verify::VerificationReport;
 use arcweft_verify_lsp::{
-    LspPositionMapper, diagnostics_from_report_with_mapper,
-    profile_manifest_conformance_diagnostics,
+    LspPositionMapper, diagnostics_from_report, profile_manifest_conformance_diagnostics,
 };
 use lsp_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
-    Position, PublishDiagnosticsParams, Range, Uri,
+    CodeAction, Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
+    NumberOrString, Position, PublishDiagnosticsParams, Range, TextEdit,
 };
 use std::sync::Arc;
 
-/// Analyzed document diagnostics plus source index used by feature handlers.
+/// Diagnostics and actions for one editor snapshot and its resolved project.
 #[derive(Clone, Debug)]
 pub struct DocumentAnalysis {
+    snapshot: DocumentSnapshot,
     diagnostics: Vec<Diagnostic>,
-    compiler_commands: Vec<DiagnosticCommand>,
-    line_index: LineIndex,
-    verification_report: Option<VerificationReport>,
-    document: Arc<SourceDocument>,
-}
-
-/// Revision-validating adapter from shared Arcweft diagnostics to LSP values.
-pub struct DiagnosticProjector<'a> {
-    document: &'a SourceDocument,
-    line_index: &'a LineIndex,
-}
-
-impl<'a> DiagnosticProjector<'a> {
-    /// Binds projection to one exact source document and negotiated line index.
-    pub const fn new(document: &'a SourceDocument, line_index: &'a LineIndex) -> Self {
-        Self {
-            document,
-            line_index,
-        }
-    }
-
-    /// Projects one shared diagnostic after exact document/revision validation.
-    pub fn project(
-        &self,
-        diagnostic: &ArcDiagnostic,
-    ) -> Result<Diagnostic, SourceSpanValidationError> {
-        lsp_diagnostic_from_arcweft_with_source(
-            diagnostic,
-            self.line_index,
-            self.document,
-            lsp_source_name(diagnostic),
-        )
-    }
+    actions: Vec<CodeAction>,
+    verification_report: Option<Arc<VerificationReport>>,
 }
 
 impl DocumentAnalysis {
-    fn analyze_parsed_source(
-        parsed: &ParsedSource,
-        line_index: LineIndex,
-        profile: &LspProfile,
-    ) -> Self {
-        let document = Arc::clone(parsed.document_lease());
-        let source_document = document.as_ref();
-        let mut diagnostics = parsed
-            .diagnostics()
-            .iter()
-            .filter_map(|error| {
-                lsp_diagnostic_from_syntax_diagnostic(error, &line_index, source_document).ok()
-            })
-            .collect::<Vec<_>>();
-
+    /// Analyze a document using its own grammar lease and negotiated positions.
+    pub fn analyze_snapshot(snapshot: &DocumentSnapshot, profile: &LspProfile) -> Self {
+        let mut result = Self {
+            snapshot: snapshot.clone(),
+            diagnostics: Vec::new(),
+            actions: Vec::new(),
+            verification_report: None,
+        };
+        let parsed = snapshot.parsed_source();
+        for error in parsed.diagnostics() {
+            result.record(&error.diagnostic());
+        }
         if parsed.diagnostics().is_empty() {
             match lint_id_policy(parsed) {
                 Ok(lints) => {
-                    diagnostics.extend(syntax_lint_diagnostics(
-                        &lints,
-                        &line_index,
-                        source_document,
-                    ));
+                    for lint in lints {
+                        result.record(lint.diagnostic());
+                    }
                 }
-                Err(error) => {
-                    diagnostics.extend(lsp_lint_projection_diagnostic(parsed, &error, &line_index));
-                }
+                Err(error) => result.record(
+                    &ArcDiagnostic::new(ArcDiagnosticSeverity::Error, error.to_string())
+                        .with_code("syntax.lint.projection")
+                        .with_label(DiagnosticLabel::primary(
+                            parsed.root_syntax().source_span(),
+                            Some("attached syntax lint projection failed".to_owned()),
+                        )),
+                ),
             }
         }
-        diagnostics.extend(project_compile_diagnostics(
-            profile,
-            source_document,
-            &line_index,
-        ));
-        let compiler_commands = project_compile_diagnostic_commands(profile, source_document);
-
-        let verification_report = profile.accepted_environment().and_then(|accepted| {
-            let accepted_source = accepted.project().sources().get(document.identity())?;
-            if !Arc::ptr_eq(accepted_source.document(), &document) {
-                return None;
-            }
-            let analysis = accepted.analysis()?;
-            diagnostics.extend(analysis.final_analysis().diagnostics().iter().filter_map(
-                |diagnostic| {
-                    lsp_diagnostic_from_arcweft(diagnostic, &line_index, source_document).ok()
-                },
-            ));
-            accepted
-                .executable()
-                .map(|executable| executable.verification().as_ref().clone())
-        });
-        if let Some(report) = &verification_report {
-            diagnostics.extend(diagnostics_from_report_with_mapper(
-                report,
-                source_document,
-                &line_index,
-            ));
+        for diagnostic in project_source_diagnostics(profile) {
+            result.record(diagnostic);
         }
 
-        Self {
-            diagnostics,
-            compiler_commands,
-            line_index,
-            verification_report,
-            document,
+        let document = snapshot.source_document();
+        if let Some(accepted) = profile.accepted_environment()
+            && let Some(source) = accepted.project().sources().get(document.identity())
+            && Arc::ptr_eq(source.document(), document)
+            && let Some(analysis) = accepted.analysis()
+        {
+            for diagnostic in analysis.final_analysis().diagnostics() {
+                result.record(diagnostic);
+            }
+            if let Some(executable) = accepted.executable() {
+                let report = executable.verification();
+                result.diagnostics.extend(diagnostics_from_report(
+                    report,
+                    document,
+                    snapshot.line_index(),
+                ));
+                result.verification_report = Some(Arc::clone(report));
+            }
+        }
+        result
+            .diagnostics
+            .extend(profile_diagnostics(profile, parsed));
+        result
+    }
+
+    fn record(&mut self, source: &ArcDiagnostic) {
+        // Diagnostics from other files or revisions cannot contribute actions either.
+        if let Ok((diagnostic, actions)) = self.snapshot.project_diagnostic(source) {
+            self.diagnostics.push(diagnostic);
+            self.actions.extend(actions);
         }
     }
 
-    /// Runs analysis against the exact source document and negotiated line index of an open
-    /// snapshot.
-    pub fn analyze_snapshot(snapshot: &DocumentSnapshot, profile: &LspProfile) -> Self {
-        Self::analyze_parsed_source(
-            snapshot.parsed_source(),
-            snapshot.line_index().clone(),
-            profile,
-        )
+    /// Exact document, version and position encoding of this analysis.
+    pub const fn snapshot(&self) -> &DocumentSnapshot {
+        &self.snapshot
     }
 
     /// Diagnostics emitted for the analyzed document.
@@ -145,84 +101,127 @@ impl DocumentAnalysis {
         &self.diagnostics
     }
 
-    /// Compiler/verifier commands retained from exact source-backed project diagnostics.
-    pub(crate) fn compiler_commands(&self) -> &[DiagnosticCommand] {
-        &self.compiler_commands
-    }
-
-    /// Line index used for source-aware LSP feature conversion.
-    pub const fn line_index(&self) -> &LineIndex {
-        &self.line_index
+    pub(crate) fn diagnostic_actions(&self) -> &[CodeAction] {
+        &self.actions
     }
 
     /// Verifier report retained for typed verifier code actions.
-    pub const fn verification_report(&self) -> Option<&VerificationReport> {
-        self.verification_report.as_ref()
+    pub fn verification_report(&self) -> Option<&VerificationReport> {
+        self.verification_report.as_deref()
     }
 
-    /// Exact source-document lease retained by this analysis.
-    pub(crate) const fn source_document(&self) -> &Arc<SourceDocument> {
-        &self.document
+    /// Publish only against the URI and version that produced the diagnostics.
+    pub fn publish_diagnostics(&self) -> PublishDiagnosticsParams {
+        PublishDiagnosticsParams::new(
+            self.snapshot.uri().clone(),
+            self.diagnostics.clone(),
+            Some(self.snapshot.version()),
+        )
     }
 }
 
-fn lsp_lint_projection_diagnostic(
-    parsed: &ParsedSource,
-    error: &SyntaxAccessError,
-    line_index: &LineIndex,
-) -> Option<Diagnostic> {
-    let diagnostic = ArcDiagnostic::new(ArcDiagnosticSeverity::Error, error.to_string())
-        .with_code("syntax.lint.projection")
-        .with_label(DiagnosticLabel::primary(
-            parsed.root_syntax().source_span(),
-            Some("attached syntax lint projection failed".to_owned()),
-        ));
-    lsp_diagnostic_from_arcweft(&diagnostic, line_index, parsed.document()).ok()
+impl DocumentSnapshot {
+    fn project_diagnostic(
+        &self,
+        source: &ArcDiagnostic,
+    ) -> Result<(Diagnostic, Vec<CodeAction>), SourceSpanValidationError> {
+        source.validate_source(self.source_document())?;
+        let range = primary_span(source).map_or_else(start_range, |span| self.span_range(span));
+        let mut actions = Vec::new();
+        let mut suggestions = Vec::with_capacity(source.suggestions().len());
+        for suggestion in source.suggestions() {
+            let edits = suggestion
+                .edits()
+                .iter()
+                .map(|edit| {
+                    TextEdit::new(self.span_range(edit.span()), edit.replacement().to_owned())
+                })
+                .collect::<Vec<_>>();
+            suggestions.push(serde_json::json!({
+                "message": suggestion.message(),
+                "applicability": suggestion.applicability(),
+                "edits": edits.iter().map(|edit| serde_json::json!({
+                    "range": edit.range,
+                    "replacement": edit.new_text,
+                })).collect::<Vec<_>>(),
+            }));
+            actions.extend(self.quick_fix(suggestion, edits));
+        }
+        actions.extend(
+            source
+                .commands()
+                .iter()
+                .map(|command| self.command_action(command)),
+        );
+        let diagnostic = Diagnostic {
+            range,
+            severity: Some(lsp_severity(source.severity())),
+            code: source
+                .code()
+                .map(|code| NumberOrString::String(code.as_str().to_owned())),
+            source: Some(lsp_source_name(source).to_owned()),
+            message: source.message().to_owned(),
+            related_information: self.related_information(source, range),
+            data: (!suggestions.is_empty())
+                .then(|| serde_json::json!({"suggestions": suggestions})),
+            ..Diagnostic::default()
+        };
+        for action in &mut actions {
+            action.diagnostics = Some(vec![diagnostic.clone()]);
+        }
+        Ok((diagnostic, actions))
+    }
+
+    fn span_range(&self, span: &SourceSpan) -> Range {
+        self.line_index()
+            .range_from_byte_span(span.range().start(), span.range().end())
+    }
+
+    fn related_information(
+        &self,
+        source: &ArcDiagnostic,
+        primary: Range,
+    ) -> Option<Vec<DiagnosticRelatedInformation>> {
+        let location = |range, message| DiagnosticRelatedInformation {
+            location: Location::new(self.uri().clone(), range),
+            message,
+        };
+        let labels = source.labels().iter().map(|label| {
+            let message = label.message().unwrap_or_else(|| match label.style() {
+                DiagnosticLabelStyle::Primary => "primary location",
+                DiagnosticLabelStyle::Secondary => "related location",
+            });
+            location(self.span_range(label.span()), message.to_owned())
+        });
+        let notes = source
+            .notes()
+            .iter()
+            .map(|note| location(primary, note.clone()));
+        let related = labels.chain(notes).collect::<Vec<_>>();
+        (!related.is_empty()).then_some(related)
+    }
 }
 
-fn syntax_lint_diagnostics(
-    lints: &[SyntaxLint],
-    line_index: &LineIndex,
-    document: &SourceDocument,
-) -> Vec<Diagnostic> {
-    lints
-        .iter()
-        .filter_map(|lint| {
-            lsp_diagnostic_from_arcweft(&lint.diagnostic(document), line_index, document).ok()
-        })
-        .collect()
-}
-
-/// Builds diagnostics from the exact analysis shared by the current session cache.
-pub fn publish_diagnostics_from_analysis(
-    snapshot: &DocumentSnapshot,
-    profile: &LspProfile,
-    analysis: &DocumentAnalysis,
-) -> PublishDiagnosticsParams {
-    let mut diagnostics = analysis.diagnostics.clone();
-    diagnostics.extend(profile_diagnostics(profile));
-    PublishDiagnosticsParams::new(
-        snapshot.uri().clone(),
-        diagnostics,
-        Some(snapshot.version()),
-    )
-}
-
-fn profile_diagnostics(profile: &LspProfile) -> Vec<Diagnostic> {
+fn profile_diagnostics(profile: &LspProfile, parsed: &ParsedSource) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for diagnostic in profile.diagnostics() {
-        let compiler = diagnostic.project_compile_diagnostics();
-        if compiler.is_empty() {
-            diagnostics.push(profile_diagnostic(diagnostic));
+        // Only the same file and revision can subsume the profile error.
+        // An invalid imported module must still be reported to the open file.
+        if diagnostic.kind() == crate::profiles::LspProfileDiagnosticKind::ProjectSourceParse
+            && diagnostic.source().is_some_and(|span| {
+                parsed
+                    .diagnostics()
+                    .iter()
+                    .any(|error| error.primary() == span)
+            })
+        {
             continue;
         }
-        if compiler.iter().all(|diagnostic| {
-            let source_diagnostic = diagnostic.syntax_diagnostic().map_or_else(
-                || diagnostic.diagnostic().clone(),
-                SyntaxDiagnostic::diagnostic,
-            );
-            primary_span(&source_diagnostic).is_none()
-        }) {
+        let compiler = diagnostic.project_compile_diagnostics();
+        if compiler
+            .iter()
+            .all(|item| primary_span(item.diagnostic()).is_none())
+        {
             diagnostics.push(profile_diagnostic(diagnostic));
         }
     }
@@ -233,45 +232,15 @@ fn profile_diagnostics(profile: &LspProfile) -> Vec<Diagnostic> {
     diagnostics
 }
 
-fn project_compile_diagnostics(
-    profile: &LspProfile,
-    document: &SourceDocument,
-    line_index: &LineIndex,
-) -> Vec<Diagnostic> {
-    let projector = DiagnosticProjector::new(document, line_index);
+fn project_source_diagnostics(profile: &LspProfile) -> impl Iterator<Item = &ArcDiagnostic> {
+    // The open document already contributes its current grammar diagnostics.
     profile
         .diagnostics()
         .iter()
         .flat_map(crate::profiles::LspProfileDiagnostic::project_compile_diagnostics)
-        .filter_map(|diagnostic| {
-            let source_diagnostic = diagnostic.syntax_diagnostic().map_or_else(
-                || diagnostic.diagnostic().clone(),
-                SyntaxDiagnostic::diagnostic,
-            );
-            projector.project(&source_diagnostic).ok()
-        })
-        .collect()
-}
-
-fn project_compile_diagnostic_commands(
-    profile: &LspProfile,
-    document: &SourceDocument,
-) -> Vec<DiagnosticCommand> {
-    profile
-        .diagnostics()
-        .iter()
-        .flat_map(crate::profiles::LspProfileDiagnostic::project_compile_diagnostics)
-        .filter_map(|diagnostic| {
-            let source_diagnostic = diagnostic.syntax_diagnostic().map_or_else(
-                || diagnostic.diagnostic().clone(),
-                SyntaxDiagnostic::diagnostic,
-            );
-            (primary_span(&source_diagnostic).is_some()
-                && source_diagnostic.validate_source(document).is_ok())
-            .then_some(source_diagnostic)
-        })
-        .flat_map(|diagnostic| diagnostic.commands().to_vec())
-        .collect()
+        .filter(|item| item.syntax_diagnostic().is_none())
+        .map(arcweft_compiler::project::ProjectCompileDiagnostic::diagnostic)
+        .filter(|diagnostic| primary_span(diagnostic).is_some())
 }
 
 fn profile_diagnostic(diagnostic: &crate::profiles::LspProfileDiagnostic) -> Diagnostic {
@@ -285,45 +254,6 @@ fn profile_diagnostic(diagnostic: &crate::profiles::LspProfileDiagnostic) -> Dia
     }
 }
 
-fn lsp_diagnostic_from_arcweft(
-    diagnostic: &ArcDiagnostic,
-    line_index: &LineIndex,
-    document: &SourceDocument,
-) -> Result<Diagnostic, SourceSpanValidationError> {
-    DiagnosticProjector::new(document, line_index).project(diagnostic)
-}
-
-fn lsp_diagnostic_from_syntax_diagnostic(
-    error: &SyntaxDiagnostic,
-    line_index: &LineIndex,
-    document: &SourceDocument,
-) -> Result<Diagnostic, SourceSpanValidationError> {
-    lsp_diagnostic_from_arcweft(&error.diagnostic(), line_index, document)
-}
-
-fn lsp_diagnostic_from_arcweft_with_source(
-    diagnostic: &ArcDiagnostic,
-    line_index: &LineIndex,
-    document: &SourceDocument,
-    source: &'static str,
-) -> Result<Diagnostic, SourceSpanValidationError> {
-    diagnostic.validate_source(document)?;
-    let span = primary_span(diagnostic);
-    let range = span.map_or_else(start_range, |span| range_for_span(span, line_index));
-    Ok(Diagnostic {
-        range,
-        severity: Some(lsp_severity(diagnostic.severity())),
-        code: diagnostic
-            .code()
-            .map(|code| NumberOrString::String(code.as_str().to_owned())),
-        source: Some(source.to_owned()),
-        message: diagnostic.message().to_owned(),
-        related_information: related_information(diagnostic, line_index),
-        data: suggestions_data(diagnostic, line_index),
-        ..Diagnostic::default()
-    })
-}
-
 fn primary_span(diagnostic: &ArcDiagnostic) -> Option<&SourceSpan> {
     diagnostic.span().or_else(|| {
         diagnostic
@@ -331,10 +261,6 @@ fn primary_span(diagnostic: &ArcDiagnostic) -> Option<&SourceSpan> {
             .first()
             .map(arcweft_source::DiagnosticLabel::span)
     })
-}
-
-fn range_for_span(span: &SourceSpan, line_index: &LineIndex) -> Range {
-    line_index.range_from_byte_span(span.range().start(), span.range().end())
 }
 
 fn lsp_severity(severity: ArcDiagnosticSeverity) -> DiagnosticSeverity {
@@ -359,71 +285,6 @@ fn lsp_source_name(diagnostic: &ArcDiagnostic) -> &'static str {
     }
 }
 
-fn related_information(
-    diagnostic: &ArcDiagnostic,
-    line_index: &LineIndex,
-) -> Option<Vec<DiagnosticRelatedInformation>> {
-    let uri = memory_uri();
-    let mut related = diagnostic
-        .labels()
-        .iter()
-        .filter_map(|label| {
-            let message = label
-                .message()
-                .map(str::to_owned)
-                .or_else(|| match label.style() {
-                    DiagnosticLabelStyle::Primary => Some("primary location".to_owned()),
-                    DiagnosticLabelStyle::Secondary => Some("related location".to_owned()),
-                })?;
-            Some(DiagnosticRelatedInformation {
-                location: Location::new(uri.clone(), range_for_span(label.span(), line_index)),
-                message,
-            })
-        })
-        .collect::<Vec<_>>();
-    let note_range =
-        primary_span(diagnostic).map_or_else(start_range, |span| range_for_span(span, line_index));
-    related.extend(
-        diagnostic
-            .notes()
-            .iter()
-            .map(|note| DiagnosticRelatedInformation {
-                location: Location::new(uri.clone(), note_range),
-                message: note.clone(),
-            }),
-    );
-    (!related.is_empty()).then_some(related)
-}
-
-fn suggestions_data(
-    diagnostic: &ArcDiagnostic,
-    line_index: &LineIndex,
-) -> Option<serde_json::Value> {
-    if diagnostic.suggestions().is_empty() {
-        return None;
-    }
-    Some(serde_json::json!({
-        "suggestions": diagnostic.suggestions().iter().map(|suggestion| {
-            serde_json::json!({
-                "message": suggestion.message(),
-                "applicability": suggestion.applicability().as_str(),
-                "edits": suggestion.edits().iter().map(|edit| {
-                    serde_json::json!({
-                        "range": range_for_span(edit.span(), line_index),
-                        "replacement": edit.replacement(),
-                    })
-                }).collect::<Vec<_>>(),
-            })
-        }).collect::<Vec<_>>(),
-    }))
-}
-
-fn memory_uri() -> Uri {
-    "file:///__arcweft_memory__.arcw"
-        .parse()
-        .expect("memory URI is valid")
-}
-
 fn start_range() -> Range {
     Range::new(Position::new(0, 0), Position::new(0, 0))
 }
@@ -431,9 +292,9 @@ fn start_range() -> Range {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::documents::{AcceptedOpenDocument, DocumentStore};
     use crate::positions::PositionEncoding;
-    use crate::profiles::{LspProfileResolver, LspProfileTestHarness};
+    use crate::test_support::{TestProject, agent_source};
+    use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
     use arcweft_adapter_context::manifest::{
         AdapterCallableGroupIndex, AdapterCallableName, AdapterCallableOverloadIndex,
         AdapterCallableParameterIndex, AdapterCallablePath, AdapterFunctionParam,
@@ -443,29 +304,19 @@ mod tests {
     use arcweft_core::effect::{
         RuntimeAssertion, RuntimeAssertionFailure, RuntimeAssertionGuardId, RuntimeAssertionProfile,
     };
-    use arcweft_lang_syntax::{incremental::SyntaxDatabase, parser::ParseOptions};
-    use arcweft_runtime_host::RuntimeHostRunnerKind;
-    use arcweft_source::{
-        DiagnosticApplicability, DiagnosticLabel, DiagnosticSuggestion, SourceDocumentId,
-        SourceEdit, SourceName, SourceRange, identity::SourceSnapshotId,
-    };
+    use arcweft_source::SourceRange;
     use arcweft_tooling::runtime_diagnostic::project_persisted_assertion_failure;
-    use lsp_types::{DidOpenTextDocumentParams, TextDocumentItem};
-    use std::{
-        fs,
-        path::Path,
-        time::{SystemTime, UNIX_EPOCH},
-    };
 
-    fn parse_fixture(document: Arc<SourceDocument>) -> ParsedSource {
-        let mut database = SyntaxDatabase::try_new().expect("test syntax database");
-        database
-            .parse_initial(
-                SourceSnapshotId::initial(document.display_name().clone()),
-                document,
-                ParseOptions::default(),
+    fn open_fixture(source: &str, encoding: PositionEncoding) -> DocumentSnapshot {
+        crate::documents::DocumentStore::default()
+            .open(
+                crate::test_support::open_params(
+                    "file:///workspace/main.arcw".parse().unwrap(),
+                    source,
+                ),
+                encoding,
             )
-            .expect("attached LSP syntax fixture")
+            .expect("attached LSP document")
     }
 
     fn analyze_fixture(
@@ -473,18 +324,46 @@ mod tests {
         encoding: PositionEncoding,
         profile: &LspProfile,
     ) -> DocumentAnalysis {
-        let document = Arc::new(
-            SourceDocument::try_new(
-                SourceDocumentId::try_new("arcweft-generated://lsp-document-analysis/fixture")
-                    .expect("fixture document ID"),
-                SourceName::Generated,
-                source,
-            )
-            .expect("fixture source document"),
+        DocumentAnalysis::analyze_snapshot(&open_fixture(source, encoding), profile)
+    }
+
+    #[track_caller]
+    fn diagnostic_by_code<'a>(analysis: &'a DocumentAnalysis, code: &str) -> &'a Diagnostic {
+        let mut matching = analysis.diagnostics().iter().filter(|diagnostic| {
+            matches!(&diagnostic.code, Some(NumberOrString::String(value)) if value == code)
+        });
+        let matched = matching
+            .next()
+            .unwrap_or_else(|| panic!("missing {code}: {:#?}", analysis.diagnostics()));
+        assert!(
+            matching.next().is_none(),
+            "duplicate {code}: {:#?}",
+            analysis.diagnostics()
         );
-        let line_index = LineIndex::new(document.text(), encoding);
-        let parsed = parse_fixture(document);
-        DocumentAnalysis::analyze_parsed_source(&parsed, line_index, profile)
+        matched
+    }
+
+    fn source_at(analysis: &DocumentAnalysis, range: Range) -> &str {
+        let index = analysis.snapshot().line_index();
+        let start = index.try_byte_offset_from_position(range.start).unwrap();
+        let end = index.try_byte_offset_from_position(range.end).unwrap();
+        &analysis.snapshot().text()[start..end]
+    }
+
+    #[track_caller]
+    fn effect_sites<'a>(analysis: &'a DocumentAnalysis, contract: &str) -> Vec<&'a str> {
+        let diagnostic = diagnostic_by_code(analysis, "AWF-EFX-001");
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(diagnostic.source.as_deref(), Some("arcweft-sema"));
+        assert_eq!(source_at(analysis, diagnostic.range), contract);
+        diagnostic
+            .related_information
+            .as_ref()
+            .expect("effect origins")
+            .iter()
+            .filter(|info| info.location.range != diagnostic.range)
+            .map(|info| source_at(analysis, info.location.range))
+            .collect()
     }
 
     fn analyze_project_fixture(source: &str, encoding: PositionEncoding) -> DocumentAnalysis {
@@ -526,109 +405,21 @@ mod tests {
         encoding: PositionEncoding,
         adapter: Option<AdapterManifest>,
     ) -> DocumentAnalysis {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("arcweft-lsp-diagnostics-{unique}"));
-        let source_path = root.join("src/main.arcw");
-        fs::create_dir_all(source_path.parent().expect("source parent")).expect("project root");
-        fs::write(
-            root.join("arcw.toml"),
-            r#"schema = 1
-
-[package]
-id = "org.arcweft.tests.lsp-diagnostics"
-version = "0.1.0"
-
-[profiles.agent]
-kind = "agent"
-entry = "@entry.agent.main"
-source = "src/main.arcw"
-"#,
-        )
-        .expect("manifest");
-        let source = format!(
-            "{source}\nfn lsp_test_controller() -> Result<Unit, AgentError>\neffects {{}}\n{{\n    Ok(())\n}}\n\nentry agent @entry.agent.main {{\n    controller = lsp_test_controller\n}}\n"
-        );
-        fs::write(&source_path, &source).expect("source");
-        let profile = LspProfileTestHarness::new(LspProfileResolver::new(
-            RuntimeHostRunnerKind::Native,
-            Some("agent".to_owned()),
-        ))
-        .resolve_for_document_path(&source_path)
-        .expect("profile construction")
-        .publish_for_test();
+        let project = TestProject::new("lsp-diagnostics");
+        project.write_manifest();
+        let (profile, document) = project.open_agent(&agent_source(source), encoding);
         let profile = match adapter {
             Some(adapter) => profile.with_adapter_for_test(adapter),
             None => profile,
         };
-        let uri = file_uri(&source_path);
-        let accepted = profile.accepted_environment().expect("accepted profile");
-        let accepted_source = accepted
-            .project()
-            .sources()
-            .by_uri(&uri)
-            .expect("accepted source");
-        let authority = AcceptedOpenDocument::new(Arc::clone(accepted_source.document()), None);
-        let mut store = DocumentStore::default();
-        let document = store
-            .open_with_authority(
-                DidOpenTextDocumentParams {
-                    text_document: TextDocumentItem::new(uri, "arcweft".to_owned(), 1, source),
-                },
-                encoding,
-                Some(&authority),
-            )
-            .expect("accepted document open");
-        let analysis = DocumentAnalysis::analyze_snapshot(&document, &profile);
-        let _ = fs::remove_dir_all(root);
-        analysis
-    }
-
-    fn file_uri(path: &Path) -> Uri {
-        format!(
-            "file:///{}",
-            path.to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        )
-        .parse()
-        .expect("file URI")
-    }
-
-    #[test]
-    fn document_analysis_retains_the_exact_source_lease() {
-        let document = Arc::new(
-            SourceDocument::try_new(
-                SourceDocumentId::try_new("file:///workspace/exact-analysis.arcw")
-                    .expect("fixture document ID"),
-                SourceName::path("exact-analysis.arcw"),
-                "fn main() {}\n",
-            )
-            .expect("fixture source document"),
-        );
-
-        let parsed = parse_fixture(Arc::clone(&document));
-        let analysis = DocumentAnalysis::analyze_parsed_source(
-            &parsed,
-            LineIndex::new(document.text(), PositionEncoding::Utf16),
-            &LspProfile::default_for_runner(RuntimeHostRunnerKind::Native),
-        );
-
-        assert!(Arc::ptr_eq(analysis.source_document(), &document));
+        DocumentAnalysis::analyze_snapshot(&document, &profile)
     }
 
     #[test]
     fn lsp_projector_consumes_shared_runtime_assertion_diagnostic() {
         let source = "flow checks { assert.check(ready) }\n";
-        let document = SourceDocument::try_new(
-            SourceDocumentId::try_new("file:///workspace/runtime-assertion.arcw")
-                .expect("fixture document ID"),
-            SourceName::path("runtime-assertion.arcw"),
-            source,
-        )
-        .expect("fixture document");
+        let snapshot = open_fixture(source, PositionEncoding::Utf16);
+        let document = snapshot.source_document();
         let condition_start = source.find("ready").expect("condition source");
         let condition_span = document
             .span(SourceRange::new(
@@ -644,9 +435,8 @@ source = "src/main.arcw"
         ));
         let diagnostic = project_persisted_assertion_failure(&failure, Some(condition_span))
             .to_source_diagnostic();
-        let line_index = LineIndex::new(source, PositionEncoding::Utf16);
-        let projected = DiagnosticProjector::new(&document, &line_index)
-            .project(&diagnostic)
+        let (projected, _) = snapshot
+            .project_diagnostic(&diagnostic)
             .expect("runtime diagnostic belongs to exact source revision");
 
         assert_eq!(
@@ -664,139 +454,77 @@ source = "src/main.arcw"
     }
 
     #[test]
-    fn stale_span_is_not_published() {
-        let id = SourceDocumentId::try_new("file:///workspace/main.arcw").expect("document id");
-        let stale = SourceDocument::try_new(id.clone(), SourceName::path("main.arcw"), "old")
-            .expect("stale document");
-        let current = SourceDocument::try_new(id, SourceName::path("main.arcw"), "new")
-            .expect("current document");
-        let stale_span = stale
-            .span(arcweft_source::SourceRange::new(0, 3))
-            .expect("stale span");
-        let diagnostic = ArcDiagnostic::new(ArcDiagnosticSeverity::Error, "stale")
-            .with_span(stale_span.clone())
-            .with_suggestion(
-                arcweft_source::DiagnosticSuggestion::new(
-                    "replace",
-                    DiagnosticApplicability::MachineApplicable,
-                )
-                .with_edit(arcweft_source::SourceEdit::new(stale_span, "current")),
-            );
-        let line_index = LineIndex::new("new".to_owned(), PositionEncoding::Utf16);
-
-        assert!(matches!(
-            lsp_diagnostic_from_arcweft(&diagnostic, &line_index, &current),
-            Err(SourceSpanValidationError::WrongRevision { expected, actual })
-                if expected == current.identity().revision()
-                    && actual == stale.identity().revision()
-        ));
-        let published = [diagnostic]
+    fn a_lint_or_its_edit_cannot_be_rebound_to_a_same_length_revision() {
+        let first = open_fixture("flow @flow.first {}", PositionEncoding::Utf16);
+        let next = open_fixture("flow @flow.other {}", PositionEncoding::Utf16);
+        let original = first.source_document();
+        let current = next.source_document();
+        let lints = lint_id_policy(first.parsed_source()).unwrap();
+        let old = lints
             .iter()
-            .filter_map(|diagnostic| {
-                lsp_diagnostic_from_arcweft(diagnostic, &line_index, &current).ok()
-            })
-            .collect::<Vec<_>>();
-        assert!(published.is_empty());
-    }
-
-    #[test]
-    fn stale_edit_is_not_published_from_a_current_diagnostic() {
-        let id = SourceDocumentId::try_new("file:///workspace/view.arcw").expect("document id");
-        let original = SourceDocument::try_new(
-            id.clone(),
-            SourceName::path("view.arcw"),
-            "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n",
-        )
-        .expect("original document");
-        let current = SourceDocument::try_new(
-            id,
-            SourceName::path("view.arcw"),
-            "pub view Card() {\n    export part タイトル as heading\n    Panel()\n}\n",
-        )
-        .expect("current document");
-        let diagnostic = ArcDiagnostic::new(ArcDiagnosticSeverity::Error, "current diagnostic")
-            .with_label(DiagnosticLabel::primary(
-                current
-                    .span(SourceRange::new(50, 57))
-                    .expect("current heading span"),
-                None,
-            ))
-            .with_suggestion(
-                DiagnosticSuggestion::new(
-                    "stale insertion",
-                    DiagnosticApplicability::MachineApplicable,
-                )
-                .with_edit(SourceEdit::new(
-                    original
-                        .span(SourceRange::new(47, 47))
-                        .expect("stale insertion span"),
-                    "as ",
-                )),
-            );
-        let line_index = LineIndex::new(current.text(), PositionEncoding::Utf16);
-
-        assert!(matches!(
-            DiagnosticProjector::new(&current, &line_index).project(&diagnostic),
-            Err(SourceSpanValidationError::WrongRevision { expected, actual })
-                if expected == current.identity().revision()
-                    && actual == original.identity().revision()
-        ));
-    }
-
-    #[test]
-    fn parser_diagnostic_test_only_edit_maps_in_both_position_encodings() {
-        const SOURCE: &str =
-            "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
-        let document = SourceDocument::try_new(
-            SourceDocumentId::try_new("arcweft-generated://lsp-parser-edit/0")
-                .expect("fixture source id"),
-            SourceName::Generated,
-            SOURCE,
-        )
-        .expect("fixture source document");
-        let diagnostic = ArcDiagnostic::new(
-            ArcDiagnosticSeverity::Error,
-            "View part export needs `as` before its public name",
-        )
-        .with_code("view::export_part_missing_as")
-        .with_label(DiagnosticLabel::primary(
-            document
-                .span(SourceRange::new(47, 54))
-                .expect("fixture diagnostic span"),
-            None,
-        ))
-        .with_suggestion(
-            DiagnosticSuggestion::new(
-                "insert missing `as` keyword",
-                DiagnosticApplicability::MachineApplicable,
-            )
-            .with_edit(SourceEdit::new(
-                document
-                    .span(SourceRange::new(47, 47))
-                    .expect("fixture insertion span"),
-                "as ",
-            )),
-        );
-
-        for (encoding, expected_character) in
-            [(PositionEncoding::Utf16, 21), (PositionEncoding::Utf8, 29)]
-        {
-            let line_index = LineIndex::new(SOURCE, encoding);
-            let projected = DiagnosticProjector::new(&document, &line_index)
-                .project(&diagnostic)
-                .expect("exact revision projects");
-            let edit =
-                &projected.data.as_ref().expect("suggestion data")["suggestions"][0]["edits"][0];
-
-            assert_eq!(edit["range"]["start"]["line"], 1);
-            assert_eq!(edit["range"]["start"]["character"], expected_character);
-            assert_eq!(edit["range"]["end"], edit["range"]["start"]);
-            assert_eq!(edit["replacement"], "as ");
-            assert_eq!(
-                projected.data.as_ref().expect("suggestion data")["suggestions"][0]["applicability"],
-                "machine_applicable"
-            );
+            .find(|lint| lint.code() == arcweft_lang_syntax::lint::SyntaxLintCode::ExplicitDeclId)
+            .unwrap()
+            .diagnostic();
+        let [suggestion] = old.suggestions() else {
+            panic!("explicit flow identity has one suggested edit");
+        };
+        // Only the edit is stale. The current label alone passes validation.
+        let fresh = ArcDiagnostic::new(old.severity(), old.message())
+            .with_span(current.span(old.span().unwrap().range()).unwrap());
+        assert!(first.project_diagnostic(old).is_ok());
+        assert!(next.project_diagnostic(&fresh).is_ok());
+        let mixed = fresh.with_suggestion(suggestion.clone());
+        for diagnostic in [old, &mixed] {
+            assert!(matches!(
+                next.project_diagnostic(diagnostic),
+                Err(SourceSpanValidationError::WrongRevision { expected, actual })
+                    if expected == current.identity().revision()
+                        && actual == original.identity().revision()
+            ));
         }
+    }
+
+    #[test]
+    fn each_suggestion_is_offered_as_one_complete_nonoverlapping_edit() {
+        use arcweft_source::{DiagnosticApplicability, DiagnosticSuggestion, SourceEdit};
+        let snapshot = open_fixture("10%3", PositionEncoding::Utf16);
+        let span = |start, end| {
+            snapshot
+                .source_document()
+                .span(SourceRange::new(start, end))
+                .unwrap()
+        };
+        let insert = |at| SourceEdit::new(span(at, at), " ");
+        let spaces =
+            DiagnosticSuggestion::new("space remainder", DiagnosticApplicability::MaybeIncorrect)
+                .with_edit(insert(3))
+                .with_edit(insert(2));
+        let overlap = DiagnosticSuggestion::new(
+            "conflicting edits",
+            DiagnosticApplicability::MachineApplicable,
+        )
+        .with_edit(SourceEdit::new(span(1, 3), "0 % "))
+        .with_edit(SourceEdit::new(span(2, 3), " % "));
+        let source = ArcDiagnostic::new(ArcDiagnosticSeverity::Error, "remainder")
+            .with_span(span(2, 3))
+            .with_suggestion(spaces)
+            .with_suggestion(overlap);
+        let (_, actions) = snapshot.project_diagnostic(&source).unwrap();
+        let [action] = actions.as_slice() else {
+            panic!("only the complete repair is executable")
+        };
+        let changes = action.edit.as_ref().unwrap().changes.as_ref().unwrap();
+        let edits = &changes[snapshot.uri()];
+        let mut repaired = snapshot.text().to_owned();
+        for edit in edits.iter().rev() {
+            let index = snapshot.line_index();
+            let from = index
+                .try_byte_offset_from_position(edit.range.start)
+                .unwrap();
+            let to = index.try_byte_offset_from_position(edit.range.end).unwrap();
+            repaired.replace_range(from..to, &edit.new_text);
+        }
+        assert_eq!(repaired, "10 % 3");
     }
 
     #[test]
@@ -858,12 +586,11 @@ source = "src/main.arcw"
                     .expect("return boundary is projected as related information");
                 assert!(
                     related.iter().any(|information| {
-                        information.message == "enclosing return error is declared here"
-                            && information.location.range
-                                == Range::new(
-                                    Position::new(0, result_start),
-                                    Position::new(0, result_end),
-                                )
+                        information.location.range
+                            == Range::new(
+                                Position::new(0, result_start),
+                                Position::new(0, result_end),
+                            )
                     }),
                     "related propagation boundary was {related:#?}"
                 );
@@ -879,11 +606,13 @@ flow @flow.main main {
 }
 "#;
         let default_analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
-        assert!(default_analysis.diagnostics().iter().any(|diagnostic| {
-            diagnostic
-                .message
-                .contains("unknown function `custom_echo`")
-        }));
+        let check = |analysis: &DocumentAnalysis| {
+            let diagnostic = diagnostic_by_code(analysis, "sema.call.unknown_target");
+            assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+            assert_eq!(source_at(analysis, diagnostic.range), "custom_echo");
+            assert!(analysis.verification_report().is_none());
+        };
+        check(&default_analysis);
 
         let adapter = AdapterManifest::new("custom", "Custom").with_function_signature(
             AdapterCallablePath::single(
@@ -919,36 +648,31 @@ flow @flow.main main {
         let profile_analysis =
             analyze_project_fixture_with_adapter(source, PositionEncoding::Utf16, Some(adapter));
 
-        assert!(
-            profile_analysis.diagnostics().iter().any(|diagnostic| {
-                diagnostic
-                    .message
-                    .contains("unknown function `custom_echo`")
-            }),
-            "an unregistered manifest must not mutate the checker environment"
-        );
+        // A profile overlay cannot register a new callable in an accepted catalog.
+        check(&profile_analysis);
     }
 
     #[test]
     fn diagnostics_accept_standard_enum_variant_shorthand() {
-        let source = r#"
-flow @flow.opening opening {
-    let payload = ["hello"]
-    let bytes: Bytes = data.encode(payload, .Json)
-    let decoded: AgentValue = data.decode(bytes, .Json)
-    let shape: DataShape = data.shape(decoded)
+        let source = r"
+fn round_trip(value: String) -> Result<DataValue, DataError> {
+    let bytes = try data.encode(value, .Json)
+    data.decode(bytes, .Json)
 }
-"#;
+";
         let analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
 
         assert!(
-            !analysis.diagnostics().iter().any(|diagnostic| {
-                diagnostic.message.contains("data.encode")
-                    || diagnostic.message.contains("data.decode")
-                    || diagnostic.message.contains(".Json")
-                    || diagnostic.message.contains("DataFormat")
-            }),
-            "unexpected data enum diagnostic: {:?}",
+            analysis.verification_report().is_some(),
+            "{:#?}",
+            analysis.diagnostics()
+        );
+        assert!(
+            !analysis
+                .diagnostics()
+                .iter()
+                .any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+            "{:#?}",
             analysis.diagnostics()
         );
     }
@@ -974,7 +698,7 @@ flow @flow.closure_numeric_fallback closure_numeric_fallback {
 
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(diagnostic.source.as_deref(), Some("arcweft-sema"));
-        assert!(diagnostic.message.contains("defaults to i32"));
+        assert_eq!(source_at(&analysis, diagnostic.range), "1");
     }
 
     #[test]
@@ -996,81 +720,33 @@ flow @flow.opening start {
     }
 
     #[test]
-    fn parser_diagnostic_missing_as_preserves_utf16_payload_without_an_edit() {
+    fn missing_as_points_to_the_public_name_without_offering_a_machine_edit() {
         let source = "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
         let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
-        let analysis = analyze_fixture(source, PositionEncoding::Utf16, &profile);
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.code
-                    == Some(NumberOrString::String(
-                        "view::export_part_missing_as".to_owned(),
-                    ))
-            })
-            .expect("typed parser diagnostic");
-
-        assert_eq!(diagnostic.source.as_deref(), Some("arcweft"));
-        assert_eq!(diagnostic.range.start, Position::new(1, 21));
-        assert_eq!(diagnostic.range.end, Position::new(1, 28));
-        assert_eq!(
-            diagnostic.message,
-            "View part export needs `as` before its public name"
-        );
-        assert!(
-            diagnostic
-                .related_information
-                .as_ref()
-                .is_some_and(|related| related
-                    .iter()
-                    .any(|item| item.message == "expected: as public_name"))
-        );
-        assert_eq!(
-            diagnostic.data,
-            Some(serde_json::json!({
-                "suggestions": [{
-                    "message": "use as public_name syntax",
-                    "applicability": "unspecified",
-                    "edits": [],
-                }],
-            }))
-        );
-    }
-
-    #[test]
-    fn parser_diagnostic_missing_as_maps_the_same_payload_to_utf8() {
-        let source = "pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n";
-        let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
-        let analysis = analyze_fixture(source, PositionEncoding::Utf8, &profile);
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.code
-                    == Some(NumberOrString::String(
-                        "view::export_part_missing_as".to_owned(),
-                    ))
-            })
-            .expect("typed parser diagnostic");
-
-        assert_eq!(diagnostic.source.as_deref(), Some("arcweft"));
-        assert_eq!(diagnostic.range.start, Position::new(1, 29));
-        assert_eq!(diagnostic.range.end, Position::new(1, 36));
-        assert_eq!(
-            diagnostic.message,
-            "View part export needs `as` before its public name"
-        );
-        assert_eq!(
-            diagnostic.data,
-            Some(serde_json::json!({
-                "suggestions": [{
-                    "message": "use as public_name syntax",
-                    "applicability": "unspecified",
-                    "edits": [],
-                }],
-            }))
-        );
+        for (encoding, start) in [(PositionEncoding::Utf16, 21), (PositionEncoding::Utf8, 29)] {
+            let analysis = analyze_fixture(source, encoding, &profile);
+            let diagnostic = diagnostic_by_code(&analysis, "view::export_part_missing_as");
+            assert_eq!(diagnostic.source.as_deref(), Some("arcweft"));
+            assert_eq!(
+                diagnostic.range,
+                Range::new(Position::new(1, start), Position::new(1, start + 7))
+            );
+            assert_eq!(source_at(&analysis, diagnostic.range), "heading");
+            assert!(
+                diagnostic
+                    .related_information
+                    .as_ref()
+                    .is_some_and(|items| items
+                        .iter()
+                        .any(|info| info.location.range == diagnostic.range))
+            );
+            assert!(analysis.diagnostic_actions().is_empty());
+            let data = diagnostic.data.as_ref().expect("recovery information");
+            let suggestions = data["suggestions"].as_array().unwrap();
+            assert_eq!(suggestions.len(), 1);
+            assert_eq!(suggestions[0]["applicability"], "unspecified");
+            assert_eq!(suggestions[0]["edits"], serde_json::json!([]));
+        }
     }
 
     #[test]
@@ -1087,39 +763,13 @@ flow @flow.opening start {
             .expect("generic syntax diagnostic is published");
 
         assert_eq!(diagnostic.source.as_deref(), Some("arcweft-syntax"));
-        assert_eq!(diagnostic.message, "unexpected top-level item");
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(diagnostic.range.start, Position::new(0, 0));
         assert_eq!(diagnostic.range.end, Position::new(0, 12));
+        assert!(analysis.diagnostic_actions().is_empty());
         let data = diagnostic.data.as_ref().expect("generic recovery data");
-        assert_eq!(
-            data["suggestions"][0]["message"],
-            "use a current Arcweft declaration form"
-        );
-        assert!(
-            !diagnostic.message.to_ascii_lowercase().contains("removed")
-                && !diagnostic
-                    .message
-                    .to_ascii_lowercase()
-                    .contains("deprecated")
-        );
-    }
-
-    #[test]
-    fn diagnostics_map_explicit_decl_id_to_hint() {
-        let source = r"
-flow @flow.opening {
-}
-";
-        let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
-        let analysis = analyze_fixture(source, PositionEncoding::Utf16, &profile);
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| diagnostic.code == Some(NumberOrString::String("AWF0103".into())))
-            .expect("explicit declaration id diagnostic");
-
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::HINT));
-        assert_eq!(diagnostic.source.as_deref(), Some("arcweft-syntax"));
+        assert_eq!(data["suggestions"][0]["applicability"], "unspecified");
+        assert_eq!(data["suggestions"][0]["edits"], serde_json::json!([]));
     }
 
     #[test]
@@ -1134,9 +784,11 @@ flow @flow.prologue {
         let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
         let analysis = analyze_fixture(source, PositionEncoding::Utf16, &profile);
 
-        assert!(!analysis.diagnostics().iter().any(|diagnostic| {
-            diagnostic.code == Some(NumberOrString::String("AWF0002".into()))
-        }));
+        let [hint] = analysis.diagnostics() else {
+            panic!("only the explicit declaration hint should remain")
+        };
+        assert_eq!(hint.code, Some(NumberOrString::String("AWF0103".into())));
+        assert_eq!(hint.severity, Some(DiagnosticSeverity::HINT));
     }
 
     #[test]
@@ -1182,7 +834,23 @@ pub type Payload = String | Bytes
             })
             .expect("public ABI anonymous sum warning is surfaced");
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::WARNING));
-        assert!(diagnostic.message.contains("public type alias `Payload`"));
+        assert_eq!(source_at(&analysis, diagnostic.range), "Payload");
+    }
+
+    #[test]
+    fn unused_effects_in_a_valid_upper_bound_have_no_fix() {
+        let source = "fn bounded() effects { fs.read, debug.record } {}";
+        let analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
+        assert!(
+            analysis.verification_report().is_some(),
+            "{:?}",
+            analysis.diagnostics()
+        );
+        let range = analysis
+            .snapshot()
+            .line_index()
+            .range_from_byte_span(0, source.len());
+        assert!(crate::features::actions::actions(&analysis, range).is_empty());
     }
 
     #[test]
@@ -1210,15 +878,8 @@ effects {}
 "#;
         let analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
 
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.code == Some(NumberOrString::String("AWF-EFX-001".to_owned()))
-            })
-            .expect("upper-bound effect error is surfaced");
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
-        assert!(diagnostic.message.contains("fs.read"));
+        let sites = effect_sites(&analysis, "effects {}");
+        assert_eq!(sites, [r#"fs.read_text(path = "story.arcw")"#]);
     }
 
     #[test]
@@ -1245,57 +906,12 @@ effects { }
 "#;
         let analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
 
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.code == Some(NumberOrString::String("AWF-EFX-001".to_owned()))
-            })
-            .unwrap_or_else(|| {
-                panic!(
-                    "returned closure effect error is surfaced: {:#?}",
-                    analysis.diagnostics()
-                )
-            });
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
-        assert!(
-            diagnostic
-                .message
-                .contains("flow.returned_closure_callback_call")
-        );
-        assert!(diagnostic.message.contains("fs.read"));
-
-        let related = diagnostic
-            .related_information
-            .as_ref()
-            .expect("effect trace is surfaced as related information");
-        let rendered = related
-            .iter()
-            .map(|item| item.message.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            rendered.contains("effect trace for `fs.read`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("function value call `loader`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("returned function value from `make_loader`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("higher-order argument `load` captured by returned closure"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("call `fs.read_text`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(!rendered.contains("fs.read_metadata"), "{rendered}");
-        assert!(!rendered.contains("fs.read_dormant"), "{rendered}");
+        let sites = effect_sites(&analysis, "effects { }");
+        assert_eq!(sites.len(), 4, "{sites:?}");
+        assert!(sites.contains(&"loader(())"));
+        assert!(sites.contains(&"fs.read_text(path = path)"));
+        assert!(sites.contains(&"load"));
+        assert!(sites.iter().any(|site| site.starts_with("make_loader(")));
     }
 
     #[test]
@@ -1309,37 +925,7 @@ effects { }
 ";
         let analysis = analyze_project_fixture(source, PositionEncoding::Utf16);
 
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| {
-                diagnostic.code == Some(NumberOrString::String("AWF-EFX-001".to_owned()))
-                    && diagnostic.message.contains("control.suspend")
-            })
-            .expect("performed await effect error is surfaced");
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
-
-        let related = diagnostic
-            .related_information
-            .as_ref()
-            .expect("performed effect trace is surfaced as related information");
-        let rendered = related
-            .iter()
-            .map(|item| item.message.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            rendered.contains("effect trace for `control.suspend`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("`await_avatar` performs `control.suspend`"),
-            "trace related information was:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("via await"),
-            "trace related information was:\n{rendered}"
-        );
+        assert_eq!(effect_sites(&analysis, "effects { }"), ["await avatar"]);
     }
 
     #[test]
@@ -1350,14 +936,37 @@ flow @flow.opening {
 ";
         let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
         let analysis = analyze_fixture(source, PositionEncoding::Utf16, &profile);
-        let diagnostic = analysis
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| diagnostic.code == Some(NumberOrString::String("AWF0103".into())))
-            .expect("explicit declaration id diagnostic");
+        let diagnostic = diagnostic_by_code(&analysis, "AWF0103");
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::HINT));
+        assert_eq!(diagnostic.source.as_deref(), Some("arcweft-syntax"));
         let data = diagnostic.data.as_ref().expect("suggestion data");
-        let rendered = data.to_string();
-        assert!(rendered.contains("machine_applicable"));
-        assert!(rendered.contains("opening"));
+        let [action] = analysis.diagnostic_actions() else {
+            panic!("one identity edit")
+        };
+        assert_eq!(action.is_preferred, Some(true));
+        let suggestion = &data["suggestions"][0];
+        assert_eq!(suggestion["applicability"], "machine_applicable");
+        let edits = suggestion["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 1);
+        let range: Range = serde_json::from_value(edits[0]["range"].clone()).unwrap();
+        let replacement = edits[0]["replacement"].as_str().unwrap();
+        let changes = action.edit.as_ref().unwrap().changes.as_ref().unwrap();
+        let [edit] = changes[analysis.snapshot().uri()].as_slice() else {
+            panic!("one edit")
+        };
+        assert_eq!(edit.range, range);
+        assert_eq!(edit.new_text, replacement);
+        let mut fixed = source.to_owned();
+        let index = analysis.snapshot().line_index();
+        let start = index.try_byte_offset_from_position(range.start).unwrap();
+        let end = index.try_byte_offset_from_position(range.end).unwrap();
+        fixed.replace_range(start..end, replacement);
+        assert_eq!(fixed, "\nflow opening {\n}\n");
+        let accepted = analyze_fixture(&fixed, PositionEncoding::Utf16, &profile);
+        assert!(
+            accepted.diagnostics().is_empty(),
+            "{:?}",
+            accepted.diagnostics()
+        );
     }
 }

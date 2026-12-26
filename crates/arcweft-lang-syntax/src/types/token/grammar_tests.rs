@@ -71,6 +71,94 @@ fn function_components_follow_the_exact_return_boundary_through_grouping() {
 }
 
 #[test]
+fn nested_delimiters_belong_to_their_structural_node_even_when_grouped() {
+    use TypeRefComponentRole as Role;
+    let root = TypeRefNodePath::root();
+    for (input, open, close, left, right) in [
+        ("((A,B),C)", Role::TupleOpen, Role::TupleClose, 0, 8),
+        ("(A, (B,C), D)", Role::TupleOpen, Role::TupleClose, 0, 12),
+        ("((A,(B,C)))", Role::TupleOpen, Role::TupleClose, 1, 9),
+        ("[[X]]", Role::SliceOpen, Role::SliceClose, 0, 4),
+        ("([[X]])", Role::SliceOpen, Role::SliceClose, 1, 5),
+    ] {
+        let parsed = parse_attached_type_for_test(input).unwrap();
+        let map = parsed.source();
+        assert_eq!(
+            map.component_at(&root, open),
+            Some(&TextRange::new(left, left + 1))
+        );
+        assert_eq!(
+            map.component_at(&root, close),
+            Some(&TextRange::new(right, right + 1))
+        );
+        assert_eq!(
+            map.component_at(&root, Role::Whole),
+            Some(&TextRange::new(0, input.len()))
+        );
+        for (path, node) in map.nodes() {
+            let components = map.components_at(path);
+            assert!(components.iter().all(|component| component.owner() == path));
+            assert!(
+                components
+                    .iter()
+                    .any(|row| row.role() == Role::Whole && row.range() == node.whole())
+            );
+        }
+        let missing = root.child(TypeRefNodeStep::TupleItem(7));
+        assert!(map.components_at(&missing).is_empty());
+    }
+}
+
+#[test]
+fn type_roles_preserve_exact_tokens_through_groups_and_interleaved_arguments() {
+    use crate::types::TypeRefAssociatedBindingPart as Binding;
+    use TypeRefComponentRole as Role;
+    let root = TypeRefNodePath::root();
+    for (input, role, token) in [
+        ("(Vec::<T>)", Role::GenericBase, "Vec"),
+        ("(Vec <T>)", Role::GenericBase, "Vec"),
+        ("(Never)", Role::NeverMarker, "Never"),
+        ("(42)", Role::ConstInteger, "42"),
+        (
+            "((A,B) -> C) effects {io, clock}",
+            Role::FunctionEffect { ordinal: 1 },
+            "clock",
+        ),
+        (
+            "Trait<A, Item = Vec<B>, C,>",
+            Role::TraitArgument { ordinal: 1 },
+            "C",
+        ),
+        (
+            "Trait<A, Item = Vec<B>, C,>",
+            Role::AssociatedBinding {
+                ordinal: 0,
+                part: Binding::Whole,
+            },
+            "Item = Vec<B>",
+        ),
+    ] {
+        let parsed = parse_attached_type_for_test(input).unwrap();
+        let range = parsed.source().component_at(&root, role).unwrap();
+        assert_eq!(&input[range.start()..range.end()], token);
+    }
+}
+
+#[test]
+fn nested_constructors_do_not_capture_a_choice_or_reference_prefix() {
+    let parsed = parse_attached_type_for_test("Vec<Outer<A | Inner<B>>>").unwrap();
+    let argument = TypeRefNodeStep::GenericArgument(0);
+    let nested = TypeRefNodePath::root().child(argument).child(argument);
+    assert!(
+        matches!(parsed.value_at(&nested), Some(TypeRef::Choice(alternatives)) if alternatives.len() == 2)
+    );
+    let parsed = parse_attached_type_for_test("Vec<&mut Inner<B>>").unwrap();
+    assert!(
+        matches!(parsed.value_at(&TypeRefNodePath::root().child(argument)), Some(TypeRef::Reference(reference)) if reference.kind().is_mutable())
+    );
+}
+
+#[test]
 fn reference_forms_preserve_kind_region_and_operator_ranges() {
     let fixtures = [
         ("&T", BorrowKind::Shared, None, None),

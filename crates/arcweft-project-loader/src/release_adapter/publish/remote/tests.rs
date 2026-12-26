@@ -108,12 +108,29 @@ fn retryable_stage_failure_is_retried() {
     let report = publish_release_to_remote(&mut backend, &plan).expect("retry succeeds");
 
     assert!(report.success);
-    assert!(report.events.iter().any(|event| {
-        event
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("retrying after attempt"))
-    }));
+    let retries: Vec<_> = report
+        .events
+        .iter()
+        .filter(|event| event.retry_after_attempt.is_some())
+        .collect();
+    let [retry] = retries.as_slice() else {
+        panic!("one staged upload retry: {retries:?}")
+    };
+    assert_eq!(retry.operation, ReleaseRemotePublishOperation::PutStaged);
+    assert_eq!(retry.retry_after_attempt, Some(1));
+    assert_eq!(retry.kind, ReleasePublishArtifactKind::AwfbBundle);
+    assert_eq!(retry.state, ReleaseRemoteArtifactState::Planned);
+    assert_eq!(retry.destination_key, "game.awfb");
+    assert_eq!(
+        retry.staging_key.as_deref(),
+        Some(".arcweft-remote-staging/retry-stage/game.awfb")
+    );
+    assert_eq!(backend.objects["game.awfb"], b"awfb");
+    assert!(
+        !backend
+            .objects
+            .contains_key(retry.staging_key.as_deref().unwrap())
+    );
 }
 
 #[test]

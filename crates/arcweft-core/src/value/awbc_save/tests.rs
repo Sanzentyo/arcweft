@@ -84,7 +84,7 @@ fn dense_string_graph_fixture() -> (AwbcRuntimeValueSnapshot, RuntimeSchemaLimit
 #[test]
 fn capture_checks_borrowed_dense_resources_before_projection_for_both_program_owners() {
     let value =
-        RuntimeValue::MatrixF32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
+        RuntimeValue::matrix_f32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
     // Tag, numeric type, rank, two dimensions, length and two tagged f32s.
     let exact = RuntimeSchemaLimits {
         max_depth: 1,
@@ -140,7 +140,7 @@ fn capture_checks_borrowed_dense_resources_before_projection_for_both_program_ow
 #[test]
 fn inert_restore_checks_encoded_byte_limits_for_both_program_owners() {
     let value =
-        RuntimeValue::MatrixF32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
+        RuntimeValue::matrix_f32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
     let exact = RuntimeSchemaLimits {
         max_encoded_bytes: 17,
         ..RuntimeSchemaLimits::engine_default()
@@ -793,7 +793,7 @@ fn inert_restore_checks_complete_nesting_before_live_construction() {
 #[test]
 fn dense_atoms_at_the_value_nesting_boundary_obey_the_selected_logical_depth() {
     let mut value =
-        RuntimeValue::MatrixF32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
+        RuntimeValue::matrix_f32(crate::math::DenseMatrixF32::new(1, 2, vec![1.25, 2.5]).unwrap());
     for _ in 0..super::super::MAX_RUNTIME_VALUE_NESTING_DEPTH {
         value = RuntimeValue::Tuple(vec![value]);
     }
@@ -971,9 +971,9 @@ fn original_callable_state_preflight_precedes_nested_live_construction() {
     let error = image.into_runtime_value_for_program(&owner).unwrap_err();
     assert_eq!(
         error,
-        AwbcRuntimeValueSnapshotError::Message {
-            message: format!("callable state {outer_state} is absent from the selected program"),
-        }
+        AwbcRuntimeValueSnapshotError::Callable(Box::new(
+            crate::value::RuntimeCallableValueError::MissingState { state: outer_state }
+        ))
     );
 }
 
@@ -1000,9 +1000,9 @@ fn snapshot_capture_rejects_a_later_foreign_program_before_projection() {
     ]);
     assert_eq!(
         AwbcRuntimeValueSnapshot::from_runtime_value_for_program(&value, &owner).unwrap_err(),
-        AwbcRuntimeValueSnapshotError::Message {
-            message: "callable rollback image belongs to another program".into()
-        }
+        AwbcRuntimeValueSnapshotError::Callable(Box::new(
+            crate::value::RuntimeCallableValueError::ForeignProgram
+        ))
     );
 }
 

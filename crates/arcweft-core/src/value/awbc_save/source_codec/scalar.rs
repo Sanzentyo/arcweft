@@ -2,8 +2,7 @@
 
 use super::{Reader, RuntimeLiteralSourceError as Error, Writer};
 use crate::math::{
-    RuntimeDenseNumericElements, RuntimeDenseNumericPayload, RuntimeDenseNumericType,
-    RuntimeFloatWidth,
+    FloatFormat, RuntimeDenseNumericElements, RuntimeDenseNumericPayload, RuntimeDenseNumericType,
 };
 use crate::value::{
     RuntimeDenseNumericView, RuntimeInt, RuntimeRange, RuntimeRangeIterator, RuntimeScalarView,
@@ -107,12 +106,17 @@ impl Writer<'_> {
             self.u64(value.dimension_u64(index).map_err(|_| Error::Arithmetic)?)?;
         }
         self.count(value.len())?;
-        match value.ty().scalar_width() {
-            RuntimeFloatWidth::F32 => self.counts.array::<u32>(value.len())?,
-            RuntimeFloatWidth::F64 => self.counts.array::<u64>(value.len())?,
+        match value.ty().scalar_format() {
+            FloatFormat::F16 | FloatFormat::BF16 => self.counts.array::<u16>(value.len())?,
+            FloatFormat::F128 => self.counts.array::<u128>(value.len())?,
+            FloatFormat::F32 => self.counts.array::<u32>(value.len())?,
+            FloatFormat::F64 => self.counts.array::<u64>(value.len())?,
         }
         for scalar in value.values() {
             match scalar {
+                RuntimeScalarView::F16(value) => self.u16(value.to_bits())?,
+                RuntimeScalarView::BF16(value) => self.u16(value.to_bits())?,
+                RuntimeScalarView::F128(value) => self.bytes(&value.to_bits().to_le_bytes())?,
                 RuntimeScalarView::F32(value) => self.u32(value.to_bits())?,
                 RuntimeScalarView::F64(value) => self.u64(value.to_bits())?,
                 _ => unreachable!("numeric view retains its declared scalar storage"),
@@ -268,15 +272,36 @@ impl<'a> Reader<'a, '_> {
         })?;
         let dimensions_source: &'a [u8] = &self.bytes[start..self.offset];
         let count = self.count()?;
-        let elements = match ty.scalar_width() {
-            RuntimeFloatWidth::F32 => self
+        let elements = match ty.scalar_format() {
+            FloatFormat::F16 => self
+                .primitives(count, 2, materialize, |_, chunk| {
+                    Ok(u16::from_le_bytes(
+                        chunk.try_into().expect("two numeric bytes"),
+                    ))
+                })?
+                .map(RuntimeDenseNumericElements::F16),
+            FloatFormat::BF16 => self
+                .primitives(count, 2, materialize, |_, chunk| {
+                    Ok(u16::from_le_bytes(
+                        chunk.try_into().expect("two numeric bytes"),
+                    ))
+                })?
+                .map(RuntimeDenseNumericElements::BF16),
+            FloatFormat::F128 => self
+                .primitives(count, 16, materialize, |_, chunk| {
+                    Ok(u128::from_le_bytes(
+                        chunk.try_into().expect("sixteen numeric bytes"),
+                    ))
+                })?
+                .map(RuntimeDenseNumericElements::F128),
+            FloatFormat::F32 => self
                 .primitives(count, 4, materialize, |_, chunk| {
                     Ok(u32::from_le_bytes(
                         chunk.try_into().expect("four numeric bytes"),
                     ))
                 })?
                 .map(RuntimeDenseNumericElements::F32),
-            RuntimeFloatWidth::F64 => self
+            FloatFormat::F64 => self
                 .primitives(count, 8, materialize, |_, chunk| {
                     Ok(u64::from_le_bytes(
                         chunk.try_into().expect("eight numeric bytes"),
@@ -286,9 +311,12 @@ impl<'a> Reader<'a, '_> {
         };
         RuntimeDenseNumericPayload::validate_shape_values(
             ty,
-            dimensions_source.chunks_exact(8).map(|chunk| {
-                u64::from_le_bytes(chunk.try_into().expect("admitted dimension width"))
-            }),
+            dimensions_source
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .copied()
+                .map(u64::from_le_bytes),
             count,
         )
         .map_err(|source| Error::Dense { offset, source })?;

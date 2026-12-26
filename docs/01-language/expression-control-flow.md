@@ -2,7 +2,7 @@
 
 ## `if` as expression
 
-```arcw
+```arcw design
 let face = if state.affection[@character.alice] >= 3 {
     smile
 } else {
@@ -20,7 +20,7 @@ Rules:
 
 Statement form:
 
-```arcw
+```arcw design
 if state.flags.contains(.debug) {
     log.info("debug mode")
 }
@@ -28,7 +28,7 @@ if state.flags.contains(.debug) {
 
 Value form:
 
-```arcw
+```arcw design
 let route = if ready {
     @flow.alice_intro
 } else {
@@ -44,7 +44,7 @@ expression statement or the final expression of a block. A call that returns
 `Never` does not continue. A pipe into an evaluated-effect call evaluates its
 left side once before the effect.
 
-```arcw
+```arcw module
 fn trace(message: String) -> Unit {
     log.info(message)
 }
@@ -52,7 +52,7 @@ fn trace(message: String) -> Unit {
 
 ## `if let`
 
-```arcw
+```arcw fragment route-value
 if let .Some(route) = state.route_override {
     goto route
 } else {
@@ -62,7 +62,7 @@ if let .Some(route) = state.route_override {
 
 Value form:
 
-```arcw
+```arcw design
 let route = if let .Some(route) = state.route_override {
     route
 } else {
@@ -72,7 +72,7 @@ let route = if let .Some(route) = state.route_override {
 
 Optional guard:
 
-```arcw
+```arcw design
 if let .Some(route) = state.route_override when route_available(route, state) {
     goto route
 }
@@ -80,7 +80,7 @@ if let .Some(route) = state.route_override when route_available(route, state) {
 
 ## `let ... else`
 
-```arcw
+```arcw fragment route-value
 let .Some(route) = state.route_override else {
     goto @flow.title
 }
@@ -92,7 +92,7 @@ The `else` block must diverge or leave the current continuation.
 
 Allowed:
 
-```arcw
+```arcw design
 return Err(.MissingRoute)
 goto @flow.title
 break value
@@ -102,7 +102,7 @@ panic("missing route")
 
 Not allowed:
 
-```arcw
+```arcw error selected sema.let_else.continues
 let .Some(route) = maybe_route else {
     @flow.title
 }
@@ -112,7 +112,7 @@ Use `match` for fallback values.
 
 ## `match` as expression
 
-```arcw
+```arcw design
 let target = match selected.id {
     @choice.opening.listen when state.affection[@character.alice] >= 3 => @flow.alice_intro
     @choice.opening.listen => @flow.alice_locked
@@ -123,7 +123,7 @@ let target = match selected.id {
 
 Structured bindings:
 
-```arcw
+```arcw design
 match event {
     .ChoiceSelected { id } => handle_choice(id)
     .TruckFinished { result: TruckResult { score, rank, .. } } => handle_rank(rank)
@@ -155,7 +155,7 @@ of each branch; a synthesized scheme does not specialize another branch.
 
 `loop` can return a value.
 
-```arcw
+```arcw design
 let chosen = loop {
     let event = await_input_event()
 
@@ -184,7 +184,7 @@ for shadowing and callable boundaries.
 
 Unit loop:
 
-```arcw
+```arcw fragment loop
 loop {
     tick()
     if done { break }
@@ -193,7 +193,7 @@ loop {
 
 Value loop:
 
-```arcw
+```arcw design
 let route = loop {
     let event = wait_event()
     if let .ChoiceSelected { id } = event {
@@ -206,7 +206,7 @@ let route = loop {
 
 `while` is supported but returns `Unit`.
 
-```arcw
+```arcw design
 while state.loading_tasks > 0 {
     poll_tasks()
 }
@@ -216,7 +216,7 @@ Use `loop { break value }` if a loop must produce a value.
 
 `break expr` is not allowed in `while`.
 
-```arcw
+```arcw error control sema.break.value_target
 while cond {
     break 1  // error
 }
@@ -224,7 +224,7 @@ while cond {
 
 Use:
 
-```arcw
+```arcw fragment control
 let value = loop {
     if !cond { break 1 }
 }
@@ -232,7 +232,7 @@ let value = loop {
 
 ## `while let`
 
-```arcw
+```arcw design
 while let .Some(event) = queue.pop_front() {
     handle_event(event)
 }
@@ -240,7 +240,7 @@ while let .Some(event) = queue.pop_front() {
 
 With guard:
 
-```arcw
+```arcw design
 while let .Some(event) = queue.pop_front() when event.is_relevant() {
     handle_event(event)
 }
@@ -252,7 +252,7 @@ The expression is evaluated at the start of each iteration. If the pattern fails
 
 Arcweft supports iterator/range loops as statement loops.
 
-```arcw
+```arcw design
 for i in 0..10 {
     log.debug("i={i}", i = i)
 }

@@ -59,6 +59,7 @@ fn seed_rag_audit_fixture(store: &DebugStore) -> RagContextPack {
             RagContextItem {
                 chunk_id: secret_chunk.id.clone(),
                 kind: secret_chunk.source_kind,
+                privacy: secret_chunk.privacy,
                 title: secret_chunk.title.clone(),
                 body: secret_chunk.body.clone(),
                 fused_score: 9.0,
@@ -69,6 +70,7 @@ fn seed_rag_audit_fixture(store: &DebugStore) -> RagContextPack {
             RagContextItem {
                 chunk_id: public_chunk.id.clone(),
                 kind: public_chunk.source_kind,
+                privacy: public_chunk.privacy,
                 title: public_chunk.title.clone(),
                 body: public_chunk.body.clone(),
                 fused_score: 1.0,
@@ -147,7 +149,7 @@ fn migration_and_japanese_fts_work() {
 #[test]
 fn embedding_round_trips_without_unsafe_casts() {
     let store = DebugStore::open_in_memory().expect("open store");
-    let chunk = DebugChunk {
+    let mut chunk = DebugChunk {
         id: ChunkId::new("chunk:vector"),
         program_hash: None,
         source_kind: ChunkSourceKind::Documentation,
@@ -155,9 +157,13 @@ fn embedding_round_trips_without_unsafe_casts() {
         title: "doc".to_owned(),
         body: "vector".to_owned(),
         content_hash: hash("b3:content"),
-        semantic_hash: None,
-        source_anchor: None,
-        entity_ids: Vec::new(),
+        semantic_hash: Some(hash("b3:doc")),
+        source_anchor: Some(SourceAnchor {
+            path: "docs.arcw".to_owned(),
+            start_byte: 4,
+            end_byte: 10,
+        }),
+        entity_ids: vec![PublicId::new("entity.document").unwrap()],
         privacy: PrivacyClass::Project,
         metadata: BTreeMap::new(),
         created_unix_ms: 0,
@@ -181,6 +187,32 @@ fn embedding_round_trips_without_unsafe_casts() {
     assert_eq!(loaded.len(), 1);
     assert!((loaded[0].values[0] - 0.6).abs() < 0.000_1);
     assert!((loaded[0].values[1] - 0.8).abs() < 0.000_1);
+    let search = || {
+        store
+            .vector_chunk_search_with_max_privacy(&model, &[1.0, 0.0], 1, PrivacyClass::Project)
+            .unwrap()
+    };
+    assert_eq!(
+        search()
+            .into_iter()
+            .map(|result| result.chunk)
+            .collect::<Vec<_>>(),
+        [chunk.clone()]
+    );
+    chunk.body = "revised body".to_owned();
+    chunk.content_hash = hash("b3:changed");
+    store.upsert_chunk(&chunk).unwrap();
+    assert!(search().is_empty());
+    let replacement = StoredEmbedding::normalized(
+        chunk.id.clone(),
+        model.clone(),
+        vec![1.0, 0.0],
+        chunk.content_hash.as_str(),
+        1,
+    )
+    .unwrap();
+    store.upsert_embedding(&replacement).unwrap();
+    assert_eq!(search().pop().unwrap().chunk, chunk);
 }
 
 #[test]
@@ -471,13 +503,20 @@ fn diagnostic_and_test_result_search_filter_project_privacy_before_limit() {
         .diagnostic_search_with_max_privacy("glyph_wobble", 1, PrivacyClass::Project)
         .expect("project diagnostic search");
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].source_kind, "diagnostic");
+    assert!(
+        matches!(&diagnostics[0].source_kind, SearchSource::Diagnostic { code }
+            if code.as_deref() == Some("RT_SHADER_MISSING"))
+    );
     assert_eq!(diagnostics[0].hit.channel, SearchChannel::Diagnostics);
     assert_eq!(
         diagnostics[0].hit.chunk_id.as_str(),
         "diagnostic:diag:missing-shader"
     );
-    assert!(diagnostics[0].body.contains("related_ids"));
+    let by_related_id = store
+        .diagnostic_search_with_max_privacy("@effect.wobble", 1, PrivacyClass::Project)
+        .unwrap();
+    assert_eq!(by_related_id.len(), 1);
+    assert_eq!(by_related_id[0].hit.chunk_id, diagnostics[0].hit.chunk_id);
 
     let public_tests = store
         .test_result_search_with_max_privacy("rich-text-visual-regression", 1, PrivacyClass::Public)
@@ -491,13 +530,20 @@ fn diagnostic_and_test_result_search_filter_project_privacy_before_limit() {
         )
         .expect("project test search");
     assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].source_kind, "test_result");
+    assert_eq!(
+        tests[0].source_kind,
+        SearchSource::Chunk(ChunkSourceKind::TestResult)
+    );
     assert_eq!(tests[0].hit.channel, SearchChannel::Diagnostics);
     assert_eq!(
         tests[0].hit.chunk_id.as_str(),
         "test_result:test:visual-regression"
     );
-    assert!(tests[0].body.contains("diagnostic_ids"));
+    let by_diagnostic = store
+        .test_result_search_with_max_privacy("diag:missing-shader", 1, PrivacyClass::Project)
+        .unwrap();
+    assert_eq!(by_diagnostic.len(), 1);
+    assert_eq!(by_diagnostic[0].hit.chunk_id, tests[0].hit.chunk_id);
 }
 
 #[test]
@@ -961,39 +1007,95 @@ fn rag_query_audit_round_trips_and_filters_privacy_before_limit() {
     assert_eq!(public_audit.pack.query.text, "opening");
     assert_eq!(public_audit.pack.query.graph_depth, 2);
     assert_eq!(public_audit.pack.query.roots.len(), 1);
-    assert_eq!(public_audit.pack.items.len(), 1);
-    assert_eq!(
-        public_audit.pack.items[0].chunk_id.as_str(),
-        "chunk:public-rag"
-    );
-    assert_eq!(
-        public_audit.pack.items[0].channels,
-        BTreeSet::from([SearchChannel::Lexical])
-    );
-    assert!(!public_audit.pack.items[0].body.contains("secret"));
+    assert_eq!(public_audit.pack.items, pack.items[1..]);
 
     let secret_audit = store
         .rag_query_audit_with_max_privacy("rag:query:opening", PrivacyClass::Secret)
         .expect("secret audit");
 
-    assert_eq!(secret_audit.pack.items.len(), 1);
-    assert_eq!(
-        secret_audit.pack.items[0].chunk_id.as_str(),
-        "chunk:secret-rag"
-    );
-    assert_eq!(
-        secret_audit.pack.items[0].channels,
-        BTreeSet::from([SearchChannel::Trace, SearchChannel::Vector])
-    );
-    assert_eq!(
-        secret_audit.pack.items[0]
-            .source_anchor
-            .as_ref()
-            .unwrap()
-            .path,
-        "trace.arcwx"
-    );
+    assert_eq!(secret_audit.pack.items, pack.items[..1]);
     assert_eq!(store.stats().expect("stats").rag_queries, 1);
+}
+
+#[test]
+fn rag_readback_never_expands_a_selected_prefix_or_lowers_its_privacy() {
+    let store = DebugStore::open_in_memory().unwrap();
+    let mut pack = seed_rag_audit_fixture(&store);
+    pack.query.limit = 2;
+    pack.items[1].truncate_body(6);
+    pack.query.max_context_bytes = pack.items.iter().map(|item| item.body.len()).sum();
+    pack.truncated = true;
+    store
+        .record_rag_context_pack(&pack, None, None, None, "selected", 42)
+        .unwrap();
+    let read = |max_privacy| {
+        store
+            .rag_query_audit_with_max_privacy(&pack.query.query_id, max_privacy)
+            .unwrap()
+            .pack
+    };
+    assert_eq!(read(PrivacyClass::Secret), pack);
+    assert_eq!(read(PrivacyClass::Public).items, pack.items[1..]);
+    store
+        .connection
+        .execute(
+            "UPDATE chunks SET privacy_class = 'public' WHERE chunk_id = ?1",
+            [pack.items[0].chunk_id.as_str()],
+        )
+        .unwrap();
+    assert_eq!(read(PrivacyClass::Public).items, pack.items[1..]);
+    store
+        .connection
+        .execute(
+            "UPDATE chunks SET privacy_class = 'sensitive' WHERE chunk_id = ?1",
+            [pack.items[1].chunk_id.as_str()],
+        )
+        .unwrap();
+    assert!(read(PrivacyClass::Project).items.is_empty());
+    let elevated = read(PrivacyClass::Sensitive);
+    assert_eq!(elevated.items.len(), 1);
+    assert_eq!(elevated.items[0].privacy, PrivacyClass::Sensitive);
+    assert_eq!(elevated.items[0].body, pack.items[1].body);
+}
+
+#[test]
+fn failed_rag_replacement_preserves_the_previous_query_and_all_hits() {
+    let store = DebugStore::open_in_memory().unwrap();
+    let mut pack = seed_rag_audit_fixture(&store);
+    pack.query.limit = 2;
+    store
+        .record_rag_context_pack(&pack, None, None, None, "selected", 1)
+        .unwrap();
+    let mut invalid = pack.clone();
+    invalid.items[1].chunk_id = ChunkId::new("unindexed");
+    assert!(matches!(
+        store.record_rag_context_pack(&invalid, None, None, None, "replaced", 2),
+        Err(DebugStoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation
+    ));
+    let audit = store
+        .rag_query_audit_with_max_privacy(&pack.query.query_id, PrivacyClass::Secret)
+        .unwrap();
+    assert_eq!(audit.pack, pack);
+    assert_eq!(audit.status, "selected");
+    assert_eq!(audit.created_unix_ms, 1);
+}
+
+#[test]
+fn rag_readback_rejects_incomplete_policy_instead_of_removing_limits() {
+    let store = DebugStore::open_in_memory().unwrap();
+    let pack = seed_rag_audit_fixture(&store);
+    store
+        .record_rag_context_pack(&pack, None, None, None, "selected", 42)
+        .unwrap();
+    store.connection.execute(
+        "UPDATE rag_queries SET policy_json = json_remove(policy_json, '$.max_context_bytes') WHERE query_id = ?1",
+        [&pack.query.query_id],
+    ).unwrap();
+    assert!(matches!(
+        store.rag_query_audit_with_max_privacy(&pack.query.query_id, PrivacyClass::Secret),
+        Err(DebugStoreError::Json(_))
+    ));
 }
 
 #[test]
@@ -1084,20 +1186,125 @@ fn graph_search_filters_project_privacy_before_limit() {
         .graph_search_with_max_privacy("opening", 1, PrivacyClass::Project)
         .expect("project graph search");
     assert_eq!(project_hits.len(), 1);
-    assert_eq!(project_hits[0].hit.chunk_id.as_str(), "graph:1");
     assert_eq!(project_hits[0].hit.channel, SearchChannel::Graph);
     assert_eq!(project_hits[0].privacy, PrivacyClass::Project);
-    assert!(project_hits[0].title.contains("@flow.opening"));
-
+    let SearchSource::GraphEdge(direct) = &project_hits[0].source_kind else {
+        panic!("direct edge")
+    };
+    assert_eq!(direct.from_symbol_id, "symbol:flow.opening");
+    assert_eq!(direct.to_symbol_id, "symbol:choice.alice");
+    assert_eq!(direct.distance, 1);
     let expanded_hits = store
         .graph_search_with_depth_and_max_privacy("opening", 2, 10, PrivacyClass::Project)
         .expect("expanded graph search");
     assert_eq!(expanded_hits.len(), 2);
+    assert!(expanded_hits.iter().any(|hit| matches!(
+        &hit.source_kind, SearchSource::GraphEdge(edge) if edge.distance == 2
+            && edge.from_symbol_id == direct.to_symbol_id && edge.to_symbol_id == "symbol:view.main"
+    )));
+    let missing = PublicId::new("@flow.open").unwrap();
     assert!(
-        expanded_hits
-            .iter()
-            .any(|hit| hit.hit.chunk_id.as_str() == "graph:2" && hit.body.contains("distance=2"))
+        store
+            .graph_from_root(&missing, 2, 10, PrivacyClass::Project)
+            .unwrap()
+            .is_empty()
     );
+    let root = PublicId::new("@flow.opening").unwrap();
+    assert!(
+        store
+            .graph_from_root(&root, 2, 10, PrivacyClass::Public)
+            .unwrap()
+            .is_empty()
+    );
+    let all = store
+        .graph_from_root(&root, u32::MAX, 10, PrivacyClass::Project)
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].source_kind, project_hits[0].source_kind);
+}
+
+#[test]
+fn repeated_symbol_names_cannot_join_edges_between_programs() {
+    let store = DebugStore::open_in_memory().unwrap();
+    let [left, right] = ["program:left", "program:right"].map(hash);
+    for (program, end) in [(&left, "left"), (&right, "right")] {
+        store.upsert_program(program, None, None, 0).unwrap();
+        for id in ["root", end] {
+            store
+                .upsert_graph_symbol(&DebugGraphSymbol {
+                    symbol_id: id.to_owned(),
+                    program_hash: program.clone(),
+                    public_id: Some(PublicId::new(id).unwrap()),
+                    qualified_name: None,
+                    kind: "node".to_owned(),
+                    summary: id.to_owned(),
+                    type_json: None,
+                    source_path: None,
+                    source_content_hash: None,
+                    start_byte: None,
+                    end_byte: None,
+                    semantic_hash: None,
+                    metadata: BTreeMap::new(),
+                })
+                .unwrap();
+        }
+        store
+            .upsert_graph_edge(&DebugGraphEdge {
+                program_hash: program.clone(),
+                from_symbol_id: "root".to_owned(),
+                to_symbol_id: end.to_owned(),
+                edge_kind: "references".to_owned(),
+                weight: 1.0,
+                metadata: BTreeMap::new(),
+            })
+            .unwrap();
+    }
+    let hits = store
+        .graph_search_with_depth_and_max_privacy("left", 3, 10, PrivacyClass::Project)
+        .unwrap();
+    let [hit] = hits.as_slice() else {
+        panic!("one reachable edge")
+    };
+    assert!(
+        matches!(&hit.source_kind, SearchSource::GraphEdge(edge) if edge.to_symbol_id == "left")
+    );
+    assert_eq!(store.graph_symbols_for_program(&left).unwrap().len(), 2);
+    assert_eq!(store.graph_symbols_for_program(&right).unwrap().len(), 2);
+    let mut cross = store.graph_edges_for_program(&left).unwrap().pop().unwrap();
+    cross.to_symbol_id = "right".to_owned();
+    assert!(matches!(store.upsert_graph_edge(&cross),
+        Err(DebugStoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation));
+    assert_eq!(store.graph_edges_for_program(&left).unwrap().len(), 1);
+}
+
+#[test]
+fn stored_entity_lookup_uses_exact_ids_before_limiting() {
+    let store = DebugStore::open_in_memory().unwrap();
+    let root = PublicId::new("choice.target").unwrap();
+    for (id, privacy) in [("a", PrivacyClass::Secret), ("b", PrivacyClass::Public)] {
+        let mut chunk = rag_fixture_chunk(
+            id,
+            None,
+            ChunkSourceKind::Symbol,
+            privacy,
+            "unrelated",
+            "body",
+        );
+        chunk.entity_ids = vec![root.clone()];
+        store.upsert_chunk(&chunk).unwrap();
+    }
+    assert!(
+        store
+            .entity_chunk_search("choice.tar", &[], 4, PrivacyClass::Secret)
+            .unwrap()
+            .is_empty()
+    );
+    let hits = store
+        .entity_chunk_search("unrelated", &[root], 1, PrivacyClass::Public)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id.as_str(), "b");
 }
 
 #[test]
@@ -1239,7 +1446,10 @@ fn repl_cell_round_trips_for_session() {
         source_hash: hash("blake3:repl-cell"),
         status: "ok".to_owned(),
         inferred_type: None,
-        display: Some(serde_json::json!({ "host_calls": 1 })),
+        display: Some(serde_json::json!({
+            "host_calls": 1,
+            "bounds": { "y": f64::from(480.8_f32), "height": f64::from(13.85_f32) },
+        })),
         partially_effectful: true,
         diagnostic_ids: vec!["diag.1".to_owned()],
         created_unix_ms: 0,

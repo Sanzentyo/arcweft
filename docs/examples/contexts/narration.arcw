@@ -1,0 +1,12 @@
+pub character alice { display = "アリス" }
+pub character narrator { display = "Narrator" }
+pub character @character.narration 地の文 { display = "地の文" }
+
+flow opening() {
+    let player_name = "光"
+    let 名前 = "光"
+    // @example
+}
+
+flow alice_intro() {}
+flow quiet_intro() {}

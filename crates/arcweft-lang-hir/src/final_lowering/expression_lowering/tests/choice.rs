@@ -247,7 +247,7 @@ fn choice_required_expression_one_over_limit_rolls_back_atomically() {
 
 #[test]
 fn choice_source_roles_keep_exact_id_arm_and_goto_coordinates() {
-    use crate::source_index::HirChoiceCompactArmSourcePart as Part;
+    use crate::source_index::HirChoiceOptionSourcePart as Part;
     let parsed = parsed_source(
         "choice-source-roles",
         &[
@@ -286,21 +286,21 @@ fn choice_source_roles_keep_exact_id_arm_and_goto_coordinates() {
             choice.id().unwrap().expression().whole_source_span(),
         ),
         (
-            HirExprSourceRole::ChoiceCompactArm {
+            HirExprSourceRole::ChoiceOption {
                 arm: 0,
                 part: Part::Whole,
             },
             arm.syntax().source_span(),
         ),
         (
-            HirExprSourceRole::ChoiceCompactArm {
+            HirExprSourceRole::ChoiceOption {
                 arm: 0,
                 part: Part::Identity,
             },
             arm.id().expression().whole_source_span(),
         ),
         (
-            HirExprSourceRole::ChoiceCompactArm {
+            HirExprSourceRole::ChoiceOption {
                 arm: 0,
                 part: Part::GotoTarget,
             },
@@ -335,7 +335,7 @@ fn choice_source_roles_keep_exact_id_arm_and_goto_coordinates() {
             .presence(),
         HirSourcePresence::AbsentOptional
     );
-    let role = HirExprSourceRole::ChoiceCompactArm {
+    let role = HirExprSourceRole::ChoiceOption {
         arm: 2,
         part: Part::Identity,
     };
@@ -353,7 +353,7 @@ fn choice_source_roles_keep_exact_id_arm_and_goto_coordinates() {
             length: 2
         })
     );
-    let role = HirExprSourceRole::ChoiceCompactArm {
+    let role = HirExprSourceRole::ChoiceOption {
         arm: 1,
         part: Part::GotoTarget,
     };

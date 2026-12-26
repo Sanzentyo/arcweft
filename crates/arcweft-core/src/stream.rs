@@ -523,19 +523,33 @@ mod semantic_tests {
             )
             .unwrap();
         assert!(wrong_item.admit_native_retained(&mut admission()).is_err());
-        for (closed, emitted_count) in [(true, 64), (false, 63)] {
-            let mut wrong = inert.clone();
-            wrong.closed = closed;
-            wrong.emitted_count = emitted_count;
-            assert!(
-                matches!(wrong.admit_native_retained(&mut admission()), Err(crate::value::AwbcRuntimeValueSnapshotError::Message { message }) if message == "native stream queue disagrees with its closed/emitted state")
+        let emitted = u64::try_from(inert.queue.len()).unwrap();
+        for (closed, emitted_count, expected) in [
+            (false, emitted, true),
+            (true, emitted, false),
+            (false, emitted - 1, false),
+            (false, emitted + 1, true),
+        ] {
+            let mut candidate = inert.clone();
+            candidate.closed = closed;
+            candidate.emitted_count = emitted_count;
+            assert_eq!(
+                candidate.admit_native_retained(&mut admission()).is_ok(),
+                expected,
+                "closed={closed}, emitted={emitted_count}"
             );
+            candidate.queue.clear();
+            candidate
+                .admit_native_retained(&mut admission())
+                .expect("an empty queue is consistent with every tested progress state");
         }
-        let mut foreign = inert;
+        let mut foreign = inert.clone();
         foreign.id = StreamRuntimeId::canonical("foreign").unwrap();
-        assert!(
-            matches!(foreign.admit_native_retained(&mut admission()), Err(crate::value::AwbcRuntimeValueSnapshotError::Message { message }) if message == "native stream is absent from its original executable")
-        );
+        assert!(foreign.admit_native_retained(&mut admission()).is_err());
+        foreign.id = inert.id;
+        foreign
+            .admit_native_retained(&mut admission())
+            .expect("the original stream identity must restore admission");
     }
 
     #[test]

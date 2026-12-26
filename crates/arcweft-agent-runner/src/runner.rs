@@ -6,7 +6,6 @@ use arcweft_core::{
         schema::{AwbcEntryId, AwbcEntryKind, AwbcEntryTarget, AwbcProgram},
         verify::{AwbcVerifyBudget, AwbcVerifyContext},
     },
-    effect::{LineEffectRequest, RuntimeAssertionFailure},
     engine::FlowFiberStatus,
     entry::AgentBudget,
     executor::{ArcweftRuntimeExecutor, RuntimeExecutor},
@@ -52,7 +51,7 @@ use arcweft_agent_protocol::{
     ids::{AgentProjectGraphSymbolId, AgentResourceUri, PublicId, StableHash},
     protocol::{
         AgentAction, AgentAssertionRequest, AgentHostRequest, AgentHostResponse, CaptureRequest,
-        ObservationEnvelope, ObserveRequest, RagRequest, WaitRequest,
+        ObserveRequest, RagRequest, WaitRequest,
     },
 };
 
@@ -244,14 +243,48 @@ where
         request: WaitRequest,
         budget: Option<&mut AgentBudgetContext<'_>>,
     ) -> AgentRunnerResult<AgentHostResponse, S, D, R> {
+        self.ensure(RuntimeAgentCapability::Observe)?;
+        let mut budget = budget;
         let request = effective_wait_request(
             request,
             budget
                 .as_ref()
                 .map(|budget| budget.limits.logical_timeout_millis),
-        );
-        let observation = self.wait(&request, budget)?;
-        Ok(AgentHostResponse::Observation(Box::new(observation)))
+        )
+        .ok_or(AgentRunError::WaitTimeout { timeout_millis: 0 })?;
+        let waited = crate::wait::poll_until(
+            &request,
+            |frames, predicate| -> AgentRunnerResult<_, S, D, R> {
+                if let Some(budget) = budget.as_mut() {
+                    record_budget_u32(
+                        "observation",
+                        &mut budget.tracker.observations,
+                        1,
+                        budget.limits.max_observations,
+                    )?;
+                }
+                let observation = self
+                    .session
+                    .step_frames(frames)
+                    .map_err(AgentRunError::Session)?;
+                let matched = predicate_matches(predicate, &observation);
+                Ok((observation, matched))
+            },
+        )?;
+        let observation = waited.last;
+        self.emit(
+            DebugEventKind::Observation,
+            Some(observation.tick),
+            AgentHostResponseKind::Observation.serialize(&observation)?,
+        )?;
+        match waited.status {
+            crate::wait::WaitStatus::Satisfied => {
+                Ok(AgentHostResponse::Observation(Box::new(observation)))
+            }
+            crate::wait::WaitStatus::TimedOut => Err(AgentRunError::WaitTimeout {
+                timeout_millis: request.timeout_millis.get(),
+            }),
+        }
     }
 
     fn handle_capture_request(
@@ -546,14 +579,8 @@ where
             },
             ..RuntimeStepOptions::default()
         };
-        let mut report = AgentControllerRunReport {
-            steps: 0,
-            host_calls: 0,
-            responses: Vec::new(),
-            assertion_failures: Vec::new(),
-            events_emitted: self.sequence,
-            final_status: None,
-        };
+        let mut responses = Vec::new();
+        let mut assertion_failures = Vec::new();
         let mut task_events = Vec::new();
         let mut host_call_results = Vec::new();
         let mut budget_tracker = AgentBudgetTracker::default();
@@ -561,8 +588,7 @@ where
         let max_steps = usize::try_from(budget.max_vm_steps)
             .unwrap_or(usize::MAX)
             .min(config.max_steps);
-        while report.steps < max_steps {
-            report.steps += 1;
+        for steps in 1..=max_steps {
             let step = executor.step(
                 RuntimeStepInput {
                     task_events: std::mem::take(&mut task_events),
@@ -572,19 +598,15 @@ where
                 options,
             );
             for effect in &step.output.effects.line {
-                if let LineEffectRequest::Assert(assertion) = effect {
-                    report
-                        .assertion_failures
-                        .push(RuntimeAssertionFailure::new(assertion.clone()));
+                if let Some(failure) = effect.assertion_failure() {
+                    assertion_failures.push(failure);
                     continue;
                 }
                 let request = agent_host_request_from_effect(effect)
                     .map_err(AgentRunError::InvalidControllerRequest)?;
                 let host_report =
                     self.handle_controller_host_request(request, budget, &mut budget_tracker)?;
-                report.host_calls += 1;
-                report.responses.push(host_report.response);
-                report.events_emitted = host_report.events_emitted;
+                responses.push(host_report.response);
             }
             for task in &step.output.requests.tasks {
                 let host_request = task.spec().request.as_host().ok_or_else(|| {
@@ -631,16 +653,14 @@ where
                         TaskDispatchIdentity::new(
                             task.handle().correlation,
                             LogicalEpoch(0),
-                            TaskSequence(report.host_calls as u64),
+                            TaskSequence(responses.len() as u64),
                         ),
                         TaskPublicationRevision::FIRST,
                         TaskEventKind::Ready(response),
                     )
                     .into(),
                 );
-                report.host_calls += 1;
-                report.responses.push(host_report.response);
-                report.events_emitted = host_report.events_emitted;
+                responses.push(host_report.response);
             }
             for call in &step.output.requests.host_calls {
                 let request = agent_host_request_from_host_call(call)
@@ -684,14 +704,17 @@ where
                     id: call.id.clone(),
                     outcome: Ok(response),
                 });
-                report.host_calls += 1;
-                report.responses.push(host_report.response);
-                report.events_emitted = host_report.events_emitted;
+                responses.push(host_report.response);
             }
             match step.fiber_status {
-                status @ FlowFiberStatus::Done(_) => {
-                    report.final_status = Some(status);
-                    return Ok(report);
+                FlowFiberStatus::Done(exit) => {
+                    return Ok(AgentControllerRunReport {
+                        steps,
+                        responses,
+                        assertion_failures,
+                        events_emitted: self.sequence,
+                        exit,
+                    });
                 }
                 FlowFiberStatus::Failed(message) => {
                     return Err(AgentRunError::ControllerFailed(message));
@@ -889,62 +912,6 @@ where
                 }
             }
         }
-    }
-
-    fn wait(
-        &mut self,
-        request: &WaitRequest,
-        mut budget: Option<&mut AgentBudgetContext<'_>>,
-    ) -> AgentRunnerResult<ObservationEnvelope, S, D, R> {
-        self.ensure(RuntimeAgentCapability::Observe)?;
-        let poll_frames = request.poll_frames.max(1);
-        let stable_frames = request.stable_frames.max(1);
-        let max_polls = (request.timeout_millis / u64::from(poll_frames)).max(1);
-        let mut stable_count = 0;
-        let mut last_observation = None;
-
-        for _ in 0..max_polls {
-            if let Some(budget) = budget.as_mut() {
-                record_budget_u32(
-                    "observation",
-                    &mut budget.tracker.observations,
-                    1,
-                    budget.limits.max_observations,
-                )?;
-            }
-            let observation = self
-                .session
-                .step_frames(poll_frames)
-                .map_err(AgentRunError::Session)?;
-            if predicate_matches(&request.predicate, &observation) {
-                stable_count += 1;
-                if stable_count >= stable_frames {
-                    let observation_value =
-                        AgentHostResponseKind::Observation.serialize(&observation)?;
-                    self.emit(
-                        DebugEventKind::Observation,
-                        Some(observation.tick),
-                        observation_value,
-                    )?;
-                    return Ok(observation);
-                }
-            } else {
-                stable_count = 0;
-            }
-            last_observation = Some(observation);
-        }
-
-        if let Some(observation) = last_observation {
-            let observation_value = AgentHostResponseKind::Observation.serialize(&observation)?;
-            self.emit(
-                DebugEventKind::Observation,
-                Some(observation.tick),
-                observation_value,
-            )?;
-        }
-        Err(AgentRunError::WaitTimeout {
-            timeout_millis: request.timeout_millis,
-        })
     }
 
     fn ensure(&self, capability: RuntimeAgentCapability) -> AgentRunnerResult<(), S, D, R> {

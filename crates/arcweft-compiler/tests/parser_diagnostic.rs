@@ -8,7 +8,7 @@ fn compiler_retains_the_exact_parse_diagnostic_in_a_readiness_failure() {
     let compiler_error =
         compile_source(MISSING_AS_SOURCE).expect_err("missing `as` must stop compilation");
     let project = compiler_error.project();
-    assert_eq!(project.stage(), ProjectCompileStage::Readiness.as_str());
+    assert_eq!(project.stage(), ProjectCompileStage::Readiness);
     let diagnostics = project.diagnostics();
     let owned = diagnostics
         .iter()
@@ -23,6 +23,7 @@ fn compiler_retains_the_exact_parse_diagnostic_in_a_readiness_failure() {
         .syntax_diagnostic()
         .expect("parse-stage diagnostic retains attached-source payload");
     assert_eq!(diagnostic.code(), "view::export_part_missing_as");
+    assert_eq!(owned.diagnostic(), &diagnostic.diagnostic());
     diagnostic
         .primary()
         .validate_for(owned.source().expect("diagnostic source").document())

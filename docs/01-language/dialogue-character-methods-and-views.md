@@ -28,7 +28,7 @@ Related:
 
 The canonical ordinary dialogue form is:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -36,7 +36,7 @@ alice()[
 
 With options:
 
-```arcw
+```arcw design
 alice(
     id = @say.opening.greeting,
     voice = auto,
@@ -51,7 +51,7 @@ Fully qualified entity references are allowed. Because `@character.alice` is a
 single entity path, use `@<...>` or parentheses when applying options to that
 reference:
 
-```arcw
+```arcw fragment dialogue
 @<character.alice>(voice=auto)[
     おはよう。[p]
 ]
@@ -63,7 +63,7 @@ reference:
 
 The short `alice` form is a speaker alias resolved from the module's character imports or prelude:
 
-```arcw
+```arcw design
 use game.characters.{alice, bob}
 ```
 
@@ -75,13 +75,13 @@ For a character alias, the compact speaker-prefix form is sugar for a direct
 `character(args)[...]` content call. A configured `CharacterDialogue` value can
 be called with the same content syntax.
 
-```arcw
+```arcw fragment dialogue
 alice: おはよう。[p]
 ```
 
 is equivalent to:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -89,17 +89,17 @@ alice()[
 
 Options in parentheses are character-call options:
 
-```arcw
-alice(id=@say.opening.greeting, look=smile, voice=auto):
+```arcw fragment portrait
+alice(id=@.greeting, look=.smile, voice=auto):
     おはよう。[p]
 ```
 
 is equivalent to:
 
-```arcw
+```arcw fragment portrait
 alice(
-    id = @say.opening.greeting,
-    look = smile,
+    id = @.greeting,
+    look = .smile,
     voice = auto,
 )[
     おはよう。[p]
@@ -128,13 +128,13 @@ view      authored dialogue View target
 
 The same rule applies to the built-in narrator aliases:
 
-```arcw
+```arcw fragment narration
 地の文: 扉の向こうから、雨の音がした。[p]
 ```
 
 is equivalent to:
 
-```arcw
+```arcw fragment dialogue
 @<character.narrator>()[
     扉の向こうから、雨の音がした。[p]
 ]
@@ -150,7 +150,7 @@ is equivalent to:
 A character alias or configured dialogue value may be called directly with a
 dialogue content block.
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -158,15 +158,15 @@ alice()[
 
 Options remain on the same direct call:
 
-```arcw
-alice(look=smile, voice=auto)[
+```arcw fragment portrait
+alice(look=.smile, voice=auto)[
     おはよう。[p]
 ]
 ```
 
 When a line plan is needed, attach canonical `with { ... }` or indentation sugar `with:`.
 
-```arcw
+```arcw design
 alice(look=smile, voice=auto)[
     おはよう。[p]
 ]
@@ -185,7 +185,7 @@ A character alias is callable. Calling a character with line options does not
 display text immediately; it returns a configured `CharacterDialogue` value
 that carries default line options.
 
-```arcw
+```arcw design
 let alice2 = alice(look=smile, voice=auto, view=@view.SideDialogue)
 
 alice2: おはよう。[p]
@@ -196,7 +196,7 @@ alice2(id=@say.opening.side_001):
 
 This is equivalent to:
 
-```arcw
+```arcw design
 alice(look=smile, voice=auto, view=@view.SideDialogue)[
     おはよう。[p]
 ]
@@ -209,9 +209,9 @@ alice2(id=@say.opening.side_001)[
 Configured dialogue values can be refined by calling them again. Later options
 override earlier options.
 
-```arcw
+```arcw fragment portrait
 let alice_side = alice(view=@view.SideDialogue, voice=auto)
-let alice_worried = alice_side(look=worried)
+let alice_worried = alice_side(look=.worried)
 
 alice_worried: ……本当に、大丈夫？[p]
 ```
@@ -245,14 +245,14 @@ content application
 
 The configured value has one typed callable shape:
 
-```arcw
+```arcw design
 CharacterDialogue(CharacterDialoguePatch) -> CharacterDialogue
 CharacterDialogue[DialogueContent] -> DialogueLine
 ```
 
 The `:` sugar applies content to a character alias or configured dialogue value.
 
-```arcw
+```arcw fragment portrait
 let phone_alice = alice(view=@view.PhoneMessage, voice=auto)
 phone_alice: スマホに通知が届いた。[p]
 ```
@@ -267,7 +267,7 @@ Characters expose object-like stage APIs. The character value remains a pure
 reference, while `stage` methods create handles for currently displayed
 presentation objects.
 
-```arcw
+```arcw design
 let actor = alice.stage.acquire(scope=line)
 let pose = actor.pose(normal)
 let face = actor.look(smile)
@@ -276,13 +276,13 @@ let face = actor.look(smile)
 These handles can be scoped or preloaded. The stage subsystem owns resource
 reuse rather than exposing a generic memo expression:
 
-```arcw
+```arcw design
 let actor = alice.stage.acquire(scope=scene)
 ```
 
 A `preload next` block explicitly prepares assets for a future flow.
 
-```arcw
+```arcw design
 preload next @flow.alice_intro:
     alice.stage.prefetch(pose=normal, faces=[smile, worried], view=@view.MainDialogue)
     alice.voice_for(@say.alice_intro.001).preload()
@@ -300,7 +300,7 @@ speaker-preset `view` override is specified, Arcweft uses the typed View selecte
 by the accepted launch or project profile, then the standard library's minimal
 dialogue View resource.
 
-```arcw
+```arcw fragment dialogue
 alice()[おはよう。[p]]
 ```
 
@@ -327,7 +327,7 @@ kind = "fail_line"
 
 Projects normally declare a style and a typed View:
 
-```arcw
+```arcw design
 pub style phone_message {
     .phone_message {
         color = rgba(216, 240, 255, 255)
@@ -350,7 +350,7 @@ its style participates in the same effective RichText cascade as the selected
 
 Use it from dialogue:
 
-```arcw
+```arcw fragment portrait
 alice(view=@view.PhoneMessage, voice=auto)[
     スマホに通知が届いた。[p]
 ]
@@ -369,7 +369,7 @@ Character declarations own identity and display only. Default dialogue style,
 nameplate style, and voice/text policies belong to the selected presentation
 Style/profile authority.
 
-```arcw
+```arcw module
 pub character alice {
     display = "Alice"
 }
@@ -395,7 +395,7 @@ content application
 
 Example:
 
-```arcw
+```arcw design
 alice(color=rgb("#ff8080"))[
     この行だけ赤い。[p]
 ]
@@ -457,7 +457,7 @@ profile's optional base Style. This keeps ruby, vertical writing, font choice,
 wrapping, effects, and future typography parameters reusable by choices, View
 text, logs, and HUD text.
 
-```arcw
+```arcw design
 pub style dialogue_typography {
     .dialogue_content {
         font_family = text("Yu Gothic")
@@ -478,7 +478,7 @@ typography is represented by a named Style selected by the profile or View.
 
 Line and configured dialogue options may pass the same data as a typed value:
 
-```arcw
+```arcw fragment portrait
 let phone_alice = alice(
     view = @view.PhoneMessage,
     rich_text = rich_text_style(
@@ -490,7 +490,7 @@ let phone_alice = alice(
 
 Inline typed rich-text calls remain the most local override:
 
-```arcw
+```arcw fragment dialogue
 alice: #layout(.ruby_over, ruby_size=11px, ruby_gap=1px)[|[夢](ゆめ)][p]
 ```
 
@@ -507,7 +507,7 @@ different treatment.
 
 Style-level override:
 
-```arcw
+```arcw design
 pub style alice_read_state {
     .dialogue_content {
         read_state_style = builtin.read_state_color(
@@ -537,7 +537,7 @@ Built-in style policies:
 
 Dialogue text may insert values. Insertion is only allowed for values that implement `DisplayText`, or values explicitly wrapped by `fmt(...)`.
 
-```arcw
+```arcw fragment dialogue
 narrator()[
     #[player_name]は鍵を手に入れた。[p]
 ]
@@ -548,7 +548,7 @@ implementation. `DisplayText` is a trait reference, not a value type annotation.
 
 Explicit formatting:
 
-```arcw
+```arcw fragment dialogue
 narrator()[
     スコアは#[fmt(score, style="number", on_error=InlineFailure.fallback("?"))]点です。[p]
 ]
@@ -556,7 +556,7 @@ narrator()[
 
 Formatting with locale:
 
-```arcw
+```arcw design
 narrator()[
     所持金: #[fmt(money, currency="JPY", locale=state.locale, on_error=InlineFailure.fallback("--"))][p]
 ]
@@ -564,7 +564,7 @@ narrator()[
 
 Trait:
 
-```arcw
+```arcw module
 pub trait DisplayText {
     fn display_text(self, ctx: DisplayContext) -> Result<Content, DisplayError>
 }
@@ -585,7 +585,7 @@ their `DisplayError` result follows the selected inline failure policy. The
 context and error records are defined in
 [the interpolation contract](dialogue-content-actions-ruby-and-interpolation.md#pure-interpolation-with-displaytext).
 
-```arcw
+```arcw design
 match state.player_nickname {
     Some(nick) => alice()[#[nick]、おはよう。[p]]
     None => alice()[おはよう。[p]]
@@ -595,7 +595,7 @@ match state.player_nickname {
 `fmt(...)` can also wrap values into `Content` for hooks and registered
 content callables:
 
-```arcw
+```arcw design
 #[fmt(route_title(state.route, on_error=InlineFailure.fallback("")), color=rgb("#a8b5ff"), on_error=InlineFailure.fallback(""))]
 ```
 
@@ -607,7 +607,7 @@ namespace; contextual `.fail` and `.discard` shorthands are accepted where
 fallback on the configured dialogue value or character instead of repeating `on_error` on every
 `fmt(...)` call:
 
-```arcw
+```arcw design
 let alice_text = alice(inline_error=InlineFailure.fallback("?"))
 alice_text: #[fmt(score, style="number")]点[p]
 alice: #[fmt(score, style="number", on_error=InlineFailure.fallback("?"))]点[p]
@@ -623,7 +623,7 @@ Use `on_error=InlineFailure.discard`, `on_error=.discard`, or
 
 `#[expr]` is runtime interpolation. `{name}` inside rich text is a localization placeholder.
 
-```arcw
+```arcw fragment dialogue
 narrator()[
     {player_name}は鍵を手に入れた。[p]
 ]
@@ -631,7 +631,7 @@ narrator()[
 
 The above is extracted as a localizable string with placeholder `player_name`. At runtime the placeholder must be supplied by the line options or surrounding context:
 
-```arcw
+```arcw design
 narrator(args={ player_name = state.player_name })[
     {player_name}は鍵を手に入れた。[p]
 ]
@@ -660,7 +660,7 @@ Inside dialogue-text mode, the following characters can be escaped:
 
 Raw span:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     #raw()[ここでは[p]も#[expr]も解釈されない。]
 ]
@@ -668,7 +668,7 @@ alice()[
 
 Raw block:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     #raw()[
     ここでは複数行にわたりタグを解釈しない。
@@ -683,7 +683,7 @@ alice()[
 
 `#[...]` is for safe expression/content insertion. Side-effecting local line behavior uses `[mark @.name]` with `with: on mark(@.name):` or a dialogue-safe `[call ...]`.
 
-```arcw
+```arcw fragment portrait
 alice()[
     まぶしい……[call flash(color=rgb("#ffffff"), time=90ms)][p]
 ]
@@ -696,7 +696,7 @@ registry.
 
 Use:
 
-```arcw
+```arcw design
 alice()[
     変な夢[mark @.keyword][p]
 with:
@@ -715,7 +715,7 @@ event/command boundary.
 
 `character(args)[...]`, `with { ... }`, `with:`, and `at(...) { ... }` create lexical scopes. `with:` normalizes to `with { ... }`.
 
-```arcw
+```arcw design
 alice(voice=auto)[
 
     今日は少しだけ、変な夢を見たんだ。[p]
@@ -752,7 +752,7 @@ Scope rules:
 
 A character alias also exposes stage-oriented methods. These methods operate on a stage instance and return typed commands or `Need` values when loading is required.
 
-```arcw
+```arcw design
 alice.stage.show(smile, at=center, fade=200ms)
 alice.stage.look(worried, crossfade=120ms)
 alice.stage.move(to=left, time=300ms, ease=cubic.out)
@@ -762,26 +762,26 @@ alice.stage.hide(fade=180ms)
 
 When the instance matters:
 
-```arcw
+```arcw design
 alice.stage(@stage.alice.main).move(to=left, time=300ms)
 ```
 
 Fully qualified:
 
-```arcw
+```arcw design
 @<character.alice>.stage(@stage.alice.main).look(worried)
 ```
 
 Character staging uses ordinary effectful calls and methods. There is no
 separate `@show`, `@face`, or `@move` command family.
 
-```arcw
+```arcw design
 show(@character.alice, .smile, at = .center, fade = 200ms)
 ```
 
 is sugar for:
 
-```arcw
+```arcw design
 alice.stage.show(smile, at=center, fade=200ms)
 ```
 
@@ -791,7 +791,7 @@ alice.stage.show(smile, at=center, fade=200ms)
 
 Characters own preload and memoization policies for sprites, expressions, mouth parts, voice metadata, and composed render layers.
 
-```arcw
+```arcw module
 pub character alice {
     display = "Alice"
 }
@@ -799,7 +799,7 @@ pub character alice {
 
 Explicit preload:
 
-```arcw
+```arcw design
 preload character alice {
     expressions [normal, smile, worried]
     voices for flow @flow.alice_intro locale current
@@ -809,7 +809,7 @@ preload character alice {
 
 Preload for likely next flow:
 
-```arcw
+```arcw design
 anticipate @flow.alice_intro {
     alice.preload(expressions=[smile, worried], voices=auto, sprites=true)
     asset.preload(@asset:.bg.room_evening)

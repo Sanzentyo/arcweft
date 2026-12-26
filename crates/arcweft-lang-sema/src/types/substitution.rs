@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AcceptedNominalType, EntityType, GenericTypeParameterId, GenericTypeReference, OpenNominalType,
-    ProjectNominalType, TypeKind, VariantPayloadType,
+    GenericTypeParameterId, GenericTypeReference, TypeKind,
+    constraints::TypeConstraintShape as Shape, structural_projection::TypeStep,
 };
 
 /// One call-site instantiation of declaration-owned generic type parameters.
@@ -22,13 +22,84 @@ impl TypeParameterSubstitutions {
     pub(crate) fn bindings(&self) -> impl Iterator<Item = (&GenericTypeParameterId, &TypeKind)> {
         self.bindings.iter()
     }
-    /// Infers bindings from one declared parameter shape and actual argument.
+    /// Infer only comparable arguments. Unrelated outer constructors and
+    /// unresolved inputs are diagnosed by compatibility, not by inference.
+    /// A disagreement cannot publish a partial binding.
     pub(crate) fn observe(&mut self, declared: &TypeKind, actual: &TypeKind) -> bool {
-        let mut bindings = self.bindings.clone();
-        if !observe_type_parameters(declared, actual, &mut bindings) {
-            return false;
+        let mut pending = vec![(declared, actual)];
+        let mut additions = BTreeMap::new();
+        while let Some((declared, actual)) = pending.pop() {
+            if declared.is_unresolved_for_compatibility()
+                || actual.is_unresolved_for_compatibility()
+            {
+                continue;
+            }
+            if let TypeKind::GenericParam(parameter) = declared {
+                if let GenericTypeReference::Free(parameter) = parameter {
+                    if let Some(bound) = self
+                        .bindings
+                        .get(parameter)
+                        .or_else(|| additions.get(parameter))
+                    {
+                        if bound != actual {
+                            return false;
+                        }
+                    } else {
+                        additions.insert(parameter.clone(), actual.clone());
+                    }
+                } else if declared != actual {
+                    return false;
+                }
+                continue;
+            }
+            let lhs = declared.constraint_shape();
+            let rhs = actual.constraint_shape();
+            match (lhs, rhs) {
+                // Element inference is independent of array length and callable
+                // effect arguments. Their own constraints are checked separately.
+                (Shape::Array { .. }, Shape::Array { .. }) => {}
+                (Shape::Function { params: left, .. }, Shape::Function { params: right, .. })
+                | (Shape::Tuple(left), Shape::Tuple(right))
+                | (Shape::Choice(left), Shape::Choice(right)) => {
+                    if left.len() != right.len() {
+                        return false;
+                    }
+                }
+                (
+                    Shape::Nominal {
+                        nominal: left,
+                        arguments: a,
+                    },
+                    Shape::Nominal {
+                        nominal: right,
+                        arguments: b,
+                    },
+                ) if left.same_owner(right) => {
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                }
+                (Shape::Payload(left), Shape::Payload(right)) => {
+                    if !left.has_same_header(right) {
+                        return false;
+                    }
+                }
+                (Shape::Unresolved(_), Shape::Unresolved(_)) => {
+                    if !matches!((declared,actual),
+                        (TypeKind::Projection{trait_name:left,assoc:a,..}, TypeKind::Projection{trait_name:right,assoc:b,..})
+                        if left==right && a==b
+                    ) {
+                        continue;
+                    }
+                }
+                _ if !lhs.same_header(rhs) => continue,
+                _ => {}
+            }
+            let start = pending.len();
+            pending.extend(lhs.children().zip(rhs.children()));
+            pending[start..].reverse();
         }
-        self.bindings = bindings;
+        self.bindings.extend(additions);
         true
     }
 
@@ -50,685 +121,33 @@ impl TypeParameterSubstitutions {
 }
 
 pub(crate) fn contains_generic_parameter(ty: &TypeKind) -> bool {
-    contains_generic_parameter_where(ty, &|_| true)
-}
-
-fn contains_generic_parameter_where(
-    ty: &TypeKind,
-    predicate: &impl Fn(&GenericTypeParameterId) -> bool,
-) -> bool {
-    match ty {
-        TypeKind::GenericParam(parameter) => parameter.free_parameter().is_some_and(predicate),
-        TypeKind::Range(inner)
-        | TypeKind::Probe(inner)
-        | TypeKind::Vec(inner)
-        | TypeKind::DataShape(inner)
-        | TypeKind::Slice(inner)
-        | TypeKind::Seq(inner)
-        | TypeKind::Need(inner)
-        | TypeKind::Option(inner)
-        | TypeKind::SlotRef(inner)
-        | TypeKind::Handle { item: inner, .. }
-        | TypeKind::ThreadHandle(inner)
-        | TypeKind::Shared(inner)
-        | TypeKind::DialogueLine(inner)
-        | TypeKind::MetaType(inner)
-        | TypeKind::BorrowRef { inner, .. } => contains_generic_parameter_where(inner, predicate),
-        TypeKind::FixedVector(vector) => {
-            contains_generic_parameter_where(vector.component(), predicate)
-        }
-        TypeKind::IteratorState { item, .. } | TypeKind::Array { item, .. } => {
-            contains_generic_parameter_where(item, predicate)
-        }
-        TypeKind::Ref(entity) => entity
-            .value()
-            .is_some_and(|value| contains_generic_parameter_where(value, predicate)),
-        TypeKind::Map { key, value, .. } => {
-            contains_generic_parameter_where(key, predicate)
-                || contains_generic_parameter_where(value, predicate)
-        }
-        TypeKind::Result {
-            ok: left,
-            error: right,
-        } => {
-            contains_generic_parameter_where(left, predicate)
-                || contains_generic_parameter_where(right, predicate)
-        }
-        TypeKind::Traversal {
-            source: item,
-            mapping: error,
-        }
-        | TypeKind::Stream { item, error }
-        | TypeKind::Parser { item, error } => {
-            contains_generic_parameter_where(item, predicate)
-                || contains_generic_parameter_where(error, predicate)
-        }
-        TypeKind::Function {
-            params,
-            return_type,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|parameter| contains_generic_parameter_where(parameter, predicate))
-                || contains_generic_parameter_where(return_type, predicate)
-        }
-        TypeKind::ProjectNominal(nominal) => {
-            contains_any_generic_where(nominal.arguments(), predicate)
-        }
-        TypeKind::AcceptedNominal(nominal) => {
-            contains_any_generic_where(nominal.arguments(), predicate)
-        }
-        TypeKind::OpenNominal(nominal) => {
-            contains_any_generic_where(nominal.arguments(), predicate)
-        }
-        TypeKind::Projection { subject, .. } => {
-            contains_generic_parameter_where(subject, predicate)
-        }
-        TypeKind::Tuple(items) | TypeKind::Choice(items) => {
-            contains_any_generic_where(items, predicate)
-        }
-        TypeKind::VariantPayload(payload) => variant_payload_contains_generic(payload, predicate),
-        atomic => atomic_contains_generic_parameter(atomic, predicate),
-    }
-}
-
-fn atomic_contains_generic_parameter(
-    ty: &TypeKind,
-    _predicate: &impl Fn(&GenericTypeParameterId) -> bool,
-) -> bool {
-    match ty {
-        TypeKind::Bool
-        | TypeKind::I8
-        | TypeKind::I16
-        | TypeKind::I32
-        | TypeKind::I64
-        | TypeKind::I128
-        | TypeKind::ISize
-        | TypeKind::U8
-        | TypeKind::U16
-        | TypeKind::U32
-        | TypeKind::U64
-        | TypeKind::U128
-        | TypeKind::USize
-        | TypeKind::F32
-        | TypeKind::F64
-        | TypeKind::String
-        | TypeKind::Char
-        | TypeKind::Bytes
-        | TypeKind::TextCluster
-        | TypeKind::Duration
-        | TypeKind::Progress
-        | TypeKind::DenseNumeric(_)
-        | TypeKind::StageApi(_)
-        | TypeKind::LineContext
-        | TypeKind::StageActorHandle(_)
-        | TypeKind::CueHandle
-        | TypeKind::VoiceHandle
-        | TypeKind::StatementIngress(_)
-        | TypeKind::DisplayContext
-        | TypeKind::DisplayError
-        | TypeKind::DebugStatePath
-        | TypeKind::ObservationFieldPath
-        | TypeKind::Predicate
-        | TypeKind::Observation
-        | TypeKind::ObservedObject
-        | TypeKind::AgentBBox
-        | TypeKind::ActionName
-        | TypeKind::ActionTarget
-        | TypeKind::ActionResult
-        | TypeKind::AgentValue
-        | TypeKind::DataFormat
-        | TypeKind::DataValue
-        | TypeKind::DataError
-        | TypeKind::DataErrorKind
-        | TypeKind::DataPath
-        | TypeKind::DataPathSegment
-        | TypeKind::DataMapKind
-        | TypeKind::AgentEntityMetadata
-        | TypeKind::AgentSourceAnchor
-        | TypeKind::AgentProjectGraphNeighborhood
-        | TypeKind::AgentProjectGraphSymbol
-        | TypeKind::AgentProjectGraphEdge
-        | TypeKind::CaptureTarget
-        | TypeKind::CaptureRef
-        | TypeKind::AgentResource
-        | TypeKind::AgentResourceBody
-        | TypeKind::RagContextPack
-        | TypeKind::AgentBuiltin(_)
-        | TypeKind::PresentationResource(_)
-        | TypeKind::Error(_)
-        | TypeKind::CharacterPatch(_)
-        | TypeKind::FocusPatch
-        | TypeKind::CharacterDialogue(_)
-        | TypeKind::CompileTimeCallable(_)
-        | TypeKind::CompileTimeScalar(_)
-        | TypeKind::CompileTimeStyle(_)
-        | TypeKind::CompileTimeEnum(_)
-        | TypeKind::CompileTimeFx(_)
-        | TypeKind::FixedVector(_)
-        | TypeKind::ViewValue
-        | TypeKind::CharacterNominal(_)
-        | TypeKind::Named(_)
-        | TypeKind::Unit
-        | TypeKind::Never => false,
-        TypeKind::GenericParam(_)
-        | TypeKind::Range(_)
-        | TypeKind::Probe(_)
-        | TypeKind::Vec(_)
-        | TypeKind::Slice(_)
-        | TypeKind::Seq(_)
-        | TypeKind::Option(_)
-        | TypeKind::DataShape(_)
-        | TypeKind::SlotRef(_)
-        | TypeKind::Handle { .. }
-        | TypeKind::ThreadHandle(_)
-        | TypeKind::Shared(_)
-        | TypeKind::DialogueLine(_)
-        | TypeKind::BorrowRef { .. }
-        | TypeKind::IteratorState { .. }
-        | TypeKind::Array { .. }
-        | TypeKind::Ref(_)
-        | TypeKind::Map { .. }
-        | TypeKind::Need(_)
-        | TypeKind::Parser { .. }
-        | TypeKind::Result { .. }
-        | TypeKind::Traversal { .. }
-        | TypeKind::Stream { .. }
-        | TypeKind::Function { .. }
-        | TypeKind::ProjectNominal(_)
-        | TypeKind::AcceptedNominal(_)
-        | TypeKind::OpenNominal(_)
-        | TypeKind::Projection { .. }
-        | TypeKind::Tuple(_)
-        | TypeKind::Choice(_)
-        | TypeKind::VariantPayload(_)
-        | TypeKind::MetaType(_) => unreachable!("composite type reached atomic generic scan"),
-    }
-}
-
-fn contains_any_generic_where(
-    types: &[TypeKind],
-    predicate: &impl Fn(&GenericTypeParameterId) -> bool,
-) -> bool {
-    types
-        .iter()
-        .any(|ty| contains_generic_parameter_where(ty, predicate))
+    ty.structural_types()
+        .any(|node| matches!(node, TypeKind::GenericParam(GenericTypeReference::Free(_))))
 }
 
 impl TypeKind {
-    /// Replaces declaration-owned generic parameters throughout this type.
-    ///
-    /// Callers provide typed parameter identities, so equal source spellings
-    /// from different declarations can never alias one another.
+    /// Substitute declaration identities once. A replacement's own generic
+    /// references belong to the input of a subsequent substitution.
     pub(crate) fn substitute_type_parameters(
         &self,
         substitutions: &BTreeMap<GenericTypeParameterId, TypeKind>,
     ) -> Self {
-        if let Some(substituted) = self.substitute_nominal_type_parameters(substitutions) {
-            return substituted;
-        }
-        if let Some(substituted) = self.substitute_unary_type_parameters(substitutions) {
-            return substituted;
-        }
-        match self {
-            Self::GenericParam(GenericTypeReference::Free(parameter)) => substitutions
-                .get(parameter)
-                .cloned()
-                .unwrap_or_else(|| self.clone()),
-            Self::BorrowRef {
-                kind,
-                lifetime,
-                inner,
-            } => Self::BorrowRef {
-                kind: *kind,
-                lifetime: lifetime.clone(),
-                inner: Box::new(inner.substitute_type_parameters(substitutions)),
-            },
-            Self::Ref(entity) => Self::Ref(EntityType::new(
-                entity.kind().clone(),
-                entity
-                    .value()
-                    .map(|value| value.substitute_type_parameters(substitutions)),
-            )),
-            Self::IteratorState { family, item } => Self::IteratorState {
-                family: *family,
-                item: Box::new(item.substitute_type_parameters(substitutions)),
-            },
-            Self::Need(value) => {
-                Self::Need(Box::new(value.substitute_type_parameters(substitutions)))
-            }
-            Self::Traversal { source, mapping } => Self::Traversal {
-                source: Box::new(source.substitute_type_parameters(substitutions)),
-                mapping: Box::new(mapping.substitute_type_parameters(substitutions)),
-            },
-            Self::Stream { item, error } => Self::Stream {
-                item: Box::new(item.substitute_type_parameters(substitutions)),
-                error: Box::new(error.substitute_type_parameters(substitutions)),
-            },
-            Self::Parser { item, error } => Self::Parser {
-                item: Box::new(item.substitute_type_parameters(substitutions)),
-                error: Box::new(error.substitute_type_parameters(substitutions)),
-            },
-            Self::Result { ok, error } => Self::Result {
-                ok: Box::new(ok.substitute_type_parameters(substitutions)),
-                error: Box::new(error.substitute_type_parameters(substitutions)),
-            },
-            Self::Map { kind, key, value } => Self::Map {
-                kind: *kind,
-                key: Box::new(key.substitute_type_parameters(substitutions)),
-                value: Box::new(value.substitute_type_parameters(substitutions)),
-            },
-            Self::Array { item, len } => Self::Array {
-                item: Box::new(item.substitute_type_parameters(substitutions)),
-                len: len.clone(),
-            },
-            Self::Function {
-                binder,
-                predicate,
-                params,
-                return_type,
-                effects,
-            } => Self::function_with_contract(
-                *binder,
-                predicate.clone(),
-                params
-                    .iter()
-                    .map(|param| param.substitute_type_parameters(substitutions)),
-                return_type.substitute_type_parameters(substitutions),
-                effects.clone(),
-            ),
-            Self::Projection {
-                subject,
-                trait_name,
-                assoc,
-            } => Self::Projection {
-                subject: Box::new(subject.substitute_type_parameters(substitutions)),
-                trait_name: trait_name.clone(),
-                assoc: assoc.clone(),
-            },
-            Self::Tuple(items) => Self::Tuple(
-                items
-                    .iter()
-                    .map(|item| item.substitute_type_parameters(substitutions))
-                    .collect(),
-            ),
-            Self::Choice(items) => Self::Choice(
-                items
-                    .iter()
-                    .map(|item| item.substitute_type_parameters(substitutions))
-                    .collect(),
-            ),
-            Self::DialogueLine(result) => {
-                Self::DialogueLine(Box::new(result.substitute_type_parameters(substitutions)))
-            }
-            Self::VariantPayload(payload) => Self::VariantPayload(Box::new(
-                payload.map(|ty| ty.substitute_type_parameters(substitutions)),
-            )),
-            other => other.clone(),
-        }
-    }
-
-    fn substitute_nominal_type_parameters(
-        &self,
-        substitutions: &BTreeMap<GenericTypeParameterId, TypeKind>,
-    ) -> Option<Self> {
-        let substitute_arguments = |arguments: &[Self]| {
-            arguments
-                .iter()
-                .map(|argument| argument.substitute_type_parameters(substitutions))
-                .collect::<Vec<_>>()
-        };
-        Some(match self {
-            Self::ProjectNominal(nominal) => Self::ProjectNominal(ProjectNominalType::new(
-                nominal.declaration().clone(),
-                substitute_arguments(nominal.arguments()),
-            )),
-            Self::AcceptedNominal(nominal) => Self::AcceptedNominal(AcceptedNominalType::new(
-                nominal.declaration().clone(),
-                substitute_arguments(nominal.arguments()),
-            )),
-            Self::OpenNominal(nominal) => Self::OpenNominal(OpenNominalType::new(
-                nominal.rule().clone(),
-                nominal.path().clone(),
-                substitute_arguments(nominal.arguments()),
-            )),
-            _ => return None,
-        })
-    }
-
-    fn substitute_unary_type_parameters(
-        &self,
-        substitutions: &BTreeMap<GenericTypeParameterId, TypeKind>,
-    ) -> Option<Self> {
-        let substitute = |inner: &Self| Box::new(inner.substitute_type_parameters(substitutions));
-        Some(match self {
-            Self::Vec(inner) => Self::Vec(substitute(inner)),
-            Self::DataShape(inner) => Self::DataShape(substitute(inner)),
-            Self::Seq(inner) => Self::Seq(substitute(inner)),
-            Self::Slice(inner) => Self::Slice(substitute(inner)),
-            Self::Range(inner) => Self::Range(substitute(inner)),
-            Self::Option(inner) => Self::Option(substitute(inner)),
-            Self::SlotRef(inner) => Self::SlotRef(substitute(inner)),
-            Self::Handle {
-                item,
-                lifetime,
-                state,
-                must_drop,
-            } => Self::Handle {
-                item: substitute(item),
-                lifetime: lifetime.clone(),
-                state: *state,
-                must_drop: *must_drop,
-            },
-            Self::ThreadHandle(inner) => Self::ThreadHandle(substitute(inner)),
-            Self::Shared(inner) => Self::Shared(substitute(inner)),
-            Self::Probe(inner) => Self::Probe(substitute(inner)),
-            Self::DialogueLine(inner) => Self::DialogueLine(substitute(inner)),
-            Self::MetaType(inner) => Self::MetaType(substitute(inner)),
-            Self::FixedVector(vector) => Self::FixedVector(super::FixedVectorType::new(
-                vector.dimensions(),
-                *substitute(vector.component()),
-            )),
-            _ => return None,
-        })
-    }
-}
-
-fn variant_payload_contains_generic(
-    payload: &VariantPayloadType,
-    predicate: &impl Fn(&GenericTypeParameterId) -> bool,
-) -> bool {
-    payload
-        .visit_types(&mut |ty| {
-            if contains_generic_parameter_where(ty, predicate) {
-                Err(())
-            } else {
-                Ok(())
-            }
-        })
-        .is_err()
-}
-
-fn observe_type_parameters(
-    declared: &TypeKind,
-    actual: &TypeKind,
-    bindings: &mut BTreeMap<GenericTypeParameterId, TypeKind>,
-) -> bool {
-    if declared.is_unresolved_for_compatibility() || actual.is_unresolved_for_compatibility() {
-        return true;
-    }
-    match declared {
-        TypeKind::GenericParam(GenericTypeReference::Free(parameter)) => {
-            if let Some(bound) = bindings.get(parameter) {
-                bound == actual
-            } else {
-                bindings.insert(parameter.clone(), actual.clone());
-                true
-            }
-        }
-        TypeKind::GenericParam(_) => declared == actual,
-        TypeKind::ProjectNominal(declared) => match actual {
-            TypeKind::ProjectNominal(actual) if declared.declaration() == actual.declaration() => {
-                observe_type_slices(declared.arguments(), actual.arguments(), bindings)
-            }
-            _ => true,
-        },
-        TypeKind::AcceptedNominal(declared) => match actual {
-            TypeKind::AcceptedNominal(actual) if declared.declaration() == actual.declaration() => {
-                observe_type_slices(declared.arguments(), actual.arguments(), bindings)
-            }
-            _ => true,
-        },
-        TypeKind::OpenNominal(declared) => match actual {
-            TypeKind::OpenNominal(actual)
-                if declared.rule() == actual.rule() && declared.path() == actual.path() =>
+        let mut completed = Vec::new();
+        for step in self.structural_steps() {
+            let TypeStep::Leave { ty, arity } = step else {
+                continue;
+            };
+            if let Self::GenericParam(GenericTypeReference::Free(parameter)) = ty
+                && let Some(bound) = substitutions.get(parameter)
             {
-                observe_type_slices(declared.arguments(), actual.arguments(), bindings)
+                completed.push(bound.clone());
+                continue;
             }
-            _ => true,
-        },
-        TypeKind::Ref(declared) => match actual {
-            TypeKind::Ref(actual) if declared.kind() == actual.kind() => {
-                match (declared.value(), actual.value()) {
-                    (Some(declared), Some(actual)) => {
-                        observe_type_parameters(declared, actual, bindings)
-                    }
-                    _ => true,
-                }
-            }
-            _ => true,
-        },
-        _ => observe_unary_type_parameters(declared, actual, bindings)
-            .or_else(|| observe_composite_type_parameters(declared, actual, bindings))
-            .unwrap_or(true),
+            let children = completed.split_off(completed.len() - arity);
+            completed.push(ty.constraint_shape().rebuild(children));
+        }
+        completed.pop().expect("one root in a structural traversal")
     }
-}
-
-fn observe_unary_type_parameters(
-    declared: &TypeKind,
-    actual: &TypeKind,
-    bindings: &mut BTreeMap<GenericTypeParameterId, TypeKind>,
-) -> Option<bool> {
-    let pair = match (declared, actual) {
-        (TypeKind::Range(declared), TypeKind::Range(actual))
-        | (TypeKind::Probe(declared), TypeKind::Probe(actual))
-        | (TypeKind::Vec(declared), TypeKind::Vec(actual))
-        | (TypeKind::Slice(declared), TypeKind::Slice(actual))
-        | (TypeKind::Seq(declared), TypeKind::Seq(actual))
-        | (TypeKind::Option(declared), TypeKind::Option(actual))
-        | (TypeKind::SlotRef(declared), TypeKind::SlotRef(actual))
-        | (TypeKind::ThreadHandle(declared), TypeKind::ThreadHandle(actual))
-        | (TypeKind::Shared(declared), TypeKind::Shared(actual))
-        | (TypeKind::DialogueLine(declared), TypeKind::DialogueLine(actual))
-        | (TypeKind::MetaType(declared), TypeKind::MetaType(actual)) => (declared, actual),
-        (
-            TypeKind::Handle {
-                item: declared,
-                lifetime: declared_lifetime,
-                state: declared_state,
-                must_drop: declared_drop,
-            },
-            TypeKind::Handle {
-                item: actual,
-                lifetime: actual_lifetime,
-                state: actual_state,
-                must_drop: actual_drop,
-            },
-        ) if declared_lifetime == actual_lifetime
-            && declared_state == actual_state
-            && declared_drop == actual_drop =>
-        {
-            (declared, actual)
-        }
-        (TypeKind::Array { item: declared, .. }, TypeKind::Array { item: actual, .. }) => {
-            (declared, actual)
-        }
-        (
-            TypeKind::BorrowRef {
-                kind: declared_kind,
-                lifetime: declared_lifetime,
-                inner: declared,
-            },
-            TypeKind::BorrowRef {
-                kind: actual_kind,
-                lifetime: actual_lifetime,
-                inner: actual,
-            },
-        ) if declared_kind == actual_kind && declared_lifetime == actual_lifetime => {
-            (declared, actual)
-        }
-        (
-            TypeKind::IteratorState {
-                family: declared_family,
-                item: declared,
-            },
-            TypeKind::IteratorState {
-                family: actual_family,
-                item: actual,
-            },
-        ) if declared_family == actual_family => (declared, actual),
-        (
-            TypeKind::Range(_)
-            | TypeKind::Probe(_)
-            | TypeKind::Vec(_)
-            | TypeKind::Slice(_)
-            | TypeKind::Seq(_)
-            | TypeKind::Option(_)
-            | TypeKind::SlotRef(_)
-            | TypeKind::Handle { .. }
-            | TypeKind::ThreadHandle(_)
-            | TypeKind::Shared(_)
-            | TypeKind::DialogueLine(_)
-            | TypeKind::Array { .. }
-            | TypeKind::BorrowRef { .. }
-            | TypeKind::IteratorState { .. },
-            _,
-        ) => return Some(true),
-        _ => return None,
-    };
-    Some(observe_type_parameters(pair.0, pair.1, bindings))
-}
-
-fn observe_composite_type_parameters(
-    declared: &TypeKind,
-    actual: &TypeKind,
-    bindings: &mut BTreeMap<GenericTypeParameterId, TypeKind>,
-) -> Option<bool> {
-    let observed = match (declared, actual) {
-        (TypeKind::Need(declared), TypeKind::Need(actual)) => {
-            observe_type_parameters(declared, actual, bindings)
-        }
-        (TypeKind::VariantPayload(declared), TypeKind::VariantPayload(actual)) => {
-            declared.has_same_header(actual)
-                && declared
-                    .children()
-                    .zip(actual.children())
-                    .all(|(declared, actual)| observe_type_parameters(declared, actual, bindings))
-        }
-        (
-            TypeKind::Traversal {
-                source: declared_first,
-                mapping: declared_second,
-            }
-            | TypeKind::Stream {
-                item: declared_first,
-                error: declared_second,
-            }
-            | TypeKind::Parser {
-                item: declared_first,
-                error: declared_second,
-            }
-            | TypeKind::Result {
-                ok: declared_first,
-                error: declared_second,
-            },
-            TypeKind::Traversal {
-                source: actual_first,
-                mapping: actual_second,
-            }
-            | TypeKind::Stream {
-                item: actual_first,
-                error: actual_second,
-            }
-            | TypeKind::Parser {
-                item: actual_first,
-                error: actual_second,
-            }
-            | TypeKind::Result {
-                ok: actual_first,
-                error: actual_second,
-            },
-        ) if core::mem::discriminant(declared) == core::mem::discriminant(actual) => {
-            observe_type_parameters(declared_first, actual_first, bindings)
-                && observe_type_parameters(declared_second, actual_second, bindings)
-        }
-        (
-            TypeKind::Map {
-                kind: declared_kind,
-                key: declared_key,
-                value: declared_value,
-            },
-            TypeKind::Map {
-                kind: actual_kind,
-                key: actual_key,
-                value: actual_value,
-            },
-        ) if declared_kind == actual_kind => {
-            observe_type_parameters(declared_key, actual_key, bindings)
-                && observe_type_parameters(declared_value, actual_value, bindings)
-        }
-        (
-            TypeKind::Function {
-                params: declared_params,
-                return_type: declared_return,
-                ..
-            },
-            TypeKind::Function {
-                params: actual_params,
-                return_type: actual_return,
-                ..
-            },
-        ) => {
-            observe_type_slices(declared_params, actual_params, bindings)
-                && observe_type_parameters(declared_return, actual_return, bindings)
-        }
-        (
-            TypeKind::Projection {
-                subject: declared_subject,
-                trait_name: declared_trait,
-                assoc: declared_assoc,
-            },
-            TypeKind::Projection {
-                subject: actual_subject,
-                trait_name: actual_trait,
-                assoc: actual_assoc,
-            },
-        ) if declared_trait == actual_trait && declared_assoc == actual_assoc => {
-            observe_type_parameters(declared_subject, actual_subject, bindings)
-        }
-        (
-            TypeKind::Need(_)
-            | TypeKind::Traversal { .. }
-            | TypeKind::Stream { .. }
-            | TypeKind::Parser { .. }
-            | TypeKind::Result { .. }
-            | TypeKind::Map { .. }
-            | TypeKind::Function { .. }
-            | TypeKind::Projection { .. }
-            | TypeKind::VariantPayload(_),
-            _,
-        ) => true,
-        _ => return observe_sequence_type_parameters(declared, actual, bindings),
-    };
-    Some(observed)
-}
-
-fn observe_sequence_type_parameters(
-    declared: &TypeKind,
-    actual: &TypeKind,
-    bindings: &mut BTreeMap<GenericTypeParameterId, TypeKind>,
-) -> Option<bool> {
-    Some(match (declared, actual) {
-        (TypeKind::Tuple(declared), TypeKind::Tuple(actual))
-        | (TypeKind::Choice(declared), TypeKind::Choice(actual)) => {
-            observe_type_slices(declared, actual, bindings)
-        }
-        (TypeKind::Tuple(_) | TypeKind::Choice(_), _) => true,
-        _ => return None,
-    })
-}
-
-fn observe_type_slices(
-    declared: &[TypeKind],
-    actual: &[TypeKind],
-    bindings: &mut BTreeMap<GenericTypeParameterId, TypeKind>,
-) -> bool {
-    declared.len() == actual.len()
-        && declared
-            .iter()
-            .zip(actual)
-            .all(|(declared, actual)| observe_type_parameters(declared, actual, bindings))
 }
 
 #[cfg(test)]
@@ -779,6 +198,35 @@ mod tests {
                 .types()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn data_shape_and_vector_bind_the_same_type_without_partial_publication() {
+        use crate::{callable::VectorDimensions, types::FixedVectorType};
+        let owner = GenericParameterOwnerId::Detached(DetachedGenericOwnerId::new(12));
+        let variable = TypeKind::generic_parameter(GenericTypeParameterId::new(owner, 0));
+        let nested = |data, component| {
+            TypeKind::Tuple(vec![
+                TypeKind::DataShape(Box::new(TypeKind::Probe(Box::new(data)))),
+                TypeKind::FixedVector(FixedVectorType::new(VectorDimensions::Two, component)),
+            ])
+        };
+        let declared = nested(variable.clone(), variable);
+        let actual = nested(
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F16),
+            TypeKind::Float(arcweft_primitives::float::FloatFormat::F16),
+        );
+        let mut substitutions = TypeParameterSubstitutions::default();
+        assert!(!substitutions.observe(
+            &declared,
+            &nested(
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F16),
+                TypeKind::Float(arcweft_primitives::float::FloatFormat::F32)
+            )
+        ));
+        assert_eq!(substitutions.bindings().count(), 0);
+        assert!(substitutions.observe(&declared, &actual));
+        assert_eq!(substitutions.apply_resolved(&declared), Some(actual));
     }
 
     #[test]

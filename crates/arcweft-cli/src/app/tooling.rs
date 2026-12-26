@@ -86,9 +86,7 @@ struct ToolingFileReport {
 }
 
 pub(super) fn format_command(options: &ToolingCommandOptions) -> Result<(), ExitCode> {
-    run_tooling_command(options, |document| {
-        format_document(document, FormatOptions::default())
-    })
+    run_tooling_command(options, |document| format_document(document, FormatOptions))
 }
 
 fn run_tooling_command(

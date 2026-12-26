@@ -33,3 +33,15 @@ pub use core::{
     ViewSurfaceBackground, ViewSurfaceBorder, ViewSurfaceClip, ViewSurfacePaint,
     ViewTextContextError, ViewTextPrimitive,
 };
+
+/// Change in the gradient parameter per logical pixel. Zero degrees points
+/// upward, with positive angles clockwise. Opposite supporting corners span 0..1.
+pub(crate) fn linear_gradient_slope(angle_degrees: f32, [width, height]: [f32; 2]) -> [f32; 2] {
+    let (sin, cos) = angle_degrees.to_radians().sin_cos();
+    let span = width.abs() * sin.abs() + height.abs() * cos.abs();
+    if span > f32::EPSILON {
+        [sin / span, -cos / span]
+    } else {
+        [0.0; 2]
+    }
+}

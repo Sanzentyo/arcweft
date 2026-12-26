@@ -8,12 +8,17 @@ fn seq_and_slice_preserve_owned_inputs_in_native_and_decoded_awbc() {
     use arcweft_core::engine::{Engine, FlowFiberStatus};
     use arcweft_core::step::{RuntimeStepBudget, RuntimeStepMode, RuntimeStepOptions};
     use arcweft_lang_sema::final_analysis::{CheckedExecutionBodyOwner, CheckedExecutionSource};
-    for family in ["Seq", "Slice"] {
+    for (family, transform, expected) in [
+        ("Seq", "", 12),
+        ("Slice", "", 12),
+        ("Seq", ".filter(|x| x > 1i64)", 9),
+        ("Slice", ".filter(|x| x > 1i64)", 9),
+    ] {
         let source = format!(
             r#"
 fn score(value: i64, bonus: i64) -> i64 {{ value + bonus }}
 pub fn root(values: {family}<i64>, bonus: i64) -> i64 {{
-    values.map(|item| score(item, bonus)).sum()
+    values{transform}.map(|item| score(item, bonus)).sum()
 }}
 flow main() -> String {{ return "unused" }}
 "#
@@ -118,11 +123,11 @@ flow main() -> String {{ return "unused" }}
         );
         assert_eq!(
             engine.take_program_result().unwrap().unwrap().1,
-            RuntimeValue::i64(12)
+            RuntimeValue::i64(expected)
         );
         assert_eq!(
             awbc.take_program_result().unwrap().unwrap().1,
-            RuntimeValue::i64(12)
+            RuntimeValue::i64(expected)
         );
     }
 }
@@ -134,7 +139,7 @@ fn assert_native_return(source: &str, expected: &str) {
     let compiled = compile_source(source).expect("source Map compiles");
     let mut maps = 0;
     compiled.plan.visit_flow_ops(&mut |op| {
-        if matches!(op, FlowOp::StandardMap(_)) {
+        if matches!(op, FlowOp::StandardTransform(_)) {
             maps += 1;
         }
     });

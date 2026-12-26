@@ -78,8 +78,8 @@ impl fmt::Display for ArcweftRustTypeDecl {
 impl fmt::Display for ArcweftRustTypeRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unit => formatter.write_str("()"),
-            Self::Bool => formatter.write_str("Bool"),
+            Self::Unit => formatter.write_str("Unit"),
+            Self::Bool => formatter.write_str("bool"),
             Self::I8 => formatter.write_str("i8"),
             Self::I16 => formatter.write_str("i16"),
             Self::I32 => formatter.write_str("i32"),
@@ -92,10 +92,13 @@ impl fmt::Display for ArcweftRustTypeRef {
             Self::U64 => formatter.write_str("u64"),
             Self::U128 => formatter.write_str("u128"),
             Self::USize => formatter.write_str("usize"),
+            Self::F16 => formatter.write_str("f16"),
+            Self::BF16 => formatter.write_str("bf16"),
+            Self::F128 => formatter.write_str("f128"),
             Self::F32 => formatter.write_str("f32"),
             Self::F64 => formatter.write_str("f64"),
             Self::String => formatter.write_str("String"),
-            Self::Char => formatter.write_str("Char"),
+            Self::Char => formatter.write_str("char"),
             Self::Bytes => formatter.write_str("Bytes"),
             Self::Vec { item } => write!(formatter, "Vec<{item}>"),
             Self::Seq { item } => write!(formatter, "Seq<{item}>"),

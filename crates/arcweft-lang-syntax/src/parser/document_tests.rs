@@ -181,3 +181,59 @@ fn unterminated_non_dialogue_string_retains_typed_literal_recovery() {
     );
     assert_eq!(built.green().to_string(), source);
 }
+
+#[test]
+fn unclosed_block_comment_has_one_eof_edit_and_preserves_the_opening_span() {
+    use crate::incremental::ParseStatus;
+    use crate::parser::{
+        ExpectedToken, ParseCompletion, ParseOptions, parse_function_body_fragment,
+    };
+
+    let options = ParseOptions::default();
+    for gap in [
+        "/*",
+        "/*/",
+        "/** 文書",
+        "/*! text",
+        "/* first\r\n続き",
+        "/*\n\n",
+    ] {
+        let prefix = "fn f() {} /* ok */ ";
+        let source = format!("{prefix}{gap}");
+        let parsed = parse_document(&document(&source), options).unwrap();
+        assert_eq!(parsed.recovery_status(), ParseStatus::Recovered);
+        assert_eq!(parsed.green().to_string(), source);
+        let [issue] = parsed.diagnostics() else {
+            panic!("one missing closing delimiter for {gap:?}");
+        };
+        assert_eq!(issue.code(), "syntax.comment.missing_close");
+        assert_eq!(issue.range().as_range(), source.len()..source.len());
+        assert_eq!(
+            issue.related_range().unwrap().as_range(),
+            prefix.len()..prefix.len() + 2
+        );
+        let [fix] = issue.suggestions() else {
+            panic!("one repair")
+        };
+        let [edit] = fix.edits() else {
+            panic!("one insertion")
+        };
+        assert_eq!(edit.range(), issue.range());
+        assert_eq!(edit.replacement(), "*/");
+        let mut corrected = source;
+        corrected.replace_range(edit.range().as_range(), edit.replacement());
+        let repaired = parse_document(&document(&corrected), options).unwrap();
+        assert_eq!(repaired.recovery_status(), ParseStatus::Clean, "{gap:?}");
+        assert!(repaired.diagnostics().is_empty());
+
+        let cell = format!("let n = 1 {gap}");
+        let fragment = parse_function_body_fragment(&cell, options);
+        assert_eq!(
+            fragment.completion(),
+            &ParseCompletion::Incomplete {
+                expected: vec![ExpectedToken::new(edit.replacement())],
+            },
+            "{gap:?}"
+        );
+    }
+}

@@ -179,9 +179,9 @@ byte-identical.
 - unit, bool;
 - signed `i8/i16/i32/i64/i128/isize` and unsigned
   `u8/u16/u32/u64/u128/usize`;
-- `f32`, `f64`, string, char, logical duration, entity reference;
+- `f16`, `bf16`, `f32`, `f64`, `f128`, string, char, logical duration, entity reference,
 - tuple, homogeneous sequence, named-layout record, named-layout variant;
-- matrix/tensor f32/f64;
+- matrices and tensors in all five floating-point formats,
 - task handle, need handle, and explicit `Dynamic`.
 
 Records store `{ public_id?, fields: [{ field, name, ty }] }`; variants store

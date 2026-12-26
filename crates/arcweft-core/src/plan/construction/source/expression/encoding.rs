@@ -1,55 +1,27 @@
 //! Counted source emission. Both passes borrow the admitted expression graph;
 //! nested frames use their owners and the same original semantic bank.
 
-use super::{
-    Array, Counts, DOMAIN, Error, Footprint, RuntimeExpressionSourceLimits, charge, limit,
-    reference,
-};
+use super::{Array, Counts, DOMAIN, Error, RuntimeExpressionSourceLimits, limit, reference};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::RuntimePattern;
 use crate::task::semantic::TaskSemanticMeter;
-use crate::value::*;
+use crate::value::{
+    RuntimeAgentExpr, RuntimeCallArgument, RuntimeCallTarget, RuntimeEntityReference,
+    RuntimeEntityReferenceField, RuntimeExpr, RuntimeExprKind, RuntimeExpressionNode,
+    RuntimeExternalCallOperand, RuntimeExternalCallableExport, RuntimeExternalCallableProvider,
+    RuntimeFieldProjection, RuntimeMutablePlace, RuntimePlaceDisplacement,
+    RuntimePlaceInitialization, RuntimeProgressField, RuntimeRecordFieldId, RuntimeValue,
+    RuntimeValueTarget,
+};
 
-pub(in crate::plan) struct EncodedRuntimeExpressionSource {
-    bytes: Vec<u8>,
-    footprint: Footprint,
-    nodes: usize,
-}
-impl EncodedRuntimeExpressionSource {
-    pub(in crate::plan) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    pub(in crate::plan) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-    pub(in crate::plan) const fn storage_bytes(&self) -> usize {
-        self.footprint.storage
-    }
-    pub(in crate::plan) const fn elements(&self) -> usize {
-        self.footprint.elements
-    }
-    pub(in crate::plan) const fn node_count(&self) -> usize {
-        self.nodes
-    }
-    pub(in crate::plan) fn append_to(self, output: &mut Vec<u8>) -> Result<(), Error> {
-        let remaining = output.capacity() - output.len();
-        if remaining < self.bytes.len() {
-            return Err(Error::OutputCapacity {
-                required: self.bytes.len(),
-                remaining,
-            });
-        }
-        output.extend_from_slice(&self.bytes);
-        Ok(())
-    }
-}
+use super::super::EncodedSource;
 impl RuntimeExpr {
     pub(in crate::plan) fn encode_sources(
         &self,
         limits: RuntimeExpressionSourceLimits,
         resources: &ValueResourceAdmission,
         meter: &mut TaskSemanticMeter,
-    ) -> Result<EncodedRuntimeExpressionSource, Error> {
+    ) -> Result<EncodedSource<Error>, Error> {
         meter.status()?;
         let result = (|| {
             let rows = gather(self, limits, meter)?;
@@ -68,7 +40,7 @@ impl RuntimeExpr {
             }
             let length = sink.length;
             let footprint = counts.footprint;
-            charge(meter, length)?;
+            meter.charge_source_passes(length, 3)?;
             let mut bytes = Vec::with_capacity(length);
             let mut emitted = Counts::new(limits, rows.len())?;
             let mut sink = Sink {
@@ -85,11 +57,14 @@ impl RuntimeExpr {
             }
             debug_assert_eq!(emitted.footprint, footprint);
             debug_assert_eq!(bytes.len(), length);
-            Ok(EncodedRuntimeExpressionSource {
+            Ok(EncodedSource::new(
                 bytes,
-                footprint,
-                nodes: rows.len(),
-            })
+                super::super::SourceFootprint {
+                    nodes: rows.len(),
+                    elements: footprint.elements,
+                    storage: footprint.storage,
+                },
+            ))
         })();
         result.map_err(|error: Error| error.reject(meter))
     }
@@ -527,7 +502,7 @@ impl Sink<'_, '_> {
         match target {
             RuntimeCallTarget::Intrinsic(intrinsic) => {
                 self.byte(0)?;
-                self.byte(intrinsic.semantic_tag())?;
+                self.raw(&intrinsic.semantic_tag())?;
             }
             RuntimeCallTarget::Callable(callable) => {
                 self.byte(1)?;

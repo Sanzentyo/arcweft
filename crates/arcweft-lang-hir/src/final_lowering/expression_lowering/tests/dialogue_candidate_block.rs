@@ -170,6 +170,7 @@ fn computation_and_named_candidates_use_final_tail_policy() {
             "items[option { marker; }]".into(),
             "items[seq { }]".into(),
             "items[stream { }]".into(),
+            "items[const { }]".into(),
             "items[scope retry { marker }]".into(),
         ],
     );
@@ -181,6 +182,7 @@ fn computation_and_named_candidates_use_final_tail_policy() {
         HirComputationBlockKind::Option,
         HirComputationBlockKind::Seq,
         HirComputationBlockKind::Stream,
+        HirComputationBlockKind::Const,
     ]
     .into_iter()
     .enumerate()
@@ -195,7 +197,9 @@ fn computation_and_named_candidates_use_final_tail_policy() {
                 expression(&module, block.tail()).state(),
                 &HirPoisonState::Poisoned(HirRecoveryIssue::MissingRequiredTail)
             ),
-            HirComputationBlockKind::Seq | HirComputationBlockKind::Stream => assert!(matches!(
+            HirComputationBlockKind::Seq
+            | HirComputationBlockKind::Stream
+            | HirComputationBlockKind::Const => assert!(matches!(
                 (
                     expression(&module, block.tail()).kind(),
                     expression(&module, block.tail()).state()
@@ -205,7 +209,7 @@ fn computation_and_named_candidates_use_final_tail_policy() {
         }
     }
 
-    let (_, index) = index_candidate(&module, owners[4]);
+    let (_, index) = index_candidate(&module, owners[5]);
     let HirExprKind::NamedBlock(block) = expression(&module, index.index()).kind() else {
         panic!("candidate must retain its named-block family");
     };

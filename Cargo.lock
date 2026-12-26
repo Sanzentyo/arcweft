@@ -291,6 +291,7 @@ dependencies = [
  "arcweft-host-adapter",
  "arcweft-rust-abi",
  "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -340,6 +341,7 @@ dependencies = [
  "base64",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -413,6 +415,7 @@ dependencies = [
  "arcweft-source",
  "arcweft-tooling",
  "blake3",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
@@ -504,6 +507,7 @@ dependencies = [
  "arcweft-audio-core",
  "arcweft-character",
  "arcweft-codec-avro",
+ "arcweft-codec-yaml",
  "arcweft-core",
  "arcweft-data",
  "arcweft-dialogue",
@@ -616,7 +620,6 @@ dependencies = [
  "arcweft-lang-syntax",
  "arcweft-launch",
  "arcweft-layout",
- "arcweft-lsp",
  "arcweft-manifest-model",
  "arcweft-player-native",
  "arcweft-player-scene",
@@ -646,8 +649,10 @@ dependencies = [
  "base64",
  "blake3",
  "clap",
+ "csv",
  "ed25519-dalek",
  "num-traits",
+ "percent-encoding",
  "png",
  "pollster",
  "reedline",
@@ -683,10 +688,8 @@ dependencies = [
 name = "arcweft-codec-binary"
 version = "0.1.0"
 dependencies = [
- "arcweft-codec-json",
  "arcweft-data",
  "bincode",
- "serde_json",
 ]
 
 [[package]]
@@ -789,6 +792,7 @@ dependencies = [
  "arcweft-view",
  "blake3",
  "num-traits",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
@@ -834,8 +838,8 @@ dependencies = [
  "icu_locale",
  "serde",
  "serde_json",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -843,7 +847,7 @@ name = "arcweft-data"
 version = "0.1.0"
 dependencies = [
  "arcweft-data-derive",
- "trybuild",
+ "arcweft-primitives",
 ]
 
 [[package]]
@@ -855,7 +859,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
- "trybuild",
 ]
 
 [[package]]
@@ -885,6 +888,7 @@ dependencies = [
  "arcweft-debug-model",
  "arcweft-rag",
  "rusqlite",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
@@ -935,7 +939,6 @@ dependencies = [
  "arcweft-id",
  "arcweft-interaction-model",
  "arcweft-presentation",
- "arcweft-ref",
  "arcweft-resource-model",
  "arcweft-rich-text-schema",
  "arcweft-source",
@@ -985,8 +988,8 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -1016,13 +1019,14 @@ version = "0.1.0"
 dependencies = [
  "arcweft-id",
  "arcweft-lang-syntax",
+ "arcweft-primitives",
  "arcweft-source",
  "blake3",
  "num-bigint",
  "serde",
  "sha2 0.11.0",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -1057,8 +1061,8 @@ dependencies = [
  "arcweft-view",
  "blake3",
  "serde",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -1067,12 +1071,13 @@ version = "0.1.0"
 dependencies = [
  "arcweft-id",
  "arcweft-presentation",
+ "arcweft-primitives",
  "arcweft-source",
  "blake3",
  "rowan 0.16.1",
  "serde",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -1121,7 +1126,6 @@ dependencies = [
  "arcweft-project-loader",
  "arcweft-render-text",
  "arcweft-resource-model",
- "arcweft-runtime-host",
  "arcweft-runtime-plan",
  "arcweft-rust-abi",
  "arcweft-source",
@@ -1132,8 +1136,10 @@ dependencies = [
  "crossbeam-channel",
  "lsp-server",
  "lsp-types",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tracing",
  "tracing-subscriber",
@@ -1144,6 +1150,7 @@ name = "arcweft-manifest-model"
 version = "0.1.0"
 dependencies = [
  "arcweft-id",
+ "arcweft-primitives",
  "blake3",
  "semver",
  "serde",
@@ -1176,6 +1183,7 @@ dependencies = [
  "arcweft-bundle",
  "arcweft-character",
  "arcweft-core",
+ "arcweft-data",
  "arcweft-desktop-contract",
  "arcweft-desktop-native",
  "arcweft-dialogue",
@@ -1206,6 +1214,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "wgpu",
  "windows 0.62.2",
@@ -1294,6 +1303,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+ "wgpu-types",
  "winit",
 ]
 
@@ -1315,6 +1325,10 @@ dependencies = [
 name = "arcweft-primitives"
 version = "0.1.0"
 dependencies = [
+ "astro-float-num",
+ "half",
+ "num-bigint",
+ "rustc_apfloat",
  "serde",
 ]
 
@@ -1367,6 +1381,7 @@ dependencies = [
  "ed25519-dalek",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "ureq",
 ]
@@ -1399,6 +1414,7 @@ dependencies = [
  "arcweft-source",
  "arcweft-text-model",
  "arcweft-view",
+ "blake3",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -1428,6 +1444,7 @@ dependencies = [
  "arcweft-interaction-model",
  "arcweft-layout",
  "arcweft-presentation",
+ "arcweft-profile",
  "arcweft-render-text",
  "arcweft-resource-model",
  "arcweft-source",
@@ -1611,8 +1628,8 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
+ "static_assertions",
  "thiserror 2.0.18",
- "trybuild",
 ]
 
 [[package]]
@@ -1639,6 +1656,7 @@ version = "0.1.0"
 dependencies = [
  "arcweft-rust-abi",
  "blake3",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
@@ -1742,6 +1760,7 @@ name = "arcweft-tooling"
 version = "0.1.0"
 dependencies = [
  "arcweft-core",
+ "arcweft-id",
  "arcweft-lang-hir",
  "arcweft-lang-sema",
  "arcweft-lang-syntax",
@@ -1760,6 +1779,7 @@ dependencies = [
  "arcweft-lang-sema",
  "arcweft-lang-syntax",
  "arcweft-source",
+ "num-bigint",
  "serde",
  "thiserror 2.0.18",
 ]
@@ -1770,13 +1790,11 @@ version = "0.1.0"
 dependencies = [
  "arcweft-adapter-context",
  "arcweft-lang-sema",
- "arcweft-runtime-host",
  "arcweft-rust-abi",
  "arcweft-source",
  "arcweft-verify",
  "lsp-types",
  "serde_json",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2061,6 +2079,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "astro-float-num"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7f6a0312e8f5845f84241b21bd2394d49940b6bc333c6a84f992e6dc9ebb85"
+dependencies = [
+ "itertools 0.10.5",
+ "lazy_static",
 ]
 
 [[package]]
@@ -4095,6 +4123,7 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "num-traits",
+ "serde",
  "zerocopy",
 ]
 
@@ -6663,6 +6692,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94300abf3f1ae2e2b8ffb7b58043de3d399c73fa6f4b73826402a5c457614dbe"
 
 [[package]]
+name = "rustc_apfloat"
+version = "0.2.3+llvm-462a31f5a5ab"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "486c2179b4796f65bfe2ee33679acf0927ac83ecf583ad6c91c3b4570911b9ad"
+dependencies = [
+ "bitflags 2.11.1",
+ "smallvec",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7447,12 +7486,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
-name = "target-triple"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "591ef38edfb78ca4771ee32cf494cb8771944bee237a9b91fc9c1424ac4b777b"
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7757,21 +7790,6 @@ dependencies = [
  "memchr",
  "nom 8.0.0",
  "petgraph",
-]
-
-[[package]]
-name = "trybuild"
-version = "1.0.116"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47c635f0191bd3a2941013e5062667100969f8c4e9cd787c14f977265d73616e"
-dependencies = [
- "glob",
- "serde",
- "serde_derive",
- "serde_json",
- "target-triple",
- "termcolor",
- "toml",
 ]
 
 [[package]]
@@ -8419,6 +8437,7 @@ dependencies = [
  "js-sys",
  "log",
  "raw-window-handle",
+ "serde",
  "web-sys",
 ]
 

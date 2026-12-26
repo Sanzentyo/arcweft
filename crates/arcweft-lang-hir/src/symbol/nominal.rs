@@ -155,6 +155,21 @@ pub enum ProjectNominalDeclarationError {
     },
 }
 
+impl ProjectNominalDeclarationError {
+    /// Exact authored site responsible for failed nominal publication.
+    #[must_use]
+    pub const fn primary_source(&self) -> &SourceSpan {
+        match self {
+            Self::InvalidActionParameter { source, .. }
+            | Self::InvalidName { source, .. }
+            | Self::RecoveredName { source }
+            | Self::UnsupportedLifetimeParameter { source }
+            | Self::Limit { source, .. } => source,
+            Self::DuplicateTypeParameter { duplicate, .. } => duplicate,
+        }
+    }
+}
+
 impl ProjectNominalDeclarationId {
     pub(super) fn action_payload(
         world: ProjectSymbolWorldId,

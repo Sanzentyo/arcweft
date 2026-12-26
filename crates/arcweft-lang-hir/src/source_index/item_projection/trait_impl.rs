@@ -894,17 +894,18 @@ fn prefix_expression_scopes_match(
     arenas: &ItemValidationContext<'_>,
 ) -> bool {
     prefix.attributes().iter().all(|attribute| {
-        attribute
-            .arguments()
-            .iter()
-            .all(|argument| match argument.value() {
-                AttachedAttributeValue::Authored(expression) => slots
-                    .prepared_source_owner::<ExprId>(expression.id())
-                    .is_some_and(|owner| {
-                        expression_owner_matches(owner, expression, scope, slots, arenas)
-                    }),
-                AttachedAttributeValue::Missing(_) => true,
-            })
+        attribute.lint_directive().is_some()
+            || attribute
+                .arguments()
+                .iter()
+                .all(|argument| match argument.value() {
+                    AttachedAttributeValue::Authored(expression) => slots
+                        .prepared_source_owner::<ExprId>(expression.id())
+                        .is_some_and(|owner| {
+                            expression_owner_matches(owner, expression, scope, slots, arenas)
+                        }),
+                    AttachedAttributeValue::Missing(_) => true,
+                })
     })
 }
 

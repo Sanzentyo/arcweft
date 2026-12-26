@@ -7,6 +7,7 @@ adapters. Schema crates should expose typed data and deterministic validation
 over strings or byte slices.
 
 - [Agent Protocol](agent-protocol.md)
+- [Floating-point data](floating-point-data.md)
 - [GraphPatch](graph-patch.md)
 - [Adapter Manifest](adapter-manifest.md)
 - [Module Manifest](module-manifest.md)

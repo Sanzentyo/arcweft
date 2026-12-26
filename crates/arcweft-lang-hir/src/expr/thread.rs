@@ -168,21 +168,14 @@ pub enum HirThreadFlowItem {
 
 impl HirThreadFlowItem {
     pub(crate) const fn module(&self) -> HirModuleId {
-        match self {
-            Self::DialogueApplication(expression) => expression.module(),
-            Self::Statement(statement)
-            | Self::Choice(statement)
-            | Self::If(statement)
-            | Self::IfLet(statement)
-            | Self::Match(statement)
-            | Self::While(statement)
-            | Self::WhileLet(statement)
-            | Self::For(statement)
-            | Self::Select(statement)
-            | Self::SourceLocale(statement)
-            | Self::Scope(statement)
-            | Self::Include(statement)
-            | Self::Error(statement) => statement.module(),
+        self.owner().module()
+    }
+
+    /// The statement identity, if this item is not a dialogue application.
+    pub const fn statement(&self) -> Option<StmtId> {
+        match self.owner() {
+            SyntheticOwner::Stmt(statement) => Some(statement),
+            _ => None,
         }
     }
 

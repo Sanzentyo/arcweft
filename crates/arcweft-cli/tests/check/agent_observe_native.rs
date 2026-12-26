@@ -1,11 +1,11 @@
 use super::{
-    agent_mcp_responses, project_shape_metadata, run_agent_mcp_stdio, seed_debug_search_db,
-    stable_hash, temp_arcw, temp_dir, workspace_path, workspace_root,
+    project_shape_metadata, seed_debug_search_db, stable_hash, temp_arcw, temp_dir, workspace_root,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use arcweft_agent_mcp::rpc::{InitializeRequest, InitializeResult, Message, ReplyError, RpcError};
 use arcweft_agent_protocol::ids::{AgentRunId, PublicId, SessionId};
 use arcweft_core::plan::EntryRuntimeId;
 use arcweft_debug_model::script::{DebugScriptRun, DebugScriptRunOutcome};

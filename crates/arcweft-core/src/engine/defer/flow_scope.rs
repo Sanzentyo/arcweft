@@ -176,7 +176,7 @@ impl Engine {
                     Err(error) => {
                         // An unstartable cleanup fails once. Keep the exit filter
                         // and drain the remaining registrations before reporting it.
-                        defers.failure.get_or_insert_with(|| error.to_string());
+                        defers.record_first_failure(|| error.into());
                         return Ok(true);
                     }
                 };
@@ -209,7 +209,10 @@ impl Engine {
                 super::NativeLexicalDeferScope::new(),
             ));
         }
-        let failure = drained.as_ref().and_then(|scope| scope.failure.clone());
+        let failure = drained
+            .as_ref()
+            .and_then(|scope| scope.failure.as_deref())
+            .cloned();
         if let Err(error) = self.complete_deferred_scope_step(terminal, failure, output, backend) {
             if let Some(drained) = drained
                 && let Some(entry) = self.fiber.frame.control_stack.get_mut(scope)
@@ -221,9 +224,9 @@ impl Engine {
         }
         if !self.fiber.frame.scope_defer_exit_pending()
             && matches!(self.fiber.owner, FlowFiberOwner::Executor)
-            && let FlowFiberStatus::Failed(message) = &self.fiber.frame.status
+            && let FlowFiberStatus::Failed(diagnostic) = &self.fiber.frame.status
         {
-            Self::diagnose_runtime_error(message, output);
+            output.diagnostics.push(diagnostic.clone());
         }
         Ok(true)
     }
@@ -234,7 +237,7 @@ impl Engine {
         scope: usize,
         registration: RuntimeDeferRegistrationId,
         site: RuntimeDeferSiteId,
-        failure: Option<String>,
+        failure: Option<crate::step::RuntimeDiagnostic>,
     ) -> Result<(), LineRuntimeError> {
         let parent = parent.ok_or(LineRuntimeError::InvalidDeferredTransition)?;
         let fiber = if self.fiber.id == parent {
@@ -262,7 +265,7 @@ impl Engine {
         }
         defers.inflight = None;
         if let Some(failure) = failure {
-            defers.failure.get_or_insert(failure);
+            defers.record_first_failure(|| failure);
         }
         Ok(())
     }

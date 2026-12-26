@@ -15,6 +15,10 @@ pub mod shape;
 pub mod shape_graph;
 pub mod value;
 
+pub use arcweft_primitives::float::{
+    BF16, F16, F128, FloatBits, FloatFormat, format_bf16, format_f16, format_f128,
+    narrow_f64_to_f16, parse_bf16, parse_f16, parse_f128,
+};
 pub use codec::{
     Codec, CodecRegistry, DataFormat, DecodeOptions, EncodeBuffer, EncodeOptions, FormatId,
     MediaType,

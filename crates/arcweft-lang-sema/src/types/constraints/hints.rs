@@ -1023,11 +1023,11 @@ impl<'h, D: ConstraintDomain> MaterializedSourceRequest<'h, D> {
     }
 
     pub(crate) const fn alternative(&self) -> Option<D::AlternativeIndex> {
-        self.source.selection().alternative()
+        self.source.alternative()
     }
 
     pub(crate) fn evidence(&self) -> Option<&'h D::CheckedEvidence> {
-        self.source.selection().evidence()
+        self.source.selection().map(|(_, evidence)| evidence)
     }
 
     pub(crate) fn actual(&self) -> &'h TypeKind {

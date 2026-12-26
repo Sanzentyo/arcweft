@@ -236,21 +236,15 @@ impl BrowserWebGpuAutoMathAdapter {
         let selection =
             self.policy
                 .select_matmul_f32(lhs.rows(), lhs.cols(), rhs.cols(), self.context.limits);
-        match selection.mode() {
-            BrowserWebGpuMathMode::CpuWasm => Ok(BrowserWebGpuMathDispatch::Immediate(
+        match selection.capacity() {
+            None => Ok(BrowserWebGpuMathDispatch::Immediate(
                 BrowserWebGpuMathResponse::MatrixF32(BrowserWebGpuAutoMathResult {
                     value: lhs.matmul_scalar(rhs)?,
                     selection,
                     stats: self.context.stats,
                 }),
             )),
-            BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
-            | BrowserWebGpuMathMode::WebGpuPreparedCapacityResidentPipelined => {
-                let capacity = selection.capacity().unwrap_or(BrowserMatmulCapacity {
-                    rows: lhs.rows(),
-                    shared: lhs.cols(),
-                    cols: rhs.cols(),
-                });
+            Some(capacity) => {
                 let prepared = self.take_matmul_f32(capacity)?;
                 let submitted = match self.context.upload_prepared_matmul_f32(
                     &prepared,
@@ -296,15 +290,9 @@ impl BrowserWebGpuAutoMathAdapter {
         let selection =
             self.policy
                 .select_matmul_f32(lhs.rows(), lhs.cols(), rhs.cols(), self.context.limits);
-        match selection.mode() {
-            BrowserWebGpuMathMode::CpuWasm => Ok(BrowserWebGpuPreparedMathDispatch::Cpu(selection)),
-            BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
-            | BrowserWebGpuMathMode::WebGpuPreparedCapacityResidentPipelined => {
-                let capacity = selection.capacity().unwrap_or(BrowserMatmulCapacity {
-                    rows: lhs.rows(),
-                    shared: lhs.cols(),
-                    cols: rhs.cols(),
-                });
+        match selection.capacity() {
+            None => Ok(BrowserWebGpuPreparedMathDispatch::Cpu(selection)),
+            Some(capacity) => {
                 let prepared = self.context.prepare_matmul_f32(capacity)?;
                 self.context.upload_prepared_matmul_f32(
                     &prepared,
@@ -516,7 +504,7 @@ impl BrowserWebGpuAutoMathAdapter {
         capacity: BrowserMatmulCapacity,
     ) -> Result<BrowserPreparedMatmulF32, BrowserWebGpuError> {
         if let Some(prepared) = self.matmul_f32.take()
-            && matmul_capacity_covers(prepared.capacity(), capacity)
+            && prepared.capacity().covers(capacity)
         {
             return Ok(prepared);
         }

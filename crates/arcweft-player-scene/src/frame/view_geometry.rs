@@ -181,9 +181,19 @@ pub(crate) fn prepare_view_geometry(
     state: &PlayerViewGeometryState,
     input: ViewGeometryFrameInput<'_>,
     intrinsic: &mut dyn ViewIntrinsicGeometryProvider,
+    mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
 ) -> Result<ViewGeometryPreparedFrame, ViewGeometryRuntimeError> {
+    use arcweft_profile::{Phase, Recorder, measure};
+    let start = profile.as_deref().map(Recorder::now_millis);
     let inventory = tree::build_inventory(&input)?;
-    let measured = measure::measure_inventory(state, &inventory, &input, intrinsic)?;
-    let placed = place::place_inventory(state, &inventory, &input, &measured)?;
-    finalize::finalize_inventory(state, inventory, &input, measured, placed)
+    let (measured, placed) = measure(profile.as_deref_mut(), Phase::ViewLayout, || {
+        let measured = measure::measure_inventory(state, &inventory, &input, intrinsic)?;
+        let placed = place::place_inventory(state, &inventory, &input, &measured)?;
+        Ok::<_, ViewGeometryRuntimeError>((measured, placed))
+    })?;
+    let result = finalize::finalize_inventory(state, inventory, &input, measured, placed);
+    if let Some((profile, start)) = profile.zip(start) {
+        profile.record_since(Phase::ViewGeometry, start);
+    }
+    result
 }

@@ -380,14 +380,14 @@ fn decode_fallback(value: &RuntimeValue) -> Result<InlineFallback, InlineFailure
             }
             Ok(InlineFallback::Text {
                 text: text.clone(),
-                style: decode_fallback_style(&style)?,
+                style: decode_fallback_style(style)?,
             })
         }
         ("expr_source", Some(style)) => Ok(InlineFallback::ExprSource {
-            style: decode_fallback_style(&style)?,
+            style: decode_fallback_style(style)?,
         }),
         ("call_source", Some(style)) => Ok(InlineFallback::CallSource {
-            style: decode_fallback_style(&style)?,
+            style: decode_fallback_style(style)?,
         }),
         ("value_plain", None) => Ok(InlineFallback::ValuePlain),
         _ => Err(InlineFailurePolicyDecodeError::InvalidValue {

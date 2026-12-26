@@ -107,7 +107,8 @@ pub(in crate::app) fn script_bench_selection(
             }
         }
         println!(
-            "ok: {} ({} script bench(es))",
+            "{}: {} ({} script bench(es))",
+            if failed { "failed" } else { "ok" },
             selection.path().display(),
             output.benches.len()
         );

@@ -444,8 +444,23 @@ impl CheckedViewRuntimeProgram {
 
 impl ViewProjectLowerError {
     pub(crate) fn diagnostic(&self) -> Diagnostic {
-        Diagnostic::new(DiagnosticSeverity::Error, self.to_string())
-            .with_code("compiler.view.lower")
+        let code = match self {
+            Self::InvalidRetainedValueType { .. } => "compiler.view.retained_type",
+            Self::InvalidViewHandlerCaptureOwnership { .. } => "compiler.view.handler_capture",
+            Self::InvalidProgramAdmission { source, .. }
+                if matches!(
+                    source.as_ref(),
+                    arcweft_lang_sema::final_analysis::CheckedProgramAdmissionError::Suspension
+                ) =>
+            {
+                "compiler.view.expression_may_suspend"
+            }
+            Self::ProjectSourcePath(
+                arcweft_project::sources::ProjectSourcePathError::OutsideRoot { .. },
+            ) => "compiler.view.source_outside_root",
+            _ => "compiler.view.lower",
+        };
+        Diagnostic::new(DiagnosticSeverity::Error, self.to_string()).with_code(code)
     }
 }
 
@@ -740,12 +755,10 @@ fn checked_view_modifier_projection(
                 CheckedExpressionResolution::ViewFxApplication(application) => Some(application),
                 _ => None,
             })
+        && (fx.outer_application() != application.digest()
+            || fx.receiver_expression() != Some(receiver))
     {
-        if fx.outer_application() != application.digest()
-            || fx.receiver_expression() != Some(receiver)
-        {
-            return Err(ViewProjectLowerError::InvalidViewFxApplication { expression });
-        }
+        return Err(ViewProjectLowerError::InvalidViewFxApplication { expression });
     }
     Ok(CheckedViewModifierProjection {
         application: application.digest(),
@@ -1546,7 +1559,7 @@ impl AuthoredViewBodyLowerer<'_> {
         for (arm, bindings) in matched.arms().zip(selection.outputs()) {
             self.locals = outer.clone();
             let mut outputs = Vec::new();
-            for binding in bindings.iter() {
+            for binding in bindings {
                 let output = arcweft_view::ViewLocalOutput {
                     coordinate: arcweft_view::ViewLocalCoordinate {
                         program: execution.program,
@@ -1935,9 +1948,7 @@ impl AuthoredViewBodyLowerer<'_> {
                 self.lower_element(element_call.element(), element_call.arguments(), None)
             }
             CheckedViewCall::ContainerBody(_) => {
-                return Err(ViewProjectLowerError::MissingCheckedViewProjection {
-                    owner: self.owner,
-                });
+                Err(ViewProjectLowerError::MissingCheckedViewProjection { owner: self.owner })
             }
             CheckedViewCall::Text | CheckedViewCall::RichText => {
                 let [HirCallArgument::Positional { .. }] = call.arguments() else {
@@ -3128,9 +3139,12 @@ impl AuthoredViewBodyLowerer<'_> {
                             DialogueCharacterProjection::DisplayName,
                         ),
                     ) => DialogueTextProjection::CharacterDisplayName,
-                    (ViewTextSurface::RichText, DialogueProjectionCoordinate::Content) => {
-                        DialogueTextProjection::Content
-                    }
+                    (
+                        ViewTextSurface::RichText,
+                        DialogueProjectionCoordinate::Field(
+                            arcweft_core::value::RuntimeDialogueViewField::Content,
+                        ),
+                    ) => DialogueTextProjection::Content,
                     _ => {
                         return Err(ViewProjectLowerError::MissingCheckedViewProjection { owner });
                     }

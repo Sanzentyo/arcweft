@@ -140,7 +140,7 @@ pub struct AwbcInventory {
     pending_types: BTreeMap<AwbcTypeId, AwbcRuntimeType>,
     unit_type: AwbcTypeId,
     dynamic_type: AwbcTypeId,
-    constants: BTreeMap<String, AwbcConstantId>,
+    constants: BTreeMap<(Option<AwbcTypeId>, Vec<u8>), AwbcConstantId>,
     signatures: BTreeMap<String, AwbcSignatureId>,
     frame_layouts: BTreeMap<AwbcFunctionId, AwbcFrameLayoutId>,
     effects: BTreeMap<AwbcEffectPlan, AwbcEffectPlanId>,
@@ -150,7 +150,6 @@ pub struct AwbcInventory {
     source_reads: arcweft_core::plan::RuntimeTaskSourceReadContext,
     host_calls: BTreeMap<AwbcHostCall, AwbcHostCallId>,
     streams: BTreeMap<StreamRuntimeId, AwbcStreamPlanId>,
-    choices: BTreeMap<String, AwbcChoiceId>,
     flow_functions: BTreeMap<FlowRuntimeId, AwbcFunctionId>,
     trait_methods: BTreeMap<RuntimeTraitMethodId, AwbcTraitMethodId>,
     function_sites: BTreeMap<RuntimeFunctionSiteId, AwbcFunctionId>,
@@ -254,7 +253,6 @@ impl AwbcInventory {
             ),
             host_calls: BTreeMap::new(),
             streams: BTreeMap::new(),
-            choices: BTreeMap::new(),
             flow_functions: BTreeMap::new(),
             trait_methods: BTreeMap::new(),
             function_sites: BTreeMap::new(),
@@ -354,8 +352,9 @@ impl AwbcInventory {
         self.intern_type(AwbcRuntimeTypeShape::Bool);
         self.intern_type(AwbcRuntimeTypeShape::Int(AwbcSignedIntKind::I64));
         self.intern_type(AwbcRuntimeTypeShape::UInt(AwbcUnsignedIntKind::U64));
-        self.intern_type(AwbcRuntimeTypeShape::F32);
-        self.intern_type(AwbcRuntimeTypeShape::F64);
+        for format in arcweft_core::value::FloatFormat::ALL {
+            self.intern_type(AwbcRuntimeTypeShape::Float(format));
+        }
         self.intern_type(AwbcRuntimeTypeShape::String);
     }
 
@@ -778,8 +777,7 @@ impl AwbcInventory {
                 AwbcUnsignedIntKind::U128 => arcweft_core::value::RuntimeUnsignedIntWidth::U128,
                 AwbcUnsignedIntKind::USize => arcweft_core::value::RuntimeUnsignedIntWidth::USize,
             }),
-            AwbcRuntimeTypeShape::F32 => RuntimeCheckedType::F32,
-            AwbcRuntimeTypeShape::F64 => RuntimeCheckedType::F64,
+            AwbcRuntimeTypeShape::Float(format) => RuntimeCheckedType::Float(*format),
             AwbcRuntimeTypeShape::String => RuntimeCheckedType::String,
             AwbcRuntimeTypeShape::Color => RuntimeCheckedType::Color,
             AwbcRuntimeTypeShape::Char => RuntimeCheckedType::Char,
@@ -803,14 +801,7 @@ impl AwbcInventory {
             AwbcRuntimeTypeShape::Dynamic => {
                 return Some(AwbcSyntheticRuntimeTypeKind::Dynamic.semantic_identity());
             }
-            shape @ (AwbcRuntimeTypeShape::MatrixF32
-            | AwbcRuntimeTypeShape::MatrixF64
-            | AwbcRuntimeTypeShape::TensorF32
-            | AwbcRuntimeTypeShape::TensorF64) => RuntimeCheckedType::DenseNumeric(
-                shape
-                    .dense_numeric_type()
-                    .expect("matched dense type family"),
-            ),
+            AwbcRuntimeTypeShape::DenseNumeric(ty) => RuntimeCheckedType::DenseNumeric(*ty),
             AwbcRuntimeTypeShape::Record { public_id, fields } => {
                 let public_id = public_id.map(|id| self.string(id).to_owned());
                 let fields = fields
@@ -918,15 +909,8 @@ impl AwbcInventory {
     }
 
     pub fn constant_runtime_value(&mut self, value: &RuntimeValue) -> AwbcConstantId {
-        let key = format!("runtime:{value:?}");
-        if let Some(id) = self.constants.get(&key).copied() {
-            return id;
-        }
         let constant = self.runtime_value_constant(value);
-        let id = AwbcConstantId(table_index(self.program.constants.len()));
-        self.program.constants.push(constant);
-        self.constants.insert(key, id);
-        id
+        self.intern_constant(None, constant)
     }
 
     /// Interns one accepted runtime value under its exact plan-owned type row.
@@ -937,51 +921,44 @@ impl AwbcInventory {
         value: &RuntimeValue,
         ty: AwbcTypeId,
     ) -> AwbcConstantId {
-        let key = format!("runtime-typed:{}:{value:?}", ty.0);
-        if let Some(id) = self.constants.get(&key).copied() {
-            return id;
-        }
         let constant = self.runtime_value_constant_typed(value, ty);
-        let id = AwbcConstantId(table_index(self.program.constants.len()));
-        self.program.constants.push(constant);
-        self.constants.insert(key, id);
-        id
+        self.intern_constant(Some(ty), constant)
     }
 
     pub fn constant_string(&mut self, value: &str) -> AwbcConstantId {
-        let key = format!("string:{value}");
-        if let Some(id) = self.constants.get(&key).copied() {
-            return id;
-        }
-        let id = AwbcConstantId(table_index(self.program.constants.len()));
-        let string = self.intern_string(value);
-        self.program.constants.push(AwbcConstant::String(string));
-        self.constants.insert(key, id);
-        id
+        let text = self.intern_string(value);
+        self.intern_constant(None, AwbcConstant::String(text))
     }
 
     pub fn constant_bytes(&mut self, value: &[u8]) -> AwbcConstantId {
-        let key = format!("bytes:{value:02x?}");
-        if let Some(id) = self.constants.get(&key).copied() {
-            return id;
-        }
-        let id = AwbcConstantId(table_index(self.program.constants.len()));
-        self.program
-            .constants
-            .push(AwbcConstant::Bytes(value.to_vec()));
-        self.constants.insert(key, id);
-        id
+        self.intern_constant(None, AwbcConstant::Bytes(value.to_vec()))
     }
 
     pub fn constant_unit(&mut self) -> AwbcConstantId {
-        let key = "unit".to_owned();
-        if let Some(id) = self.constants.get(&key).copied() {
-            return id;
-        }
-        let id = AwbcConstantId(table_index(self.program.constants.len()));
-        self.program.constants.push(AwbcConstant::Unit);
-        self.constants.insert(key, id);
-        id
+        self.intern_constant(None, AwbcConstant::Unit)
+    }
+
+    fn intern_constant(
+        &mut self,
+        ty: Option<AwbcTypeId>,
+        constant: AwbcConstant,
+    ) -> AwbcConstantId {
+        let bytes = match constant.canonical_payload() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.diagnostic(AwbcLowerDiagnostic::error("constant", error.to_string()));
+                // Retain the offending row for further diagnostics. An error
+                // prevents this inventory from being published.
+                let id = AwbcConstantId(table_index(self.program.constants.len()));
+                self.program.constants.push(constant);
+                return id;
+            }
+        };
+        *self.constants.entry((ty, bytes)).or_insert_with(|| {
+            let id = AwbcConstantId(table_index(self.program.constants.len()));
+            self.program.constants.push(constant);
+            id
+        })
     }
 
     #[allow(
@@ -994,6 +971,9 @@ impl AwbcInventory {
             RuntimeValue::Bool(value) => AwbcConstant::Bool(*value),
             RuntimeValue::Int(value) => signed_constant(*value),
             RuntimeValue::UInt(value) => unsigned_constant(*value),
+            RuntimeValue::F16(value) => AwbcConstant::F16Bits(value.to_bits()),
+            RuntimeValue::BF16(value) => AwbcConstant::BF16Bits(value.to_bits()),
+            RuntimeValue::F128(value) => AwbcConstant::F128Bits(value.to_bits()),
             RuntimeValue::F32(value) => AwbcConstant::F32Bits(value.to_bits()),
             RuntimeValue::F64(value) => AwbcConstant::F64Bits(value.to_bits()),
             RuntimeValue::String(value) => AwbcConstant::String(self.intern_string(value)),
@@ -1091,10 +1071,7 @@ impl AwbcInventory {
             RuntimeValue::Callable(_) => {
                 panic!("runtime callable state cannot be encoded as an AWBC constant")
             }
-            value @ (RuntimeValue::MatrixF32(_)
-            | RuntimeValue::MatrixF64(_)
-            | RuntimeValue::TensorF32(_)
-            | RuntimeValue::TensorF64(_)) => AwbcConstant::DenseNumeric(
+            RuntimeValue::DenseNumeric(value) => AwbcConstant::DenseNumeric(
                 arcweft_core::math::RuntimeDenseNumericPayload::try_from(value)
                     .expect("admitted dense value retains portable shape and storage"),
             ),
@@ -1325,18 +1302,37 @@ impl AwbcInventory {
             {
                 self.runtime_value_constant(value)
             }
+            (RuntimeValue::DenseNumeric(numeric), AwbcRuntimeTypeShape::DenseNumeric(ty))
+                if numeric.ty() == *ty =>
+            {
+                self.runtime_value_constant(value)
+            }
             (RuntimeValue::Unit, AwbcRuntimeTypeShape::Unit)
             | (RuntimeValue::Bool(_), AwbcRuntimeTypeShape::Bool)
-            | (RuntimeValue::F32(_), AwbcRuntimeTypeShape::F32)
-            | (RuntimeValue::F64(_), AwbcRuntimeTypeShape::F64)
+            | (
+                RuntimeValue::F16(_),
+                AwbcRuntimeTypeShape::Float(arcweft_core::value::FloatFormat::F16),
+            )
+            | (
+                RuntimeValue::BF16(_),
+                AwbcRuntimeTypeShape::Float(arcweft_core::value::FloatFormat::BF16),
+            )
+            | (
+                RuntimeValue::F128(_),
+                AwbcRuntimeTypeShape::Float(arcweft_core::value::FloatFormat::F128),
+            )
+            | (
+                RuntimeValue::F32(_),
+                AwbcRuntimeTypeShape::Float(arcweft_core::value::FloatFormat::F32),
+            )
+            | (
+                RuntimeValue::F64(_),
+                AwbcRuntimeTypeShape::Float(arcweft_core::value::FloatFormat::F64),
+            )
             | (RuntimeValue::String(_), AwbcRuntimeTypeShape::String)
             | (RuntimeValue::Color(_), AwbcRuntimeTypeShape::Color)
             | (RuntimeValue::Char(_), AwbcRuntimeTypeShape::Char)
             | (RuntimeValue::Duration(_), AwbcRuntimeTypeShape::Duration)
-            | (RuntimeValue::MatrixF32(_), AwbcRuntimeTypeShape::MatrixF32)
-            | (RuntimeValue::MatrixF64(_), AwbcRuntimeTypeShape::MatrixF64)
-            | (RuntimeValue::TensorF32(_), AwbcRuntimeTypeShape::TensorF32)
-            | (RuntimeValue::TensorF64(_), AwbcRuntimeTypeShape::TensorF64)
             | (RuntimeValue::Range(_), AwbcRuntimeTypeShape::Range(_)) => {
                 self.runtime_value_constant(value)
             }
@@ -2218,15 +2214,13 @@ impl AwbcInventory {
         self.streams.get(stream).copied()
     }
 
-    pub fn intern_choice(
+    /// Operands address registers in the owning frame, so identical labels
+    /// at two source sites never imply a shared executable record.
+    pub fn append_choice(
         &mut self,
-        key: String,
         public_id: Option<AwbcStringId>,
         options: Vec<AwbcChoiceOption>,
     ) -> AwbcChoiceId {
-        if let Some(id) = self.choices.get(&key).copied() {
-            return id;
-        }
         let option_start = table_index(self.program.choice_options.len());
         self.program.choice_options.extend(options);
         let id = AwbcChoiceId(table_index(self.program.choices.len()));
@@ -2237,7 +2231,6 @@ impl AwbcInventory {
                 table_range_len(option_start, self.program.choice_options.len()),
             ),
         });
-        self.choices.insert(key, id);
         id
     }
 
@@ -2546,10 +2539,7 @@ fn effect_static_args(
                 inventory.constant_bytes(assertion.guard().as_bytes()),
                 inventory.constant_string(assertion.condition()),
                 inventory.constant_string(assertion.message()),
-                inventory.constant_string(match assertion.profile() {
-                    arcweft_core::effect::RuntimeAssertionProfile::Always => "always",
-                    arcweft_core::effect::RuntimeAssertionProfile::DebugOnly => "debug_only",
-                }),
+                inventory.constant_string(assertion.profile().wire_name()),
             ]
         }
         LineEffectRequest::Break { label, value } => vec![

@@ -75,8 +75,7 @@ impl PayloadProjection<'_> {
             RuntimePlanTypeProjection::Bool => RuntimeTypeShape::Bool,
             RuntimePlanTypeProjection::Signed(width) => RuntimeTypeShape::Signed(width),
             RuntimePlanTypeProjection::Unsigned(width) => RuntimeTypeShape::Unsigned(width),
-            RuntimePlanTypeProjection::F32 => RuntimeTypeShape::F32,
-            RuntimePlanTypeProjection::F64 => RuntimeTypeShape::F64,
+            RuntimePlanTypeProjection::Float(format) => RuntimeTypeShape::Float(format),
             RuntimePlanTypeProjection::String => RuntimeTypeShape::String,
             RuntimePlanTypeProjection::Char => RuntimeTypeShape::Char,
             RuntimePlanTypeProjection::Bytes => RuntimeTypeShape::Bytes,
@@ -120,9 +119,7 @@ mod tests {
             RuntimeNormalizedType::try_from_character_dialogue_payload(schema).unwrap();
         assert_eq!(normalized.identity(), schema.root());
         let mut projected = Vec::new();
-        normalized
-            .append_runtime_plan_type_seeds(&mut projected)
-            .unwrap();
+        normalized.append_runtime_plan_type_seeds(&mut projected);
         let projected = projected
             .into_iter()
             .map(|seed| (seed.semantic_identity(), seed))

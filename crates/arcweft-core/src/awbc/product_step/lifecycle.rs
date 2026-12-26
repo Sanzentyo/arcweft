@@ -1,9 +1,8 @@
 use super::{
     AwaitState, AwbcContentUnitId, AwbcFunctionId, AwbcHostCallId, AwbcProductExecutorStatus,
-    AwbcProductStepExecutor, AwbcResumePointId, AwbcTrapCode, ChoiceRuntimeOption, ChoiceState,
-    FiberAwaitTarget, FiberStatus, FiberSuspensionReason, FiberTerminalValue, FiberTrap, FlowExit,
-    FlowFiberStatus, HostCallState, MappedEffect, ProductStepError, RuntimeDiagnostic,
-    RuntimeDiagnosticCategory, RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput,
+    AwbcProductStepExecutor, AwbcResumePointId, AwbcTrapCode, FiberAwaitTarget, FiberStatus,
+    FiberSuspensionReason, FiberTerminalValue, FiberTrap, FlowExit, FlowFiberStatus, HostCallState,
+    ProductStepError, RuntimeDiagnostic, RuntimeStepMode, RuntimeStepOptions, RuntimeStepOutput,
     RuntimeStepStopReason, runtime_value_label, source_diagnostic,
 };
 
@@ -27,106 +26,9 @@ impl AwbcProductStepExecutor {
         error: ProductStepError,
         output: &mut RuntimeStepOutput,
     ) {
-        let compact = error.retained_limit_trap();
-        let (category, code, message) = match error {
-            error @ (ProductStepError::CheckpointSnapshot(_)
-            | ProductStepError::CheckpointRestore(_)) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::CheckpointValue(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::DialogueRegistry(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::Root(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::Vm(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::ProgramTask(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::Type(message) => (
-                RuntimeDiagnosticCategory::Type,
-                AwbcTrapCode::TypeMismatch,
-                message,
-            ),
-            ProductStepError::Host(message) => (
-                RuntimeDiagnosticCategory::Host,
-                AwbcTrapCode::HostAbiMismatch,
-                message,
-            ),
-            ProductStepError::Input(message) => (
-                RuntimeDiagnosticCategory::Input,
-                AwbcTrapCode::InternalInvariant,
-                message,
-            ),
-            ProductStepError::Internal(message) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                message,
-            ),
-            ProductStepError::ActivationTrap(trap) => (
-                RuntimeDiagnosticCategory::Internal,
-                trap.code,
-                trap.message
-                    .unwrap_or_else(|| format!("activation trap {:?}", trap.code)),
-            ),
-            ProductStepError::Line(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::LineTaskCompletion(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            error @ (ProductStepError::DialogueContentIdentityOverflow
-            | ProductStepError::DialogueOccurrenceOverflow
-            | ProductStepError::ChildGenerationOverflow
-            | ProductStepError::DialogueLineCursorOverflow
-            | ProductStepError::StaleLineTaskChildContent { .. }) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::RuntimeIdentity(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-            ProductStepError::Fiber(error) => (
-                RuntimeDiagnosticCategory::Internal,
-                AwbcTrapCode::InternalInvariant,
-                error.to_string(),
-            ),
-        };
-        output
-            .diagnostics
-            .push(RuntimeDiagnostic::categorized(category, message.clone()));
-        self.terminate_with_trap(
-            compact.unwrap_or(FiberTrap {
-                code,
-                message: Some(message),
-                source_map: None,
-            }),
-            output,
-        );
+        let trap = error.trap();
+        self.record_error(error, output);
+        self.terminate(trap, output, None);
     }
 
     pub(super) fn fail_with_trap(
@@ -145,12 +47,24 @@ impl AwbcProductStepExecutor {
     }
 
     pub(super) fn terminate_with_trap(&mut self, trap: FiberTrap, output: &mut RuntimeStepOutput) {
+        let diagnostic = self.trap_diagnostic(&trap);
+        self.terminate(trap, output, Some(diagnostic));
+    }
+
+    fn terminate(
+        &mut self,
+        trap: FiberTrap,
+        output: &mut RuntimeStepOutput,
+        diagnostic: Option<RuntimeDiagnostic>,
+    ) {
         if self.fiber.has_exit_work() && !self.fiber.status.is_terminal() {
             if let Err(error) = self.fiber.validate_cleanup_inputs(&self.program) {
                 self.record_error(error.into(), output);
                 return;
             }
-            self.record_trap(&trap, output);
+            if let Some(diagnostic) = diagnostic {
+                Self::report_trap(diagnostic, output);
+            }
             self.fiber.mark_trapped(trap);
             return;
         }
@@ -182,80 +96,35 @@ impl AwbcProductStepExecutor {
         {
             self.emit_effect(cleanup.effect, &cleanup.args, output);
         }
-        self.record_trap(&trap, output);
+        if let Some(diagnostic) = diagnostic {
+            Self::report_trap(diagnostic, output);
+        }
         self.fiber.mark_trapped(trap);
     }
 
     pub(super) fn record_error(&self, error: ProductStepError, output: &mut RuntimeStepOutput) {
-        let (category, message) = match error {
-            error @ (ProductStepError::CheckpointSnapshot(_)
-            | ProductStepError::CheckpointRestore(_)) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::CheckpointValue(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::DialogueRegistry(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::Root(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::Vm(error) => (RuntimeDiagnosticCategory::Internal, error.to_string()),
-            ProductStepError::ProgramTask(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::Input(message) => (RuntimeDiagnosticCategory::Input, message),
-            ProductStepError::Type(message) => (RuntimeDiagnosticCategory::Type, message),
-            ProductStepError::Host(message) => (RuntimeDiagnosticCategory::Host, message),
-            ProductStepError::Internal(message) => (RuntimeDiagnosticCategory::Internal, message),
-            ProductStepError::ActivationTrap(trap) => (
-                RuntimeDiagnosticCategory::Internal,
-                trap.message
-                    .clone()
-                    .unwrap_or_else(|| format!("activation trap {:?}", trap.code)),
-            ),
-            ProductStepError::Line(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::LineTaskCompletion(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            error @ (ProductStepError::DialogueContentIdentityOverflow
-            | ProductStepError::DialogueOccurrenceOverflow
-            | ProductStepError::ChildGenerationOverflow
-            | ProductStepError::DialogueLineCursorOverflow
-            | ProductStepError::StaleLineTaskChildContent { .. }) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::RuntimeIdentity(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-            ProductStepError::Fiber(error) => {
-                (RuntimeDiagnosticCategory::Internal, error.to_string())
-            }
-        };
-        output
-            .diagnostics
-            .push(source_diagnostic(&self.program, None, category, message));
+        if let ProductStepError::ActivationTrap(trap) = error {
+            self.record_trap(&trap, output);
+        } else {
+            output.diagnostics.push(error.into_diagnostic());
+        }
+    }
+
+    fn trap_diagnostic(&self, trap: &FiberTrap) -> RuntimeDiagnostic {
+        source_diagnostic(
+            &self.program,
+            trap.source_map,
+            trap.code.category(),
+            trap.diagnostic_message(),
+        )
+        .with_trap(trap.code)
     }
 
     pub(super) fn record_trap(&self, trap: &FiberTrap, output: &mut RuntimeStepOutput) {
-        let category = match trap.code {
-            AwbcTrapCode::TypeMismatch => RuntimeDiagnosticCategory::Type,
-            AwbcTrapCode::PatternMismatch => RuntimeDiagnosticCategory::Pattern,
-            AwbcTrapCode::HostAbiMismatch => RuntimeDiagnosticCategory::Host,
-            AwbcTrapCode::CapabilityDenied => RuntimeDiagnosticCategory::Capability,
-            AwbcTrapCode::DivisionByZero
-            | AwbcTrapCode::InvalidIndex
-            | AwbcTrapCode::MissingDynamicTarget
-            | AwbcTrapCode::ExplicitPanic
-            | AwbcTrapCode::RetainedSessionLimit
-            | AwbcTrapCode::UninitializedRegister => RuntimeDiagnosticCategory::Runtime,
-            AwbcTrapCode::InternalInvariant => RuntimeDiagnosticCategory::Internal,
-        };
-        let message = trap.diagnostic_message();
-        let diagnostic = source_diagnostic(&self.program, trap.source_map, category, message);
+        Self::report_trap(self.trap_diagnostic(trap), output);
+    }
+
+    fn report_trap(diagnostic: RuntimeDiagnostic, output: &mut RuntimeStepOutput) {
         if !output.diagnostics.contains(&diagnostic) {
             output.diagnostics.push(diagnostic);
         }
@@ -415,16 +284,17 @@ impl AwbcProductStepExecutor {
                     .fiber
                     .return_summary
                     .as_ref()
-                    .map(|value| FlowFiberStatus::Done(FlowExit::Return(value.clone())))
-                    .unwrap_or(FlowFiberStatus::Done(FlowExit::Done)),
+                    .map_or(FlowFiberStatus::Done(FlowExit::Done), |value| {
+                        FlowFiberStatus::Done(FlowExit::Return(value.clone()))
+                    }),
                 _ => FlowFiberStatus::Done(FlowExit::Done),
             },
             FiberStatus::Cancelled => FlowFiberStatus::Done(FlowExit::Done),
             FiberStatus::Trapped => match self.fiber.terminal.as_ref() {
                 Some(FiberTerminalValue::Trapped(trap)) => {
-                    FlowFiberStatus::Failed(trap.diagnostic_message())
+                    FlowFiberStatus::Failed(self.trap_diagnostic(trap))
                 }
-                _ => FlowFiberStatus::Failed("AWBC fiber trapped".to_owned()),
+                _ => FlowFiberStatus::Failed("AWBC fiber trapped".into()),
             },
             FiberStatus::Suspended => return self.product_suspension_status(),
         }))
@@ -467,7 +337,7 @@ impl AwbcProductStepExecutor {
             }
             super::ProductDialoguePhase::Transitioning => {
                 return Some(FlowFiberStatus::Failed(
-                    "AWBC dialogue transition escaped its execution transaction".to_owned(),
+                    "AWBC dialogue transition escaped its execution transaction".into(),
                 ));
             }
         };
@@ -491,19 +361,18 @@ impl AwbcProductStepExecutor {
             | FiberSuspensionReason::DialogueActive { .. } => {
                 self.foreground_dialogue_status().unwrap_or_else(|| {
                     FlowFiberStatus::Failed(
-                        "AWBC dialogue suspension is missing its active typed owner".to_owned(),
+                        "AWBC dialogue suspension is missing its active typed owner".into(),
                     )
                 })
             }
-            FiberSuspensionReason::Choice { .. } => {
-                let active = self.active_choice.as_ref();
-                FlowFiberStatus::Choice(ChoiceState::observed(
-                    active.and_then(|active| active.public_id.clone()),
-                    active
-                        .map(|active| active.options.clone())
-                        .unwrap_or_default(),
-                ))
-            }
+            FiberSuspensionReason::Choice { choice, .. } => self
+                .active_choice
+                .as_ref()
+                .filter(|active| active.choice == *choice)
+                .map_or_else(
+                    || FlowFiberStatus::Failed("AWBC choice suspension has no presentation".into()),
+                    |active| FlowFiberStatus::Choice(active.state.clone()),
+                ),
             FiberSuspensionReason::Await {
                 target:
                     FiberAwaitTarget::Need {
@@ -537,43 +406,6 @@ impl AwbcProductStepExecutor {
             .map_or(FlowFiberStatus::Running, |id| {
                 FlowFiberStatus::HostCall(HostCallState::observed(id))
             })
-    }
-
-    pub(super) fn choice_runtime_option(
-        &self,
-        option: &crate::awbc::schema::AwbcChoiceOption,
-    ) -> ChoiceRuntimeOption {
-        let mut effects = Vec::new();
-        for effect in &option.effects {
-            if let MappedEffect::Line(effect) = self.program.map_product_effect(*effect, &[]) {
-                effects.push(effect);
-            }
-        }
-        let out = option.out_effect.and_then(|effect| {
-            match self.program.map_product_effect(effect, &[]) {
-                MappedEffect::Line(crate::effect::LineEffectRequest::Out(out)) => Some(out),
-                _ => None,
-            }
-        });
-        ChoiceRuntimeOption {
-            id: option
-                .public_id
-                .and_then(|id| self.program.strings.get(id.index()).cloned()),
-            label: self
-                .program
-                .strings
-                .get(option.label.index())
-                .cloned()
-                .unwrap_or_else(|| "choice".to_owned()),
-            target: option.target.map(|target| {
-                self.program
-                    .flow_identity(target)
-                    .cloned()
-                    .expect("verified AWBC choice target must own a typed Flow binding")
-            }),
-            out,
-            effects,
-        }
     }
 
     pub(super) fn content_public_id(&self, content: AwbcContentUnitId) -> String {

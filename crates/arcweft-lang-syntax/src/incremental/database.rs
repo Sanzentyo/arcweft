@@ -94,6 +94,22 @@ impl ParsedSource {
         self.0.syntax().root_handle()
     }
 
+    /// Visit the attached syntax nodes in source order, parent before child.
+    /// Depth starts at zero. Tokens have no node identity and are skipped.
+    pub fn syntax_outline(&self) -> impl Iterator<Item = (usize, SyntaxNodeHandle)> {
+        let mut pending = vec![(0, self.root_syntax())];
+        std::iter::from_fn(move || {
+            let (depth, node) = pending.pop()?;
+            pending.extend(
+                node.children()
+                    .into_iter()
+                    .rev()
+                    .map(|child| (depth + 1, child)),
+            );
+            Some((depth, node))
+        })
+    }
+
     /// Resolves one stable node identity in this snapshot.
     pub fn syntax_node(&self, id: SyntaxNodeId) -> Result<SyntaxNodeHandle, SyntaxLookupError> {
         self.0.syntax().syntax_node(id)
@@ -121,6 +137,40 @@ impl ParsedSource {
         id: SyntaxNodeId,
     ) -> Result<AttachedExpressionNode, SyntaxAccessError> {
         AttachedExpressionNode::from_syntax(self.syntax_node(id)?)
+    }
+
+    /// Visits operator components from the committed syntax projections.
+    /// Prefix operators, dialogue text, punctuation and missing operands are
+    /// excluded. A range without an explicit operator component is untouched.
+    pub fn infix_operators(
+        &self,
+    ) -> impl Iterator<Item = (crate::expressions::SyntaxInfixOperator, SourceSpan)> + '_ {
+        use crate::expressions::ExpressionComponentRole;
+        let mut stack = vec![self.root_syntax()];
+        std::iter::from_fn(move || {
+            while let Some(node) = stack.pop() {
+                stack.extend(node.children().into_iter().rev());
+                let Some(expression) = node.expression_projection() else {
+                    continue;
+                };
+                if expression.has_recovery() {
+                    continue;
+                }
+                if let Some(operator) = expression.projection().infix_operator()
+                    && let Some(component) = expression.components().iter().find(|component| {
+                        matches!(
+                            component.role(),
+                            ExpressionComponentRole::Operator
+                                | ExpressionComponentRole::RangeInclusiveMarker
+                        )
+                    })
+                    && let Ok(span) = self.document().span(component.range())
+                {
+                    return Some((operator, span));
+                }
+            }
+            None
+        })
     }
 
     /// Resolves one stable identity as an exact attached statement family.

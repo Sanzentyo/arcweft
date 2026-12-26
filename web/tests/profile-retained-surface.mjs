@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { assertPlayerHealthy, readPlayerCanvas } from "./player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
 import {
-  launchRetainedSurfaceBrowser, retainedSurfaceBrowserArgs, serveRetainedSurface,
+  launchRetainedSurfaceBrowser, primeRetainedSurface,
+  retainedSurfaceBrowserArgs, serveRetainedSurface,
 } from "./retained-surface-browser.mjs";
 
 const [bundle, wasm, resultDirectory, trialCount = "15", warmups = "3"] = process.argv.slice(2);
@@ -33,6 +35,7 @@ try {
           schema: 1,
           browser_args: retainedSurfaceBrowserArgs,
           trials,
+          trial_counts: Object.fromEntries(modes.map(mode => [mode, trials])),
           warmups: warmupCount,
           samples: samples.filter(value => value.index >= warmupCount),
         }, null, 2));
@@ -62,11 +65,11 @@ async function measure(index, mode) {
     }, mode === "profile");
     const begin = performance.now();
     await page.goto(server.url);
-    await observe(page, () => !!window.__arcweftLastFrameObservation && !!window.__arcweftLastObservation);
+    await observe(page, () => window.__arcweftFatal || (window.__arcweftLastFrameObservation && window.__arcweftLastObservation));
     const startup = performance.now() - begin;
     const stages = {};
     const replayStart = performance.now();
-    await advanceLogicalClockSteps(page, 8);
+    await primeRetainedSurface(page);
     await photograph("initial");
     const idleStart = performance.now();
     const beforeIdle = await report(page);
@@ -86,18 +89,20 @@ async function measure(index, mode) {
     await advanceLogicalClockSteps(page, 1);
     await page.mouse.up();
     await advanceLogicalClockSteps(page, 12);
-    await observe(page, () => window.__arcweftLastFrameObservation?.images.some(image => image.authored_id === "image.after"));
+    await observe(page, () => window.__arcweftFatal || window.__arcweftLastFrameObservation?.images.some(image => image.authored_id === "image.after"));
     await photograph("image-move");
+    const afterInput = await report(page);
     await advanceLogicalClockSteps(page, 14);
     await photograph("typewriter");
+    const afterReveal = await report(page);
     await page.keyboard.press("F2");
-    await observe(page, () => window.__arcweftLastFrameObservation?.text.some(text => text.text === "Dialogue backlog"));
+    await observe(page, () => window.__arcweftFatal || window.__arcweftLastFrameObservation?.text.some(text => text.text === "Dialogue backlog"));
     await photograph("backlog-open");
     await page.keyboard.press("Escape");
-    await observe(page, () => window.__arcweftLastFrameObservation?.text.every(text => text.text !== "Dialogue backlog"));
+    await observe(page, () => window.__arcweftFatal || window.__arcweftLastFrameObservation?.text.every(text => text.text !== "Dialogue backlog"));
     await photograph("backlog-close");
     await page.setViewportSize({ width: 960, height: 540 });
-    await observe(page, () => window.__arcweftLastFrameObservation?.viewport.physical_width === 960);
+    await observe(page, () => window.__arcweftFatal || window.__arcweftLastFrameObservation?.viewport.physical_width === 960);
     await photograph("resize");
     stages.active_ms = performance.now() - activeStart;
     const elapsed = performance.now() - replayStart;
@@ -120,13 +125,17 @@ async function measure(index, mode) {
     return {
       index, mode, browser: browser.version(), browser_launch_ms: browserLaunch, startup_ms: startup,
       replay_ms: elapsed, stages, outcome, profile: finalProfile,
+      cpuMarks: mode === "profile" ? {
+        ready: beforeIdle.cpu, idleEnd: afterIdle.cpu,
+        inputEnd: afterInput.cpu, revealEnd: afterReveal.cpu,
+      } : undefined,
       devices: gpu.devices.map(({ vendorString, deviceString, driverVersion }) => ({ vendorString, deviceString, driverVersion })),
       processes: processInfo.map(({ id, type, cpuTime }) => ({ type, cpu_seconds: cpuTime, ...memory[id] })),
     };
 
     async function photograph(label) {
       if (mode === "capture") {
-        await page.locator("#arcweft-canvas").screenshot({ path: join(output, `trial-${index}-${label}.png`) });
+        await writeFile(join(output, `trial-${index}-${label}.png`), await readPlayerCanvas(page));
       }
     }
   } finally {
@@ -136,7 +145,7 @@ async function measure(index, mode) {
 
 async function observe(page, condition) {
   await page.waitForFunction(condition, undefined, { timeout: 30_000 });
-  assert.equal(await page.evaluate(() => window.__arcweftFatal?.message), undefined);
+  await assertPlayerHealthy(page);
 }
 
 function report(page) {

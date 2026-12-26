@@ -14,9 +14,14 @@ fn build_only_checked_match(
     limits: CheckedMatchLimits,
 ) -> Result<CheckedMatch, SemanticTranscriptError> {
     let fixture = fixture(source, None);
-    let report = analyze(&fixture)
-        .unwrap_or_else(|error| panic!("focused Match final analysis for {source}: {error:?}"));
     let project = fixture.project.analysis_view().expect("executable HIR");
+    let report = crate::final_analysis::analyzer::stage_match_inputs_for_test(
+        project,
+        &fixture.symbols,
+        FinalSemanticCatalogs::production(&fixture.registered),
+        FinalSemanticAnalysisControl::new(&AtomicBool::new(false)),
+    )
+    .unwrap_or_else(|error| panic!("focused Match inputs for {source}: {error:?}"));
     let module = project
         .module(&CanonicalModulePath::crate_root())
         .expect("root HIR module");

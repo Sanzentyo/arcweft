@@ -120,24 +120,28 @@ pub(super) fn runtime_variant_under(
             checked_variant_selected_name(variant)?,
         )
         .map_err(|error| runtime_variant_projection_error(&error))?,
-        CheckedVariantOwnerKind::BuiltinClosed { nominal, .. } => {
+        CheckedVariantOwnerKind::BuiltinClosed { .. } => {
+            let identity = RuntimeSemanticTypeId::from_bytes(*semantic_type.as_bytes());
+            let graph = analysis
+                .project_runtime_nominal_graph(world, &variant.owner().ty(), Default::default())
+                .map_err(
+                    |source| RuntimeSemanticProjectionError::NominalSchemaProjection {
+                        nominal: variant.owner().ty().source_label(),
+                        source: NominalSchemaProjectionError::SourceGraph(Box::new(source)),
+                    },
+                )?;
+            let nominal = graph
+                .definition(identity)
+                .ok_or_else(|| RuntimeSemanticProjectionError::Type {
+                    reason: "the checked enum has no exact runtime declaration".to_owned(),
+                })?
+                .identity()
+                .nominal()
+                .clone();
             RuntimeResolvedVariant::builtin_closed(
-                RuntimeSemanticTypeId::from_bytes(*semantic_type.as_bytes()),
-                RuntimeNominalTypeId::try_new(nominal.as_str().to_owned()).map_err(|error| {
-                    RuntimeSemanticProjectionError::Type {
-                        reason: format!(
-                            "checked base-environment enum identity is invalid: {error}"
-                        ),
-                    }
-                })?,
-                analysis
-                    .project_runtime_nominal_graph(world, &variant.owner().ty(), Default::default())
-                    .map_err(
-                        |source| RuntimeSemanticProjectionError::NominalSchemaProjection {
-                            nominal: variant.owner().ty().source_label(),
-                            source: NominalSchemaProjectionError::SourceGraph(Box::new(source)),
-                        },
-                    )?,
+                identity,
+                nominal,
+                graph,
                 runtime_checked_variant_cases_under(
                     variant.owner(),
                     symbols,

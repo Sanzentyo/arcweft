@@ -109,6 +109,12 @@ fn literal_source_scalars_preserve_all_widths_float_bits_and_exhausted_cursors()
             ratio: 1.0,
             label: None,
         },
+        Value::F16(0x8000),
+        Value::F16(0x7e34),
+        Value::BF16(0x8000),
+        Value::BF16(0x7ff4),
+        Value::F128(1 << 127),
+        Value::F128(0x7fff_8000_0000_0000_0000_0000_0000_0034),
         Value::F32(0x8000_0000),
         Value::F32(0x7fc0_1234),
         Value::F64(0x8000_0000_0000_0000),
@@ -170,55 +176,68 @@ fn literal_source_scalars_preserve_all_widths_float_bits_and_exhausted_cursors()
     }
 }
 
-fn dense_values() -> Vec<DenseSeq> {
-    vec![
-        DenseSeq::Units(3),
-        DenseSeq::I8(DenseSeqStorage::new(vec![i8::MIN, i8::MAX])),
-        DenseSeq::I16(DenseSeqStorage::new(vec![i16::MIN, i16::MAX])),
-        DenseSeq::I32(DenseSeqStorage::new(vec![i32::MIN, i32::MAX])),
-        DenseSeq::I64(DenseSeqStorage::new(vec![i64::MIN, i64::MAX])),
-        DenseSeq::I128(DenseSeqStorage::new(vec![i128::MIN, i128::MAX])),
-        DenseSeq::ISize(DenseSeqStorage::new(vec![
+fn dense_values() -> impl Iterator<Item = DenseSeq> {
+    use crate::value::DenseSeqKind as Kind;
+    Kind::ALL.iter().map(|kind| match kind {
+        Kind::Units => DenseSeq::Units(3),
+        Kind::I8 => DenseSeq::I8(DenseSeqStorage::new(vec![i8::MIN, i8::MAX])),
+        Kind::I16 => DenseSeq::I16(DenseSeqStorage::new(vec![i16::MIN, i16::MAX])),
+        Kind::I32 => DenseSeq::I32(DenseSeqStorage::new(vec![i32::MIN, i32::MAX])),
+        Kind::I64 => DenseSeq::I64(DenseSeqStorage::new(vec![i64::MIN, i64::MAX])),
+        Kind::I128 => DenseSeq::I128(DenseSeqStorage::new(vec![i128::MIN, i128::MAX])),
+        Kind::ISize => DenseSeq::ISize(DenseSeqStorage::new(vec![
             RuntimeISizeValue::new(i64::MIN),
             RuntimeISizeValue::new(i64::MAX),
         ])),
-        DenseSeq::U8(DenseSeqStorage::new(vec![0, u8::MAX])),
-        DenseSeq::U16(DenseSeqStorage::new(vec![0, u16::MAX])),
-        DenseSeq::U32(DenseSeqStorage::new(vec![0, u32::MAX])),
-        DenseSeq::U64(DenseSeqStorage::new(vec![0, u64::MAX])),
-        DenseSeq::U128(DenseSeqStorage::new(vec![0, u128::MAX])),
-        DenseSeq::USize(DenseSeqStorage::new(vec![
+        Kind::U8 => DenseSeq::U8(DenseSeqStorage::new(vec![0, u8::MAX])),
+        Kind::U16 => DenseSeq::U16(DenseSeqStorage::new(vec![0, u16::MAX])),
+        Kind::U32 => DenseSeq::U32(DenseSeqStorage::new(vec![0, u32::MAX])),
+        Kind::U64 => DenseSeq::U64(DenseSeqStorage::new(vec![0, u64::MAX])),
+        Kind::U128 => DenseSeq::U128(DenseSeqStorage::new(vec![0, u128::MAX])),
+        Kind::USize => DenseSeq::USize(DenseSeqStorage::new(vec![
             RuntimeUSizeValue::new(0),
             RuntimeUSizeValue::new(u64::MAX),
         ])),
-        DenseSeq::F32(DenseSeqStorage::new(vec![
+        Kind::F16 => DenseSeq::F16(DenseSeqStorage::new(vec![
+            crate::value::F16::NEG_ZERO,
+            arcweft_primitives::float::F16::from_bits(0x7e34),
+        ])),
+        Kind::BF16 => DenseSeq::BF16(DenseSeqStorage::new(vec![
+            crate::value::BF16::NEG_ZERO,
+            arcweft_primitives::float::BF16::from_bits(0x7ff4),
+        ])),
+        Kind::F128 => DenseSeq::F128(DenseSeqStorage::new(vec![
+            crate::value::F128::NEG_ZERO,
+            arcweft_primitives::float::F128::from_bits(0x7fff_8000_0000_0000_0000_0000_0000_0034),
+        ])),
+        Kind::F32 => DenseSeq::F32(DenseSeqStorage::new(vec![
             -0.0,
             f32::from_bits(0x7fc0_1234),
         ])),
-        DenseSeq::F64(DenseSeqStorage::new(vec![
+        Kind::F64 => DenseSeq::F64(DenseSeqStorage::new(vec![
             -0.0,
             f64::from_bits(0x7ff8_1234_5678_9abc),
         ])),
-        DenseSeq::Bool(DenseSeqStorage::new(vec![false, true])),
-        DenseSeq::Bytes(DenseSeqStorage::new(vec![0, 255])),
-        DenseSeq::Chars(DenseSeqStorage::new(vec!['\0', '語'])),
-        DenseSeq::Durations(DenseSeqStorage::new(vec![LogicalDuration::from_nanos(
-            u64::MAX,
-        )])),
-        DenseSeq::Strings(DenseSeqStorage::new(vec![String::new(), "終".into()])),
-        DenseSeq::EntityRefs(DenseSeqStorage::new(vec![
+        Kind::Bool => DenseSeq::Bool(DenseSeqStorage::new(vec![false, true])),
+        Kind::Bytes => DenseSeq::Bytes(DenseSeqStorage::new(vec![0, 255])),
+        Kind::Chars => DenseSeq::Chars(DenseSeqStorage::new(vec!['\0', '語'])),
+        Kind::Durations => {
+            DenseSeq::Durations(DenseSeqStorage::new(vec![LogicalDuration::from_nanos(
+                u64::MAX,
+            )]))
+        }
+        Kind::Strings => DenseSeq::Strings(DenseSeqStorage::new(vec![String::new(), "終".into()])),
+        Kind::EntityRefs => DenseSeq::EntityRefs(DenseSeqStorage::new(vec![
             RuntimeEntityReference::StructuralFlow(
-                crate::plan::FlowRuntimeId::from_runtime_contract("main.child", "公開名").unwrap(),
+                crate::plan::FlowRuntimeId::fixture_with_label("main.child", "公開名").unwrap(),
             ),
         ])),
-    ]
+    })
 }
 
 #[test]
 fn literal_source_preserves_all_dense_storage_kinds_and_recursive_columns() {
-    let dense = dense_values();
-    assert_eq!(dense.len(), 21);
-    for value in dense {
+    for value in dense_values() {
         roundtrip(Value::Seq(Sequence::Dense(value)));
     }
     assert_ne!(
@@ -253,23 +272,29 @@ fn literal_source_preserves_all_dense_storage_kinds_and_recursive_columns() {
 #[test]
 fn literal_source_dense_numeric_keeps_container_shape_and_bits() {
     use crate::math::{
-        RuntimeDenseNumericElements as Elements, RuntimeDenseNumericPayload as Payload,
-        RuntimeDenseNumericType, RuntimeFloatWidth,
+        FloatFormat, RuntimeDenseNumericElements as Elements,
+        RuntimeDenseNumericPayload as Payload, RuntimeDenseNumericType,
     };
     for ty in RuntimeDenseNumericType::ALL {
-        let elements = match ty.scalar_width() {
-            RuntimeFloatWidth::F32 => Elements::F32(vec![0x8000_0000, 0x7fc0_1234]),
-            RuntimeFloatWidth::F64 => {
-                Elements::F64(vec![0x8000_0000_0000_0000, 0x7ff8_1234_5678_9abc])
+        let elements = match ty.scalar_format() {
+            FloatFormat::F16 => Elements::F16(vec![0x8000, 0x7e34]),
+            FloatFormat::BF16 => Elements::BF16(vec![0x8000, 0x7ff4]),
+            FloatFormat::F128 => {
+                Elements::F128(vec![1 << 127, 0x7fff_8000_0000_0000_0000_0000_0000_0034])
             }
+            FloatFormat::F32 => Elements::F32(vec![0x8000_0000, 0x7fc0_1234]),
+            FloatFormat::F64 => Elements::F64(vec![0x8000_0000_0000_0000, 0x7ff8_1234_5678_9abc]),
         };
         roundtrip(Value::DenseNumeric(
             Payload::try_new(ty, vec![1, 2], elements).unwrap(),
         ));
         if ty.accepts_rank(3) {
-            let elements = match ty.scalar_width() {
-                RuntimeFloatWidth::F32 => Elements::F32(vec![]),
-                RuntimeFloatWidth::F64 => Elements::F64(vec![]),
+            let elements = match ty.scalar_format() {
+                FloatFormat::F16 => Elements::F16(vec![]),
+                FloatFormat::BF16 => Elements::BF16(vec![]),
+                FloatFormat::F128 => Elements::F128(vec![]),
+                FloatFormat::F32 => Elements::F32(vec![]),
+                FloatFormat::F64 => Elements::F64(vec![]),
             };
             roundtrip(Value::DenseNumeric(
                 Payload::try_new(ty, vec![u64::MAX, u64::MAX, 0], elements).unwrap(),
@@ -448,6 +473,20 @@ fn literal_source_preflights_exact_storage_elements_bytes_and_shared_work() {
         elements: prepared.elements().try_into().unwrap(),
     };
     let work = measured.totals().0;
+    let nodes = u64::try_from(prepared.source_nodes()).unwrap();
+    assert_eq!(work, 3 * (bytes.len() as u64).div_ceil(32) + nodes);
+    let mut exact_writer = TaskSemanticMeter::new(work, u64::MAX);
+    value
+        .prepare_literal_source_encoding(exact, &resources, &mut exact_writer)
+        .unwrap();
+    assert_eq!(exact_writer.totals(), (work, 0));
+    let mut short_writer = TaskSemanticMeter::new(work - 1, u64::MAX);
+    assert!(matches!(
+        value.prepare_literal_source_encoding(exact, &resources, &mut short_writer),
+        Err(RuntimeLiteralSourceError::Resource(
+            TaskSemanticEncodingError::SemanticWork
+        ))
+    ));
     Value::preflight_literal_source(
         &bytes,
         exact,
@@ -530,4 +569,40 @@ fn literal_source_writer_requires_reserved_capacity_before_appending_any_bytes()
     assert_eq!(output.as_ptr(), pointer);
     assert_eq!(&output[..3], &[8, 7, 6]);
     assert_eq!(&output[3..], encode(&value));
+}
+
+#[test]
+fn binary128_bits_survive_json_value_trees_without_numeric_coercion() {
+    use crate::awbc::schema::AwbcConstant;
+    use crate::math::RuntimeDenseNumericElements;
+    use crate::value::F128;
+
+    let bits = [1 << 127, F128::MAX.to_bits(), F128::NAN.to_bits() | 0x1234];
+    let expected = serde_json::to_value(bits.map(u128::to_le_bytes)).unwrap();
+    let dense = RuntimeDenseNumericElements::F128(bits.to_vec());
+    let data = serde_json::to_value(&dense).unwrap();
+    assert_eq!(data["F128"], expected);
+    assert_eq!(
+        serde_json::from_value::<RuntimeDenseNumericElements>(data).unwrap(),
+        dense
+    );
+
+    let seq = DenseSeq::F128(DenseSeqStorage::new(bits.map(F128::from_bits).to_vec()));
+    let data = serde_json::to_value(&seq).unwrap();
+    assert_eq!(data["F128"]["values"], expected);
+    let DenseSeq::F128(restored) = serde_json::from_value::<DenseSeq>(data).unwrap() else {
+        panic!("lost f128 sequence");
+    };
+    assert!(restored.as_slice().iter().map(|n| n.to_bits()).eq(bits));
+    for n in bits {
+        let save = Value::F128(n);
+        let data = serde_json::to_value(&save).unwrap();
+        assert_eq!(serde_json::from_value::<Value>(data).unwrap(), save);
+        let constant = AwbcConstant::F128Bits(n);
+        let data = serde_json::to_value(&constant).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AwbcConstant>(data).unwrap(),
+            constant
+        );
+    }
 }

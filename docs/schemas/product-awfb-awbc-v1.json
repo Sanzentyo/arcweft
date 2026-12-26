@@ -1,30 +1,89 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://arcweft.dev/schemas/product-awfb-awbc-v1.json",
-  "title": "Arcweft AWFB Product AWBC v1",
+  "title": "Arcweft AWFB v1 product manifest",
   "type": "object",
   "required": [
     "schema_version",
+    "bundle_kind",
     "executable_payload",
-    "sections"
+    "manifest"
   ],
   "properties": {
     "schema_version": {
       "const": 1
     },
+    "bundle_kind": {
+      "enum": [
+        "game",
+        "agent_controller"
+      ]
+    },
     "executable_payload": {
       "const": "awbc_v1"
     },
-    "sections": {
-      "type": "array",
-      "contains": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "const": "program_bytecode"
+    "manifest": {
+      "type": "object",
+      "required": [
+        "locale",
+        "runtime"
+      ],
+      "properties": {
+        "locale": {
+          "type": "object"
+        },
+        "runtime": {
+          "type": "object",
+          "required": [
+            "artifact_fingerprint"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "artifact_fingerprint": {
+              "type": "array",
+              "minItems": 32,
+              "maxItems": 32,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "contains": {
+                "minimum": 1
+              }
+            },
+            "entry_flow": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         }
       }
+    },
+    "agent": {
+      "type": "object"
+    }
+  },
+  "description": "The JSON manifest of an AWBC product. The container index and the required ProgramBytecode section are encoded separately.",
+  "if": {
+    "properties": {
+      "bundle_kind": {
+        "const": "agent_controller"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "agent"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "agent"
+      ]
     }
   }
 }

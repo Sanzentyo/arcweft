@@ -126,12 +126,10 @@ impl Analyzer<'_, '_, '_> {
                         StorageProjection::Element {
                             family: PositionalStorage::Sequence,
                             ordinal,
-                        },
+                        }
+                        | StorageProjection::SequenceTail(ordinal),
                         remaining,
-                    ))
-                    | Some((StorageProjection::SequenceTail(ordinal), remaining)) => {
-                        (*ordinal, remaining)
-                    }
+                    )) => (*ordinal, remaining),
                     None if origin.observation == Observation::Stored => (0, Observation::Stored),
                     _ => return Ok(BorrowDependencies::default()),
                 };

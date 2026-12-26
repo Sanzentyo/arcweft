@@ -44,7 +44,7 @@ flow map_packet() -> String {{
         );
         let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
-            json["final_status"], "done Return(\"done\")",
+            json["return_value"], "done",
             "{label}: {json}"
         );
         assert_eq!(

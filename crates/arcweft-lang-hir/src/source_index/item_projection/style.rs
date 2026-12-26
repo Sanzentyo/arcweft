@@ -532,15 +532,12 @@ fn exact_style_manifest(
     let semantic_owner = SyntheticOwner::Item(owner);
     !index.syntax_owners.contains_key(&semantic_owner)
         && index
-            .requirements
-            .iter()
-            .filter(|(query, _)| query.owner() == semantic_owner)
-            .eq(expected.requirements.iter())
+            .requirements_for(semantic_owner)
+            .eq(&expected.requirements)
         && index
-            .components
-            .iter()
-            .filter(|(query, _)| query.owner() == semantic_owner)
-            .eq(expected.components.iter())
+            .components_for(semantic_owner)
+            .eq(&expected.components)
+        && index.body_row_counts_match(crate::expr::HirThreadBodyOwner::Flow(owner), 0)
 }
 
 fn style_tokens_match(

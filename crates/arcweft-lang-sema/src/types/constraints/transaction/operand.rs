@@ -67,15 +67,6 @@ impl<D: ConstraintDomain> ResolvedConstraintSource<D> {
             _ => None,
         }
     }
-
-    pub(super) fn into_result(self) -> Result<ResolvedConstraintResult<D>, TypeConstraintError> {
-        match self {
-            Self::Result(result) => Ok(result),
-            _ => Err(protocol_error(
-                TypeConstraintSourceProtocolInvariant::Outcome,
-            )),
-        }
-    }
 }
 
 /// Issued only by resolving one unique projection on its admitted owner.
@@ -350,6 +341,7 @@ impl<D: ConstraintDomain, T> ConstraintOperand<D, T> {
 
 impl<D: ConstraintDomain> ConstraintOperand<D, TypeKind> {
     /// Relocate a completed value without reopening its source calculation.
+    #[cfg(test)]
     pub(in crate::types::constraints) fn transport_canonical<A: TypeConstraintAccounting>(
         &self,
         target: &Arc<ConstraintLexicalScope>,

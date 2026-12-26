@@ -67,7 +67,7 @@ fn view_wire_uses_the_owned_metadata_boundary_before_copying_inputs() {
         let mut high = 4096;
         assert!(admit(policy(high)).is_ok());
         while low < high {
-            let middle = (low + high) / 2;
+            let middle = u64::midpoint(low, high);
             if admit(policy(middle)).is_ok() {
                 high = middle;
             } else {

@@ -125,6 +125,12 @@ Arcweft が所有する save・snapshot・codec の contract version は `1`。
 未公開の内部形式は同じ version のまま更新し、旧形式の reader や migration 経路を
 並置しない。host 内の worker 寿命証拠は保存形式に含めない。
 
+Native のタスクと Need の対応表、移動したハンドルの解放規則、表示用の
+`ledgers`、`grants`、`scopes`、`leases` は、各キーの型が定める昇順で
+`[キー, 値]` を並べる。行ごとに要素数の上限とキーの順序を先に検査し、
+重複または逆順のキーに続く値は復号しない。JSON のオブジェクトとして
+デコードした時点で同名のキーが上書きされる問題も避けられる。
+
 retained View の root binding・mount parameter・local state は、選択された
 runtime program の既存 Core value snapshot に投影して保存する。JSON decode
 では live value を構築せず、artifact/generation の照合後に同じ program authority
@@ -226,7 +232,14 @@ frame-layout 検証を使う。`FiberState`・`FiberFrame`・return point／cont
 specialization とする。live frame と default の pending input owner は Clone
 も serde も持たない。root・cursor・frame instance・return destination・scope stack
 と format の復帰先は、全 frame header を検証した後、値の構築より前に照合する。
-続いて全 frame の register place を、その layout の
+実行コードの検証で得た[再開位置ごとの条件](../05-build-and-security/product-awfb-bytecode.md#resume-conditions)は、
+そのコードと同じインスタンスに限って共有する。条件は保存データに含めない。
+再開時には、コピーが許されると仮定したレジスタの値とその内部の該当部分を検査する。
+命令単位の巻き戻しでは、フレームを検証した後で、レジスタ総数と、
+空いていない位置ごとの値を記録する。部分的に移動済みのレコードは、
+子の移動後もヘッダーを保持する。この一時記録をファイルから復元することは
+できない。セーブデータには、空きを含む全位置が従来の順序で入る。
+全 frame の register place を、その layout の
 元の型行と frame の immutable destination binding に照合してから、最初の
 値を複製・構築する。Native lexical environment も全 function scope と
 元の local declaration を同じ順序で検証し、live／inert の scope carrier と

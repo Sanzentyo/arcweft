@@ -5,11 +5,13 @@ mod traversal;
 
 use super::{
     RuntimeAgentAction, RuntimeAgentActionDispatch, RuntimeAgentCaptureTarget,
-    RuntimeAgentCompareOp, RuntimeAgentPredicate, RuntimeAgentProbe, RuntimeAgentValue,
-    RuntimeCommand, RuntimeInt, RuntimeOpaquePersistence, RuntimeOpaqueValueClass, RuntimeRange,
-    RuntimeRangeIterator, RuntimeRecordView, RuntimeScalarView, RuntimeSeq, RuntimeSignedIntWidth,
-    RuntimeTupleView, RuntimeUInt, RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView,
+    RuntimeAgentCompareOp, RuntimeAgentPredicate, RuntimeAgentProbe, RuntimeAgentValue, RuntimeInt,
+    RuntimeOpaquePersistence, RuntimeOpaqueValueClass, RuntimeRange, RuntimeRangeIterator,
+    RuntimeRecordView, RuntimeScalarView, RuntimeSignedIntWidth, RuntimeTupleView, RuntimeUInt,
+    RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView,
 };
+#[cfg(test)]
+use super::{RuntimeCommand, RuntimeSeq};
 use crate::plan::body_semantic::RuntimeBodySemanticError;
 use crate::task::semantic::TaskSemanticEncoder;
 
@@ -259,7 +261,7 @@ impl RuntimeValue {
                             encoder.reject_owner();
                             return Err(RuntimeBodySemanticError::InvalidStaticLiteral);
                         };
-                        encode_dense_static_literal(value, encoder)?;
+                        encode_dense_static_literal(value, encoder);
                     }
                     RuntimeValueView::Range(range) => {
                         encoder.tag(18);
@@ -319,6 +321,18 @@ impl RuntimeScalarView<'_> {
             Self::UInt(value) => {
                 encoder.tag(3);
                 value.encode_static_literal(encoder);
+            }
+            Self::F16(value) => {
+                encoder.tag(27);
+                encoder.scalar_u16(value.to_bits());
+            }
+            Self::BF16(value) => {
+                encoder.tag(28);
+                encoder.scalar_u16(value.to_bits());
+            }
+            Self::F128(value) => {
+                encoder.tag(29);
+                encoder.scalar_u128(value.to_bits());
             }
             Self::F32(value) => {
                 encoder.tag(4);
@@ -502,61 +516,59 @@ impl RuntimeRangeIterator {
 }
 
 fn encode_dense_static_literal(
-    value: &RuntimeValue,
+    value: &super::RuntimeDenseNumericValue,
     encoder: &mut TaskSemanticEncoder<'_>,
-) -> Result<(), RuntimeBodySemanticError> {
-    match value {
-        RuntimeValue::MatrixF32(value) => {
-            encoder.tag(20);
-            encoder.count(value.rows());
-            encoder.count(value.cols());
-            encoder.count(value.values().len());
-            for element in value.values() {
-                encoder.enter_element();
-                encoder.ordinal(element.to_bits());
-            }
+) {
+    use super::{RuntimeFloatSlice, dense_numeric::Dimensions};
+    encoder.tag(20);
+    for part in value.ty().semantic_parts() {
+        encoder.tag(part);
+    }
+    match value.dimensions() {
+        Dimensions::Matrix([rows, cols]) => {
+            encoder.count(rows);
+            encoder.count(cols);
         }
-        RuntimeValue::MatrixF64(value) => {
-            encoder.tag(21);
-            encoder.count(value.rows());
-            encoder.count(value.cols());
-            encoder.count(value.values().len());
-            for element in value.values() {
+        Dimensions::Tensor(dims) => {
+            encoder.count(dims.len());
+            for &dim in dims {
                 encoder.enter_element();
-                encoder.scalar_u64(element.to_bits());
+                encoder.count(dim);
             }
-        }
-        RuntimeValue::TensorF32(value) => {
-            encoder.tag(22);
-            encoder.count(value.shape().dims().len());
-            for dim in value.shape().dims() {
-                encoder.enter_element();
-                encoder.count(*dim);
-            }
-            encoder.count(value.values().len());
-            for element in value.values() {
-                encoder.enter_element();
-                encoder.ordinal(element.to_bits());
-            }
-        }
-        RuntimeValue::TensorF64(value) => {
-            encoder.tag(23);
-            encoder.count(value.shape().dims().len());
-            for dim in value.shape().dims() {
-                encoder.enter_element();
-                encoder.count(*dim);
-            }
-            encoder.count(value.values().len());
-            for element in value.values() {
-                encoder.enter_element();
-                encoder.scalar_u64(element.to_bits());
-            }
-        }
-
-        _ => {
-            encoder.reject_owner();
-            return Err(RuntimeBodySemanticError::InvalidStaticLiteral);
         }
     }
-    Ok(())
+    let elements = value.values();
+    encoder.count(elements.len());
+    match elements {
+        RuntimeFloatSlice::F16(values) => {
+            for value in values {
+                encoder.enter_element();
+                encoder.scalar_u16(value.to_bits());
+            }
+        }
+        RuntimeFloatSlice::BF16(values) => {
+            for value in values {
+                encoder.enter_element();
+                encoder.scalar_u16(value.to_bits());
+            }
+        }
+        RuntimeFloatSlice::F128(values) => {
+            for value in values {
+                encoder.enter_element();
+                encoder.scalar_u128(value.to_bits());
+            }
+        }
+        RuntimeFloatSlice::F32(values) => {
+            for value in values {
+                encoder.enter_element();
+                encoder.ordinal(value.to_bits());
+            }
+        }
+        RuntimeFloatSlice::F64(values) => {
+            for value in values {
+                encoder.enter_element();
+                encoder.scalar_u64(value.to_bits());
+            }
+        }
+    }
 }

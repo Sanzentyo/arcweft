@@ -6,7 +6,7 @@ pub(crate) use callable_batch::{
 };
 mod control;
 mod external_arguments;
-use crate::math::{DenseMatrixF32, DenseMatrixF64, DenseTensorF32, DenseTensorF64};
+mod scalar;
 use arcweft_interaction_model::dialogue::{
     CharacterDialogueOperation, CharacterDialoguePatchField,
 };
@@ -15,13 +15,11 @@ pub use control::{
     RuntimePureUnitValue,
 };
 pub use external_arguments::RuntimeExternalCallArgumentError;
+pub use scalar::RuntimePureScalar;
 
 #[cfg(test)]
 mod function_application_tests;
-use crate::pattern::{
-    RuntimeBuiltinVariantCaseIdentity, RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner,
-    RuntimePattern,
-};
+use crate::pattern::{RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner, RuntimePattern};
 use crate::plan::{
     RuntimePlan, RuntimePlanTypeDeclaration, RuntimePlanTypeProjection, RuntimePureHelper,
     RuntimePureHelperId, RuntimePureInputType, RuntimePureOutputType, RuntimeReceiverMode,
@@ -31,17 +29,14 @@ use crate::runtime_id::{RuntimeFunctionSiteId, RuntimeLocalDeclarationId};
 use crate::scope::RuntimeScopeIdentity;
 use crate::step::RuntimePureCallStats;
 use crate::value::{
-    RuntimeAgentExpr, RuntimeAgentValue, RuntimeBinaryOp, RuntimeCallArgument,
-    RuntimeCallArgumentMode, RuntimeCallTarget, RuntimeCallableValue, RuntimeEnv, RuntimeEvalError,
-    RuntimeExactInteger, RuntimeExpr, RuntimeExprKind, RuntimeExprMatchArm, RuntimeFieldProjection,
-    RuntimeFunctionApplyError, RuntimeISizeValue, RuntimeIntrinsic, RuntimeIterator,
-    RuntimeLocalBinding, RuntimeLocalRead, RuntimeLocalReadMode, RuntimeNominalRecordExpr,
-    RuntimeReductionValue, RuntimeSeq, RuntimeSignedIntWidth, RuntimeUSizeValue, RuntimeUnaryOp,
-    RuntimeUnsignedIntWidth, RuntimeValue, evaluate_binary, evaluate_capacity_intrinsic,
-    evaluate_core_iterator_intrinsic, evaluate_core_range_intrinsic, evaluate_index_intrinsic,
-    evaluate_numeric_op, evaluate_std_float_intrinsic, evaluate_string_intrinsic, evaluate_unary,
-    runtime_sequence_values, runtime_value_into_sequence_values, runtime_value_label,
-    sum_i64_sequence_ref,
+    RuntimeAgentExpr, RuntimeAgentValue, RuntimeCallArgument, RuntimeCallArgumentMode,
+    RuntimeCallTarget, RuntimeCallableValue, RuntimeEnv, RuntimeEvalError, RuntimeExactInteger,
+    RuntimeExpr, RuntimeExprKind, RuntimeExprMatchArm, RuntimeFieldProjection,
+    RuntimeFunctionApplyError, RuntimeIntrinsic, RuntimeIterator, RuntimeLocalBinding,
+    RuntimeLocalRead, RuntimeLocalReadMode, RuntimeNominalRecordExpr, RuntimeReductionValue,
+    RuntimeSeq, RuntimeSignedIntWidth, RuntimeUnsignedIntWidth, RuntimeValue, evaluate_binary,
+    evaluate_unary, runtime_sequence_values, runtime_value_into_sequence_values,
+    runtime_value_label, sum_i64_sequence_ref,
 };
 use crate::{
     entry::RuntimeSchemaLimits, pattern::RuntimeSemanticTypeId,
@@ -50,6 +45,8 @@ use crate::{
 use std::sync::Arc;
 
 mod aot;
+mod float;
+pub use float::{RuntimeFloatBatch, RuntimeFloatBuffers, RuntimePureFloat};
 mod function;
 mod program;
 mod program_context;
@@ -97,113 +94,24 @@ pub struct PureFunctionStats {
     pub evaluated_binary_ops: usize,
 }
 
+const MAX_SCALAR_ARGUMENTS: usize = 4;
+
 /// Fixed-size scalar argument pack for runtime pure helper fast paths.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeFixedArgs<T> {
     len: usize,
-    values: [T; 4],
+    values: [T; MAX_SCALAR_ARGUMENTS],
 }
 
 pub type RuntimeI32Args = RuntimeFixedArgs<i32>;
 pub type RuntimeI64Args = RuntimeFixedArgs<i64>;
-pub type RuntimeFloat32Args = RuntimeFixedArgs<f32>;
-pub type RuntimeFloat64Args = RuntimeFixedArgs<f64>;
-
-/// Exact integer scalar that preserves the helper ABI width during VM pure evaluation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RuntimePureScalar {
-    Bool(bool),
-    I8(i8),
-    I16(i16),
-    I32(i32),
-    I64(i64),
-    I128(i128),
-    ISize(i64),
-    U8(u8),
-    U16(u16),
-    U32(u32),
-    U64(u64),
-    U128(u128),
-    USize(u64),
-    F32(f32),
-    F64(f64),
-}
 
 /// Integer widths that can stay typed across pure helper VM fast paths.
 pub trait RuntimePureScalarInteger: RuntimeExactInteger {
     fn into_pure_scalar(self) -> RuntimePureScalar;
 }
 
-macro_rules! impl_runtime_pure_scalar_integer {
-    ($ty:ty, $variant:ident) => {
-        impl RuntimePureScalarInteger for $ty {
-            fn into_pure_scalar(self) -> RuntimePureScalar {
-                RuntimePureScalar::$variant(self)
-            }
-        }
-    };
-}
-
-impl_runtime_pure_scalar_integer!(i8, I8);
-impl_runtime_pure_scalar_integer!(i16, I16);
-impl_runtime_pure_scalar_integer!(i32, I32);
-impl_runtime_pure_scalar_integer!(i128, I128);
-impl_runtime_pure_scalar_integer!(u8, U8);
-impl_runtime_pure_scalar_integer!(u16, U16);
-impl_runtime_pure_scalar_integer!(u32, U32);
-impl_runtime_pure_scalar_integer!(u64, U64);
-impl_runtime_pure_scalar_integer!(u128, U128);
-
-impl RuntimePureScalarInteger for RuntimeISizeValue {
-    fn into_pure_scalar(self) -> RuntimePureScalar {
-        RuntimePureScalar::ISize(self.get())
-    }
-}
-
-impl RuntimePureScalarInteger for RuntimeUSizeValue {
-    fn into_pure_scalar(self) -> RuntimePureScalar {
-        RuntimePureScalar::USize(self.get())
-    }
-}
-
-/// Runtime-facing backend for deterministic built-in math calls.
-pub trait RuntimeMathCallBackend {
-    fn call_math_matmul_f32(
-        &mut self,
-        lhs: &DenseMatrixF32,
-        rhs: &DenseMatrixF32,
-    ) -> Result<DenseMatrixF32, RuntimeEvalError>;
-
-    fn call_math_matrix_add_f32(
-        &mut self,
-        lhs: &DenseMatrixF32,
-        rhs: &DenseMatrixF32,
-    ) -> Result<DenseMatrixF32, RuntimeEvalError>;
-
-    fn call_math_tensor_add_f32(
-        &mut self,
-        lhs: &DenseTensorF32,
-        rhs: &DenseTensorF32,
-    ) -> Result<DenseTensorF32, RuntimeEvalError>;
-
-    fn call_math_matmul_f64(
-        &mut self,
-        lhs: &DenseMatrixF64,
-        rhs: &DenseMatrixF64,
-    ) -> Result<DenseMatrixF64, RuntimeEvalError>;
-
-    fn call_math_matrix_add_f64(
-        &mut self,
-        lhs: &DenseMatrixF64,
-        rhs: &DenseMatrixF64,
-    ) -> Result<DenseMatrixF64, RuntimeEvalError>;
-
-    fn call_math_tensor_add_f64(
-        &mut self,
-        lhs: &DenseTensorF64,
-        rhs: &DenseTensorF64,
-    ) -> Result<DenseTensorF64, RuntimeEvalError>;
-}
+pub use crate::math::RuntimeMathCallBackend;
 
 /// Adapter boundary for runtime calls that are not Arcweft Core intrinsics.
 ///
@@ -636,32 +544,18 @@ pub trait RuntimePureCallBackend {
         batch: RuntimePureRepeatedI64Batch<'_, '_>,
     ) -> Result<i64, RuntimeEvalError>;
 
-    fn call_f32_slice(
+    fn call_float_slice<T: crate::pure::RuntimePureFloat>(
         &mut self,
         helper: RuntimePureFunctionRef<'_>,
-        args: &[f32],
-    ) -> Result<Option<f32>, RuntimeEvalError>;
+        args: &[T],
+    ) -> Result<Option<T>, RuntimeEvalError>;
 
-    fn call_f32_flat_batch(
+    fn call_float_flat_batch<T: crate::pure::RuntimePureFloat>(
         &mut self,
         helper: RuntimePureFunctionRef<'_>,
-        flat_inputs: &[f32],
+        flat_inputs: &[T],
         arity: usize,
-        out: &mut [f32],
-    ) -> Result<(), RuntimeEvalError>;
-
-    fn call_f64_slice(
-        &mut self,
-        helper: RuntimePureFunctionRef<'_>,
-        args: &[f64],
-    ) -> Result<Option<f64>, RuntimeEvalError>;
-
-    fn call_f64_flat_batch(
-        &mut self,
-        helper: RuntimePureFunctionRef<'_>,
-        flat_inputs: &[f64],
-        arity: usize,
-        out: &mut [f64],
+        out: &mut [T],
     ) -> Result<(), RuntimeEvalError>;
 
     fn call_values(
@@ -940,8 +834,7 @@ fn pure_scalar_projection(
         RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::USize) => {
             RuntimePureOutputType::USize
         }
-        RuntimePlanTypeProjection::F32 => RuntimePureOutputType::F32,
-        RuntimePlanTypeProjection::F64 => RuntimePureOutputType::F64,
+        RuntimePlanTypeProjection::Float(format) => RuntimePureOutputType::Float(*format),
         _ => return None,
     })
 }
@@ -960,8 +853,7 @@ const fn input_as_output(input: RuntimePureInputType) -> RuntimePureOutputType {
         RuntimePureInputType::U64 => RuntimePureOutputType::U64,
         RuntimePureInputType::U128 => RuntimePureOutputType::U128,
         RuntimePureInputType::USize => RuntimePureOutputType::USize,
-        RuntimePureInputType::F32 => RuntimePureOutputType::F32,
-        RuntimePureInputType::F64 => RuntimePureOutputType::F64,
+        RuntimePureInputType::Float(format) => RuntimePureOutputType::Float(format),
         RuntimePureInputType::Value => RuntimePureOutputType::Value,
     }
 }
@@ -1040,25 +932,23 @@ impl VmPureFunctionBackend {
             },
         );
         let value = engine.take_function_result(site)?.ok_or_else(|| {
-            RuntimeEvalError::UnsupportedPure {
-                name: function.name.to_owned(),
-                reason: match output.stop_reason {
-                    crate::step::RuntimeStepStopReason::BudgetExhausted => format!(
-                        "standalone VM invocation exhausted its explicit {}-operation budget",
-                        budget.max_ops
-                    ),
-                    crate::step::RuntimeStepStopReason::Failed => format!(
-                        "standalone VM invocation failed: {}",
-                        output
-                            .output
-                            .diagnostics
-                            .first()
-                            .map_or("no diagnostic was published", |diagnostic| diagnostic
-                                .message
-                                .as_str())
-                    ),
-                    _ => "standalone pure invocation requires its owning continuation".to_owned(),
-                },
+            let name = function.name.to_owned();
+            if let crate::engine::FlowFiberStatus::Failed(source) = output.fiber_status {
+                RuntimeEvalError::PureInvocationFailed {
+                    name,
+                    source: Box::new(source),
+                }
+            } else if output.stop_reason == crate::step::RuntimeStepStopReason::BudgetExhausted {
+                RuntimeEvalError::PureBudgetExhausted {
+                    name,
+                    max_ops: budget.max_ops,
+                }
+            } else {
+                RuntimeEvalError::UnsupportedPure {
+                    name,
+                    reason: "standalone pure invocation requires its owning continuation"
+                        .to_owned(),
+                }
             }
         })?;
         Ok(PureFunctionResult {
@@ -1105,24 +995,14 @@ impl VmPureFunctionBackend {
         scratch.evaluate_i64_slice(plan, helper, args)
     }
 
-    pub fn evaluate_f32_slice(
+    pub fn evaluate_float_slice<T: RuntimePureFloat>(
         &self,
         plan: &Arc<RuntimePlan>,
         helper: impl Into<RuntimePureFunctionId>,
-        args: &[f32],
-    ) -> Result<RuntimeValue, RuntimeEvalError> {
-        let mut scratch = VmPureFunctionScratch::default();
-        scratch.evaluate_f32_slice(plan, helper, args)
-    }
-
-    pub fn evaluate_f64_slice(
-        &self,
-        plan: &Arc<RuntimePlan>,
-        helper: impl Into<RuntimePureFunctionId>,
-        args: &[f64],
-    ) -> Result<RuntimeValue, RuntimeEvalError> {
-        let mut scratch = VmPureFunctionScratch::default();
-        scratch.evaluate_f64_slice(plan, helper, args)
+        args: &[T],
+    ) -> Result<T, RuntimeEvalError> {
+        let helper = resolve_validated_pure_function(plan, helper)?;
+        VmPureFunctionScratch::default().evaluate_float_slice(helper, args)
     }
 }
 
@@ -1204,14 +1084,14 @@ impl VmPureFunctionScratch {
             .iter()
             .copied()
             .map(RuntimePureScalarInteger::into_pure_scalar)
-            .map(RuntimePureScalar::into_runtime_value)
+            .map(RuntimeValue::from)
             .collect::<Vec<_>>();
         validate_function_arguments(helper, &values)?;
         if helper.scalar_eval_supported && helper.body.expression().is_some() {
             let mut evaluator = PureScalarEvaluator::new(helper.inputs, args, T::into_pure_scalar);
             let result = evaluator
                 .evaluate(helper.expression()?)
-                .map(RuntimePureScalar::into_runtime_value);
+                .map(RuntimeValue::from);
             if !matches!(result, Err(RuntimeEvalError::UnsupportedPure { .. })) {
                 return validate_helper_result(helper, result);
             }
@@ -1241,30 +1121,27 @@ impl VmPureFunctionScratch {
         )
     }
 
-    pub fn evaluate_f32_slice(
+    pub fn evaluate_float_slice<T: RuntimePureFloat>(
         &mut self,
-        plan: &Arc<RuntimePlan>,
-        helper: impl Into<RuntimePureFunctionId>,
-        args: &[f32],
-    ) -> Result<RuntimeValue, RuntimeEvalError> {
-        self.evaluate_values(
-            plan,
-            helper,
-            args.iter().copied().map(RuntimeValue::F32).collect(),
-        )
-    }
-
-    pub fn evaluate_f64_slice(
-        &mut self,
-        plan: &Arc<RuntimePlan>,
-        helper: impl Into<RuntimePureFunctionId>,
-        args: &[f64],
-    ) -> Result<RuntimeValue, RuntimeEvalError> {
-        self.evaluate_values(
-            plan,
-            helper,
-            args.iter().copied().map(RuntimeValue::F64).collect(),
-        )
+        helper: RuntimePureFunctionRef<'_>,
+        args: &[T],
+    ) -> Result<T, RuntimeEvalError> {
+        helper.validate_numeric_call(T::OUTPUT, args.len())?;
+        if helper.scalar_eval_supported && helper.body.expression().is_some() {
+            let mut evaluator = PureScalarEvaluator::new(helper.inputs, args, T::scalar);
+            let result = evaluator.evaluate(helper.expression()?);
+            if !matches!(result, Err(RuntimeEvalError::UnsupportedPure { .. })) {
+                return T::from_value(helper.name, RuntimeValue::from(result?));
+            }
+        }
+        let values = args
+            .iter()
+            .copied()
+            .map(T::scalar)
+            .map(RuntimeValue::from)
+            .collect();
+        let value = self.evaluate_values(helper.plan(), helper.id(), values)?;
+        T::from_value(helper.name, value)
     }
 
     pub fn evaluate_values(
@@ -1297,7 +1174,7 @@ impl VmPureFunctionScratch {
             if helper.scalar_eval_supported && helper.body.expression().is_some() {
                 evaluator
                     .evaluate_scalar_expr(helper.expression()?)
-                    .map(RuntimePureScalar::into_runtime_value)
+                    .map(RuntimeValue::from)
             } else {
                 evaluator.evaluate_expr(helper.expression()?)
             },
@@ -1383,10 +1260,24 @@ fn validate_helper_result(
 }
 
 impl<T> RuntimeFixedArgs<T> {
-    pub const MAX: usize = 4;
+    pub const MAX: usize = MAX_SCALAR_ARGUMENTS;
 
-    pub const fn new(values: [T; 4], len: usize) -> Self {
-        Self { len, values }
+    /// Only the initialized prefix is part of the scalar call.
+    pub fn try_new(values: [T; MAX_SCALAR_ARGUMENTS], len: usize) -> Option<Self> {
+        (len <= Self::MAX).then_some(Self { len, values })
+    }
+
+    /// Packs an authored row without requiring callers to supply unused slots.
+    pub fn from_slice(row: &[T]) -> Option<Self>
+    where
+        T: Copy + Default,
+    {
+        let mut values = [T::default(); MAX_SCALAR_ARGUMENTS];
+        values.get_mut(..row.len())?.copy_from_slice(row);
+        Some(Self {
+            len: row.len(),
+            values,
+        })
     }
 
     pub const fn len(&self) -> usize {
@@ -1401,7 +1292,7 @@ impl<T> RuntimeFixedArgs<T> {
         &self.values[..self.len]
     }
 
-    pub fn into_parts(self) -> ([T; 4], usize) {
+    pub fn into_parts(self) -> ([T; MAX_SCALAR_ARGUMENTS], usize) {
         (self.values, self.len)
     }
 }
@@ -1428,336 +1319,6 @@ struct PureEvaluator<'a> {
     external: Option<&'a mut dyn RuntimeExternalCallBackend>,
     format_context: crate::value::RuntimeFormatContext,
     evaluating_pure_trait_call: bool,
-}
-
-impl RuntimePureScalar {
-    fn default_for_output(output_type: RuntimePureOutputType) -> Result<Self, RuntimeEvalError> {
-        match output_type {
-            RuntimePureOutputType::Bool => Ok(Self::Bool(false)),
-            RuntimePureOutputType::I8 => Ok(Self::I8(0)),
-            RuntimePureOutputType::I16 => Ok(Self::I16(0)),
-            RuntimePureOutputType::I32 => Ok(Self::I32(0)),
-            RuntimePureOutputType::I64 => Ok(Self::I64(0)),
-            RuntimePureOutputType::I128 => Ok(Self::I128(0)),
-            RuntimePureOutputType::ISize => Ok(Self::ISize(0)),
-            RuntimePureOutputType::U8 => Ok(Self::U8(0)),
-            RuntimePureOutputType::U16 => Ok(Self::U16(0)),
-            RuntimePureOutputType::U32 => Ok(Self::U32(0)),
-            RuntimePureOutputType::U64 => Ok(Self::U64(0)),
-            RuntimePureOutputType::U128 => Ok(Self::U128(0)),
-            RuntimePureOutputType::USize => Ok(Self::USize(0)),
-            RuntimePureOutputType::F32 => Ok(Self::F32(0.0)),
-            RuntimePureOutputType::F64 => Ok(Self::F64(0.0)),
-            RuntimePureOutputType::Value => Err(RuntimeEvalError::UnsupportedPure {
-                name: "pure".to_owned(),
-                reason: "AOT scalar slots require a concrete scalar output type".to_owned(),
-            }),
-        }
-    }
-
-    const fn into_runtime_value(self) -> RuntimeValue {
-        match self {
-            Self::Bool(value) => RuntimeValue::Bool(value),
-            Self::I8(value) => RuntimeValue::i8(value),
-            Self::I16(value) => RuntimeValue::i16(value),
-            Self::I32(value) => RuntimeValue::i32(value),
-            Self::I64(value) => RuntimeValue::i64(value),
-            Self::I128(value) => RuntimeValue::i128(value),
-            Self::ISize(value) => RuntimeValue::isize(value),
-            Self::U8(value) => RuntimeValue::u8(value),
-            Self::U16(value) => RuntimeValue::u16(value),
-            Self::U32(value) => RuntimeValue::u32(value),
-            Self::U64(value) => RuntimeValue::u64(value),
-            Self::U128(value) => RuntimeValue::u128(value),
-            Self::USize(value) => RuntimeValue::usize(value),
-            Self::F32(value) => RuntimeValue::F32(value),
-            Self::F64(value) => RuntimeValue::F64(value),
-        }
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::Bool(value) => value.to_string(),
-            Self::I8(value) => value.to_string(),
-            Self::I16(value) => value.to_string(),
-            Self::I32(value) => value.to_string(),
-            Self::I64(value) | Self::ISize(value) => value.to_string(),
-            Self::I128(value) => value.to_string(),
-            Self::U8(value) => value.to_string(),
-            Self::U16(value) => value.to_string(),
-            Self::U32(value) => value.to_string(),
-            Self::U64(value) | Self::USize(value) => value.to_string(),
-            Self::U128(value) => value.to_string(),
-            Self::F32(value) => value.to_string(),
-            Self::F64(value) => value.to_string(),
-        }
-    }
-}
-
-fn runtime_value_as_scalar(value: &RuntimeValue) -> Option<RuntimePureScalar> {
-    match value {
-        RuntimeValue::Bool(value) => Some(RuntimePureScalar::Bool(*value)),
-        RuntimeValue::Int(value) => Some(runtime_int_as_scalar(*value)),
-        RuntimeValue::UInt(value) => Some(runtime_uint_as_scalar(*value)),
-        RuntimeValue::F32(value) => Some(RuntimePureScalar::F32(*value)),
-        RuntimeValue::F64(value) => Some(RuntimePureScalar::F64(*value)),
-        _ => None,
-    }
-}
-
-fn runtime_value_into_scalar(value: RuntimeValue) -> Result<RuntimePureScalar, RuntimeEvalError> {
-    match value {
-        RuntimeValue::Bool(value) => Ok(RuntimePureScalar::Bool(value)),
-        RuntimeValue::Int(value) => Ok(runtime_int_as_scalar(value)),
-        RuntimeValue::UInt(value) => Ok(runtime_uint_as_scalar(value)),
-        RuntimeValue::F32(value) => Ok(RuntimePureScalar::F32(value)),
-        RuntimeValue::F64(value) => Ok(RuntimePureScalar::F64(value)),
-        value => Err(RuntimeEvalError::ExpectedInt(runtime_value_label(&value))),
-    }
-}
-
-fn runtime_int_as_scalar(value: crate::value::RuntimeInt) -> RuntimePureScalar {
-    match value {
-        crate::value::RuntimeInt::I8(value) => RuntimePureScalar::I8(value),
-        crate::value::RuntimeInt::I16(value) => RuntimePureScalar::I16(value),
-        crate::value::RuntimeInt::I32(value) => RuntimePureScalar::I32(value),
-        crate::value::RuntimeInt::I64(value) => RuntimePureScalar::I64(value),
-        crate::value::RuntimeInt::I128(value) => RuntimePureScalar::I128(value),
-        crate::value::RuntimeInt::ISize(value) => RuntimePureScalar::ISize(value),
-    }
-}
-
-fn runtime_uint_as_scalar(value: crate::value::RuntimeUInt) -> RuntimePureScalar {
-    match value {
-        crate::value::RuntimeUInt::U8(value) => RuntimePureScalar::U8(value),
-        crate::value::RuntimeUInt::U16(value) => RuntimePureScalar::U16(value),
-        crate::value::RuntimeUInt::U32(value) => RuntimePureScalar::U32(value),
-        crate::value::RuntimeUInt::U64(value) => RuntimePureScalar::U64(value),
-        crate::value::RuntimeUInt::U128(value) => RuntimePureScalar::U128(value),
-        crate::value::RuntimeUInt::USize(value) => RuntimePureScalar::USize(value),
-    }
-}
-
-fn evaluate_scalar_unary(
-    op: RuntimeUnaryOp,
-    value: RuntimePureScalar,
-) -> Result<RuntimePureScalar, RuntimeEvalError> {
-    match (op, value) {
-        (RuntimeUnaryOp::Not, RuntimePureScalar::Bool(value)) => {
-            Ok(RuntimePureScalar::Bool(!value))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::I8(value)) => {
-            Ok(RuntimePureScalar::I8(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::I16(value)) => {
-            Ok(RuntimePureScalar::I16(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::I32(value)) => {
-            Ok(RuntimePureScalar::I32(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::I64(value)) => {
-            Ok(RuntimePureScalar::I64(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::I128(value)) => {
-            Ok(RuntimePureScalar::I128(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::ISize(value)) => {
-            Ok(RuntimePureScalar::ISize(value.wrapping_neg()))
-        }
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::F32(value)) => Ok(RuntimePureScalar::F32(-value)),
-        (RuntimeUnaryOp::Neg, RuntimePureScalar::F64(value)) => Ok(RuntimePureScalar::F64(-value)),
-        (
-            RuntimeUnaryOp::Neg,
-            value @ (RuntimePureScalar::U8(_)
-            | RuntimePureScalar::U16(_)
-            | RuntimePureScalar::U32(_)
-            | RuntimePureScalar::U64(_)
-            | RuntimePureScalar::U128(_)
-            | RuntimePureScalar::USize(_)),
-        ) => Err(RuntimeEvalError::UnsupportedUnary {
-            op: op.as_label(),
-            value: value.label(),
-        }),
-        (op, value) => Err(RuntimeEvalError::UnsupportedUnary {
-            op: op.as_label(),
-            value: value.label(),
-        }),
-    }
-}
-
-fn evaluate_scalar_binary(
-    lhs: RuntimePureScalar,
-    op: RuntimeBinaryOp,
-    rhs: RuntimePureScalar,
-) -> Result<RuntimePureScalar, RuntimeEvalError> {
-    match op {
-        RuntimeBinaryOp::Eq => Ok(RuntimePureScalar::Bool(lhs == rhs)),
-        RuntimeBinaryOp::Ne => Ok(RuntimePureScalar::Bool(lhs != rhs)),
-        RuntimeBinaryOp::And => match (lhs, rhs) {
-            (RuntimePureScalar::Bool(lhs), RuntimePureScalar::Bool(rhs)) => {
-                Ok(RuntimePureScalar::Bool(lhs && rhs))
-            }
-            (lhs, rhs) => Err(RuntimeEvalError::UnsupportedBinary {
-                op: op.as_label(),
-                lhs: lhs.label(),
-                rhs: rhs.label(),
-            }),
-        },
-        RuntimeBinaryOp::Or => match (lhs, rhs) {
-            (RuntimePureScalar::Bool(lhs), RuntimePureScalar::Bool(rhs)) => {
-                Ok(RuntimePureScalar::Bool(lhs || rhs))
-            }
-            (lhs, rhs) => Err(RuntimeEvalError::UnsupportedBinary {
-                op: op.as_label(),
-                lhs: lhs.label(),
-                rhs: rhs.label(),
-            }),
-        },
-        RuntimeBinaryOp::Lt | RuntimeBinaryOp::Le | RuntimeBinaryOp::Gt | RuntimeBinaryOp::Ge => {
-            evaluate_scalar_comparison(lhs, op, rhs)
-        }
-        RuntimeBinaryOp::Add
-        | RuntimeBinaryOp::Sub
-        | RuntimeBinaryOp::Mul
-        | RuntimeBinaryOp::Div
-        | RuntimeBinaryOp::Rem => evaluate_scalar_arithmetic(lhs, op, rhs),
-    }
-}
-
-fn evaluate_scalar_comparison(
-    lhs: RuntimePureScalar,
-    op: RuntimeBinaryOp,
-    rhs: RuntimePureScalar,
-) -> Result<RuntimePureScalar, RuntimeEvalError> {
-    match (lhs, rhs) {
-        (RuntimePureScalar::I8(lhs), RuntimePureScalar::I8(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::I16(lhs), RuntimePureScalar::I16(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::I32(lhs), RuntimePureScalar::I32(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::I64(lhs), RuntimePureScalar::I64(rhs))
-        | (RuntimePureScalar::ISize(lhs), RuntimePureScalar::ISize(rhs)) => Ok(
-            RuntimePureScalar::Bool(compare_scalar_ordered(&lhs, op, &rhs)),
-        ),
-        (RuntimePureScalar::I128(lhs), RuntimePureScalar::I128(rhs)) => Ok(
-            RuntimePureScalar::Bool(compare_scalar_ordered(&lhs, op, &rhs)),
-        ),
-        (RuntimePureScalar::U8(lhs), RuntimePureScalar::U8(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::U16(lhs), RuntimePureScalar::U16(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::U32(lhs), RuntimePureScalar::U32(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_ordered(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::U64(lhs), RuntimePureScalar::U64(rhs))
-        | (RuntimePureScalar::USize(lhs), RuntimePureScalar::USize(rhs)) => Ok(
-            RuntimePureScalar::Bool(compare_scalar_ordered(&lhs, op, &rhs)),
-        ),
-        (RuntimePureScalar::U128(lhs), RuntimePureScalar::U128(rhs)) => Ok(
-            RuntimePureScalar::Bool(compare_scalar_ordered(&lhs, op, &rhs)),
-        ),
-        (RuntimePureScalar::F32(lhs), RuntimePureScalar::F32(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_float(&lhs, op, &rhs),
-        )),
-        (RuntimePureScalar::F64(lhs), RuntimePureScalar::F64(rhs)) => Ok(RuntimePureScalar::Bool(
-            compare_scalar_float(&lhs, op, &rhs),
-        )),
-        (lhs, rhs) => Err(RuntimeEvalError::UnsupportedBinary {
-            op: op.as_label(),
-            lhs: lhs.label(),
-            rhs: rhs.label(),
-        }),
-    }
-}
-
-fn evaluate_scalar_arithmetic(
-    lhs: RuntimePureScalar,
-    op: RuntimeBinaryOp,
-    rhs: RuntimePureScalar,
-) -> Result<RuntimePureScalar, RuntimeEvalError> {
-    match (lhs, rhs) {
-        (RuntimePureScalar::I8(lhs), RuntimePureScalar::I8(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::I8)
-        }
-        (RuntimePureScalar::I16(lhs), RuntimePureScalar::I16(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::I16)
-        }
-        (RuntimePureScalar::I32(lhs), RuntimePureScalar::I32(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::I32)
-        }
-        (RuntimePureScalar::I64(lhs), RuntimePureScalar::I64(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::I64)
-        }
-        (RuntimePureScalar::I128(lhs), RuntimePureScalar::I128(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::I128)
-        }
-        (RuntimePureScalar::ISize(lhs), RuntimePureScalar::ISize(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::ISize)
-        }
-        (RuntimePureScalar::U8(lhs), RuntimePureScalar::U8(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::U8)
-        }
-        (RuntimePureScalar::U16(lhs), RuntimePureScalar::U16(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::U16)
-        }
-        (RuntimePureScalar::U32(lhs), RuntimePureScalar::U32(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::U32)
-        }
-        (RuntimePureScalar::U64(lhs), RuntimePureScalar::U64(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::U64)
-        }
-        (RuntimePureScalar::U128(lhs), RuntimePureScalar::U128(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::U128)
-        }
-        (RuntimePureScalar::USize(lhs), RuntimePureScalar::USize(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::USize)
-        }
-        (RuntimePureScalar::F32(lhs), RuntimePureScalar::F32(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::F32)
-        }
-        (RuntimePureScalar::F64(lhs), RuntimePureScalar::F64(rhs)) => {
-            evaluate_scalar_numeric(lhs, op, rhs).map(RuntimePureScalar::F64)
-        }
-        (lhs, rhs) => Err(RuntimeEvalError::UnsupportedBinary {
-            op: op.as_label(),
-            lhs: lhs.label(),
-            rhs: rhs.label(),
-        }),
-    }
-}
-
-fn compare_scalar_ordered<T: Ord>(lhs: &T, op: RuntimeBinaryOp, rhs: &T) -> bool {
-    match op {
-        RuntimeBinaryOp::Lt => lhs < rhs,
-        RuntimeBinaryOp::Le => lhs <= rhs,
-        RuntimeBinaryOp::Gt => lhs > rhs,
-        RuntimeBinaryOp::Ge => lhs >= rhs,
-        _ => unreachable!(),
-    }
-}
-
-fn compare_scalar_float<T: PartialOrd>(lhs: &T, op: RuntimeBinaryOp, rhs: &T) -> bool {
-    match op {
-        RuntimeBinaryOp::Lt => lhs < rhs,
-        RuntimeBinaryOp::Le => lhs <= rhs,
-        RuntimeBinaryOp::Gt => lhs > rhs,
-        RuntimeBinaryOp::Ge => lhs >= rhs,
-        _ => unreachable!(),
-    }
-}
-
-fn evaluate_scalar_numeric<T: crate::value::RuntimeDeterministicNumeric>(
-    lhs: T,
-    op: RuntimeBinaryOp,
-    rhs: T,
-) -> Result<T, RuntimeEvalError> {
-    evaluate_numeric_op(lhs, op, rhs)
 }
 
 struct PureScalarEvaluator<'a, T> {
@@ -1803,8 +1364,7 @@ impl<'a, T: Copy> PureScalarEvaluator<'a, T> {
 
     fn evaluate(&mut self, expr: &RuntimeExpr) -> Result<RuntimePureScalar, RuntimeEvalError> {
         match expr.kind() {
-            RuntimeExprKind::Value(value) => runtime_value_as_scalar(value)
-                .ok_or_else(|| RuntimeEvalError::ExpectedInt(runtime_value_label(value))),
+            RuntimeExprKind::Value(value) => RuntimePureScalar::try_from(value),
             RuntimeExprKind::Local(read) => {
                 if read.mode() != RuntimeLocalReadMode::Copy {
                     return Err(RuntimeEvalError::UnsupportedPure {
@@ -1833,11 +1393,11 @@ impl<'a, T: Copy> PureScalarEvaluator<'a, T> {
                 self.pop_scope();
                 result
             }
-            RuntimeExprKind::Unary { op, expr } => evaluate_scalar_unary(*op, self.evaluate(expr)?),
+            RuntimeExprKind::Unary { op, expr } => self.evaluate(expr)?.apply_unary(*op),
             RuntimeExprKind::Binary { lhs, op, rhs } => {
                 let lhs = self.evaluate(lhs)?;
                 let rhs = self.evaluate(rhs)?;
-                evaluate_scalar_binary(lhs, *op, rhs)
+                lhs.apply_binary(*op, rhs)
             }
             RuntimeExprKind::If {
                 condition,
@@ -2916,24 +2476,14 @@ impl<'a> PureEvaluator<'a> {
     ) -> Result<RuntimePureScalar, RuntimeEvalError> {
         self.stats.evaluated_exprs += 1;
         match expr.kind() {
-            RuntimeExprKind::Value(RuntimeValue::Bool(value)) => {
-                Ok(RuntimePureScalar::Bool(*value))
-            }
-            RuntimeExprKind::Value(RuntimeValue::Int(value)) => Ok(runtime_int_as_scalar(*value)),
-            RuntimeExprKind::Value(RuntimeValue::UInt(value)) => Ok(runtime_uint_as_scalar(*value)),
-            RuntimeExprKind::Value(RuntimeValue::F32(value)) => Ok(RuntimePureScalar::F32(*value)),
-            RuntimeExprKind::Value(RuntimeValue::F64(value)) => Ok(RuntimePureScalar::F64(*value)),
-            RuntimeExprKind::Local(read) => match self.env.read(read) {
-                Ok(value) => runtime_value_as_scalar(&value)
-                    .ok_or_else(|| RuntimeEvalError::ExpectedInt(runtime_value_label(&value))),
-                Err(error) => Err(error),
-            },
+            RuntimeExprKind::Value(value) => RuntimePureScalar::try_from(value),
+            RuntimeExprKind::Local(read) => RuntimePureScalar::try_from(&self.env.read(read)?),
             RuntimeExprKind::Let {
                 binding,
                 expr,
                 body,
             } => {
-                let value = self.evaluate_scalar_expr(expr)?.into_runtime_value();
+                let value = RuntimeValue::from(self.evaluate_scalar_expr(expr)?);
                 self.env.push_scope_with_capacity(1);
                 self.env.set(*binding, value);
                 let result = self.evaluate_scalar_expr(body);
@@ -2948,13 +2498,13 @@ impl<'a> PureEvaluator<'a> {
             }
             RuntimeExprKind::Unary { op, expr } => {
                 let value = self.evaluate_scalar_expr(expr)?;
-                evaluate_scalar_unary(*op, value)
+                value.apply_unary(*op)
             }
             RuntimeExprKind::Binary { lhs, op, rhs } => {
                 self.stats.evaluated_binary_ops += 1;
                 let lhs = self.evaluate_scalar_expr(lhs)?;
                 let rhs = self.evaluate_scalar_expr(rhs)?;
-                evaluate_scalar_binary(lhs, *op, rhs)
+                lhs.apply_binary(*op, rhs)
             }
             RuntimeExprKind::If {
                 condition,
@@ -2967,7 +2517,7 @@ impl<'a> PureEvaluator<'a> {
                     self.evaluate_scalar_expr(else_expr)
                 }
             }
-            _ => self.evaluate_expr(expr).and_then(runtime_value_into_scalar),
+            _ => RuntimePureScalar::try_from(&self.evaluate_expr(expr)?),
         }
     }
 
@@ -3033,26 +2583,6 @@ impl<'a> PureEvaluator<'a> {
     ) -> Result<RuntimeValue, RuntimeEvalError> {
         self.stats.evaluated_calls += 1;
         let args = self.evaluate_call_args(args)?;
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = evaluate_std_float_intrinsic(intrinsic, &args)?
-        {
-            return Ok(value);
-        }
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = evaluate_string_intrinsic(intrinsic, &args)?
-        {
-            return Ok(value);
-        }
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = evaluate_capacity_intrinsic(intrinsic, &args)?
-        {
-            return Ok(value);
-        }
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = evaluate_index_intrinsic(intrinsic, &args)?
-        {
-            return Ok(value);
-        }
         Self::evaluate_pure_call(callee, args)
     }
 
@@ -3061,89 +2591,12 @@ impl<'a> PureEvaluator<'a> {
         mut args: Vec<RuntimeValue>,
     ) -> Result<RuntimeValue, RuntimeEvalError> {
         if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = crate::value::evaluate_ownership_intrinsic(intrinsic, &mut args)?
+            && let Some(value) = intrinsic.evaluate_values(&mut args)?
         {
             return Ok(value);
         }
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(value) = crate::value::evaluate_collection_intrinsic(intrinsic, &mut args)?
-        {
-            return Ok(value);
-        }
-        if let Some(intrinsic) = callee.as_intrinsic()
-            && let Some(result) = evaluate_core_iterator_intrinsic(intrinsic, &mut args)
-        {
-            return result;
-        }
-        match (callee.as_intrinsic(), args.as_slice()) {
-            (Some(RuntimeIntrinsic::Add), [RuntimeValue::Int(lhs), RuntimeValue::Int(rhs)]) => {
-                evaluate_binary(
-                    RuntimeValue::Int(*lhs),
-                    RuntimeBinaryOp::Add,
-                    RuntimeValue::Int(*rhs),
-                )
-            }
-            (Some(RuntimeIntrinsic::CoreRange), _) => evaluate_core_range_intrinsic(&args),
-            (
-                Some(RuntimeIntrinsic::MathMatmulF32),
-                [RuntimeValue::MatrixF32(lhs), RuntimeValue::MatrixF32(rhs)],
-            ) => lhs
-                .matmul_scalar(rhs)
-                .map(RuntimeValue::matrix_f32)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
-            (
-                Some(RuntimeIntrinsic::MathMatrixAddF32),
-                [RuntimeValue::MatrixF32(lhs), RuntimeValue::MatrixF32(rhs)],
-            ) => lhs
-                .add_scalar(rhs)
-                .map(RuntimeValue::matrix_f32)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
-            (
-                Some(RuntimeIntrinsic::MathTensorAddF32),
-                [RuntimeValue::TensorF32(lhs), RuntimeValue::TensorF32(rhs)],
-            ) => lhs
-                .add_scalar(rhs)
-                .map(RuntimeValue::tensor_f32)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
-            (
-                Some(RuntimeIntrinsic::MathMatmulF64),
-                [RuntimeValue::MatrixF64(lhs), RuntimeValue::MatrixF64(rhs)],
-            ) => lhs
-                .matmul_scalar(rhs)
-                .map(RuntimeValue::matrix_f64)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
-            (
-                Some(RuntimeIntrinsic::MathMatrixAddF64),
-                [RuntimeValue::MatrixF64(lhs), RuntimeValue::MatrixF64(rhs)],
-            ) => lhs
-                .add_scalar(rhs)
-                .map(RuntimeValue::matrix_f64)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
-            (
-                Some(RuntimeIntrinsic::MathTensorAddF64),
-                [RuntimeValue::TensorF64(lhs), RuntimeValue::TensorF64(rhs)],
-            ) => lhs
-                .add_scalar(rhs)
-                .map(RuntimeValue::tensor_f64)
-                .map_err(|error| RuntimeEvalError::UnsupportedPure {
-                    name: callee.as_label().to_owned(),
-                    reason: error.to_string(),
-                }),
+        match callee.as_intrinsic() {
+            Some(RuntimeIntrinsic::Math(id)) => id.evaluate(&args, &mut crate::math::ScalarMath),
             _ => Err(RuntimeEvalError::UnsupportedPure {
                 name: callee.as_label().to_owned(),
                 reason: "call is not registered as a pure helper".to_owned(),

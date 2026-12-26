@@ -1,5 +1,6 @@
+use crate::BundleAwbcEncoding;
 use crate::character_dialogue_generation::{
-    RuntimeGeneration, decode_section as decode_character_dialogue_generation_section,
+    decode_section as decode_character_dialogue_generation_section,
     encode_section as encode_character_dialogue_generation_section,
 };
 use crate::container::{
@@ -9,7 +10,6 @@ use crate::container::{
 };
 use crate::fx_definitions::FxDefinitions;
 use crate::patch::PatchMaterializedTarget;
-use crate::product_awbc::ProductExecutablePayload;
 use crate::resource_codec::runtime::{
     AdapterRequirementsSection as CompactAdapterRequirementsSection,
     EntrypointsSection as CompactEntrypointsSection,
@@ -39,6 +39,7 @@ use std::sync::Arc;
 mod source_projection;
 mod style_cross_section;
 use source_projection::validate_view_sources;
+pub use style_cross_section::StyleCrossSectionReferenceError;
 use style_cross_section::{validate_style_bundle_view, validate_style_section_inputs};
 
 const AWFB_SECTION_SCHEMA_VERSION: u32 = 1;
@@ -132,46 +133,45 @@ impl BundleArtifact {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct ProductManifest {
+struct ProductManifest<Payload = BundleAwbcEncoding> {
     schema_version: u32,
     bundle_kind: BundleKind,
-    executable_payload: ProductExecutablePayload,
+    #[serde(default)]
+    executable_payload: Payload,
     manifest: BundleManifest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<AgentArtifactManifest>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ProductExecutablePayloadProbe {
-    #[serde(default)]
-    executable_payload: ProductExecutablePayloadField,
+// Missing is distinct from an explicit null or a malformed discriminator.
+#[derive(Default)]
+struct PayloadName(Option<String>);
+
+impl<'de> Deserialize<'de> for PayloadName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|name| Self(Some(name)))
+    }
 }
 
-#[derive(Debug, Default)]
-enum ProductExecutablePayloadField {
-    #[default]
-    Missing,
-    Present(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for ProductExecutablePayloadField {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        serde_json::Value::deserialize(deserializer).map(Self::Present)
+impl From<&ArcweftBundle> for ProductManifest {
+    fn from(bundle: &ArcweftBundle) -> Self {
+        Self {
+            schema_version: bundle.schema_version,
+            bundle_kind: bundle.bundle_kind,
+            executable_payload: bundle.product_awbc.encoding,
+            manifest: bundle.manifest.clone(),
+            agent: bundle.agent.clone(),
+        }
     }
 }
 
 pub(crate) fn to_awfb_bytes(bundle: &ArcweftBundle) -> Result<Vec<u8>, BundleCodecError> {
-    let product_manifest = ProductManifest {
-        schema_version: bundle.schema_version,
-        bundle_kind: bundle.bundle_kind,
-        executable_payload: ProductExecutablePayload::AwbcV1,
-        manifest: bundle.manifest.clone(),
-        agent: bundle.agent.clone(),
-    };
-    let manifest = encode_json(&product_manifest)?;
+    let manifest = encode_json(&ProductManifest::from(bundle))?;
+    let sections = product_section_inputs(bundle)?;
+    encode_bundle(container_kind(bundle.bundle_kind), &manifest, sections).map_err(Into::into)
+}
+
+fn product_section_inputs(bundle: &ArcweftBundle) -> Result<Vec<SectionInput>, BundleCodecError> {
     let sections = vec![
         required_section(
             BundleSectionKind::ProgramBytecode,
@@ -180,41 +180,29 @@ pub(crate) fn to_awfb_bytes(bundle: &ArcweftBundle) -> Result<Vec<u8>, BundleCod
         required_section(
             BundleSectionKind::RuntimeTypes,
             CompactRuntimeTypesSection::from_bundle(bundle)
-                .and_then(|section| section.encode_canonical_section())
-                .map_err(|error| compact_encode_error(&error))?,
+                .and_then(|section| section.encode_canonical_section())?,
         ),
         required_section(
             BundleSectionKind::Entrypoints,
             CompactEntrypointsSection::from_bundle(bundle)
-                .and_then(|section| section.encode_canonical_section())
-                .map_err(|error| compact_encode_error(&error))?,
+                .and_then(|section| section.encode_canonical_section())?,
         ),
         required_section(
             BundleSectionKind::AdapterRequirements,
             CompactAdapterRequirementsSection::from_bundle(bundle)
-                .and_then(|section| section.encode_canonical_section())
-                .map_err(|error| compact_encode_error(&error))?,
+                .and_then(|section| section.encode_canonical_section())?,
         ),
         required_section(
             BundleSectionKind::ContentCatalog,
-            CompactContentCatalogSection::from_bundle(bundle)
-                .encode_canonical_section()
-                .map_err(|error| compact_encode_error(&error))?,
+            CompactContentCatalogSection::from_bundle(bundle).encode_canonical_section()?,
         ),
         optional_section(
             BundleSectionKind::DisplayCatalog,
-            CompactDisplayCatalogSection::from_bundle(bundle)
-                .encode_canonical_section()
-                .map_err(|error| compact_encode_error(&error))?,
+            CompactDisplayCatalogSection::from_bundle(bundle).encode_canonical_section()?,
         ),
         optional_section(
             BundleSectionKind::SourceMap,
-            bundle
-                .source_map
-                .encode_canonical_section()
-                .map_err(|error| BundleCodecError::EncodeAwfb {
-                    message: error.to_string(),
-                })?,
+            bundle.source_map.encode_canonical_section()?,
         ),
     ]
     .into_iter()
@@ -222,24 +210,38 @@ pub(crate) fn to_awfb_bytes(bundle: &ArcweftBundle) -> Result<Vec<u8>, BundleCod
     .chain(optional_audio_graph_section(bundle)?)
     .chain(optional_locale_catalog_section(bundle)?)
     .chain(optional_character_dialogue_generation_section(bundle)?)
-    .chain(optional_view_program_section(bundle)?)
-    .chain(optional_view_style_section(bundle)?)
-    .chain(optional_view_text_section(bundle)?)
-    .chain(optional_view_input_section(bundle)?)
-    .chain(optional_view_theme_section(bundle)?)
+    .chain(encode_optional_section(
+        BundleSectionKind::ViewProgram,
+        bundle.view_program.as_ref(),
+        ViewProgramResource::encode_canonical_section,
+    )?)
+    .chain(encode_optional_section(
+        BundleSectionKind::ViewStyle,
+        bundle.view_style.as_ref(),
+        ViewStyleResource::encode_canonical_section,
+    )?)
+    .chain(encode_optional_section(
+        BundleSectionKind::ViewText,
+        bundle.view_text.as_ref(),
+        ViewTextResource::encode_canonical_section,
+    )?)
+    .chain(encode_optional_section(
+        BundleSectionKind::ViewInput,
+        bundle.view_input.as_ref(),
+        ViewInputResource::encode_canonical_section,
+    )?)
+    .chain(encode_optional_section(
+        BundleSectionKind::ViewTheme,
+        bundle.view_theme.as_ref(),
+        ViewThemeResource::encode_canonical_section,
+    )?)
     .chain(optional_fx_definitions_section(bundle)?)
     .chain(optional_resource_type_manifests_section(bundle)?)
     .collect::<Vec<_>>();
-    validate_style_section_inputs(bundle.view_style.as_ref(), &sections).map_err(|error| {
-        BundleCodecError::EncodeAwfb {
-            message: error.to_string(),
-        }
-    })?;
-    encode_bundle(container_kind(bundle.bundle_kind), &manifest, sections).map_err(|error| {
-        BundleCodecError::EncodeAwfb {
-            message: error.to_string(),
-        }
-    })
+    validate_style_section_inputs(bundle.view_style.as_ref(), &sections)
+        .map_err(|error| BundleCodecError::EncodeStyleReference(Box::new(error)))?;
+
+    Ok(sections)
 }
 
 pub(crate) fn from_awfb_slice(bytes: &[u8]) -> Result<ArcweftBundle, BundleCodecError> {
@@ -270,9 +272,7 @@ pub(crate) fn from_awfb_slice_with_external_sections_and_resource_types(
 }
 
 fn parse_product_container(bytes: &[u8]) -> Result<BundleView<'_>, BundleCodecError> {
-    BundleView::parse(bytes, ReadBudget::default()).map_err(|error| BundleCodecError::DecodeAwfb {
-        message: error.to_string(),
-    })
+    BundleView::parse(bytes, ReadBudget::default()).map_err(Into::into)
 }
 
 fn decode_product(
@@ -292,58 +292,103 @@ fn decode_product(
             message: "container kind does not match product manifest bundle kind".to_owned(),
         });
     }
-    let product_awbc = required_product_awbc_bytes(view, external_sections)
-        .and_then(|bytes| BundleAwbcProgram::decode_product_section(&bytes))?;
-    let runtime_types = required_runtime_types(view, external_sections)?;
-    runtime_types
-        .validate_awbc(product_awbc.program())
-        .map_err(|error| compact_decode_error(&error))?;
-    let entrypoints = required_entrypoints(view, external_sections)?;
-    entrypoints
-        .validate_manifest(&product_manifest.manifest)
-        .and_then(|()| entrypoints.validate_awbc(product_awbc.program()))
-        .map_err(|error| compact_decode_error(&error))?;
-    let adapters = required_adapter_requirements(view, external_sections)?;
-    let content = required_content_catalog(view, external_sections)?;
-    let character_presentation = optional_locale_catalog(view, external_sections)?;
-    let (character_dialogue_generation, character_packages) =
-        optional_character_dialogue_generation(
-            view,
-            external_sections,
-            &product_awbc.program_owner(),
-        )?
-        .unwrap_or((None, Vec::new()));
+    let sections = ProductSections {
+        view,
+        external_sections,
+    };
+    let product_awbc = match product_manifest.executable_payload {
+        BundleAwbcEncoding::AwbcV1 => sections.required(
+            BundleSectionKind::ProgramBytecode,
+            BundleAwbcProgram::decode_product_section,
+        )?,
+    };
+    let runtime_types = sections.required(
+        BundleSectionKind::RuntimeTypes,
+        CompactRuntimeTypesSection::decode_canonical_section,
+    )?;
+    runtime_types.validate_awbc(product_awbc.program())?;
+    let entrypoints = sections.required(
+        BundleSectionKind::Entrypoints,
+        CompactEntrypointsSection::decode_canonical_section,
+    )?;
+    entrypoints.validate_manifest(&product_manifest.manifest)?;
+    entrypoints.validate_awbc(product_awbc.program())?;
+    let adapters = sections.required(
+        BundleSectionKind::AdapterRequirements,
+        CompactAdapterRequirementsSection::decode_canonical_section,
+    )?;
+    let content = sections.required(
+        BundleSectionKind::ContentCatalog,
+        CompactContentCatalogSection::decode_canonical_section,
+    )?;
+    let character_presentation = sections.optional(
+        BundleSectionKind::LocaleCatalog,
+        CharacterPresentationCatalogSection::decode_canonical,
+    )?;
+    let (character_dialogue_generation, character_packages) = sections
+        .optional(BundleSectionKind::CharacterDialogueGeneration, |bytes| {
+            decode_character_dialogue_generation_section(bytes, &product_awbc.program_owner())
+        })?
+        .unwrap_or_default();
     if content.dialogue_content.records().is_empty() != character_presentation.is_none() {
         return Err(BundleCodecError::DecodeAwfb {
             message: "AWFB dialogue content and LocaleCatalog presence disagree".to_owned(),
         });
     }
-    let assets = optional_asset_catalog(view, external_sections)?.unwrap_or_default();
-    let display = required_display_catalog(view, external_sections)?;
-    let source_map = optional_source_map(view, external_sections)?.ok_or_else(|| {
-        BundleCodecError::DecodeAwfb {
-            message: "AWFB bundle is missing its canonical SourceMap section".to_owned(),
-        }
-    })?;
-    let view_program = optional_view_program(view, external_sections)?;
-    let view_style = optional_view_style(view, external_sections)?;
+    let assets = sections
+        .optional(
+            BundleSectionKind::AssetCatalog,
+            CompactAssetCatalogSection::decode_canonical_section,
+        )?
+        .unwrap_or_default();
+    let display = sections.required(
+        BundleSectionKind::DisplayCatalog,
+        CompactDisplayCatalogSection::decode_canonical_section,
+    )?;
+    let source_map = sections.required(
+        BundleSectionKind::SourceMap,
+        SourceMapSection::decode_canonical_section,
+    )?;
+    let view_program = sections.optional(
+        BundleSectionKind::ViewProgram,
+        ViewProgramResource::decode_canonical_section,
+    )?;
+    let view_style = sections.optional(
+        BundleSectionKind::ViewStyle,
+        ViewStyleResource::decode_canonical_section,
+    )?;
     validate_view_sources(
         view_program.as_ref(),
         view_style.as_ref(),
         Some(&source_map),
     )?;
-    let audio = optional_audio_graph(view, external_sections)?.map(|section| section.graph);
-    let view_text = optional_view_text(view, external_sections)?;
-    let view_input = optional_view_input(view, external_sections)?;
-    let view_theme = optional_view_theme(view, external_sections)?;
-    let fx_definitions = optional_fx_definitions(view, external_sections)?.unwrap_or_default();
-    let resource_type_manifests =
-        optional_resource_type_manifests(view, external_sections, base_resource_types)?;
-    validate_style_bundle_view(view_style.as_ref(), view, external_sections).map_err(|error| {
-        BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        }
-    })?;
+    let audio = sections
+        .optional(
+            BundleSectionKind::AudioGraph,
+            CompactAudioGraphSection::decode_canonical_section,
+        )?
+        .map(|section| section.graph);
+    let view_text = sections.optional(
+        BundleSectionKind::ViewText,
+        ViewTextResource::decode_canonical_section,
+    )?;
+    let view_input = sections.optional(
+        BundleSectionKind::ViewInput,
+        ViewInputResource::decode_canonical_section,
+    )?;
+    let view_theme = sections.optional(
+        BundleSectionKind::ViewTheme,
+        ViewThemeResource::decode_canonical_section,
+    )?;
+    let fx_definitions = sections
+        .optional(
+            BundleSectionKind::FxDefinitions,
+            FxDefinitions::decode_canonical_section,
+        )?
+        .unwrap_or_default();
+    let resource_type_manifests = sections.resource_type_manifests(base_resource_types)?;
+    validate_style_bundle_view(view_style.as_ref(), view, external_sections)
+        .map_err(|error| BundleCodecError::DecodeStyleReference(Box::new(error)))?;
 
     let bundle = ArcweftBundle {
         schema_version: product_manifest.schema_version,
@@ -388,86 +433,89 @@ fn optional_resource_type_manifests_section(
         })
 }
 
-fn optional_resource_type_manifests(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-    base: Option<&ResourceTypeRegistry>,
-) -> Result<Option<arcweft_resource_manifest::PublishedResourceTypeManifestSetV1>, BundleCodecError>
-{
-    let mut matches = view.sections().iter().filter(|descriptor| {
-        descriptor.known_kind() == Some(BundleSectionKind::ResourceTypeManifests)
-    });
-    let Some(descriptor) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: "AWFB bundle contains multiple ResourceTypeManifests sections".to_owned(),
-        });
+/// Product sections are singletons by kind, even when distinct descriptors
+/// have different IDs. Embedded and fetched payloads share the same checks.
+struct ProductSections<'a> {
+    view: &'a BundleView<'a>,
+    external_sections: &'a [ExternalSectionPayload],
+}
+
+impl ProductSections<'_> {
+    fn descriptor(
+        &self,
+        kind: BundleSectionKind,
+    ) -> Result<Option<&crate::container::SectionDescriptor>, BundleCodecError> {
+        let mut matches = self
+            .view
+            .sections()
+            .iter()
+            .filter(|entry| entry.known_kind() == Some(kind));
+        let descriptor = matches.next();
+        if matches.next().is_some() {
+            return Err(BundleCodecError::DuplicateSection(kind));
+        }
+        Ok(descriptor)
     }
-    if !descriptor.required()
-        || descriptor.schema_version() != RESOURCE_TYPE_MANIFESTS_SECTION_SCHEMA
-    {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: "AWFB ResourceTypeManifests section must be required schema 1".to_owned(),
-        });
+
+    fn bytes(&self, kind: BundleSectionKind, id: SectionId) -> Result<Vec<u8>, BundleCodecError> {
+        self.view
+            .decoded_section_with_external_payloads(id, self.external_sections)?
+            .ok_or(BundleCodecError::MissingSection(kind))
     }
-    let base = base.ok_or_else(|| BundleCodecError::DecodeAwfb {
-        message: "AWFB ResourceTypeManifests section requires an explicit engine base registry"
-            .to_owned(),
-    })?;
-    let bytes = view
-        .decoded_section_with_external_payloads(descriptor.id(), external_sections)
-        .map_err(|error| BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        })?
-        .ok_or_else(|| BundleCodecError::DecodeAwfb {
-            message: "AWFB ResourceTypeManifests section is external and unavailable".to_owned(),
+
+    fn required<T, E: Into<BundleCodecError>>(
+        &self,
+        kind: BundleSectionKind,
+        decode: impl FnOnce(&[u8]) -> Result<T, E>,
+    ) -> Result<T, BundleCodecError> {
+        self.optional(kind, decode)?
+            .ok_or(BundleCodecError::MissingSection(kind))
+    }
+
+    fn optional<T, E: Into<BundleCodecError>>(
+        &self,
+        kind: BundleSectionKind,
+        decode: impl FnOnce(&[u8]) -> Result<T, E>,
+    ) -> Result<Option<T>, BundleCodecError> {
+        let Some(descriptor) = self.descriptor(kind)? else {
+            return Ok(None);
+        };
+        let bytes = self.bytes(kind, descriptor.id())?;
+        decode(&bytes).map(Some).map_err(Into::into)
+    }
+
+    fn resource_type_manifests(
+        &self,
+        base: Option<&ResourceTypeRegistry>,
+    ) -> Result<
+        Option<arcweft_resource_manifest::PublishedResourceTypeManifestSetV1>,
+        BundleCodecError,
+    > {
+        let kind = BundleSectionKind::ResourceTypeManifests;
+        let Some(descriptor) = self.descriptor(kind)? else {
+            return Ok(None);
+        };
+        if !descriptor.required()
+            || descriptor.schema_version() != RESOURCE_TYPE_MANIFESTS_SECTION_SCHEMA
+        {
+            return Err(BundleCodecError::DecodeAwfb {
+                message: "AWFB ResourceTypeManifests section must be required schema 1".to_owned(),
+            });
+        }
+        let base = base.ok_or_else(|| BundleCodecError::DecodeAwfb {
+            message: "AWFB ResourceTypeManifests section requires an explicit engine base registry"
+                .to_owned(),
         })?;
-    decode_resource_type_manifest_section_v1(
-        &bytes,
-        base,
-        ResourceManifestDecodeLimits::PRODUCTION,
-        ResourceManifestPublicationLimits::PRODUCTION,
-    )
-    .map(Some)
-    .map_err(BundleCodecError::from)
-}
-
-fn required_runtime_types(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<CompactRuntimeTypesSection, BundleCodecError> {
-    required_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::RuntimeTypes,
-        CompactRuntimeTypesSection::decode_canonical_section,
-    )
-}
-
-fn required_entrypoints(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<CompactEntrypointsSection, BundleCodecError> {
-    required_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::Entrypoints,
-        CompactEntrypointsSection::decode_canonical_section,
-    )
-}
-
-fn required_adapter_requirements(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<CompactAdapterRequirementsSection, BundleCodecError> {
-    required_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::AdapterRequirements,
-        CompactAdapterRequirementsSection::decode_canonical_section,
-    )
+        let bytes = self.bytes(kind, descriptor.id())?;
+        decode_resource_type_manifest_section_v1(
+            &bytes,
+            base,
+            ResourceManifestDecodeLimits::PRODUCTION,
+            ResourceManifestPublicationLimits::PRODUCTION,
+        )
+        .map(Some)
+        .map_err(BundleCodecError::from)
+    }
 }
 
 fn optional_asset_catalog_section(
@@ -477,26 +525,24 @@ fn optional_asset_catalog_section(
     if section.is_empty() {
         return Ok(None);
     }
-    section
-        .encode_canonical_section()
-        .map_err(|error| compact_encode_error(&error))
-        .map(|bytes| Some(optional_section(BundleSectionKind::AssetCatalog, bytes)))
+    Ok(Some(optional_section(
+        BundleSectionKind::AssetCatalog,
+        section.encode_canonical_section()?,
+    )))
 }
 
 fn optional_audio_graph_section(
     bundle: &ArcweftBundle,
 ) -> Result<Option<SectionInput>, BundleCodecError> {
-    bundle
-        .audio
-        .clone()
-        .map(CompactAudioGraphSection::from_graph)
-        .map(|section| {
-            section
-                .encode_canonical_section()
-                .map_err(|error| compact_encode_error(&error))
-                .map(|bytes| optional_section(BundleSectionKind::AudioGraph, bytes))
-        })
-        .transpose()
+    encode_optional_section(
+        BundleSectionKind::AudioGraph,
+        bundle
+            .audio
+            .clone()
+            .map(CompactAudioGraphSection::from_graph)
+            .as_ref(),
+        CompactAudioGraphSection::encode_canonical_section,
+    )
 }
 
 fn optional_locale_catalog_section(
@@ -517,11 +563,10 @@ fn optional_locale_catalog_section(
             .ok_or_else(|| BundleCodecError::EncodeAwfb {
                 message: "executable dialogue content requires LocaleCatalog".to_owned(),
             })?;
-    CharacterPresentationCatalogSection::encode_canonical(catalog)
-        .map(|bytes| Some(optional_section(BundleSectionKind::LocaleCatalog, bytes)))
-        .map_err(|error| BundleCodecError::EncodeAwfb {
-            message: error.to_string(),
-        })
+    Ok(Some(optional_section(
+        BundleSectionKind::LocaleCatalog,
+        CharacterPresentationCatalogSection::encode_canonical(catalog)?,
+    )))
 }
 
 fn optional_character_dialogue_generation_section(
@@ -541,344 +586,23 @@ fn optional_character_dialogue_generation_section(
     )))
 }
 
-fn optional_character_dialogue_generation(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-    owner: &arcweft_core::task::RuntimeProgramOwner,
-) -> Result<
-    Option<(
-        Option<RuntimeGeneration>,
-        Vec<crate::character_package::BundleCharacterPackage>,
-    )>,
-    BundleCodecError,
-> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::CharacterDialogueGeneration,
-        |bytes| decode_character_dialogue_generation_section(bytes, owner),
-    )
-}
-
-fn optional_view_program_section(
-    bundle: &ArcweftBundle,
-) -> Result<Option<SectionInput>, BundleCodecError> {
-    optional_view_section(
-        BundleSectionKind::ViewProgram,
-        bundle
-            .view_program
-            .as_ref()
-            .map(ViewProgramResource::encode_canonical_section),
-    )
-}
-
-fn optional_view_style_section(
-    bundle: &ArcweftBundle,
-) -> Result<Option<SectionInput>, BundleCodecError> {
-    optional_view_section(
-        BundleSectionKind::ViewStyle,
-        bundle
-            .view_style
-            .as_ref()
-            .map(ViewStyleResource::encode_canonical_section),
-    )
-}
-
-fn optional_view_text_section(
-    bundle: &ArcweftBundle,
-) -> Result<Option<SectionInput>, BundleCodecError> {
-    optional_view_section(
-        BundleSectionKind::ViewText,
-        bundle
-            .view_text
-            .as_ref()
-            .map(ViewTextResource::encode_canonical_section),
-    )
-}
-
-fn optional_view_input_section(
-    bundle: &ArcweftBundle,
-) -> Result<Option<SectionInput>, BundleCodecError> {
-    optional_view_section(
-        BundleSectionKind::ViewInput,
-        bundle
-            .view_input
-            .as_ref()
-            .map(ViewInputResource::encode_canonical_section),
-    )
-}
-
-fn optional_view_theme_section(
-    bundle: &ArcweftBundle,
-) -> Result<Option<SectionInput>, BundleCodecError> {
-    optional_view_section(
-        BundleSectionKind::ViewTheme,
-        bundle
-            .view_theme
-            .as_ref()
-            .map(ViewThemeResource::encode_canonical_section),
-    )
-}
-
 fn optional_fx_definitions_section(
     bundle: &ArcweftBundle,
 ) -> Result<Option<SectionInput>, BundleCodecError> {
-    if bundle.fx_definitions.is_empty() {
-        return Ok(None);
-    }
-    bundle
-        .fx_definitions
-        .encode_canonical_section()
-        .map(|bytes| optional_section(BundleSectionKind::FxDefinitions, bytes))
-        .map(Some)
-        .map_err(|source| BundleCodecError::EncodeAwfb {
-            message: source.to_string(),
-        })
+    encode_optional_section(
+        BundleSectionKind::FxDefinitions,
+        (!bundle.fx_definitions.is_empty()).then_some(&bundle.fx_definitions),
+        FxDefinitions::encode_canonical_section,
+    )
 }
 
-fn optional_view_section(
+fn encode_optional_section<T, E: Into<BundleCodecError>>(
     kind: BundleSectionKind,
-    encode: Option<Result<Vec<u8>, crate::resource_codec::SectionCodecError>>,
+    value: Option<&T>,
+    encode: impl FnOnce(&T) -> Result<Vec<u8>, E>,
 ) -> Result<Option<SectionInput>, BundleCodecError> {
-    encode
-        .transpose()
-        .map_err(|error| compact_encode_error(&error))
-        .map(|bytes| bytes.map(|bytes| optional_section(kind, bytes)))
-}
-
-fn required_content_catalog(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<CompactContentCatalogSection, BundleCodecError> {
-    required_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ContentCatalog,
-        CompactContentCatalogSection::decode_canonical_section,
-    )
-}
-
-fn optional_asset_catalog(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<CompactAssetCatalogSection>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::AssetCatalog,
-        CompactAssetCatalogSection::decode_canonical_section,
-    )
-}
-
-fn optional_locale_catalog(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<
-    Option<arcweft_character::presentation_name::CharacterPresentationCatalogData>,
-    BundleCodecError,
-> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::LocaleCatalog,
-        CharacterPresentationCatalogSection::decode_canonical,
-    )
-}
-
-fn required_display_catalog(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<CompactDisplayCatalogSection, BundleCodecError> {
-    required_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::DisplayCatalog,
-        CompactDisplayCatalogSection::decode_canonical_section,
-    )
-}
-
-fn optional_source_map(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<SourceMapSection>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::SourceMap,
-        SourceMapSection::decode_canonical_section,
-    )
-}
-
-fn optional_audio_graph(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<CompactAudioGraphSection>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::AudioGraph,
-        CompactAudioGraphSection::decode_canonical_section,
-    )
-}
-
-fn optional_view_program(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<ViewProgramResource>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ViewProgram,
-        ViewProgramResource::decode_canonical_section,
-    )
-}
-
-fn optional_view_style(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<ViewStyleResource>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ViewStyle,
-        ViewStyleResource::decode_canonical_section,
-    )
-}
-
-fn optional_view_text(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<ViewTextResource>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ViewText,
-        ViewTextResource::decode_canonical_section,
-    )
-}
-
-fn optional_view_input(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<ViewInputResource>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ViewInput,
-        ViewInputResource::decode_canonical_section,
-    )
-}
-
-fn optional_view_theme(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<ViewThemeResource>, BundleCodecError> {
-    optional_compact_payload(
-        view,
-        external_sections,
-        BundleSectionKind::ViewTheme,
-        ViewThemeResource::decode_canonical_section,
-    )
-}
-
-fn optional_fx_definitions(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Option<FxDefinitions>, BundleCodecError> {
-    let mut matches = view
-        .sections()
-        .iter()
-        .filter(|descriptor| descriptor.known_kind() == Some(BundleSectionKind::FxDefinitions));
-    let Some(descriptor) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: "AWFB bundle contains multiple FxDefinitions sections".to_owned(),
-        });
-    }
-    let bytes = view
-        .decoded_section_with_external_payloads(descriptor.id(), external_sections)
-        .map_err(|source| BundleCodecError::DecodeAwfb {
-            message: source.to_string(),
-        })?
-        .ok_or_else(|| BundleCodecError::DecodeAwfb {
-            message: "AWFB FxDefinitions section is external and cannot be decoded inline"
-                .to_owned(),
-        })?;
-    FxDefinitions::decode_canonical_section(&bytes)
-        .map(Some)
-        .map_err(|source| BundleCodecError::DecodeAwfb {
-            message: source.to_string(),
-        })
-}
-
-fn required_compact_payload<T>(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-    kind: BundleSectionKind,
-    decode: fn(&[u8]) -> Result<T, crate::resource_codec::SectionCodecError>,
-) -> Result<T, BundleCodecError> {
-    let descriptor = required_descriptor(view, kind)?;
-    let bytes = view
-        .decoded_section_with_external_payloads(descriptor.id(), external_sections)
-        .map_err(|error| BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        })?
-        .ok_or_else(|| BundleCodecError::DecodeAwfb {
-            message: format!("AWFB {kind:?} section is external and cannot be decoded inline"),
-        })?;
-    decode(&bytes).map_err(|error| compact_decode_error(&error))
-}
-
-fn optional_compact_payload<T, E>(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-    kind: BundleSectionKind,
-    decode: impl FnOnce(&[u8]) -> Result<T, E>,
-) -> Result<Option<T>, BundleCodecError>
-where
-    E: std::fmt::Display,
-{
-    let mut matches = view
-        .sections()
-        .iter()
-        .filter(|descriptor| descriptor.known_kind() == Some(kind));
-    let Some(descriptor) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: format!("AWFB bundle contains multiple {kind:?} sections"),
-        });
-    }
-    let Some(bytes) = view
-        .decoded_section_with_external_payloads(descriptor.id(), external_sections)
-        .map_err(|error| BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        })?
-    else {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: format!("AWFB {kind:?} section is external and cannot be decoded inline"),
-        });
-    };
-    decode(&bytes)
-        .map(Some)
-        .map_err(|error| BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        })
-}
-
-fn compact_encode_error(error: &crate::resource_codec::SectionCodecError) -> BundleCodecError {
-    BundleCodecError::EncodeAwfb {
-        message: error.to_string(),
-    }
-}
-
-fn compact_decode_error(error: &crate::resource_codec::SectionCodecError) -> BundleCodecError {
-    BundleCodecError::DecodeAwfb {
-        message: error.to_string(),
-    }
+    let bytes = value.map(encode).transpose().map_err(Into::into)?;
+    Ok(bytes.map(|bytes| optional_section(kind, bytes)))
 }
 
 fn required_section(kind: BundleSectionKind, bytes: Vec<u8>) -> SectionInput {
@@ -903,81 +627,29 @@ fn optional_section(kind: BundleSectionKind, bytes: Vec<u8>) -> SectionInput {
     )
 }
 
-fn required_product_awbc_bytes(
-    view: &BundleView<'_>,
-    external_sections: &[ExternalSectionPayload],
-) -> Result<Vec<u8>, BundleCodecError> {
-    let descriptor =
-        required_descriptor(view, BundleSectionKind::ProgramBytecode).map_err(|error| {
-            BundleCodecError::DecodeAwfb {
-                message: error.to_string(),
-            }
-        })?;
-    view.decoded_section_with_external_payloads(descriptor.id(), external_sections)
-        .map_err(|error| BundleCodecError::DecodeAwfb {
-            message: error.to_string(),
-        })?
-        .ok_or_else(|| BundleCodecError::DecodeAwfb {
-            message: "AWFB ProgramBytecode section is external and cannot be decoded inline"
-                .to_owned(),
-        })
-}
-
-fn required_descriptor<'a>(
-    view: &'a BundleView<'_>,
-    kind: BundleSectionKind,
-) -> Result<&'a crate::container::SectionDescriptor, BundleCodecError> {
-    let mut matches = view
-        .sections()
-        .iter()
-        .filter(|descriptor| descriptor.known_kind() == Some(kind));
-    let Some(descriptor) = matches.next() else {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: format!("AWFB bundle is missing required {kind:?} section"),
-        });
-    };
-    if matches.next().is_some() {
-        return Err(BundleCodecError::DecodeAwfb {
-            message: format!("AWFB bundle contains multiple {kind:?} sections"),
-        });
-    }
-    Ok(descriptor)
-}
-
 fn encode_json<T>(value: &T) -> Result<Vec<u8>, BundleCodecError>
 where
     T: Serialize,
 {
-    serde_json::to_vec(value).map_err(|error| BundleCodecError::EncodeAwfb {
-        message: error.to_string(),
-    })
-}
-
-fn decode_json<T>(bytes: &[u8]) -> Result<T, BundleCodecError>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    serde_json::from_slice(bytes).map_err(|error| BundleCodecError::DecodeAwfb {
-        message: error.to_string(),
-    })
+    serde_json::to_vec(value).map_err(BundleCodecError::EncodeManifest)
 }
 
 fn decode_product_manifest(bytes: &[u8]) -> Result<ProductManifest, BundleCodecError> {
-    let probe = decode_json::<ProductExecutablePayloadProbe>(bytes)?;
-    match probe.executable_payload {
-        ProductExecutablePayloadField::Missing => {
-            return Err(BundleCodecError::MissingProductExecutablePayload);
-        }
-        ProductExecutablePayloadField::Present(serde_json::Value::String(wire_name))
-            if ProductExecutablePayload::from_wire_name(&wire_name).is_none() =>
-        {
-            return Err(BundleCodecError::UnsupportedProductExecutablePayload {
-                actual: wire_name,
-            });
-        }
-        ProductExecutablePayloadField::Present(_) => {}
-    }
-    decode_json(bytes)
+    let ProductManifest {
+        schema_version,
+        bundle_kind,
+        executable_payload: PayloadName(payload),
+        manifest,
+        agent,
+    } = serde_json::from_slice(bytes).map_err(BundleCodecError::DecodeManifest)?;
+    let name = payload.ok_or(BundleCodecError::MissingProductExecutablePayload)?;
+    Ok(ProductManifest {
+        schema_version,
+        bundle_kind,
+        executable_payload: BundleAwbcEncoding::try_from(name)?,
+        manifest,
+        agent,
+    })
 }
 
 fn container_kind(kind: BundleKind) -> ContainerBundleKind {
@@ -997,11 +669,9 @@ fn section_id(kind: BundleSectionKind) -> SectionId {
 #[cfg(test)]
 mod tests {
     use super::{
-        AWFB_SECTION_SCHEMA_VERSION, CompactAdapterRequirementsSection, CompactEntrypointsSection,
-        CompactRuntimeTypesSection, ProductExecutablePayload, ProductManifest, container_kind,
-        encode_json, from_awfb_slice, from_awfb_slice_with_resource_types,
-        optional_asset_catalog_section, optional_audio_graph_section, optional_section,
-        required_section, section_id, to_awfb_bytes,
+        AWFB_SECTION_SCHEMA_VERSION, BundleAwbcEncoding, ProductManifest, container_kind,
+        encode_json, from_awfb_slice, from_awfb_slice_with_resource_types, product_section_inputs,
+        section_id, to_awfb_bytes,
     };
     use crate::character_package::BundleCharacterPackage;
     use crate::container::{
@@ -1009,13 +679,11 @@ mod tests {
         SectionInput, encode_bundle,
     };
     use crate::fx_definitions::FxDefinitions;
-    use crate::resource_codec::{
-        CompactContentCatalogSection, CompactDisplayCatalogSection, SourceMapSection,
-    };
+    use crate::resource_codec::SourceMapSection;
     use crate::resource_type_manifests::RESOURCE_TYPE_MANIFESTS_SECTION_SCHEMA;
     use crate::{
         ARCWEFT_BUNDLE_SCHEMA_VERSION, ArcweftBundle, BundleCodecError, BundleFormat,
-        BundleManifest, BundleRuntimeSummary,
+        BundleManifest, BundleRuntimeBinding,
     };
     use arcweft_character::id::CharacterId;
     use arcweft_character::manifest::CharacterManifest;
@@ -1038,13 +706,49 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn canonical_source_map_is_required_and_unique_across_distinct_section_ids() {
+        let bundle = empty_bundle();
+        let manifest = encode_json(&ProductManifest::from(&bundle)).unwrap();
+        let kind = BundleSectionKind::SourceMap;
+        let decode = |sections| {
+            let bytes =
+                encode_bundle(container_kind(bundle.bundle_kind), &manifest, sections).unwrap();
+            from_awfb_slice(&bytes)
+        };
+        let mut sections = product_section_inputs(&bundle).unwrap();
+        let index = sections
+            .iter()
+            .position(|section| section.known_kind() == Some(kind))
+            .unwrap();
+        let original = sections.remove(index);
+        assert!(
+            matches!(decode(sections.clone()), Err(BundleCodecError::MissingSection(k)) if k == kind)
+        );
+        sections.push(original);
+        decode(sections.clone()).unwrap();
+        sections.push(SectionInput::embedded(
+            crate::container::SectionId::from_bytes([0x5a; 16]),
+            kind,
+            AWFB_SECTION_SCHEMA_VERSION,
+            kind.default_residency(),
+            false,
+            bundle.source_map.encode_canonical_section().unwrap(),
+        ));
+        assert!(
+            matches!(decode(sections), Err(BundleCodecError::DuplicateSection(k)) if k == kind)
+        );
+    }
+
+    #[test]
     fn awfb_product_decodes_verified_external_program_bytecode_section() {
         let bundle = empty_bundle();
         let (bytes, payload) = awfb_with_external_bytecode(&bundle);
 
         let inline_error =
             super::from_awfb_slice(&bytes).expect_err("external bytecode requires payload");
-        assert!(matches!(inline_error, BundleCodecError::DecodeAwfb { .. }));
+        assert!(matches!(inline_error,
+            BundleCodecError::SectionPayload(crate::container::ExternalSectionPayloadError::MissingPayload(id))
+                if id == payload.id()));
 
         let decoded = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect("external bytecode payload decodes");
@@ -1103,6 +807,18 @@ mod tests {
     }
 
     #[test]
+    fn documented_product_manifest_round_trips_through_the_product_decoder() {
+        let input = include_bytes!("../../../docs/examples/product-awfb-awbc-v1-manifest.json");
+        let decoded = super::decode_product_manifest(input).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(input).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), expected);
+        assert_eq!(
+            decoded.manifest.runtime.entry_flow.as_deref(),
+            Some("flow.main")
+        );
+    }
+
+    #[test]
     fn awfb_product_manifest_discriminator_round_trips_canonically() {
         let bundle = empty_bundle();
         let bytes = bundle
@@ -1116,7 +832,7 @@ mod tests {
             manifest
                 .get("executable_payload")
                 .and_then(|value| value.as_str()),
-            Some(ProductExecutablePayload::AwbcV1.wire_name())
+            Some(BundleAwbcEncoding::AwbcV1.wire_name())
         );
         assert_eq!(
             manifest.pointer("/manifest/runtime/artifact_fingerprint"),
@@ -1167,14 +883,17 @@ mod tests {
         let error = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect_err("null executable payload discriminator is malformed");
 
-        assert!(matches!(error, BundleCodecError::DecodeAwfb { .. }));
+        assert!(
+            matches!(error, BundleCodecError::DecodeManifest(ref source) if source.is_data()),
+            "{error:?}"
+        );
     }
 
     #[test]
     fn awfb_product_rejects_duplicate_executable_payload_as_malformed() {
         let bundle = empty_bundle();
         let manifest = String::from_utf8(
-            encode_json(&product_manifest(&bundle)).expect("canonical manifest encodes"),
+            encode_json(&ProductManifest::from(&bundle)).expect("canonical manifest encodes"),
         )
         .expect("canonical manifest is UTF-8");
         let manifest_body = manifest
@@ -1182,7 +901,7 @@ mod tests {
             .expect("canonical manifest is a JSON object");
         let manifest = format!(
             "{{\"executable_payload\":\"{}\",{}",
-            ProductExecutablePayload::AwbcV1.wire_name(),
+            BundleAwbcEncoding::AwbcV1.wire_name(),
             manifest_body
         );
         let (bytes, payload) =
@@ -1191,7 +910,10 @@ mod tests {
         let error = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect_err("duplicate executable payload discriminator is malformed");
 
-        assert!(matches!(error, BundleCodecError::DecodeAwfb { .. }));
+        assert!(
+            matches!(error, BundleCodecError::DecodeManifest(ref source) if source.is_data()),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1243,7 +965,10 @@ mod tests {
         let error = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect_err("missing runtime artifact fingerprint is rejected");
 
-        assert!(matches!(error, BundleCodecError::DecodeAwfb { .. }));
+        assert!(
+            matches!(error, BundleCodecError::DecodeManifest(ref source) if source.is_data()),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1257,7 +982,10 @@ mod tests {
         let error = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect_err("wrong-width runtime artifact fingerprint is rejected");
 
-        assert!(matches!(error, BundleCodecError::DecodeAwfb { .. }));
+        assert!(
+            matches!(error, BundleCodecError::DecodeManifest(ref source) if source.is_data()),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1271,11 +999,10 @@ mod tests {
         let error = ArcweftBundle::from_awfb_slice_with_external_sections(&bytes, &[payload])
             .expect_err("zero runtime artifact fingerprint is rejected");
 
-        assert!(matches!(
-            error,
-            BundleCodecError::DecodeAwfb { message }
-                if message.contains("runtime artifact fingerprint must not be all zero")
-        ));
+        assert!(
+            matches!(error, BundleCodecError::DecodeManifest(ref source) if source.is_data()),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1336,7 +1063,7 @@ mod tests {
         bundle: &ArcweftBundle,
         bytecode_bytes: Vec<u8>,
     ) -> (Vec<u8>, ExternalSectionPayload) {
-        let manifest = encode_json(&product_manifest(bundle)).expect("manifest encodes");
+        let manifest = encode_json(&ProductManifest::from(bundle)).expect("manifest encodes");
         awfb_with_external_program_bytecode_and_manifest(bundle, bytecode_bytes, &manifest)
     }
 
@@ -1345,59 +1072,21 @@ mod tests {
         bytecode_bytes: Vec<u8>,
         manifest: &[u8],
     ) -> (Vec<u8>, ExternalSectionPayload) {
+        let mut sections = product_section_inputs(bundle).unwrap();
         let bytecode_id = section_id(BundleSectionKind::ProgramBytecode);
-        let sections = vec![
-            SectionInput::external_ref(
-                bytecode_id,
-                BundleSectionKind::ProgramBytecode,
-                AWFB_SECTION_SCHEMA_VERSION,
-                BundleSectionKind::ProgramBytecode.default_residency(),
-                true,
-                bytecode_bytes.len() as u64,
-                BundleDigest::of(&bytecode_bytes),
-            ),
-            required_section(
-                BundleSectionKind::RuntimeTypes,
-                CompactRuntimeTypesSection::from_bundle(bundle)
-                    .and_then(|section| section.encode_canonical_section())
-                    .expect("runtime types encode"),
-            ),
-            required_section(
-                BundleSectionKind::Entrypoints,
-                CompactEntrypointsSection::from_bundle(bundle)
-                    .and_then(|section| section.encode_canonical_section())
-                    .expect("entrypoints encode"),
-            ),
-            required_section(
-                BundleSectionKind::AdapterRequirements,
-                CompactAdapterRequirementsSection::from_bundle(bundle)
-                    .and_then(|section| section.encode_canonical_section())
-                    .expect("adapter requirements encode"),
-            ),
-            required_section(
-                BundleSectionKind::ContentCatalog,
-                CompactContentCatalogSection::from_bundle(bundle)
-                    .encode_canonical_section()
-                    .expect("content catalog encode"),
-            ),
-            optional_section(
-                BundleSectionKind::DisplayCatalog,
-                CompactDisplayCatalogSection::from_bundle(bundle)
-                    .encode_canonical_section()
-                    .expect("display catalog encode"),
-            ),
-            optional_section(
-                BundleSectionKind::SourceMap,
-                bundle
-                    .source_map
-                    .encode_canonical_section()
-                    .expect("source encode"),
-            ),
-        ]
-        .into_iter()
-        .chain(optional_asset_catalog_section(bundle).expect("asset catalog encodes"))
-        .chain(optional_audio_graph_section(bundle).expect("audio graph encodes"))
-        .collect::<Vec<_>>();
+        let program = sections
+            .iter_mut()
+            .find(|section| section.id() == bytecode_id)
+            .unwrap();
+        *program = SectionInput::external_ref(
+            bytecode_id,
+            BundleSectionKind::ProgramBytecode,
+            AWFB_SECTION_SCHEMA_VERSION,
+            BundleSectionKind::ProgramBytecode.default_residency(),
+            true,
+            bytecode_bytes.len() as u64,
+            BundleDigest::of(&bytecode_bytes),
+        );
         let bytes = encode_bundle(container_kind(bundle.bundle_kind), manifest, sections)
             .expect("AWFB encodes");
         (
@@ -1406,18 +1095,8 @@ mod tests {
         )
     }
 
-    fn product_manifest(bundle: &ArcweftBundle) -> ProductManifest {
-        ProductManifest {
-            schema_version: bundle.schema_version,
-            bundle_kind: bundle.bundle_kind,
-            executable_payload: ProductExecutablePayload::AwbcV1,
-            manifest: bundle.manifest.clone(),
-            agent: bundle.agent.clone(),
-        }
-    }
-
     fn product_manifest_json(bundle: &ArcweftBundle) -> serde_json::Value {
-        serde_json::to_value(product_manifest(bundle)).expect("manifest is JSON")
+        serde_json::to_value(ProductManifest::from(bundle)).expect("manifest is JSON")
     }
 
     fn empty_bundle() -> ArcweftBundle {
@@ -1430,13 +1109,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: test_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 0,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("main.arcw", "flow main { return \"ok\" }"),

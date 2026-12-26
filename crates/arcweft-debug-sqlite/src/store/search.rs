@@ -7,10 +7,12 @@ use super::ChunkSearchResult;
 
 #[derive(Debug)]
 pub(crate) struct GraphSearchRow {
+    pub(crate) from_symbol_key: i64,
+    pub(crate) to_symbol_key: i64,
     pub(crate) edge_id: i64,
     pub(crate) edge_kind: String,
     pub(crate) weight: f64,
-    pub(crate) distance: i32,
+    pub(crate) distance: u32,
     pub(crate) from_symbol_id: String,
     pub(crate) from_public_id: Option<String>,
     pub(crate) from_qualified_name: Option<String>,
@@ -25,6 +27,7 @@ pub(crate) struct GraphSearchRow {
 
 #[derive(Debug)]
 pub(crate) struct GraphSymbolSearchRow {
+    pub(crate) symbol_key: i64,
     pub(crate) symbol_id: String,
     pub(crate) public_id: Option<String>,
     pub(crate) qualified_name: Option<String>,
@@ -52,14 +55,8 @@ pub(crate) fn graph_chunk_search_result(
     );
     let title = format!("{from_label} --{}--> {to_label}", row.edge_kind);
     let body = format!(
-        "edge_kind={}\nweight={:.6}\ndistance={}\nfrom_kind={}\nfrom_summary={}\nto_kind={}\nto_summary={}",
-        row.edge_kind,
-        row.weight,
-        row.distance,
-        row.from_kind,
-        row.from_summary,
-        row.to_kind,
-        row.to_summary
+        "edge_kind={}\nweight={:.6}\nfrom_kind={}\nfrom_summary={}\nto_kind={}\nto_summary={}",
+        row.edge_kind, row.weight, row.from_kind, row.from_summary, row.to_kind, row.to_summary
     );
     ChunkSearchResult {
         hit: SearchHit {
@@ -70,7 +67,12 @@ pub(crate) fn graph_chunk_search_result(
         },
         title,
         body,
-        source_kind: "graph_edge".to_owned(),
+        source_kind: super::SearchSource::GraphEdge(super::GraphEdgeMatch {
+            from_symbol_id: row.from_symbol_id.clone(),
+            to_symbol_id: row.to_symbol_id.clone(),
+            edge_kind: row.edge_kind.clone(),
+            distance: row.distance,
+        }),
         source_key: row.edge_id.to_string(),
         privacy: PrivacyClass::Project,
     }
@@ -99,14 +101,14 @@ pub(crate) fn graph_symbol_chunk_search_result(
     );
     ChunkSearchResult {
         hit: SearchHit {
-            chunk_id: ChunkId::new(format!("graph_symbol:{}", row.symbol_id)),
+            chunk_id: ChunkId::new(format!("graph_symbol:{}", row.symbol_key)),
             channel: SearchChannel::Graph,
             rank: index + 1,
             score: Some(graph_symbol_score(query, row)),
         },
         title: format!("Graph symbol {label}"),
         body,
-        source_kind: "graph_symbol".to_owned(),
+        source_kind: super::SearchSource::GraphSymbol,
         source_key: row.symbol_id.clone(),
         privacy: PrivacyClass::Project,
     }
@@ -140,7 +142,7 @@ fn graph_score(query: &str, row: &GraphSearchRow) -> f64 {
     } else {
         row.weight
     };
-    base / f64::from(row.distance.max(0) + 1)
+    base / (f64::from(row.distance) + 1.0)
 }
 
 fn graph_symbol_score(query: &str, row: &GraphSymbolSearchRow) -> f64 {

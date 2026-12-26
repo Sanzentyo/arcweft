@@ -189,21 +189,29 @@ impl HirExprKind {
             ),
             Self::Choice(choice) => match role {
                 HirExprSourceRole::ChoiceIdentity => Ok(()),
-                HirExprSourceRole::ChoiceCompactArm { arm, part } => {
-                    let Some(item) = choice.body().items().get(arm as usize) else {
-                        return ordinal_out_of_bounds(owner, role, choice.body().items().len());
-                    };
-                    let crate::expr::HirChoiceItem::CompactArm(arm) = item else {
-                        return not_applicable(owner, role);
+                HirExprSourceRole::ChoiceFallbackTarget => admit(
+                    owner,
+                    role,
+                    matches!(
+                        choice.body().items().last(),
+                        Some(crate::expr::HirChoiceItem::Fallback(_))
+                    ),
+                ),
+                HirExprSourceRole::ChoiceOption { arm, part } => {
+                    use super::HirChoiceOptionSourcePart as Part;
+
+                    let candidates = choice.candidate_items();
+                    let Some(item) = candidates.get(arm as usize) else {
+                        return ordinal_out_of_bounds(owner, role, candidates.len());
                     };
                     admit(
                         owner,
                         role,
                         match part {
-                            super::HirChoiceCompactArmSourcePart::Whole
-                            | super::HirChoiceCompactArmSourcePart::Identity => true,
-                            super::HirChoiceCompactArmSourcePart::GotoTarget => {
-                                matches!(arm.action(), crate::expr::HirChoiceCompactAction::Goto(_))
+                            Part::Whole | Part::Identity => true,
+                            Part::GotoTarget => {
+                                matches!(item, crate::expr::HirChoiceItem::CompactArm(arm)
+                            if matches!(arm.action(), crate::expr::HirChoiceCompactAction::Goto(_)))
                             }
                         },
                     )

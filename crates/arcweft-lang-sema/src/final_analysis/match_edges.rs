@@ -225,7 +225,7 @@ impl CheckedSelectedExpressionGraph {
             })
             .filter_map(|(owner, disposition)| match disposition {
                 HirSelectedCallExpressionDisposition::Callable(inventory)
-                | HirSelectedCallExpressionDisposition::NonCallable(inventory)
+                | HirSelectedCallExpressionDisposition::IndependentOperands(inventory)
                 | HirSelectedCallExpressionDisposition::Unselected(inventory) => {
                     Some((owner, inventory))
                 }
@@ -433,10 +433,8 @@ impl CheckedSelectedExpressionGraph {
             .modules()
             .iter()
             .flat_map(|module| module.captures().rows())
-            .filter_map(|capture| {
-                self.contains_owner(SyntheticOwner::Capture(capture.capture()))
-                    .then(|| capture.local())
-            })
+            .filter(|&capture| self.contains_owner(SyntheticOwner::Capture(capture.capture())))
+            .map(arcweft_lang_hir::project::HirCaptureEvaluationRow::local)
     }
 
     pub(super) fn into_selected_call_inventories(
@@ -845,13 +843,11 @@ impl CheckedStructuralEdgeDraft {
                 }
             } else if let super::PreparedExpressionFact::DialogueApplication(prepared) =
                 checked_owner
-            {
-                if let Err(error) =
+                && let Err(error) =
                     validate_prepared_nested_path_evidence(prepared, &edges, expressions)
-                {
-                    facts.insert(owner, Err(error));
-                    continue;
-                }
+            {
+                facts.insert(owner, Err(error));
+                continue;
             }
             let mut enriched = Vec::with_capacity(edges.len());
             let mut first_error = None;
@@ -861,17 +857,17 @@ impl CheckedStructuralEdgeDraft {
                     first_error = Some(CheckedChildEdgeError::MissingExpression);
                     break;
                 };
-                if let Some(resolved) = resolved_owner {
-                    if let Err(error) = validate_match_edge(
+                if let Some(resolved) = resolved_owner
+                    && let Err(error) = validate_match_edge(
                         owner_expression.kind(),
                         resolved,
                         child,
                         role,
                         expressions,
-                    ) {
-                        first_error = Some(error);
-                        break;
-                    }
+                    )
+                {
+                    first_error = Some(error);
+                    break;
                 }
                 let accepted_field = match role {
                     HirExpressionChildRole::RecordField { source_ordinal } => {
@@ -1551,7 +1547,7 @@ fn validate_checked_call_edge(
                             .map(CheckedCallArgumentSlotSource::Expression)),
                     HirExprKind::NumericBracketSequence(sequence) => {
                         argument.slots().iter().enumerate().all(|(ordinal, slot)| {
-                            u32::try_from(ordinal).ok().is_some_and(|ordinal| {
+                            u32::try_from(ordinal).is_ok_and(|ordinal| {
                                 slot.source().raw()
                                     == CheckedCallArgumentSlotSource::CompactNumericElement {
                                         sequence: child,

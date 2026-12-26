@@ -9,17 +9,16 @@ use super::family::{
 use super::item::TypedItemNode;
 use super::node::{
     AssertionStatementKind, AssignmentStatementKind, AstKind, AstNode, BinaryExpressionKind,
-    BlockKind, CallArgumentKind, CallExpressionKind, ChoiceExpressionKind, CloseParenKind,
-    CloseStatementKind, DeclarationHeaderKind, DialogueActionArgumentPayloadKind,
-    DialogueActionArgumentTokenKind, DialogueActionArgumentValueKind,
-    DialogueActionConditionPayloadKind, DialogueActionDialogueCallPayloadKind,
-    DialogueActionFxCallPayloadKind, DialogueActionInvalidArgumentKind,
-    DialogueActionNamedArgumentKind, DialogueActionPositionalArgumentKind,
-    DialogueActionTimedCuePayloadKind, DialoguePointActionKind, DialoguePointActionNameKind,
-    DocBlockKind, ExactAstKind, ExpressionBodyKind, ExpressionStatementKind,
-    FixedParameterGroupKind, FunctionBodyKind, FunctionTypeKind, GenericApplicationTypeKind,
-    IfStatementKind, LetChoiceStatementKind, LetElseStatementKind, LetStatementKind,
-    LifetimeSetStatementKind, MatchArmKind, MatchStatementKind, MissingBodyKind,
+    BlockKind, CallArgumentKind, CallExpressionKind, CloseParenKind, CloseStatementKind,
+    DeclarationHeaderKind, DialogueActionArgumentPayloadKind, DialogueActionArgumentTokenKind,
+    DialogueActionArgumentValueKind, DialogueActionConditionPayloadKind,
+    DialogueActionDialogueCallPayloadKind, DialogueActionFxCallPayloadKind,
+    DialogueActionInvalidArgumentKind, DialogueActionNamedArgumentKind,
+    DialogueActionPositionalArgumentKind, DialogueActionTimedCuePayloadKind,
+    DialoguePointActionKind, DialoguePointActionNameKind, DocBlockKind, ExactAstKind,
+    ExpressionBodyKind, ExpressionStatementKind, FixedParameterGroupKind, FunctionBodyKind,
+    FunctionTypeKind, GenericApplicationTypeKind, IfStatementKind, LetElseStatementKind,
+    LetStatementKind, LifetimeSetStatementKind, MatchArmKind, MatchStatementKind, MissingBodyKind,
     MissingExpressionKind, NameReferenceKind, OmittedBlockTailKind, OpenParenKind,
     OuterAttributeKind, ParameterKind, PredicateBlockKind, PredicateBodyKind, ProofBlockKind,
     ProofBodyKind, ProofCallStatementKind, RecordPatternFieldKind, RecordPatternKind,
@@ -955,18 +954,6 @@ impl AstNode<LetElseStatementKind> {
 
     pub fn else_branch(&self) -> Result<AstNode<BlockKind>, SyntaxAccessError> {
         self.required_exact_child::<BlockKind>(SyntaxRole::ElseBranch)
-    }
-}
-
-impl AstNode<LetChoiceStatementKind> {
-    /// Binding pattern published only after the complete Choice initializer.
-    pub fn pattern(&self) -> Result<PatternNode, SyntaxAccessError> {
-        self.required_family_child::<PatternFamily>(SyntaxRole::Pattern)
-    }
-
-    /// Exact shared Choice expression owner used by direct and binding forms.
-    pub fn initializer(&self) -> Result<AstNode<ChoiceExpressionKind>, SyntaxAccessError> {
-        self.required_exact_child::<ChoiceExpressionKind>(SyntaxRole::Initializer)
     }
 }
 

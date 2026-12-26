@@ -105,11 +105,18 @@ fn repeated_batch_header_checks_unused_formals_and_output_abi() {
             ..
         })
     ));
+    let largest = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
+    assert_eq!(
+        function
+            .repeated_i64_batch(&[1, 2], largest)
+            .unwrap()
+            .rows(),
+        largest
+    );
     if let Ok(too_many) = usize::try_from(i64::MAX as u64 + 1) {
         assert!(matches!(
             function.repeated_i64_batch(&[1, 2], too_many),
-            Err(RuntimeEvalError::UnsupportedPure { reason, .. })
-                if reason.contains("row count must fit i64")
+            Err(RuntimeEvalError::BatchRowCount { rows }) if rows == too_many
         ));
     }
     // Reading only the first formal must not hide the unused second formal's ABI.
@@ -132,9 +139,75 @@ fn repeated_batch_header_checks_unused_formals_and_output_abi() {
     for function in [mixed.function_ref(), wrong_output.function_ref()] {
         assert!(matches!(
             function.repeated_i64_batch(&[1, 2], 0),
-            Err(RuntimeEvalError::UnsupportedPure { reason, .. })
-                if reason.contains("complete function signature")
+            Err(RuntimeEvalError::NumericSignatureMismatch {
+                element: RuntimePureOutputType::I64,
+                ..
+            })
         ));
+    }
+}
+
+#[test]
+fn malformed_numeric_batches_leave_counters_and_outputs_untouched() {
+    let owner = admitted_ordinary_add_with_unused_formal(0);
+    let function = owner.function_ref();
+    let row = RuntimeI64Args::from_slice(&[2, 9]).unwrap();
+    assert_eq!(row.as_slice(), [2, 9]);
+    assert!(RuntimeI64Args::try_new([0; 4], 5).is_none());
+    assert!(RuntimeI64Args::from_slice(&[0; 5]).is_none());
+
+    fn check(
+        backend: &mut impl RuntimePureCallBackend,
+        function: RuntimePureFunctionRef<'_>,
+        row: RuntimeI64Args,
+    ) {
+        let mut output = [11, 12];
+        let short = RuntimeI64Args::from_slice(&[7]).unwrap();
+        assert_eq!(
+            backend.call_i64_batch(function, &[row, short], &mut output),
+            Err(RuntimeEvalError::FunctionArgumentCount {
+                expected: 2,
+                found: 1
+            })
+        );
+        assert_eq!(
+            backend.call_i64_batch(function, &[row], &mut output),
+            Err(RuntimeEvalError::BatchOutputCount {
+                rows: 1,
+                outputs: 2
+            })
+        );
+        assert_eq!(
+            backend.call_i64_flat_batch(function, &[2, 9, 7], 2, &mut output),
+            Err(RuntimeEvalError::BatchShape {
+                inputs: 3,
+                rows: 2,
+                arity: 2
+            })
+        );
+        assert_eq!(
+            backend.call_i64_flat_batch_sum(function, &[], 1, 0),
+            Err(RuntimeEvalError::FunctionArgumentCount {
+                expected: 2,
+                found: 1
+            })
+        );
+        assert!(matches!(
+            backend.call_u64_flat_batch_sum(function, &[], 2, 0),
+            Err(RuntimeEvalError::NumericSignatureMismatch {
+                element: RuntimePureOutputType::U64,
+                ..
+            })
+        ));
+        assert_eq!(output, [11, 12]);
+        assert_eq!(backend.stats().pure_calls, 0);
+        assert_eq!(backend.stats().batch_calls, 0);
+    }
+    check(&mut VmRuntimePureCallBackend::default(), function, row);
+    for mode in modes() {
+        let mut backend = RuntimePureAccelerator::new(mode, owner.plan());
+        check(&mut backend, function, row);
+        assert_eq!(backend.compile_stats().cache_hits, 0);
     }
 }
 

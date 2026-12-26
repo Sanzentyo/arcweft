@@ -64,7 +64,13 @@ fn typed_control_effect_keeps_native_fallback_without_replaying_the_prefix() {
     );
     for options in budgets() {
         let (effects, status, fast) = compare_execution(&plan, &flow, options);
-        assert_eq!(status, FlowFiberStatus::Failed("stop".into()));
+        assert_eq!(
+            status,
+            FlowFiberStatus::Failed(crate::step::RuntimeDiagnostic::trapped(
+                crate::step::RuntimeTrapCode::ExplicitPanic,
+                "stop",
+            ))
+        );
         assert_eq!(fast, 1);
         assert_one_log(&effects);
         assert_eq!(effects.iter().filter(|effect| matches!(effect, LineEffectRequest::Panic(message) if message == "stop")).count(), 1);
@@ -96,6 +102,43 @@ fn typed_drop_policy_keeps_the_native_activation_owner() {
 }
 
 #[test]
+fn rejected_root_event_keeps_deferred_output_and_leaves_the_flow_retryable() {
+    let (plan, flow) = effect_plan(None);
+    for tier in [
+        ArcweftExecutionTier::RuntimePlanVm,
+        ArcweftExecutionTier::StructuredAot,
+    ] {
+        let invocation = plan.clone().seal_flow_invocation(flow.clone(), []).unwrap();
+        let mut executor =
+            ArcweftRuntimeExecutor::from_runtime_flow_invocation(invocation, tier).unwrap();
+        let options = budgets()[0];
+        let mut backend = VmRuntimePureCallBackend::default();
+        let deferred = RootEventInput::new("later".into());
+        let result = executor.step_with_pure_backend(
+            RuntimeStepInput {
+                root_events: vec![RootEventInput::new("now".into())],
+                deferred_root_events: vec![deferred.clone()],
+                ..Default::default()
+            },
+            options,
+            &mut backend,
+        );
+        assert_eq!(result.stats.executed_ops, 0);
+        assert_eq!(result.stats.root_events_in, 1);
+        assert_eq!(result.stats.root_events_deferred, 1);
+        assert_eq!(result.output.requests.root_events_next_step, vec![deferred]);
+        assert_eq!(result.stats.diagnostics, 1);
+        assert_eq!(
+            result.output.diagnostics[0].category,
+            crate::step::RuntimeDiagnosticCategory::Input
+        );
+        let next =
+            executor.step_with_pure_backend(RuntimeStepInput::default(), options, &mut backend);
+        assert_one_log(&next.output.effects.line);
+    }
+}
+
+#[test]
 fn deferred_root_event_uses_native_ingress_before_resuming_aot() {
     let (plan, flow) = effect_plan(None);
     let invocation = || plan.clone().seal_flow_invocation(flow.clone(), []).unwrap();
@@ -121,6 +164,8 @@ fn deferred_root_event_uses_native_ingress_before_resuming_aot() {
     let actual = aot.step_with_pure_backend(input(), options, &mut aot_backend);
     assert_eq!(actual, expected);
     assert_eq!(actual.output.requests.root_events_next_step, vec![event]);
+    assert_eq!(actual.stats.root_events_deferred, 1);
+    assert_eq!(actual.stats.line_effects, actual.output.effects.line.len());
     assert_one_log(&actual.output.effects.line);
     assert_eq!(aot.fast_path_ops(), 0);
 
@@ -221,10 +266,9 @@ fn aot_cleanup_restores_original_registration_and_preserves_cancellation() {
             .unwrap()
             .source_operation_at_offset(&plan, 2)
             .unwrap();
-    assert!(
-        Engine::from_rollback_image(foreign, &owner)
-            .unwrap_err()
-            .contains("native cleanup has no original registration")
+    assert_eq!(
+        Engine::from_rollback_image(foreign, &owner).unwrap_err(),
+        crate::engine::NativeSnapshotError::MissingCleanup.into()
     );
 
     let mut restored = Engine::from_rollback_image(image, &owner).unwrap();

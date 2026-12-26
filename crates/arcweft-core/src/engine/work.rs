@@ -6,6 +6,7 @@
 use super::NativeCodeCursor;
 use super::code_cursor::NativeSourceOperation;
 use crate::scope::{RuntimeScheduledScopeToken, RuntimeScopeIdentity};
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::{InertRuntimeValueStorage, RuntimeIterator, RuntimeLocalBinding, RuntimeValue};
 use serde::{Deserialize, Serialize};
 
@@ -258,20 +259,6 @@ impl<V, I> NativePendingWork<V, I> {
     pub(super) fn resume(continuation: NativeRuntimeContinuation<V, I>) -> Self {
         Self {
             kind: NativePendingWorkKind::Resume(continuation),
-        }
-    }
-
-    pub(super) fn code_owner(&self) -> Option<crate::plan::code::RuntimeCodeOwner> {
-        match &self.kind {
-            NativePendingWorkKind::Source { position, .. } => Some(position.owner()),
-            NativePendingWorkKind::Resume(
-                NativeRuntimeContinuation::LoopNext { source }
-                | NativeRuntimeContinuation::WhileNext { source }
-                | NativeRuntimeContinuation::WhileLetNext { source }
-                | NativeRuntimeContinuation::ForNext { source, .. }
-                | NativeRuntimeContinuation::ProgramFanout { source },
-            ) => Some(source.owner()),
-            NativePendingWorkKind::Resume(_) => None,
         }
     }
 
@@ -537,16 +524,16 @@ impl<V, I> NativePendingWork<V, I> {
         }
         Ok(plan)
     }
-}
 
-impl<V: crate::value::RuntimeStoredValue, I: crate::value::RuntimeStoredValue>
-    NativePendingWork<V, I>
-{
     pub(super) fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         binding: Option<&crate::program_types::RuntimeFunctionEffectInstantiation>,
-    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
+    where
+        V: crate::value::RuntimeStoredValue,
+        I: crate::value::RuntimeStoredValue,
+    {
         use NativeRuntimeContinuation as Resume;
         let plan = self.admit_metadata(admission, binding)?;
         match &self.kind {
@@ -721,35 +708,21 @@ impl NativePendingWorkRollbackImage {
     pub(super) fn from_admitted_live(
         work: &NativePendingWork,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         use crate::value::AwbcRuntimeValueSnapshot as Snapshot;
         work.project_storage(
-            |value| {
-                Snapshot::from_admitted_runtime_value(value, owner)
-                    .map_err(|error| error.to_string())
-            },
-            |iterator| {
-                Snapshot::from_runtime_iterator_for_program(iterator, owner)
-                    .map_err(|error| error.to_string())
-            },
+            |value| Snapshot::from_admitted_runtime_value(value, owner),
+            |iterator| Snapshot::from_runtime_iterator_for_program(iterator, owner),
         )
     }
 
     pub(super) fn into_admitted_live(
         self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<NativePendingWork, String> {
+    ) -> Result<NativePendingWork, AwbcRuntimeValueSnapshotError> {
         self.into_storage(
-            |value| {
-                value
-                    .into_runtime_value_for_program(owner)
-                    .map_err(|error| error.to_string())
-            },
-            |iterator| {
-                iterator
-                    .into_runtime_iterator_for_program(owner)
-                    .map_err(|error| error.to_string())
-            },
+            |value| value.into_runtime_value_for_program(owner),
+            |iterator| iterator.into_runtime_iterator_for_program(owner),
         )
     }
 }

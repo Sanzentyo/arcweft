@@ -1,91 +1,20 @@
 use arcweft_agent_repl::command::{
     ReplBackgroundQueuedEvidence, ReplBackgroundRequest, ReplCancelOutcome, ReplCancelTarget,
-    ReplCommandDiagnostic, ReplCommandDiagnosticSeverity, ReplCommandEvidence,
-    ReplCommandJsonOptions, ReplCommandResult, ReplCommandStatus, ReplCommandTarget,
-    ReplGenerationCommandEvidence, ReplHelpEvidence, ReplResetEvidence, ReplTaskRecord,
-    ReplTaskStatus, ReplTasksEvidence, ReplTracePolicy, ReplUndoEvidence, repl_command_result_json,
+    ReplCommandDiagnostic, ReplCommandEvidence, ReplCommandJsonOptions, ReplCommandResult,
+    ReplCommandTarget, ReplGenerationCommandEvidence, ReplHelpEvidence, ReplResetEvidence,
+    ReplTaskRecord, ReplTasksEvidence, ReplUndoEvidence,
 };
 use arcweft_agent_repl::{
-    ReplBaseChangeOutcome, ReplCapabilityReport, ReplCellExecutionStatus, ReplCellId, ReplCellList,
-    ReplCellRecord, ReplCodegenStatus, ReplGenerationId, ReplWarmOutcome,
-    ReplWarmUnsupportedReason,
+    ReplBaseChangeOutcome, ReplCapabilityReport, ReplCellId, ReplCellList, ReplCellRecord,
+    ReplCodegenStatus, ReplGenerationId, ReplWarmOutcome, ReplWarmUnsupportedReason,
 };
-use serde_json::{Value, json};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum ReplCommandFormatMode {
-    #[default]
-    Human,
-    Json,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct ReplCommandFormatOptions {
-    pub(super) mode: ReplCommandFormatMode,
-    pub(super) max_items: usize,
-    pub(super) max_string_bytes: usize,
-    pub(super) include_diagnostics: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ReplCommandFormattedOutput {
-    pub(super) text: String,
-    pub(super) json: Value,
-}
-
-pub(super) trait ReplCommandResultFormatter {
-    fn format_result(
-        &self,
-        result: &ReplCommandResult,
-        options: &ReplCommandFormatOptions,
-    ) -> ReplCommandFormattedOutput;
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct CliReplCommandFormatter;
-
-impl Default for ReplCommandFormatOptions {
-    fn default() -> Self {
-        Self {
-            mode: ReplCommandFormatMode::Human,
-            max_items: 32,
-            max_string_bytes: 240,
-            include_diagnostics: true,
-        }
-    }
-}
-
-impl ReplCommandResultFormatter for CliReplCommandFormatter {
-    fn format_result(
-        &self,
-        result: &ReplCommandResult,
-        options: &ReplCommandFormatOptions,
-    ) -> ReplCommandFormattedOutput {
-        let json = result_json(result, options);
-        let text = match options.mode {
-            ReplCommandFormatMode::Human => human_result(result, options),
-            ReplCommandFormatMode::Json => serde_json::to_string(&json).unwrap_or_else(|error| {
-                json!({ "formatter_error": error.to_string() }).to_string()
-            }),
-        };
-        ReplCommandFormattedOutput { text, json }
-    }
-}
-
-fn result_json(result: &ReplCommandResult, options: &ReplCommandFormatOptions) -> Value {
-    repl_command_result_json(
-        result,
-        &ReplCommandJsonOptions {
-            max_items: options.max_items,
-            max_string_bytes: options.max_string_bytes,
-            include_diagnostics: options.include_diagnostics,
-        },
-    )
-}
-
-fn human_result(result: &ReplCommandResult, options: &ReplCommandFormatOptions) -> String {
+pub(super) fn human_command(
+    result: &ReplCommandResult,
+    options: &ReplCommandJsonOptions,
+) -> String {
     let mut lines = vec![human_evidence(
-        status_label(result.status),
+        result.status.as_str(),
         &result.evidence,
         options,
     )];
@@ -98,7 +27,7 @@ fn human_result(result: &ReplCommandResult, options: &ReplCommandFormatOptions) 
 fn human_evidence(
     status: &'static str,
     evidence: &ReplCommandEvidence,
-    options: &ReplCommandFormatOptions,
+    options: &ReplCommandJsonOptions,
 ) -> String {
     match evidence {
         ReplCommandEvidence::Empty => format!("{status}: no evidence"),
@@ -146,7 +75,7 @@ fn human_evidence(
         ReplCommandEvidence::CellSubmissionRejected(value) => format!(
             "{status}: cell submission rejected source_len={} policy={}",
             value.source_len,
-            trace_policy_label(value.policy)
+            value.policy.as_str()
         ),
     }
 }
@@ -253,7 +182,7 @@ fn human_help(status: &'static str, value: &ReplHelpEvidence) -> String {
 fn human_tasks(
     status: &'static str,
     value: &ReplTasksEvidence,
-    options: &ReplCommandFormatOptions,
+    options: &ReplCommandJsonOptions,
 ) -> String {
     if value.tasks.tasks.is_empty() {
         return format!(
@@ -265,12 +194,15 @@ fn human_tasks(
         .tasks
         .tasks
         .iter()
-        .take(options.max_items)
+        .take(options.max_items.get())
         .map(human_task)
         .collect::<Vec<_>>()
         .join("; ");
-    let suffix = if value.tasks.tasks.len() > options.max_items {
-        format!("; ... {} more", value.tasks.tasks.len() - options.max_items)
+    let suffix = if value.tasks.tasks.len() > options.max_items.get() {
+        format!(
+            "; ... {} more",
+            value.tasks.tasks.len() - options.max_items.get()
+        )
     } else {
         String::new()
     };
@@ -285,7 +217,7 @@ fn human_task(value: &ReplTaskRecord) -> String {
     format!(
         "{} status={} generation={} epoch={} dispatch={} publication={} scope={}",
         value.dispatch.correlation.task_id,
-        task_status_label(value.status),
+        value.status.as_str(),
         value.dispatch.correlation.generation.get(),
         value.dispatch.logical_epoch.0,
         value.dispatch.sequence.0,
@@ -308,7 +240,7 @@ fn human_cancel(status: &'static str, value: &ReplCancelOutcome) -> String {
 fn human_cells(
     status: &'static str,
     value: &ReplCellList,
-    options: &ReplCommandFormatOptions,
+    options: &ReplCommandJsonOptions,
 ) -> String {
     if value.cells.is_empty() {
         return format!("{status}: cells none");
@@ -316,12 +248,12 @@ fn human_cells(
     let cell_lines = value
         .cells
         .iter()
-        .take(options.max_items)
+        .take(options.max_items.get())
         .map(human_cell)
         .collect::<Vec<_>>()
         .join("; ");
-    let suffix = if value.cells.len() > options.max_items {
-        format!("; ... {} more", value.cells.len() - options.max_items)
+    let suffix = if value.cells.len() > options.max_items.get() {
+        format!("; ... {} more", value.cells.len() - options.max_items.get())
     } else {
         String::new()
     };
@@ -333,24 +265,25 @@ fn human_cells(
 
 fn human_cell(value: &ReplCellRecord) -> String {
     format!(
-        "{} kind={} status={} gen={} source_hash={} bindings={}",
+        "{} kind={} status={} gen={} source_hash={} bindings={} assertions_failed={}",
         value.id.label(),
         value.kind.as_str(),
-        cell_execution_status_label(value.execution.status),
+        value.execution.status.as_str(),
         value.generation.as_u64(),
         value.source_hash,
-        value.bindings.len()
+        value.bindings.len(),
+        value.execution.assertion_diagnostics.len()
     )
 }
 
-fn human_diagnostic(value: &ReplCommandDiagnostic) -> String {
+pub(super) fn human_diagnostic(value: &ReplCommandDiagnostic) -> String {
     let field = value
         .field
         .as_deref()
         .map_or(String::new(), |field| format!(" field={field}"));
     format!(
         "diagnostic[{}:{}]{}: {}",
-        diagnostic_severity_label(value.severity),
+        value.severity.as_str(),
         value.code.as_str(),
         field,
         value.message
@@ -367,50 +300,6 @@ fn generation_label_text(values: &[ReplGenerationId]) -> String {
         .map(|value| value.as_u64().to_string())
         .collect::<Vec<_>>()
         .join(",")
-}
-
-fn status_label(value: ReplCommandStatus) -> &'static str {
-    match value {
-        ReplCommandStatus::Ok => "ok",
-        ReplCommandStatus::Queued => "queued",
-        ReplCommandStatus::Rejected => "rejected",
-        ReplCommandStatus::Error => "error",
-        ReplCommandStatus::ExitRequested => "exit_requested",
-    }
-}
-
-fn diagnostic_severity_label(value: ReplCommandDiagnosticSeverity) -> &'static str {
-    match value {
-        ReplCommandDiagnosticSeverity::Info => "info",
-        ReplCommandDiagnosticSeverity::Warning => "warning",
-        ReplCommandDiagnosticSeverity::Error => "error",
-    }
-}
-
-fn task_status_label(value: ReplTaskStatus) -> &'static str {
-    match value {
-        ReplTaskStatus::Pending => "pending",
-        ReplTaskStatus::Running => "running",
-        ReplTaskStatus::Completed => "completed",
-        ReplTaskStatus::Cancelled => "cancelled",
-        ReplTaskStatus::Failed => "failed",
-    }
-}
-
-fn cell_execution_status_label(value: ReplCellExecutionStatus) -> &'static str {
-    match value {
-        ReplCellExecutionStatus::PendingExecution => "pending_execution",
-        ReplCellExecutionStatus::Executed => "executed",
-        ReplCellExecutionStatus::ExecutionFailed => "execution_failed",
-        ReplCellExecutionStatus::Invalidated => "invalidated",
-    }
-}
-
-fn trace_policy_label(value: ReplTracePolicy) -> &'static str {
-    match value {
-        ReplTracePolicy::ReadWrite => "read_write",
-        ReplTracePolicy::ReadOnlyTrace => "read_only_trace",
-    }
 }
 
 fn target_label(value: &ReplCommandTarget) -> String {
@@ -439,166 +328,4 @@ fn background_request_kind(value: &ReplBackgroundRequest) -> &'static str {
 
 fn base_change_outcome_label(value: &ReplBaseChangeOutcome) -> String {
     format!("{value:?}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use arcweft_agent_repl::ReplGenerationEvidence;
-    use arcweft_agent_repl::command::{
-        ReplBackgroundRequestId, ReplCellSubmissionEvidence, ReplCommandDiagnosticCode,
-        ReplCommandId, ReplTaskList,
-    };
-
-    fn human_options() -> ReplCommandFormatOptions {
-        ReplCommandFormatOptions {
-            mode: ReplCommandFormatMode::Human,
-            max_items: 4,
-            max_string_bytes: 64,
-            include_diagnostics: true,
-        }
-    }
-
-    fn json_options() -> ReplCommandFormatOptions {
-        ReplCommandFormatOptions {
-            mode: ReplCommandFormatMode::Json,
-            ..human_options()
-        }
-    }
-
-    fn generation() -> ReplGenerationEvidence {
-        ReplGenerationEvidence {
-            active_generation: ReplGenerationId::new(9),
-            base_program_hash: "base.hash".to_owned(),
-            overlay_hash: "overlay.hash".to_owned(),
-            committed_cells: 2,
-            invalidation_events: 1,
-        }
-    }
-
-    #[test]
-    fn repl_command_formatter_formats_help_with_typed_evidence() {
-        let result = ReplCommandResult::ok(
-            ReplCommandId::new(1),
-            ReplCommandEvidence::Help(ReplHelpEvidence {
-                topic: None,
-                commands: vec![":observe", ":tasks", ":cancel"],
-            }),
-        );
-        let output = CliReplCommandFormatter.format_result(&result, &human_options());
-        assert!(output.text.contains(":observe,:tasks,:cancel"));
-        assert_eq!(output.json["status"], "ok");
-        assert_eq!(output.json["evidence"]["kind"], "help");
-    }
-
-    #[test]
-    fn repl_command_formatter_preserves_task_json() {
-        use arcweft_core::{
-            pattern::RuntimeCheckedType,
-            task::{
-                CancelScopeId, GenerationId, HostTaskRequest, LogicalEpoch,
-                NeedProducerContractDigest, NeedProducerFamily, NeedProducerInstance,
-                NeedProducerSiteDigest, NeedProducerSpec, RuntimeTypeSemanticDigest,
-                TaskAdmissionJournal, TaskClass, TaskDispatchIdentity, TaskOutcomeContract,
-                TaskPlanSemanticDigest, TaskPolicy, TaskPriority, TaskPublicationCursor,
-                TaskSequence, TaskSpec,
-            },
-            value::RuntimeValue,
-        };
-        let outcome = TaskOutcomeContract::new(RuntimeCheckedType::Unit);
-        let producer = NeedProducerSpec::new(
-            NeedProducerFamily::HostAdapterTask,
-            NeedProducerContractDigest::from_bytes([1; 32]),
-            TaskPlanSemanticDigest::from_bytes([2; 32]),
-            NeedProducerSiteDigest::from_bytes([3; 32]),
-            arcweft_core::task::TaskHandleType::Need {
-                payload: RuntimeTypeSemanticDigest::from_bytes(
-                    *outcome.payload_semantic_identity().as_bytes(),
-                ),
-            },
-            RuntimeValue::Tuple(vec![]).try_digest(1024).unwrap(),
-        );
-        let spec = TaskSpec {
-            generation: GenerationId::new(4),
-            producer: NeedProducerInstance::try_from(&producer).unwrap(),
-            class: TaskClass::Background,
-            priority: TaskPriority(0),
-            cancel_scope: CancelScopeId("scope.view".into()),
-            policy: TaskPolicy::JoinSameKey,
-            outcome,
-            request: (HostTaskRequest::custom("fixture", "record", [])).into(),
-            debug_label: "formatter fixture".into(),
-        };
-        let mut journal = TaskAdmissionJournal::default();
-        let handle = journal.ensure_task(spec).unwrap();
-        let result = ReplCommandResult::ok(
-            ReplCommandId::new(2),
-            ReplCommandEvidence::Tasks(ReplTasksEvidence {
-                include_completed: false,
-                tasks: ReplTaskList {
-                    tasks: vec![ReplTaskRecord {
-                        dispatch: TaskDispatchIdentity::new(
-                            handle.correlation,
-                            LogicalEpoch(12),
-                            TaskSequence(7),
-                        ),
-                        status: ReplTaskStatus::Running,
-                        cursor: Some(TaskPublicationCursor {
-                            logical_epoch: LogicalEpoch(12),
-                            sequence: TaskSequence(2),
-                        }),
-                        cancel_scope: CancelScopeId("scope.view".into()),
-                    }],
-                },
-            }),
-        );
-        let output = CliReplCommandFormatter.format_result(&result, &json_options());
-        assert_eq!(
-            output.json["evidence"]["tasks"][0]["correlation"],
-            serde_json::to_value(handle.correlation).unwrap()
-        );
-        assert_eq!(output.json["evidence"]["tasks"][0]["dispatch_sequence"], 7);
-        assert_eq!(output.json["evidence"]["tasks"][0]["cursor"]["sequence"], 2);
-        assert_eq!(output.json["evidence"]["tasks"][0]["status"], "running");
-        assert!(output.text.contains("\"kind\":\"tasks\""));
-    }
-
-    #[test]
-    fn repl_command_formatter_reports_read_only_rejection_diagnostic() {
-        let result = ReplCommandResult::rejected(
-            ReplCommandId::new(3),
-            ReplCommandEvidence::CellSubmissionRejected(ReplCellSubmissionEvidence {
-                source_len: 18,
-                policy: ReplTracePolicy::ReadOnlyTrace,
-            }),
-            ReplCommandDiagnostic::error(
-                ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
-                "read-only trace mode does not allow cell execution",
-            ),
-        );
-        let output = CliReplCommandFormatter.format_result(&result, &human_options());
-        assert!(output.text.contains("cell submission rejected"));
-        assert!(output.text.contains("read_only_trace_rejected"));
-        assert_eq!(output.json["status"], "rejected");
-    }
-
-    #[test]
-    fn repl_command_formatter_formats_background_warm_queue() {
-        let result = ReplCommandResult::queued(
-            ReplCommandId::new(4),
-            ReplCommandEvidence::BackgroundQueued(ReplBackgroundQueuedEvidence {
-                request_id: ReplBackgroundRequestId::new(99),
-                request: ReplBackgroundRequest::Warm {
-                    command: arcweft_agent_repl::command::WarmCommand {
-                        target: ReplCommandTarget::Latest,
-                    },
-                    generation: generation(),
-                },
-            }),
-        );
-        let output = CliReplCommandFormatter.format_result(&result, &human_options());
-        assert!(output.text.contains("background queued"));
-        assert_eq!(output.json["evidence"]["request"]["kind"], "warm");
-        assert_eq!(output.json["evidence"]["request_id"], 99);
-    }
 }

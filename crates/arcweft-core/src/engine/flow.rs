@@ -14,21 +14,20 @@ use super::work::{NativePendingWorkKind, NativeRuntimeContinuation, NativeSource
 use super::{
     ChoiceState, Engine, FlowControlStackEntry, FlowControlStackEntryKind, FlowEvent,
     FlowFiberStatus, FlowOp, FlowScopeCleanup, HostCallState, NativeCodeCursor, RuntimeDiagnostic,
-    RuntimeEvalError, RuntimeExpr, RuntimeIterator, RuntimePattern, RuntimeStepOutput,
-    RuntimeValue, runtime_value_label,
+    RuntimeEvalError, RuntimeIterator, RuntimePattern, RuntimeStepOutput, RuntimeValue,
+    runtime_value_label,
 };
-use crate::effect::LineEffectRequest;
-use crate::pattern::{RuntimeBuiltinVariantCaseIdentity, pattern_binding_capacity};
+use crate::pattern::RuntimeBuiltinVariantCaseIdentity;
 use crate::plan::{
     RuntimeIteratorEvidence, RuntimeIteratorWitnessExecutable,
     RuntimeProjectCallOrdinaryMaterialization, RuntimeReceiverMode,
 };
 use crate::pure::RuntimeCallBackend;
 use crate::scope::RuntimeScopeIdentity;
-use crate::step::{RuntimeHostCallId, RuntimeHostCallRequest};
-use crate::task::{HostTaskRequest, NamedHostArg, RuntimeHostArgumentTemplate};
+use crate::step::{RuntimeHostCallId, RuntimeHostCallStart};
+use crate::task::{NamedHostArg, RuntimeHostArgumentTemplate};
 use crate::time::LogicalDuration;
-use crate::value::{RuntimeEnv, RuntimeLocalBinding};
+use crate::value::RuntimeLocalBinding;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -40,8 +39,8 @@ impl Engine {
         self.fiber
             .frame
             .ensure_program_owner(&owner)
-            .map_err(|message| RuntimeEvalError::NativeWorkAdmission {
-                source: Box::new(crate::value::AwbcRuntimeValueSnapshotError::Message { message }),
+            .map_err(|source| RuntimeEvalError::NativeWorkAdmission {
+                source: Box::new(source),
             })?;
         Ok(crate::value::RuntimeRetainedValueAdmission::for_program(
             owner,
@@ -436,7 +435,7 @@ impl Engine {
                 self.evaluate_let_with_backend(pattern, expr, output, pure_backend);
                 self.advance_if_needed(next_op_index);
             }
-            FlowOp::StandardMap(control) => {
+            FlowOp::StandardTransform(control) => {
                 let admitted = self
                     .fiber
                     .frame
@@ -498,7 +497,7 @@ impl Engine {
             }
             FlowOp::LineOperation { .. } | FlowOp::CommitDialogueResult { .. } => {
                 self.fiber.frame.status = FlowFiberStatus::Failed(
-                    "line operation escaped its dialogue activation authority".to_owned(),
+                    "line operation escaped its dialogue activation authority".into(),
                 );
             }
             FlowOp::SelectDialogueResult { value } => {
@@ -575,8 +574,9 @@ impl Engine {
                 };
                 let plan = Arc::clone(&self.plan);
                 let Some(content_plan) = plan.dialogue_content().get(content) else {
-                    self.fiber.frame.status =
-                        FlowFiberStatus::Failed(format!("missing dialogue content plan {content}"));
+                    self.fiber.frame.status = FlowFiberStatus::Failed(
+                        format!("missing dialogue content plan {content}").into(),
+                    );
                     return;
                 };
                 let voice = match pure_backend.resolve_dialogue_voice(
@@ -633,7 +633,7 @@ impl Engine {
                     if remaining != 0 || !callback.is_structured_executable_callback() {
                         self.fiber.frame.status = FlowFiberStatus::Failed(
                             "dialogue effect callback is not an executable zero-argument function"
-                                .to_owned(),
+                                .into(),
                         );
                         return;
                     }
@@ -645,19 +645,19 @@ impl Engine {
                 let line = content_plan.line().clone();
                 let Some(task_group) = content_plan.line_task_group() else {
                     self.fiber.frame.status = FlowFiberStatus::Failed(
-                        crate::line_task::LineRuntimeError::MissingTaskGroup.to_string(),
+                        crate::line_task::LineRuntimeError::MissingTaskGroup.into(),
                     );
                     return;
                 };
                 let Some(group) = plan.line_task_groups().get(task_group.index()) else {
                     self.fiber.frame.status = FlowFiberStatus::Failed(
-                        crate::line_task::LineRuntimeError::UnknownTaskGroup.to_string(),
+                        crate::line_task::LineRuntimeError::UnknownTaskGroup.into(),
                     );
                     return;
                 };
                 if group.result_type() != result.ty() {
                     self.fiber.frame.status = FlowFiberStatus::Failed(
-                        crate::line_task::LineRuntimeError::DialogueResultTypeMismatch.to_string(),
+                        crate::line_task::LineRuntimeError::DialogueResultTypeMismatch.into(),
                     );
                     return;
                 }
@@ -670,7 +670,7 @@ impl Engine {
                         }) {
                         Ok(activation) => activation,
                         Err(message) => {
-                            self.fiber.frame.status = FlowFiberStatus::Failed(message.to_string());
+                            self.fiber.frame.status = FlowFiberStatus::Failed(message.into());
                             return;
                         }
                     };
@@ -682,7 +682,7 @@ impl Engine {
                 ) {
                     Ok(prepared) => prepared.commit(),
                     Err(error) => {
-                        self.fiber.frame.status = FlowFiberStatus::Failed(error.to_string());
+                        self.fiber.frame.status = FlowFiberStatus::Failed(error.into());
                         return;
                     }
                 };
@@ -715,7 +715,7 @@ impl Engine {
                     failure: None,
                 };
                 self.dialogue_activations
-                    .begin(activation.clone(), dialogue)
+                    .begin(activation, dialogue)
                     .expect(
                         "exclusive ingress retains its admitted registry and owned input frame",
                     );
@@ -726,12 +726,29 @@ impl Engine {
                     ));
             }
             FlowOp::Choice { .. } => {
+                let instance = match self
+                    .next_choice_instance
+                    .take_next(crate::runtime_id::RuntimeIdNamespace::ChoiceInstance)
+                {
+                    Ok(value) => arcweft_interaction_model::choice::ChoiceInstanceId::new(value),
+                    Err(error) => {
+                        self.fail_eval(error.to_string(), output);
+                        return;
+                    }
+                };
                 let admitted = self.native_work_admission().and_then(|mut admission| {
-                    ChoiceState::native(self.plan.clone(), source_site, &mut admission).map_err(
-                        |source| crate::value::RuntimeEvalError::NativeWorkAdmission {
-                            source: Box::new(source),
-                        },
+                    ChoiceState::native(
+                        self.plan.clone(),
+                        source_site,
+                        instance,
+                        &self.fiber.frame.env,
+                        &mut admission,
                     )
+                    .map_err(|source| {
+                        crate::value::RuntimeEvalError::NativeWorkAdmission {
+                            source: Box::new(source),
+                        }
+                    })
                 });
                 let state = match admitted {
                     Ok(state) => state,
@@ -772,8 +789,7 @@ impl Engine {
                 {
                     Ok(arguments) => arguments,
                     Err(error) => {
-                        self.fiber.frame.status = FlowFiberStatus::Failed(error.clone());
-                        output.diagnostics.push(RuntimeDiagnostic::new(error));
+                        self.fail_immediately(RuntimeDiagnostic::new(error), output);
                         return;
                     }
                 };
@@ -788,8 +804,7 @@ impl Engine {
                         "host call {} result type is absent from the selected plan",
                         target.public_id
                     );
-                    self.fiber.frame.status = FlowFiberStatus::Failed(error.clone());
-                    output.diagnostics.push(RuntimeDiagnostic::new(error));
+                    self.fail_immediately(RuntimeDiagnostic::new(error), output);
                     return;
                 };
                 let id = self.preview_host_call_id(&target.public_id);
@@ -801,16 +816,15 @@ impl Engine {
                     named_args,
                 };
                 let request = match target.producer.sealed_definition().and_then(|producer| {
-                    RuntimeHostCallRequest::admit(
-                        id.clone(),
+                    RuntimeHostCallStart {
+                        id: id.clone(),
                         producer,
-                        self.generation,
                         request,
                         result,
-                        target.mode,
-                        target.deterministic,
-                        &mut self.need_producers,
-                    )
+                        mode: target.mode,
+                        deterministic: target.deterministic,
+                    }
+                    .admit(self.generation, &mut self.need_producers)
                 }) {
                     Ok(request) => request,
                     Err(error) => {
@@ -1230,7 +1244,7 @@ impl Engine {
         let owner = Arc::clone(&self.plan);
         let Some(row) = owner.project_call_sites().get(site) else {
             self.fiber.frame.status =
-                FlowFiberStatus::Failed(format!("missing project-call site {site}"));
+                FlowFiberStatus::Failed(format!("missing project-call site {site}").into());
             return;
         };
         let plan = row.plan();
@@ -1579,35 +1593,6 @@ impl Engine {
         });
     }
 
-    fn allocate_scheduled_scope(
-        &mut self,
-        kind: crate::scope::RuntimeScopeFrameKind,
-    ) -> Option<crate::scope::RuntimeScheduledScopeToken> {
-        let ordinal = std::num::NonZeroU64::new(self.next_scheduled_scope_sequence)?;
-        let Some(next) = self.next_scheduled_scope_sequence.checked_add(1) else {
-            self.fiber.frame.status = FlowFiberStatus::Failed(
-                crate::scope::RuntimeScopeExitError::IdentityCapacityExhausted.to_string(),
-            );
-            return None;
-        };
-        self.next_scheduled_scope_sequence = next;
-        Some(crate::scope::RuntimeScheduledScopeToken::from_runtime(
-            self.fiber.execution,
-            self.fiber.persistent_id,
-            ordinal,
-            kind,
-        ))
-    }
-    pub(super) fn push_control_scope_frame(
-        &mut self,
-    ) -> Option<crate::scope::RuntimeScheduledScopeToken> {
-        let token = self.allocate_scheduled_scope(crate::scope::RuntimeScopeFrameKind::Control)?;
-        self.push_scope_frame_with_origin(
-            RuntimeScopeIdentity::Anonymous,
-            crate::scope::RuntimeScopeFrameOrigin::Scheduled(token),
-        );
-        Some(token)
-    }
     fn active_scope_targets(
         &self,
     ) -> impl Iterator<
@@ -2176,7 +2161,7 @@ mod ownership_tests {
         RuntimeProjectCallPlan, RuntimeProjectCallRestMaterialization,
     };
     use crate::runtime_id::{RuntimeCallableStateId, RuntimeLocalDeclarationId};
-    use crate::task::NeedId;
+
     use crate::value::{
         RuntimeCallArgumentMode, RuntimeExpr, RuntimeExprKind, RuntimeLocalRead,
         RuntimeLocalReadMode, RuntimeValue, runtime_value_into_sequence_values,

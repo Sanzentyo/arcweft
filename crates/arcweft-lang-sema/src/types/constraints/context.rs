@@ -23,8 +23,7 @@ use std::{
 };
 
 use crate::effect_row::{
-    EffectConstraintEligibility, EffectConstraintEnvironment, EffectConstraintVariable,
-    EffectPredicate, EffectRow,
+    EffectConstraintEligibility, EffectConstraintEnvironment, EffectConstraintVariable, EffectRow,
 };
 
 use super::super::generics::OpenedGenericScope;
@@ -209,7 +208,7 @@ impl TypeConstraintEffectScope {
         Self::seal_call_scope_with_predicate(
             variables,
             required_inherited,
-            PreparedEffectPredicate::Canonical(EffectPredicate::unconstrained()),
+            PreparedEffectPredicate::Canonical(crate::effect_row::EffectPredicate::unconstrained()),
         )
     }
 
@@ -1090,14 +1089,6 @@ impl CompletedParameterScope {
             && self.required_inherited == other.required_inherited
     }
 
-    pub(super) fn rigid_type_references(&self) -> &[GenericTypeReference] {
-        &self.rigid_types
-    }
-
-    pub(super) fn rigid_const_references(&self) -> &[GenericConstReference] {
-        &self.rigid_consts
-    }
-
     pub(super) const fn effect_contract(&self) -> &TypeConstraintEffectScope {
         &self.effects
     }
@@ -1924,19 +1915,6 @@ where
         Ok(())
     }
 
-    pub(crate) fn validate_effect_predicate(
-        &self,
-        predicate: &EffectPredicate,
-        view: ConstraintProjectionView<'_, D>,
-    ) -> Result<(), TypeConstraintError> {
-        for variable in predicate.variables() {
-            self.validate_effect_reference(variable, view)?;
-        }
-        if predicate.is_impossible() {
-            return Err(super::TypeConstraintRejection::Mismatch.into());
-        }
-        Ok(())
-    }
     pub(in crate::types::constraints) fn validate_effect_reference(
         &self,
         variable: &GenericEffectReference,
@@ -2127,7 +2105,7 @@ where
         Ok(path)
     }
 
-    pub(crate) fn add_binding<L>(
+    pub(in crate::types) fn add_binding<L>(
         &mut self,
         path: ConstraintInferenceBranch<D, L>,
         parameter: GenericTypeReference,
@@ -2186,7 +2164,7 @@ where
         Ok(Some(path))
     }
 
-    pub(crate) fn add_const_binding<L>(
+    pub(in crate::types) fn add_const_binding<L>(
         &mut self,
         path: ConstraintInferenceBranch<D, L>,
         parameter: GenericConstReference,
@@ -2244,7 +2222,7 @@ where
         Ok(Some(path))
     }
 
-    pub(crate) fn add_sealed_binding<L>(
+    pub(in crate::types) fn add_sealed_binding<L>(
         &mut self,
         path: &mut ConstraintInferenceBranch<D, L>,
         parameter: GenericTypeReference,
@@ -2273,7 +2251,7 @@ where
         Ok(())
     }
 
-    pub(crate) fn add_sealed_const_binding<L>(
+    pub(in crate::types) fn add_sealed_const_binding<L>(
         &mut self,
         path: &mut ConstraintInferenceBranch<D, L>,
         parameter: GenericConstReference,
@@ -2321,13 +2299,11 @@ where
             .require_application(application)?
             .parameters()
             .type_reference(&parameter)
-            .ok_or_else(|| {
-                TypeConstraintError::Invariant(TypeConstraintInvariant::ParameterScope(
-                    TypeConstraintParameterScopeInvariant::TypeParameterOutOfScope {
-                        parameter: parameter.into(),
-                    },
-                ))
-            })?;
+            .ok_or(TypeConstraintError::Invariant(
+                TypeConstraintInvariant::ParameterScope(
+                    TypeConstraintParameterScopeInvariant::TypeParameterOutOfScope { parameter },
+                ),
+            ))?;
         let binding_count = path
             .bindings
             .len()
@@ -2358,13 +2334,11 @@ where
             .require_application(application)?
             .parameters()
             .const_reference(&parameter)
-            .ok_or_else(|| {
-                TypeConstraintError::Invariant(TypeConstraintInvariant::ParameterScope(
-                    TypeConstraintParameterScopeInvariant::ConstParameterOutOfScope {
-                        parameter: parameter.into(),
-                    },
-                ))
-            })?;
+            .ok_or(TypeConstraintError::Invariant(
+                TypeConstraintInvariant::ParameterScope(
+                    TypeConstraintParameterScopeInvariant::ConstParameterOutOfScope { parameter },
+                ),
+            ))?;
         let binding_count = path
             .bindings
             .len()

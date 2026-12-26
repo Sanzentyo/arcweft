@@ -1,4 +1,4 @@
-use arcweft_bundle::{BundleArtifact, BundleVirtualFileRef, BundleVirtualFileSpace};
+use arcweft_bundle::{BundleArtifact, BundleVirtualFileRef};
 use arcweft_bundle_assets::BundleAssetResolver;
 use arcweft_core::entry::RuntimeSchemaLimits;
 use arcweft_core::step::{
@@ -13,6 +13,7 @@ use arcweft_core::value::{RuntimeBundleAssetContext, RuntimeValue};
 use arcweft_host_adapter::{
     HostAdapterRegistry, HostSystemInfo, HostTaskCompletion, SystemInfoAdapter,
 };
+use arcweft_id::VirtualPathSpace;
 use arcweft_runtime_driver::task::HostTaskDispatch;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
@@ -409,10 +410,8 @@ impl BrowserTaskBroker {
         outcome: &BoundTaskOutcome,
     ) -> Result<TaskEventKind, BrowserHostTaskError> {
         match validate_virtual_path(path)?.0 {
-            BundleVirtualFileSpace::Asset => Err(BrowserHostTaskError::ReadOnlyAsset),
-            BundleVirtualFileSpace::Save
-            | BundleVirtualFileSpace::Temp
-            | BundleVirtualFileSpace::Export => {
+            VirtualPathSpace::Asset => Err(BrowserHostTaskError::ReadOnlyAsset),
+            VirtualPathSpace::Save | VirtualPathSpace::Temp | VirtualPathSpace::Export => {
                 let payload = outcome.try_success(RuntimeValue::Unit)?;
                 self.written_files.insert(path.to_owned(), bytes.to_vec());
                 Ok(TaskEventKind::Ready(payload))
@@ -421,34 +420,12 @@ impl BrowserTaskBroker {
     }
 }
 
-fn virtual_file_key(space: BundleVirtualFileSpace, path: &str) -> String {
+fn virtual_file_key(space: VirtualPathSpace, path: &str) -> String {
     format!("{}:{path}", space.as_str())
 }
 
-fn validate_virtual_path(
-    path: &str,
-) -> Result<(BundleVirtualFileSpace, &str), BrowserHostTaskError> {
-    let (space, relative) = path
-        .split_once(':')
-        .ok_or(BrowserHostTaskError::InvalidVirtualPath)?;
-    if relative.is_empty()
-        || relative.starts_with('/')
-        || relative.contains('\\')
-        || relative.contains('\0')
-        || relative
-            .split('/')
-            .any(|part| matches!(part, "" | "." | ".."))
-    {
-        return Err(BrowserHostTaskError::InvalidVirtualPath);
-    }
-    let space = match space {
-        "asset" => BundleVirtualFileSpace::Asset,
-        "save" => BundleVirtualFileSpace::Save,
-        "temp" => BundleVirtualFileSpace::Temp,
-        "export" => BundleVirtualFileSpace::Export,
-        _ => return Err(BrowserHostTaskError::InvalidVirtualPath),
-    };
-    Ok((space, relative))
+fn validate_virtual_path(path: &str) -> Result<(VirtualPathSpace, &str), BrowserHostTaskError> {
+    VirtualPathSpace::split_label(path).map_err(|_| BrowserHostTaskError::InvalidVirtualPath)
 }
 
 #[cfg(test)]
@@ -461,7 +438,7 @@ mod tests {
     use arcweft_bundle::resource_codec::SourceMapSection;
     use arcweft_bundle::{
         ArcweftBundle, BundleImageAnimation, BundleImageAsset, BundleImageFormat, BundleManifest,
-        BundleRuntimeSummary, BundleVirtualFile, BundleVirtualFileRef,
+        BundleRuntimeBinding, BundleVirtualFile, BundleVirtualFileRef,
     };
     use arcweft_core::awbc::schema::{
         AwbcBlock, AwbcBlockId, AwbcEffectSetId, AwbcEntry, AwbcEntryKind, AwbcEntryTarget,
@@ -839,7 +816,7 @@ mod tests {
             BundleImageAsset {
                 id: "asset.image.good".to_owned(),
                 file: BundleVirtualFileRef {
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path: "images/good.png".to_owned(),
                 },
                 format: BundleImageFormat::Png,
@@ -849,7 +826,7 @@ mod tests {
             BundleImageAsset {
                 id: "asset.image.malformed".to_owned(),
                 file: BundleVirtualFileRef {
-                    space: BundleVirtualFileSpace::Asset,
+                    space: VirtualPathSpace::Asset,
                     path: "images/malformed.png".to_owned(),
                 },
                 format: BundleImageFormat::Png,
@@ -859,22 +836,22 @@ mod tests {
         ]);
         bundle.virtual_files.extend([
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "images/good.png".to_owned(),
                 bytes: IMAGE_BYTES.to_vec(),
             },
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "images/malformed.png".to_owned(),
                 bytes: b"not a png".to_vec(),
             },
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "audio/good.wav".to_owned(),
                 bytes: pcm_wav(),
             },
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "audio/malformed.wav".to_owned(),
                 bytes: b"not a wav".to_vec(),
             },
@@ -920,14 +897,10 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
                         .expect("test artifact fingerprint is non-zero"),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 0,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             asset_test_source_map(),
@@ -1222,12 +1195,12 @@ mod tests {
     fn browser_virtual_writes_leave_embedded_catalog_immutable() {
         let bundle = empty_asset_test_bundle().with_virtual_files([
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "base.txt".to_owned(),
                 bytes: b"asset".to_vec(),
             },
             BundleVirtualFile {
-                space: BundleVirtualFileSpace::Save,
+                space: VirtualPathSpace::Save,
                 path: "progress.txt".to_owned(),
                 bytes: b"original".to_vec(),
             },
@@ -1294,7 +1267,7 @@ mod tests {
 
         fn artifact(content: &str) -> BundleArtifact {
             let mut bundle = empty_asset_test_bundle().with_virtual_files([BundleVirtualFile {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "base.txt".to_owned(),
                 bytes: content.as_bytes().to_vec(),
             }]);
@@ -1359,7 +1332,7 @@ mod tests {
 
         let path = "save:progress.txt";
         let mut bundle = empty_asset_test_bundle().with_virtual_files([BundleVirtualFile {
-            space: BundleVirtualFileSpace::Save,
+            space: VirtualPathSpace::Save,
             path: "progress.txt".to_owned(),
             bytes: b"original".to_vec(),
         }]);
@@ -1599,6 +1572,10 @@ mod tests {
                     request,
                     RuntimeCheckedType::Unit,
                 );
+                assert!(matches!(
+                    broker.resolve(&dispatch, None),
+                    Err(BrowserHostTaskError::UnsupportedHostCall(operation)) if operation == call
+                ));
                 assert!(
                     expected
                         .insert(dispatch.identity().correlation, call)
@@ -1619,10 +1596,6 @@ mod tests {
                 panic!("the unsupported request {call} produced a different outcome");
             };
             assert_eq!(failure.kind, RuntimeTaskFailureKind::AdapterUnavailable);
-            assert_eq!(
-                failure.diagnostic.as_str(),
-                format!("browser MVP does not implement host call `{call}`")
-            );
         }
         assert!(expected.is_empty());
     }

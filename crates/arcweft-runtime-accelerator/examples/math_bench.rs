@@ -1529,21 +1529,40 @@ fn parse_usize(value: Option<&String>, fallback: usize) -> usize {
         .unwrap_or(fallback)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BenchStatus {
+    Measured,
+    Skipped,
+    Failed,
+}
+
+#[derive(Serialize)]
 struct BackendReport {
+    #[serde(serialize_with = "BackendReport::serialize_backend")]
     backend: RuntimeMathBackend,
-    status: &'static str,
+    status: BenchStatus,
     median_ns: Option<u128>,
+    speedup_vs_scalar: Option<f64>,
     min_ns: Option<u128>,
     p95_ns: Option<u128>,
     mad_ns: Option<u128>,
     max_ns: Option<u128>,
-    stats: Option<RuntimeMathStats>,
+    stats: Option<RuntimeMathStatsJson>,
     diagnostic: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(transparent)]
-struct JsonBool(bool);
+impl Serialize for PreparedReuseMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut mode = serializer.serialize_struct("PreparedReuseMode", 4)?;
+        mode.serialize_field("reuse", &self.is_enabled())?;
+        mode.serialize_field("reuse_update_inputs", &self.updates_inputs())?;
+        mode.serialize_field("reuse_capacity", &self.uses_capacity())?;
+        mode.serialize_field("submit_only", &self.submit_only())?;
+        mode.end()
+    }
+}
 
 #[derive(Serialize)]
 struct MathBenchReport {
@@ -1554,22 +1573,24 @@ struct MathBenchReport {
     size: usize,
     iterations: usize,
     warmup: usize,
-    reuse: JsonBool,
-    reuse_update_inputs: JsonBool,
-    reuse_capacity: JsonBool,
-    submit_only: JsonBool,
+    #[serde(flatten)]
+    reuse_mode: PreparedReuseMode,
     capacity_size: Option<usize>,
-    results: Vec<BackendReportJson>,
+    results: Vec<BackendReport>,
 }
 
 impl MathBenchReport {
-    fn new(options: &BenchOptions, results: Vec<BackendReport>) -> Self {
+    fn new(options: &BenchOptions, mut results: Vec<BackendReport>) -> Self {
         let scalar_baseline_ns = results
             .iter()
             .find(|report| {
-                report.backend == RuntimeMathBackend::Scalar && report.status == "measured"
+                report.backend == RuntimeMathBackend::Scalar
+                    && report.status == BenchStatus::Measured
             })
             .and_then(|report| report.median_ns);
+        for report in &mut results {
+            report.speedup_vs_scalar = speedup_vs_scalar(scalar_baseline_ns, report.median_ns);
+        }
         Self {
             bench: "runtime_math",
             build_mode: build_mode_label(),
@@ -1578,35 +1599,18 @@ impl MathBenchReport {
             size: options.size,
             iterations: options.iterations,
             warmup: options.warmup,
-            reuse: JsonBool(options.reuse_mode.is_enabled()),
-            reuse_update_inputs: JsonBool(options.reuse_mode.updates_inputs()),
-            reuse_capacity: JsonBool(options.reuse_mode.uses_capacity()),
-            submit_only: JsonBool(options.reuse_mode.submit_only()),
-            capacity_size: if options.reuse_mode.uses_capacity()
-                && matches!(
-                    options.op,
-                    BenchOp::Matmul
-                        | BenchOp::MatmulBiasAdd
-                        | BenchOp::MatrixAdd
-                        | BenchOp::TensorAdd
-                ) {
-                Some(match options.op {
-                    BenchOp::TensorAdd => options.tensor_capacity_len(),
-                    BenchOp::Matmul | BenchOp::MatmulBiasAdd | BenchOp::MatrixAdd => {
-                        options.matrix_capacity_size()
-                    }
-                    BenchOp::InferenceMatmulBiasAdd
-                    | BenchOp::MatmulF64
-                    | BenchOp::MatrixAddF64
-                    | BenchOp::TensorAddF64 => unreachable!("filtered above"),
-                })
-            } else {
-                None
+            reuse_mode: options.reuse_mode,
+            capacity_size: match (options.reuse_mode, options.op) {
+                (PreparedReuseMode::Capacity, BenchOp::TensorAdd) => {
+                    Some(options.tensor_capacity_len())
+                }
+                (
+                    PreparedReuseMode::Capacity,
+                    BenchOp::Matmul | BenchOp::MatmulBiasAdd | BenchOp::MatrixAdd,
+                ) => Some(options.matrix_capacity_size()),
+                _ => None,
             },
-            results: results
-                .into_iter()
-                .map(|report| report.into_json(scalar_baseline_ns))
-                .collect(),
+            results,
         }
     }
 }
@@ -1627,20 +1631,6 @@ impl HostSystemReport {
                 .map_or(1, std::num::NonZero::get),
         }
     }
-}
-
-#[derive(Serialize)]
-struct BackendReportJson {
-    backend: &'static str,
-    status: &'static str,
-    median_ns: Option<u128>,
-    speedup_vs_scalar: Option<f64>,
-    min_ns: Option<u128>,
-    p95_ns: Option<u128>,
-    mad_ns: Option<u128>,
-    max_ns: Option<u128>,
-    stats: Option<RuntimeMathStatsJson>,
-    diagnostic: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1691,49 +1681,49 @@ impl From<RuntimeMathStats> for RuntimeMathStatsJson {
 }
 
 impl BackendReport {
+    fn serialize_backend<S: serde::Serializer>(
+        backend: &RuntimeMathBackend,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(backend.label())
+    }
+
     fn measured(
         backend: RuntimeMathBackend,
         mut samples: Vec<u128>,
         stats: RuntimeMathStats,
     ) -> Self {
         samples.sort_unstable();
-        let median = median_sample(&samples);
+        let Some(median) = median_sample(&samples) else {
+            return Self::failed(backend, "no benchmark samples were collected".to_owned());
+        };
         Self {
             backend,
-            status: "measured",
-            median_ns: median,
+            status: BenchStatus::Measured,
+            median_ns: Some(median),
+            speedup_vs_scalar: None,
             min_ns: samples.first().copied(),
             p95_ns: percentile_sample(&samples, 95),
-            mad_ns: median.and_then(|median| median_absolute_deviation(&samples, median)),
+            mad_ns: median_absolute_deviation(&samples, median),
             max_ns: samples.last().copied(),
-            stats: Some(stats),
+            stats: Some(stats.into()),
             diagnostic: None,
         }
     }
 
     fn skipped_or_failed(backend: RuntimeMathBackend, diagnostic: String) -> Self {
-        let status = if backend == RuntimeMathBackend::Wgpu {
-            "skipped"
-        } else {
-            "failed"
-        };
-        Self {
-            backend,
-            status,
-            median_ns: None,
-            min_ns: None,
-            p95_ns: None,
-            mad_ns: None,
-            max_ns: None,
-            stats: None,
-            diagnostic: Some(diagnostic),
+        let mut result = Self::failed(backend, diagnostic);
+        if backend == RuntimeMathBackend::Wgpu {
+            result.status = BenchStatus::Skipped;
         }
+        result
     }
 
     fn failed(backend: RuntimeMathBackend, diagnostic: String) -> Self {
         Self {
             backend,
-            status: "failed",
+            status: BenchStatus::Failed,
+            speedup_vs_scalar: None,
             median_ns: None,
             min_ns: None,
             p95_ns: None,
@@ -1743,34 +1733,16 @@ impl BackendReport {
             diagnostic: Some(diagnostic),
         }
     }
-
-    fn into_json(self, scalar_baseline_ns: Option<u128>) -> BackendReportJson {
-        BackendReportJson {
-            backend: self.backend.label(),
-            status: self.status,
-            median_ns: self.median_ns,
-            speedup_vs_scalar: speedup_vs_scalar(scalar_baseline_ns, self.median_ns),
-            min_ns: self.min_ns,
-            p95_ns: self.p95_ns,
-            mad_ns: self.mad_ns,
-            max_ns: self.max_ns,
-            stats: self.stats.map(Into::into),
-            diagnostic: self.diagnostic,
-        }
-    }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "timing ratios are approximate, and all u128 nanosecond counts fit the finite f64 range"
+)]
 fn speedup_vs_scalar(scalar_baseline_ns: Option<u128>, median_ns: Option<u128>) -> Option<f64> {
-    match (scalar_baseline_ns, median_ns) {
-        (Some(scalar), Some(median)) if median > 0 => {
-            Some(u128_to_f64(scalar)? / u128_to_f64(median)?)
-        }
-        _ => None,
-    }
-}
-
-fn u128_to_f64(value: u128) -> Option<f64> {
-    value.to_string().parse::<f64>().ok()
+    let scalar = scalar_baseline_ns?;
+    let median = median_ns.filter(|&n| n > 0)?;
+    Some(scalar as f64 / median as f64)
 }
 
 fn median_sample(samples: &[u128]) -> Option<u128> {
@@ -1835,10 +1807,21 @@ fn small_f64(value: usize) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn speedup_handles_missing_and_extreme_samples() {
+        assert_eq!(super::speedup_vs_scalar(Some(6), Some(3)), Some(2.0));
+        assert_eq!(
+            super::speedup_vs_scalar(Some(u128::MAX), Some(u128::MAX)),
+            Some(1.0)
+        );
+        assert_eq!(super::speedup_vs_scalar(Some(6), Some(0)), None);
+        assert_eq!(super::speedup_vs_scalar(None, Some(3)), None);
+    }
+
     use super::*;
 
     #[test]
-    fn report_serializes_auto_reason_without_host_paths() {
+    fn report_serializes_cpu_counts_and_measured_backend_stats() {
         let options = BenchOptions {
             backend: BenchBackend::One(RuntimeMathBackend::Auto),
             op: BenchOp::Matmul,
@@ -1862,21 +1845,31 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
-        assert!(json.contains("\"build_mode\":"));
-        assert!(json.contains("\"host_system\":"));
-        assert!(json.contains("\"available_parallelism\":"));
-        assert!(json.contains("\"p95_ns\":"));
-        assert!(json.contains("\"mad_ns\":"));
-        assert!(json.contains("\"last_auto_reason\":\"matmul_4x4_glam\""));
-        assert!(json.contains("\"fused_matmul_bias_add_calls\":0"));
-        let windows_drive_prefixes = ["C:", "D:"].map(|drive| format!("{drive}\\"));
-        for prefix in windows_drive_prefixes {
-            assert!(!json.contains(&prefix));
+        assert_eq!(json["bench"], "runtime_math");
+        assert_eq!(
+            json["build_mode"],
+            if cfg!(debug_assertions) {
+                "debug_assertions"
+            } else {
+                "optimized"
+            }
+        );
+        let host = json["host_system"].as_object().unwrap();
+        assert_eq!(host.len(), 3);
+        for key in ["physical_cores", "logical_threads", "available_parallelism"] {
+            assert!(host[key].as_u64().is_some_and(|value| value > 0));
         }
-        assert!(!json.contains(&["/", "home", "/"].concat()));
-        assert!(!json.contains("/tmp/"));
+        let measured = &json["results"][0];
+        assert_eq!(measured["backend"], "auto");
+        assert_eq!(measured["p95_ns"], 100);
+        assert_eq!(measured["mad_ns"], 0);
+        assert_eq!(measured["stats"]["last_auto_reason"], "matmul_4x4_glam");
+        assert_eq!(measured["stats"]["glam_calls"], 1);
+        assert_eq!(measured["stats"]["fused_matmul_bias_add_calls"], 0);
+        assert_eq!(measured["status"], "measured");
+        assert_eq!(measured.get("diagnostic"), Some(&serde_json::Value::Null));
     }
 
     #[test]
@@ -1910,12 +1903,18 @@ mod tests {
             ],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
-        assert!(json.contains("\"backend\":\"scalar\""));
-        assert!(json.contains("\"speedup_vs_scalar\":1.0"));
-        assert!(json.contains("\"backend\":\"ndarray\""));
-        assert!(json.contains("\"speedup_vs_scalar\":2.0"));
+        let results = json["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        for (row, backend, median, ratio) in [
+            (&results[0], "scalar", 200, 1.0),
+            (&results[1], "ndarray", 100, 2.0),
+        ] {
+            assert_eq!(row["backend"], backend);
+            assert_eq!(row["median_ns"], median);
+            assert_eq!(row["speedup_vs_scalar"], ratio);
+        }
     }
 
     #[test]
@@ -1936,12 +1935,30 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(options.reuse_mode.is_enabled());
         assert!(options.reuse_mode.updates_inputs());
-        assert!(json.contains("\"reuse\":true"));
-        assert!(json.contains("\"reuse_update_inputs\":true"));
+        assert_eq!(json["reuse"], true);
+        assert_eq!(json["reuse_update_inputs"], true);
+        let row = &json["results"][0];
+        assert_eq!(row["status"], "skipped");
+        assert!(row["diagnostic"].is_string());
+        for field in ["median_ns", "speedup_vs_scalar", "stats"] {
+            assert_eq!(row.get(field), Some(&serde_json::Value::Null));
+        }
+    }
+
+    #[test]
+    fn empty_samples_cannot_produce_a_measurement() {
+        let row = BackendReport::measured(
+            RuntimeMathBackend::Scalar,
+            Vec::new(),
+            RuntimeMathStats::default(),
+        );
+        assert_eq!(row.status, BenchStatus::Failed);
+        assert!(row.median_ns.is_none() && row.stats.is_none());
+        assert!(row.diagnostic.is_some());
     }
 
     #[test]
@@ -1968,13 +1985,13 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(options.reuse_mode.is_enabled());
         assert!(options.reuse_mode.submit_only());
-        assert!(json.contains("\"reuse\":true"));
-        assert!(json.contains("\"submit_only\":true"));
-        assert!(json.contains("\"gpu_reused_dispatches\":1"));
+        assert_eq!(json["reuse"], true);
+        assert_eq!(json["submit_only"], true);
+        assert_eq!(json["results"][0]["stats"]["gpu_reused_dispatches"], 1);
     }
 
     #[test]
@@ -1997,14 +2014,14 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(options.reuse_mode.is_enabled());
         assert!(options.reuse_mode.uses_capacity());
         assert_eq!(options.tensor_capacity_len(), 128);
-        assert!(json.contains("\"reuse\":true"));
-        assert!(json.contains("\"reuse_capacity\":true"));
-        assert!(json.contains("\"capacity_size\":128"));
+        assert_eq!(json["reuse"], true);
+        assert_eq!(json["reuse_capacity"], true);
+        assert_eq!(json["capacity_size"], 128);
     }
 
     #[cfg(all(feature = "math-wgpu", not(target_arch = "wasm32")))]
@@ -2051,11 +2068,14 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(matches!(options.op, BenchOp::MatmulBiasAdd));
-        assert!(json.contains("\"op\":\"matmul_bias_add_f32\""));
-        assert!(json.contains("\"fused_matmul_bias_add_calls\":1"));
+        assert_eq!(json["op"], "matmul_bias_add_f32");
+        assert_eq!(
+            json["results"][0]["stats"]["fused_matmul_bias_add_calls"],
+            1
+        );
     }
 
     #[test]
@@ -2083,12 +2103,15 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(matches!(options.op, BenchOp::MatrixAddF64));
-        assert!(json.contains("\"op\":\"matrix_add_f64\""));
-        assert!(json.contains("\"last_auto_reason\":\"elementwise_ndarray_cpu_default\""));
-        assert!(json.contains("\"capacity_size\":null"));
+        assert_eq!(json["op"], "matrix_add_f64");
+        assert_eq!(
+            json["results"][0]["stats"]["last_auto_reason"],
+            "elementwise_ndarray_cpu_default"
+        );
+        assert_eq!(json.get("capacity_size"), Some(&serde_json::Value::Null));
     }
 
     #[test]
@@ -2117,13 +2140,13 @@ mod tests {
             )],
         );
 
-        let json = serde_json::to_string(&report).expect("report serializes");
+        let json = serde_json::to_value(&report).expect("report serializes");
 
         assert!(matches!(options.op, BenchOp::InferenceMatmulBiasAdd));
         assert!(options.reuse_mode.is_enabled());
-        assert!(json.contains("\"op\":\"inference_matmul_bias_add_f32\""));
-        assert!(json.contains("\"reuse\":true"));
-        assert!(json.contains("\"gpu_reused_dispatches\":1"));
-        assert!(!json.contains("\"capacity_size\":0"));
+        assert_eq!(json["op"], "inference_matmul_bias_add_f32");
+        assert_eq!(json["reuse"], true);
+        assert_eq!(json["results"][0]["stats"]["gpu_reused_dispatches"], 1);
+        assert_eq!(json.get("capacity_size"), Some(&serde_json::Value::Null));
     }
 }

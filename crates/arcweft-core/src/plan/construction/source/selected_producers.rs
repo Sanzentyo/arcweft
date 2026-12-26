@@ -42,10 +42,9 @@ pub(in crate::plan) enum RuntimeSelectedProducerSourceError {
     },
     #[error("selected producer source arithmetic overflow")]
     Arithmetic,
-    #[error("selected producer source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("selected producer source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("selected producer source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("selected producer source {kind} coordinate {actual} is outside its {maximum} rows")]
     Reference {
         kind: &'static str,
@@ -66,10 +65,6 @@ pub(in crate::plan) enum RuntimeSelectedProducerSourceError {
     Plan(#[from] NeedProducerPlanError),
     #[error("selected producer source construction failed: {0}")]
     Construction(#[source] Box<RuntimePlanBuildError>),
-    #[error(
-        "selected producer source needs {required} output bytes, only {remaining} are reserved"
-    )]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeSelectedProducerSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -105,12 +100,7 @@ impl Error {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeSelectedProducerSourceLimits,
     footprint: Footprint,
@@ -213,7 +203,7 @@ impl<'a> PreparedRuntimeSelectedProducerSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut counts = Counts::new(limits)?;
             let mut cursor = reading::Cursor::new(bytes);
             let row = cursor.row(&mut counts)?;
@@ -293,7 +283,7 @@ impl<'a> PreparedRuntimeSelectedProducerSource<'a> {
             {
                 return Err(Error::TaskCoordinate);
             }
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             let mut counts = Counts::new(self.limits)?;
             let mut cursor = reading::Cursor::new(self.bytes);
             let row = cursor.row(&mut counts)?;
@@ -357,13 +347,4 @@ fn limit(kind: &'static str, actual: usize, maximum: usize) -> Result<(), Error>
     } else {
         Ok(())
     }
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
-    Ok(())
 }

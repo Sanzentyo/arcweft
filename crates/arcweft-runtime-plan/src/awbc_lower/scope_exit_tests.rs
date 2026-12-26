@@ -303,6 +303,7 @@ fn emitted_unit_scope_exits_before_outer_continuation_and_cleanup_native_awbc() 
 
 #[test]
 fn awbc_scope_exit_rejects_a_lexical_target_while_its_generated_child_is_active() {
+    use arcweft_core::awbc::schema::AwbcInstruction;
     let (plan, _, _) = plan(true);
     let lower = AwbcLowerer::new(&plan, &DialogueContentCatalog::new(), "unit-scope.arcw")
         .lower()
@@ -310,10 +311,7 @@ fn awbc_scope_exit_rejects_a_lexical_target_while_its_generated_child_is_active(
     assert!(lower.diagnostics.is_empty(), "{:?}", lower.diagnostics);
     lower
         .program
-        .verify(
-            arcweft_core::awbc::verify::AwbcVerifyBudget::default(),
-            Default::default(),
-        )
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .unwrap();
     let mut program = lower.program;
     let lexical = program
@@ -326,10 +324,25 @@ fn awbc_scope_exit_rejects_a_lexical_target_while_its_generated_child_is_active(
             )
         })
         .unwrap();
-    let close=program.instructions.iter_mut().find(|instruction|matches!(instruction,arcweft_core::awbc::schema::AwbcInstruction::ExitScope {scope} if *scope!=lexical)).unwrap();
-    *close = arcweft_core::awbc::schema::AwbcInstruction::ExitScope { scope: lexical };
+    let index = program.instructions.iter().position(|instruction| {
+        matches!(instruction, AwbcInstruction::ExitScope { scope } if *scope != lexical)
+    }).unwrap();
+    program.instructions[index] = AwbcInstruction::ExitScope { scope: lexical };
+    let error = program
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap_err();
+    let AwbcVerifyError::ScopeDiscipline {
+        function, block, ..
+    } = error
+    else {
+        panic!("expected a scope failure, got {error:?}");
+    };
+    let owner = &program.blocks[block];
+    assert_eq!(owner.owner.index(), function);
+    let instructions = owner.instructions;
     assert!(
-        matches!(program.verify(arcweft_core::awbc::verify::AwbcVerifyBudget::default(),Default::default()),Err(arcweft_core::awbc::verify::AwbcVerifyError::ScopeDiscipline {message,..}) if message==format!("scope {} is not the active scope",lexical.0))
+        (instructions.start..instructions.checked_end().unwrap())
+            .contains(&u32::try_from(index).unwrap())
     );
 }
 
@@ -341,10 +354,7 @@ fn awbc_scope_admission_rejects_an_authored_namespace_on_a_generated_control_fra
         .unwrap();
     lower
         .program
-        .verify(
-            arcweft_core::awbc::verify::AwbcVerifyBudget::default(),
-            Default::default(),
-        )
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .unwrap();
     let mut program = lower.program;
     let (layout_index, scope_index) = program
@@ -358,11 +368,19 @@ fn awbc_scope_admission_rejects_an_authored_namespace_on_a_generated_control_fra
                 .map(|scope| (layout, scope))
         })
         .unwrap();
+    let original = program.frame_layouts[layout_index].scopes[scope_index]
+        .identity
+        .clone();
     program.frame_layouts[layout_index].scopes[scope_index].identity =
         RuntimeScopeIdentity::Named(arcweft_id::DeclarationName::try_new("authored").unwrap());
-    assert!(
-        matches!(program.verify(arcweft_core::awbc::verify::AwbcVerifyBudget::default(),Default::default()),Err(arcweft_core::awbc::verify::AwbcVerifyError::InvalidInvariant {at,message}) if at==format!("frame layout {layout_index} scope {scope_index}") && message=="generated control scope cannot carry an authored namespace")
-    );
+    assert!(matches!(
+        program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::InvalidInvariant { .. })
+    ));
+    program.frame_layouts[layout_index].scopes[scope_index].identity = original;
+    program
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .expect("restoring the generated identity admits the same frame");
 }
 
 #[test]

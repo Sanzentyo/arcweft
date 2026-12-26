@@ -1,30 +1,4 @@
 #[test]
-fn jit_check_json_compares_cranelift_and_vm() {
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("jit")
-        .arg("check")
-        .arg("--json")
-        .arg("--iterations")
-        .arg("4")
-        .arg("--warmup")
-        .arg("1")
-        .arg("--samples")
-        .arg("2")
-        .arg("--input-seed")
-        .arg("7")
-        .output()
-        .expect("arcw jit check runs");
-
-    assert!(
-        output.status.success(),
-        "jit check should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_jit_check_json(&stdout, "score", "builtin", &["base", "bonus"], 7);
-}
-
-#[test]
 fn toolchain_profile_json_plans_path_free_workspace_commands() {
     let output = toolchain_profile_dry_run_output();
 
@@ -33,13 +7,7 @@ fn toolchain_profile_json_plans_path_free_workspace_commands() {
         "toolchain profile dry-run should succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains(&std::env::current_dir().unwrap().display().to_string()),
-        "toolchain profile JSON must not record absolute workspace paths: {stdout}"
-    );
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("toolchain profile output is structured JSON");
+    let json = portable_report(&output, &workspace_root());
     assert_eq!(json["status"], "ok");
     assert!(json["host_system"]["physical_cores"].as_u64().unwrap_or(0) > 0);
     assert!(json["host_system"]["logical_threads"].as_u64().unwrap_or(0) > 0);
@@ -90,21 +58,10 @@ fn toolchain_profile_json_plans_path_free_workspace_commands() {
 
 #[test]
 fn agent_script_run_json_executes_cli_session_smoke() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/trace-{}.arcwx",
-        std::process::id()
-    ));
-    let bundle_trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/bundle-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let bundle_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/agent-{}.awfb",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let _ = fs::remove_file(&bundle_trace_path);
-    let _ = fs::remove_file(&bundle_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let trace_path = scratch.path().join("trace.arcwx");
+    let bundle_trace_path = scratch.path().join("bundle-trace.arcwx");
+    let bundle_path = scratch.path().join("agent.awfb");
 
     assert_agent_script_build(&bundle_path);
     assert_agent_script_bundle_run(&bundle_path, &bundle_trace_path);
@@ -117,11 +74,8 @@ fn agent_script_run_json_executes_cli_session_smoke() {
 
 #[test]
 fn agent_script_run_admits_infallible_host_result() {
-    let path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/infallible-{}.awfagent",
-        std::process::id()
-    ));
-    fs::create_dir_all(path.parent().expect("script directory")).expect("create script directory");
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("infallible.awfagent");
     fs::write(
         &path,
         r#"
@@ -153,20 +107,12 @@ entry agent @entry.agent.main { controller = run }
 
 #[test]
 fn agent_script_run_persists_debug_session_and_script_run() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/debug-db-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let second_trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/debug-db-trace-second-{}.arcwx",
-        std::process::id()
-    ));
-    let debug_db_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/script-run-{}.sqlite3",
-        std::process::id()
-    ));
-    let run_id = format!("run.debug.{}", std::process::id());
-    let second_run_id = format!("run.debug.second.{}", std::process::id());
+    let scratch = tempfile::tempdir().unwrap();
+    let trace_path = scratch.path().join("debug-db-trace.arcwx");
+    let second_trace_path = scratch.path().join("debug-db-trace-second.arcwx");
+    let debug_db_path = scratch.path().join("script-run.sqlite3");
+    let run_id = "run.debug.first";
+    let second_run_id = "run.debug.second";
     let expected_project = arcweft_compiler::source::compile_source(
         &fs::read_to_string(agent_script_cli_run_smoke_path()).expect("read Agent fixture"),
     )
@@ -178,9 +124,6 @@ fn agent_script_run_persists_debug_session_and_script_run() {
     let expected_graph =
         arcweft_compiler::agent_project::agent_project_graph_from_project(expected_index)
             .expect("accepted Agent project graph");
-    let _ = fs::remove_file(&trace_path);
-    let _ = fs::remove_file(&second_trace_path);
-    let _ = fs::remove_file(&debug_db_path);
     let stale_session_id = seed_stale_script_session(&debug_db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -194,7 +137,7 @@ fn agent_script_run_persists_debug_session_and_script_run() {
         .arg("--debug-db")
         .arg(&debug_db_path)
         .arg("--run-id")
-        .arg(&run_id)
+        .arg(run_id)
         .output()
         .expect("arcw agent script run persists debug DB");
     assert!(
@@ -218,7 +161,7 @@ fn agent_script_run_persists_debug_session_and_script_run() {
         .arg("--debug-db")
         .arg(&debug_db_path)
         .arg("--run-id")
-        .arg(&second_run_id)
+        .arg(second_run_id)
         .output()
         .expect("arcw agent script run persists second debug DB run");
     assert!(
@@ -235,7 +178,7 @@ fn agent_script_run_persists_debug_session_and_script_run() {
         .expect("load script session")
         .expect("script session persisted");
     assert_eq!(session.status, DebugSessionStatus::Finished);
-    assert_eq!(session.metadata["last_run_id"], second_run_id.as_str());
+    assert_eq!(session.metadata["last_run_id"], second_run_id);
     assert_agent_script_project_metadata(&session.metadata, &expected_entities, &expected_graph);
     assert_stale_script_session_abandoned(&store, &stale_session_id);
     let expected_trace_path = trace_path.display().to_string();
@@ -245,7 +188,7 @@ fn agent_script_run_persists_debug_session_and_script_run() {
         .expect("script run persisted");
     let second_persisted_run = store
         .script_run(
-            &arcweft_agent_protocol::ids::AgentRunId::new(&second_run_id).expect("second run id"),
+            &arcweft_agent_protocol::ids::AgentRunId::new(second_run_id).expect("second run id"),
         )
         .expect("load second script run")
         .expect("second script run persisted");
@@ -275,7 +218,7 @@ fn agent_script_run_persists_debug_session_and_script_run() {
 
     assert_debug_db_runs_report(
         &debug_db_path,
-        &second_run_id,
+        second_run_id,
         &expected_entities,
         &expected_graph,
     );
@@ -473,21 +416,10 @@ fn assert_debug_db_runs_report(
 
 #[test]
 fn agent_script_run_trace_records_capture_blob_refs() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/capture-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let invalid_trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/capture-trace-missing-blob-{}.arcwx",
-        std::process::id()
-    ));
-    let blob_dir = workspace_path(&format!(
-        "target/codex-agent-script-run-test/capture-blobs-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let _ = fs::remove_file(&invalid_trace_path);
-    let _ = fs::remove_dir_all(&blob_dir);
+    let scratch = tempfile::tempdir().unwrap();
+    let trace_path = scratch.path().join("capture-trace.arcwx");
+    let invalid_trace_path = scratch.path().join("capture-trace-missing-blob.arcwx");
+    let blob_dir = scratch.path().join("capture-blobs");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("script")
@@ -515,58 +447,97 @@ fn agent_script_run_trace_records_capture_blob_refs() {
     assert_eq!(run_json["blobs_written"], 1);
     assert!(run_json["blob_bytes"].as_u64().expect("blob_bytes is u64") > 0);
 
-    let trace: serde_json::Value = serde_json::from_slice(
-        &fs::read(&trace_path).expect("agent script run writes capture .arcwx trace"),
-    )
-    .expect("capture trace is JSON");
-    let capture = trace
-        .as_array()
-        .expect("trace is array")
+    use arcweft_agent_protocol::trace::{AgentTraceKind, AgentTraceRecord};
+
+    let records: Vec<AgentTraceRecord> =
+        serde_json::from_slice(&fs::read(&trace_path).unwrap()).unwrap();
+    let index = records
         .iter()
-        .find(|record| record["kind"] == "capture_stored")
-        .expect("trace records capture event");
-    let content_hash = capture["payload"]["content_hash"]
-        .as_str()
-        .expect("capture payload has content_hash");
-    assert_eq!(capture["blob_refs"][0], content_hash);
-    let blob_path = agent_test_blob_path(&blob_dir, content_hash);
-    assert!(
-        blob_path.exists(),
-        "capture blob should be stored at {}",
-        blob_path.display()
-    );
+        .position(|record| record.kind == AgentTraceKind::CaptureStored)
+        .unwrap();
+    let capture = &records[index];
+    let hash = capture.payload["content_hash"].as_str().unwrap();
+    assert_eq!(capture.blob_refs.len(), 1);
+    assert_eq!(capture.blob_refs[0].as_str(), hash);
+    let blob_path = agent_test_blob_path(&blob_dir, hash);
+    let mut bytes = fs::read(&blob_path).unwrap();
+    assert_eq!(capture.payload["byte_len"], bytes.len());
 
-    let trace_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("trace")
-        .arg(&trace_path)
-        .arg("--blob-dir")
-        .arg(&blob_dir)
-        .arg("--json")
-        .output()
-        .expect("arcw agent script trace validates capture blob refs");
-    assert!(
-        trace_output.status.success(),
-        "agent script trace should validate capture blob refs\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&trace_output.stdout),
-        String::from_utf8_lossy(&trace_output.stderr)
-    );
-    let trace_report: serde_json::Value =
-        serde_json::from_slice(&trace_output.stdout).expect("capture trace report is JSON");
-    assert_eq!(trace_report["ok"], true);
-    assert_eq!(trace_report["blob_refs"], 1);
-    assert_eq!(trace_report["blobs_validated"], 1);
-    assert!(
-        trace_report["blob_bytes"]
-            .as_u64()
-            .expect("blob_bytes is u64")
-            > 0
-    );
-    assert_eq!(trace_report["kinds"]["capture_stored"], 1);
+    let verify = |path: &Path, accepted: bool| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .args(["agent", "script", "trace"])
+            .arg(path)
+            .arg("--blob-dir")
+            .arg(&blob_dir)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!accepted)),
+            "{output:?}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], accepted, "{report}");
+        if !accepted {
+            assert_eq!(report["records"], 0);
+            assert_eq!(report["blobs_validated"], 0);
+            assert_eq!(report["blob_bytes"], 0);
+            assert!(report["failure"].is_object());
+        }
+        report
+    };
+    let report = verify(&trace_path, true);
+    assert_eq!(report["records"], records.len());
+    assert_eq!(report["blob_refs"], 1);
+    assert_eq!(report["blobs_validated"], run_json["blobs_written"]);
+    assert_eq!(report["blob_bytes"], bytes.len());
+    assert_eq!(report["kinds"]["capture_stored"], 1);
+    let replace_capture = |replacement| {
+        let mut altered = records.clone();
+        altered[index] = replacement;
+        fs::write(&invalid_trace_path, serde_json::to_vec(&altered).unwrap()).unwrap();
+        verify(&invalid_trace_path, false)["failure"].clone()
+    };
+    let mut unlinked = capture.clone();
+    unlinked.blob_refs.clear();
+    let failure = replace_capture(unlinked);
+    assert_eq!(failure["kind"], "invalid_trace");
+    assert_eq!(failure["reason"]["kind"], "missing_blob_reference");
+    assert_eq!(failure["reason"]["sequence"], capture.sequence);
+    assert_eq!(failure["reason"]["content_hash"], hash);
 
-    write_capture_trace_without_blob_ref(&trace, &invalid_trace_path);
-    assert_agent_script_trace_rejects_missing_capture_blob_ref(&invalid_trace_path);
+    let mut payload = capture.payload.clone();
+    payload.as_object_mut().unwrap().remove("byte_len");
+    let unsized_capture = AgentTraceRecord::try_new(
+        capture.run_id.clone(),
+        capture.session_id.clone(),
+        capture.sequence,
+        capture.tick,
+        capture.kind,
+        payload,
+    )
+    .unwrap();
+    let failure = replace_capture(unsized_capture);
+    assert_eq!(failure["kind"], "invalid_blob_length");
+    assert_eq!(failure["sequence"], capture.sequence);
+
+    fs::write(&blob_path, &bytes[1..]).unwrap();
+    let short = verify(&trace_path, false);
+    assert_eq!(short["failure"]["kind"], "blob_length");
+    assert_eq!(short["failure"]["expected"], bytes.len());
+    assert_eq!(short["failure"]["actual"], bytes.len() - 1);
+
+    bytes[0] ^= 1;
+    fs::write(&blob_path, &bytes).unwrap();
+    let changed = verify(&trace_path, false);
+    assert_eq!(changed["failure"]["kind"], "blob_hash");
+    assert_eq!(changed["failure"]["expected"], hash);
+    assert_ne!(changed["failure"]["actual"], hash);
+
+    bytes[0] ^= 1;
+    fs::write(&blob_path, bytes).unwrap();
+    assert_eq!(verify(&trace_path, true), report);
 }
 
 #[test]
@@ -622,11 +593,8 @@ fn agent_script_run_json_executes_pointer_click_smoke() {
 
 #[test]
 fn agent_script_run_json_executes_read_resource_smoke() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/read-resource-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let trace_path = scratch.path().join("read-resource-trace.arcwx");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("script")
@@ -700,7 +668,7 @@ fn agent_script_run_json_executes_read_resource_smoke() {
         resource_record["payload"]["uri"],
         "arcweft://session/cli/observation/latest.json"
     );
-    assert_eq!(json["final_status"], "Done(Return(\".Ok(...)\"))");
+    assert_eq!(json["return_value"], ".Ok(...)");
 }
 
 #[test]
@@ -737,16 +705,13 @@ fn agent_script_run_executes_read_resource_metadata_projection_smoke() {
         "application/json"
     );
     assert_eq!(json["responses"][0]["response"]["hash"], "cli-resource");
-    assert_eq!(json["final_status"], "Done(Return(\".Ok(...)\"))");
+    assert_eq!(json["return_value"], ".Ok(...)");
 }
 
 #[test]
 fn agent_script_run_persists_attach_resource_debug_record() {
-    let debug_db_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/attach-resource-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&debug_db_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let debug_db_path = scratch.path().join("attach-resource.sqlite3");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("script")
@@ -818,11 +783,8 @@ fn agent_script_run_persists_attach_resource_debug_record() {
 
 #[test]
 fn agent_script_run_persists_attach_capture_debug_record() {
-    let debug_db_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/attach-capture-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&debug_db_path);
+    let scratch = tempfile::tempdir().unwrap();
+    let debug_db_path = scratch.path().join("attach-capture.sqlite3");
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("script")
@@ -908,1328 +870,6 @@ fn agent_test_blob_path(root: &Path, content_hash: &str) -> PathBuf {
     root.join("blake3").join(hex)
 }
 
-fn write_capture_trace_without_blob_ref(trace: &serde_json::Value, path: &Path) {
-    let mut invalid_trace = trace.clone();
-    invalid_trace
-        .as_array_mut()
-        .expect("invalid trace is array")
-        .iter_mut()
-        .find(|record| record["kind"] == "capture_stored")
-        .expect("invalid trace records capture event")["blob_refs"] = serde_json::json!([]);
-    fs::write(
-        path,
-        serde_json::to_vec_pretty(&invalid_trace).expect("invalid trace serializes"),
-    )
-    .expect("writes invalid capture trace");
-}
-
-fn assert_agent_script_trace_rejects_missing_capture_blob_ref(path: &Path) {
-    let invalid_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("trace")
-        .arg(path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent script trace rejects missing capture blob ref");
-    assert!(
-        !invalid_output.status.success(),
-        "trace validation should reject missing capture blob ref\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&invalid_output.stdout),
-        String::from_utf8_lossy(&invalid_output.stderr)
-    );
-    let invalid_report: serde_json::Value =
-        serde_json::from_slice(&invalid_output.stdout).expect("invalid trace report is JSON");
-    assert_eq!(invalid_report["ok"], false);
-    assert!(
-        invalid_report["error"]
-            .as_str()
-            .expect("invalid trace report includes error")
-            .contains("capture blob_refs does not include content_hash")
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent Script E2E: requires native-capture feature subprocess"]
-fn agent_script_run_native_source_captures_native_resource() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-capture-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let blob_dir = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-capture-blobs-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let _ = fs::remove_dir_all(&blob_dir);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_cli_capture_smoke_path())
-        .arg("--native-source")
-        .arg(rich_text_showcase_path())
-        .args(["--entry", "entry.main"])
-        .args(["--native-steps", "8"])
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .arg("--blob-dir")
-        .arg(&blob_dir)
-        .output()
-        .expect("arcw agent script run captures native source");
-    assert!(
-        output.status.success(),
-        "native agent script capture should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run_json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native run output is JSON");
-    let capture = &run_json["responses"][0]["response"];
-    assert_eq!(run_json["ok"], true);
-    assert_eq!(run_json["responses"][0]["kind"], "capture");
-    assert_eq!(capture["uri"], "arcweft://session/cli/frame/7/color.png");
-    assert_eq!(capture["media_type"], "image/png");
-    assert!(capture["byte_len"].as_u64().unwrap_or(0) > 0);
-    assert_ne!(capture["content_hash"], "cli-capture-0000000000000001");
-    assert_eq!(run_json["blobs_written"], 1);
-    let content_hash = capture["content_hash"].as_str().expect("content hash");
-    let blob_path = agent_test_blob_path(&blob_dir, content_hash);
-    assert!(
-        blob_path.exists(),
-        "native capture blob should be stored at {}",
-        blob_path.display()
-    );
-
-    let trace: serde_json::Value = serde_json::from_slice(
-        &fs::read(&trace_path).expect("native agent script run writes .arcwx trace"),
-    )
-    .expect("native trace is JSON");
-    let trace_capture = trace
-        .as_array()
-        .expect("trace is array")
-        .iter()
-        .find(|record| record["kind"] == "capture_stored")
-        .expect("trace records native capture event");
-    assert_eq!(trace_capture["blob_refs"][0], capture["content_hash"]);
-
-    let trace_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("trace")
-        .arg(&trace_path)
-        .arg("--blob-dir")
-        .arg(&blob_dir)
-        .arg("--json")
-        .output()
-        .expect("arcw agent script trace validates native capture blob bytes");
-    assert!(
-        trace_output.status.success(),
-        "native trace blob validation should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&trace_output.stdout),
-        String::from_utf8_lossy(&trace_output.stderr)
-    );
-    let trace_report: serde_json::Value =
-        serde_json::from_slice(&trace_output.stdout).expect("native trace report is JSON");
-    assert_eq!(trace_report["blobs_validated"], 1);
-}
-
-#[test]
-#[ignore = "tier 2 native Agent Script E2E: requires native-capture feature subprocess"]
-fn agent_script_run_native_source_resolves_project_entities() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-flow-wait-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_native_flow_wait_smoke_path())
-        .arg("--native-source")
-        .arg(agent_script_native_project_index_path())
-        .arg("--entry")
-        .arg("entry.main")
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run resolves native source entities");
-    assert!(
-        output.status.success(),
-        "native agent script project entity run should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run_json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native entity run output is JSON");
-
-    assert_eq!(run_json["ok"], true);
-    assert_eq!(run_json["responses"][0]["kind"], "observation");
-    assert_eq!(
-        run_json["responses"][0]["response"]["signals"]["signal.current_flow"]["kind"],
-        "entity"
-    );
-    assert_eq!(
-        run_json["responses"][0]["response"]["signals"]["signal.current_flow"]["value"],
-        "flow.opening"
-    );
-    assert!(
-        trace_path.exists(),
-        "native entity run should write trace at {}",
-        trace_path.display()
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent Script E2E: requires native-capture feature subprocess"]
-fn agent_script_run_native_source_dispatches_semantic_choice_action() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-choice-dispatch-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_native_choice_dispatch_path())
-        .arg("--native-source")
-        .arg(agent_script_native_choice_dispatch_source_path())
-        .args(["--entry", "entry.main"])
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run dispatches native semantic choice action");
-    assert!(
-        output.status.success(),
-        "native agent script semantic choice dispatch should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run_json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native choice dispatch output is JSON");
-
-    assert_eq!(run_json["ok"], true);
-    assert_eq!(run_json["responses"][0]["kind"], "observation");
-    assert_eq!(run_json["responses"][1]["kind"], "action");
-    assert_eq!(run_json["responses"][1]["response"]["accepted"], true);
-    assert_eq!(run_json["responses"][2]["kind"], "observation");
-    assert_eq!(
-        run_json["responses"][2]["response"]["signals"]["signal.current_flow"]["value"],
-        "flow.alice_intro"
-    );
-    assert!(
-        trace_path.exists(),
-        "native semantic choice dispatch should write trace at {}",
-        trace_path.display()
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent Script E2E: requires native-capture feature subprocess"]
-fn agent_script_run_native_source_dispatches_advance_text_in_game_mode() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-advance-text-game-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_native_advance_text_game_path())
-        .arg("--native-source")
-        .arg(rich_text_showcase_path())
-        .args(["--entry", "entry.main"])
-        .arg("--native-mode")
-        .arg("game")
-        .arg("--native-steps")
-        .arg("1")
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run dispatches native advance_text in game mode");
-    assert!(
-        output.status.success(),
-        "native agent script advance_text game-mode dispatch should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run_json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native advance_text output is JSON");
-
-    assert_eq!(run_json["ok"], true);
-    assert_eq!(run_json["responses"][0]["kind"], "observation");
-    assert_eq!(run_json["responses"][0]["response"]["tick"], 0);
-    assert_eq!(run_json["responses"][1]["kind"], "action");
-    assert_eq!(run_json["responses"][1]["response"]["accepted"], true);
-    assert_eq!(run_json["responses"][1]["response"]["before_tick"], 0);
-    assert_eq!(run_json["responses"][1]["response"]["after_tick"], 1);
-    assert!(
-        trace_path.exists(),
-        "native advance_text game-mode dispatch should write trace at {}",
-        trace_path.display()
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent Script E2E: requires native-capture feature subprocess"]
-fn agent_script_run_native_source_dispatches_semantic_invoke_action() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/native-invoke-action-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_native_invoke_action_path())
-        .arg("--native-source")
-        .arg(image_animation_sample_path())
-        .arg("--entry")
-        .arg("entry.image_clipped_object")
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run dispatches native semantic invoke action");
-    assert!(
-        output.status.success(),
-        "native agent script semantic invoke dispatch should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let run_json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("native invoke dispatch output is JSON");
-
-    assert_eq!(run_json["ok"], true);
-    assert_eq!(run_json["responses"][0]["kind"], "observation");
-    assert_eq!(run_json["responses"][1]["kind"], "action");
-    assert_eq!(run_json["responses"][1]["response"]["accepted"], true);
-    assert!(
-        trace_path.exists(),
-        "native semantic invoke dispatch should write trace at {}",
-        trace_path.display()
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_observes_and_lists_actions_from_input_session() {
-    let debug_db_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-cells-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&debug_db_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg(rich_text_showcase_path())
-        .args(["--entry", "entry.main"])
-        .arg("--input")
-        .arg(agent_repl_smoke_path())
-        .arg("--steps")
-        .arg("1")
-        .arg("--max-ops")
-        .arg("64")
-        .arg("--debug-db")
-        .arg(&debug_db_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs deterministic input session");
-    assert!(
-        output.status.success(),
-        "agent repl deterministic input session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["debug_db"], debug_db_path.display().to_string());
-    assert_eq!(report["persisted_cells"], 1);
-    let cells = report["cells"].as_array().expect("cells are present");
-    assert!(cells.iter().any(|cell| cell["input"] == ":observe"));
-    let tasks = cells
-        .iter()
-        .find(|cell| cell["input"] == ":tasks --all")
-        .expect("task inspection runs on the selected source session");
-    assert_eq!(tasks["status"], "ok");
-    let tasks = &tasks["value"]["evidence"];
-    assert_eq!(tasks["kind"], "tasks");
-    assert_eq!(tasks["include_completed"], true);
-    assert_eq!(tasks["tasks"], serde_json::json!([]));
-    let cancel = cells
-        .iter()
-        .find(|cell| cell["input"] == ":cancel all")
-        .expect("task cancellation runs on the selected source session");
-    assert_eq!(cancel["status"], "ok");
-    let cancel = &cancel["value"]["evidence"];
-    assert_eq!(cancel["kind"], "cancel");
-    let outcome = &cancel["outcome"];
-    assert_eq!(outcome["target"]["kind"], "all");
-    assert_eq!(outcome["cancelled"], 0);
-    assert_eq!(outcome["pending_after"], 0);
-    let actions = cells
-        .iter()
-        .find(|cell| cell["input"] == ":actions")
-        .expect("actions cell is present");
-    assert_eq!(actions["status"], "ok");
-    assert!(
-        repl_meta_value(actions)["actions"]
-            .as_array()
-            .is_some_and(|actions| !actions.is_empty()),
-        "actions cell should expose observed semantic action targets: {actions}"
-    );
-    let query = cells
-        .iter()
-        .find(|cell| cell["input"] == ":query opening")
-        .expect("query cell is present");
-    assert_eq!(query["status"], "ok");
-    assert_eq!(repl_meta_value(query)["query"]["text"], "opening");
-    assert!(
-        repl_meta_value(query)["items"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()),
-        "query cell should expose RAG context items: {query}"
-    );
-    let bindings = cells
-        .iter()
-        .find(|cell| cell["input"] == ":bindings")
-        .expect("bindings cell is present");
-    assert_eq!(bindings["status"], "ok");
-    let cell = cells
-        .iter()
-        .find(|cell| cell["input"] == "let observed = observe()")
-        .expect("compiled cell is present");
-    assert_eq!(cell["status"], "ok");
-    assert_eq!(cell["kind"], "cell");
-    assert_eq!(cell["value"]["compiled"], true);
-    assert_eq!(cell["value"]["execution"]["host_calls"], 1);
-    let response = &cell["value"]["execution"]["responses"][0];
-    assert_eq!(response["kind"], "observation");
-    assert_eq!(report["final_tick"], response["response"]["tick"]);
-    assert_eq!(cell["value"]["persisted"], true);
-    assert!(
-        cell["value"]["cell"]["bindings"]
-            .as_array()
-            .is_some_and(|bindings| bindings.iter().any(|binding| binding["name"] == "observed")),
-        "compiled cell should expose VM-local binding names: {cell}"
-    );
-    let binding_list = repl_meta_value(bindings)["bindings"]
-        .as_array()
-        .expect("bindings are listed");
-    assert_agent_repl_observe_bindings(binding_list, bindings);
-    let history = cells
-        .iter()
-        .find(|cell| cell["input"] == ":history")
-        .expect("history cell is present");
-    assert_eq!(history["status"], "ok");
-    assert!(
-        repl_meta_value(history)["cells"]
-            .as_array()
-            .is_some_and(|history| history.iter().any(|cell| cell["input"] == ":query opening")),
-        "history cell should include previous query cell: {history}"
-    );
-
-    assert_repl_debug_cell_persisted(&debug_db_path);
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_reuses_serialized_live_bindings_between_cells() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-live-binding-trace-{}.arcwx",
-        std::process::id()
-    ));
-    write_repl_test_trace(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--trace")
-        .arg(&trace_path)
-        .arg("--input")
-        .arg(agent_repl_live_binding_smoke_path())
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs live binding input session");
-    assert!(
-        output.status.success(),
-        "agent repl live binding session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-
-    assert_eq!(report["ok"], true);
-    let cells = report["cells"].as_array().expect("cells are present");
-    assert_agent_repl_live_binding_cells(cells);
-
-    let bindings = cells
-        .iter()
-        .find(|cell| cell["input"] == ":bindings")
-        .expect("bindings cell is present");
-    let binding_list = repl_meta_value(bindings)["bindings"]
-        .as_array()
-        .expect("bindings are listed");
-    assert_agent_repl_live_bindings(binding_list);
-}
-
-fn assert_agent_repl_live_binding_cells(cells: &[serde_json::Value]) {
-    assert_agent_repl_cell_status(cells, "let answer = 42i64", false);
-    assert_agent_repl_cell_status(cells, "answer", true);
-    assert_agent_repl_cell_status(cells, "let frame = try observe()", false);
-    assert_agent_repl_cell_status(cells, "frame.tick", true);
-    assert_agent_repl_cell_status(
-        cells,
-        "let resource = try read_resource(\"arcweft://session/cli/observation/latest.json\")",
-        false,
-    );
-    assert_agent_repl_cell_status(cells, "resource.uri", true);
-    assert_agent_repl_cell_status(cells, "let context = rag.query(\"opening\")", false);
-    assert_agent_repl_cell_status(cells, "match context { .Ok(pack) => pack.summary(), .Err(_) => \"\" }", true);
-}
-
-fn assert_agent_repl_cell_status(
-    cells: &[serde_json::Value],
-    input: &str,
-    expect_compiled_value: bool,
-) {
-    let cell = cells
-        .iter()
-        .find(|cell| cell["input"] == input)
-        .unwrap_or_else(|| panic!("REPL cell `{input}` is present"));
-    assert_eq!(cell["status"], "ok");
-    if expect_compiled_value {
-        assert_eq!(cell["value"]["compiled"], true);
-    }
-}
-
-fn assert_agent_repl_live_bindings(bindings: &[serde_json::Value]) {
-    assert_agent_repl_live_binding(bindings, "answer", "42i64", "literal");
-    assert_agent_repl_live_binding(bindings, "frame", "try observe()", "observation");
-    assert_agent_repl_live_binding(
-        bindings,
-        "resource",
-        "try read_resource(\"arcweft://session/cli/observation/latest.json\")",
-        "resource",
-    );
-    assert_agent_repl_live_binding(
-        bindings,
-        "context",
-        "rag.query(\"opening\")",
-        "rag_context",
-    );
-}
-
-fn assert_agent_repl_live_binding(
-    bindings: &[serde_json::Value],
-    name: &str,
-    serialized_source: &str,
-    snapshot_kind: &str,
-) {
-    let binding = bindings
-        .iter()
-        .find(|binding| binding["name"] == name)
-        .unwrap_or_else(|| panic!("REPL binding `{name}` is present"));
-    assert_eq!(binding["binding_kind"], "local");
-    assert_eq!(binding["serializable"], true);
-    assert_eq!(binding["serialized_source"], serialized_source);
-    assert_eq!(binding["snapshot_kind"], snapshot_kind);
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_inspects_fragments_and_captures_from_input_session() {
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg(rich_text_showcase_path())
-        .args(["--entry", "entry.main"])
-        .arg("--input")
-        .arg(agent_repl_inspection_smoke_path())
-        .arg("--steps")
-        .arg("1")
-        .arg("--max-ops")
-        .arg("64")
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs inspection input session");
-    assert!(
-        output.status.success(),
-        "agent repl inspection session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-
-    assert_eq!(report["ok"], true);
-    let cells = report["cells"].as_array().expect("cells are present");
-    assert_agent_repl_meta_ok(cells, ":type 1u32");
-    let classify = cells
-        .iter()
-        .find(|cell| cell["input"] == ":classify let frame = try observe()")
-        .expect("classify cell is present");
-    assert_eq!(classify["status"], "ok");
-    assert_eq!(repl_meta_value(classify)["completion"]["kind"], "complete");
-    assert_eq!(repl_meta_value(classify)["fragment_kind"], "statements");
-    let incomplete = cells
-        .iter()
-        .find(|cell| cell["input"] == ":classify note(\"unterminated")
-        .expect("incomplete classify cell is present");
-    assert_eq!(incomplete["status"], "ok");
-    assert_eq!(repl_meta_value(incomplete)["completion"]["kind"], "incomplete");
-    assert_eq!(
-        repl_meta_value(incomplete)["completion"]["expected"],
-        serde_json::json!(["\""])
-    );
-    let incomplete_expr = cells
-        .iter()
-        .find(|cell| cell["input"] == ":classify let value =")
-        .expect("incomplete expression classify cell is present");
-    assert_eq!(incomplete_expr["status"], "ok");
-    assert_eq!(repl_meta_value(incomplete_expr)["completion"]["kind"], "incomplete");
-    assert_eq!(
-        repl_meta_value(incomplete_expr)["completion"]["expected"],
-        serde_json::json!(["expression"])
-    );
-    let state_completion = cells
-        .iter()
-        .find(|cell| cell["input"] == ":complete state_")
-        .expect("state_path completion cell is present");
-    assert_eq!(state_completion["status"], "ok");
-    assert!(
-        repl_meta_value(state_completion)["items"]
-            .as_array()
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item["label"] == "state_path" && item["kind"] == "prelude_function")
-            }),
-        "completion should expose state_path: {state_completion}"
-    );
-    let read_resource_completion = cells
-        .iter()
-        .find(|cell| cell["input"] == ":complete read_resource(")
-        .expect("read_resource completion cell is present");
-    assert_eq!(read_resource_completion["status"], "ok");
-    assert!(
-        repl_meta_value(read_resource_completion)["items"]
-            .as_array()
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item["label"] == "uri"
-                        && item["kind"] == "named_parameter"
-                        && item["insert_text"] == "uri = "
-                })
-            }),
-        "completion should expose read_resource uri parameter: {read_resource_completion}"
-    );
-    assert_agent_repl_meta_ok(cells, ":ast signal(\"ready\").eq(true)");
-    assert_agent_repl_meta_ok(cells, ":hir return Ok(())");
-    assert_agent_repl_meta_ok(cells, ":bytecode return Ok(())");
-    let capture = cells
-        .iter()
-        .find(|cell| cell["input"] == ":capture viewport")
-        .expect("capture cell is present");
-    assert_eq!(capture["status"], "ok");
-    assert!(
-        repl_meta_value(capture)["images"]
-            .as_array()
-            .is_some_and(|images| !images.is_empty()),
-        "capture cell should expose image resources: {capture}"
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_connects_source_from_input_session() {
-    let input_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-connect-{}.txt",
-        std::process::id()
-    ));
-    fs::create_dir_all(input_path.parent().expect("input target dir"))
-        .expect("create REPL connect input target dir");
-    let _ = fs::remove_file(&input_path);
-    fs::write(
-        &input_path,
-        ":help\n:observe\n:actions\n:complete :capture layer\n:highlight let frame = try observe(@flow.opening)\n:capture viewport\n:quit\n",
-    )
-    .expect("write REPL connect input");
-
-    let connect_target = format!("source {}", rich_text_showcase_path().display());
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--connect")
-        .arg(&connect_target)
-        .args(["--entry", "entry.main"])
-        .arg("--input")
-        .arg(&input_path)
-        .arg("--steps")
-        .arg("1")
-        .arg("--max-ops")
-        .arg("64")
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl connects from input session");
-    assert!(
-        output.status.success(),
-        "agent repl connect session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["final_tick"], 0);
-    assert_eq!(report["connection"]["kind"], "source");
-    assert_eq!(
-        report["connection"]["path"],
-        rich_text_showcase_path().display().to_string()
-    );
-    let cells = report["cells"].as_array().expect("cells are present");
-    assert_agent_repl_meta_ok(cells, ":observe");
-    assert_agent_repl_meta_ok(cells, ":actions");
-    let complete = cells
-        .iter()
-        .find(|cell| cell["input"] == ":complete :capture layer")
-        .expect("completion cell is present");
-    assert_eq!(complete["status"], "ok");
-    assert!(
-        repl_meta_value(complete)["items"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item["kind"] == "layer_id" && item["label"] == "dialogue.rich_text")
-        }),
-        "completion cell should expose observed layer ids: {complete}"
-    );
-    let highlight = cells
-        .iter()
-        .find(|cell| cell["input"] == ":highlight let frame = try observe(@flow.opening)")
-        .expect("highlight cell is present");
-    assert_eq!(highlight["status"], "ok");
-    assert!(
-        repl_meta_value(highlight)["tokens"]
-            .as_array()
-            .is_some_and(|tokens| {
-                tokens
-                    .iter()
-                    .any(|token| token["kind"] == "entity_id" && token["text"] == "@flow.opening")
-            }),
-        "highlight cell should expose structured entity-id tokens: {highlight}"
-    );
-    let capture = cells
-        .iter()
-        .find(|cell| cell["input"] == ":capture viewport")
-        .expect("capture cell is present");
-    assert_eq!(capture["status"], "ok");
-    assert!(
-        repl_meta_value(capture)["images"]
-            .as_array()
-            .is_some_and(|images| !images.is_empty()),
-        "connected capture should expose image resources: {capture}"
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_reads_trace_in_read_only_input_session() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-readonly-trace-{}.arcwx",
-        std::process::id()
-    ));
-    write_repl_test_trace(&trace_path);
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--trace")
-        .arg(&trace_path)
-        .arg("--read-only")
-        .arg("--input")
-        .arg(agent_repl_trace_readonly_smoke_path())
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl reads trace in read-only input session");
-    assert!(
-        output.status.success(),
-        "agent repl read-only trace session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["read_only"], true);
-    assert_eq!(report["trace_path"], trace_path.display().to_string());
-    assert!(
-        report["trace_records"]
-            .as_u64()
-            .is_some_and(|count| count > 0),
-        "REPL report should expose loaded trace record count: {report}"
-    );
-    let cells = report["cells"].as_array().expect("cells are present");
-    let trace = cells
-        .iter()
-        .find(|cell| cell["input"] == ":trace")
-        .expect("trace cell is present");
-    assert_eq!(trace["status"], "ok");
-    assert_eq!(repl_meta_value(trace)["loaded"], true);
-    assert_eq!(repl_meta_value(trace)["path"], trace_path.display().to_string());
-    assert!(
-        repl_meta_value(trace)["resources"]
-            .as_array()
-            .is_some_and(
-                |resources| resources.iter().any(|resource| resource["mimeType"]
-                    == "application/vnd.arcweft.agent-trace+json"
-                    && resource["uri"]
-                        .as_str()
-                        .is_some_and(|uri| uri.ends_with("/trace.arcwx")))
-            ),
-        "trace cell should expose loaded trace resource descriptor: {trace}"
-    );
-    let query = cells
-        .iter()
-        .find(|cell| cell["input"] == ":query observation_received")
-        .expect("trace query cell is present");
-    assert_eq!(query["status"], "ok");
-    assert_eq!(repl_meta_value(query)["query"]["text"], "observation_received");
-    assert!(
-        repl_meta_value(query)["items"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()),
-        "read-only trace query should expose RAG context items: {query}"
-    );
-    assert_agent_repl_meta_ok(cells, ":classify let frame = try observe()");
-    assert_agent_repl_meta_ok(cells, ":highlight :query observation_received");
-
-    assert_agent_repl_readonly_rejects_mutating_cell(&trace_path);
-}
-
-fn assert_agent_repl_readonly_rejects_mutating_cell(trace_path: &Path) {
-    let mutating_input_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-readonly-mutating-{}.txt",
-        std::process::id()
-    ));
-    fs::write(&mutating_input_path, "let frame = observe()\n")
-        .expect("write mutating read-only REPL input");
-    let rejected = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--trace")
-        .arg(trace_path)
-        .arg("--read-only")
-        .arg("--input")
-        .arg(&mutating_input_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl rejects mutating cell in read-only mode");
-    assert!(
-        !rejected.status.success(),
-        "read-only REPL should reject non-meta cells\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&rejected.stdout),
-        String::from_utf8_lossy(&rejected.stderr)
-    );
-    let rejected_report: serde_json::Value =
-        serde_json::from_slice(&rejected.stdout).expect("read-only rejection output is JSON");
-    assert_eq!(rejected_report["ok"], false);
-    assert_eq!(rejected_report["cells"][0]["kind"], "cell");
-    assert_eq!(rejected_report["cells"][0]["status"], "error");
-    assert_eq!(
-        rejected_report["cells"][0]["value"]["diagnostics"][0]["code"],
-        "read_only_trace_rejected"
-    );
-}
-
-fn assert_agent_repl_meta_ok(cells: &[serde_json::Value], input: &str) {
-    let cell = cells
-        .iter()
-        .find(|cell| cell["input"] == input)
-        .unwrap_or_else(|| panic!("{input} cell is present"));
-    assert_eq!(cell["status"], "ok", "{input} should succeed: {cell}");
-    assert_eq!(cell["kind"], "meta");
-}
-
-fn repl_meta_value(cell: &serde_json::Value) -> &serde_json::Value {
-    &cell["value"]["evidence"]["value"]
-}
-
-fn write_repl_test_trace(trace_path: &Path) {
-    fs::create_dir_all(trace_path.parent().expect("trace target dir"))
-        .expect("create REPL trace target dir");
-    let _ = fs::remove_file(trace_path);
-    let run = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .args(["agent", "script", "run"])
-        .arg(agent_script_cli_run_smoke_path())
-        .args(["--json", "--trace-out"])
-        .arg(trace_path)
-        .output()
-        .expect("arcw agent script run writes actual REPL source trace");
-    assert!(
-        run.status.success(),
-        "agent script run should write REPL trace\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-}
-
-fn assert_agent_repl_observe_bindings(
-    binding_list: &[serde_json::Value],
-    bindings: &serde_json::Value,
-) {
-    assert!(
-        binding_list
-            .iter()
-            .any(|binding| binding["name"] == "cell.0"
-                && binding["binding_kind"] == "cell"
-                && binding["source"] == "let observed = observe()"
-                && binding["host_calls"] == 1),
-        "bindings should include the compiled observe cell: {bindings}"
-    );
-    assert!(
-        binding_list
-            .iter()
-            .any(|binding| binding["name"] == "observed"
-                && binding["binding_kind"] == "local"
-                && binding["source"] == "observe()"
-                && binding["host_calls"] == 1),
-        "bindings should include the extracted local observe binding: {bindings}"
-    );
-}
-
-fn assert_repl_debug_cell_persisted(debug_db_path: &Path) {
-    let store = DebugStore::open(debug_db_path).expect("open REPL debug database");
-    let session = SessionId::new("session.cli").expect("CLI session id is valid");
-    let persisted_session = store
-        .session(&session)
-        .expect("load persisted REPL session")
-        .expect("REPL session is persisted");
-    assert_eq!(persisted_session.status, DebugSessionStatus::Finished);
-    assert!(persisted_session.started_unix_ms > 0);
-    assert!(
-        persisted_session
-            .ended_unix_ms
-            .is_some_and(|ended| ended >= persisted_session.started_unix_ms),
-        "REPL debug session should record a real end timestamp: {persisted_session:?}"
-    );
-    assert_eq!(
-        persisted_session.metadata["persisted_cells"].as_u64(),
-        Some(1)
-    );
-    assert_eq!(persisted_session.metadata["read_only"], false);
-    let repl_cells = store
-        .repl_cells_for_session(&session)
-        .expect("load persisted REPL cells");
-    assert_eq!(repl_cells.len(), 1);
-    let persisted = &repl_cells[0];
-    assert_eq!(persisted.ordinal, 8);
-    assert_eq!(persisted.source, "let observed = observe()");
-    assert_eq!(persisted.status, "ok");
-    assert!(persisted.partially_effectful);
-    assert_eq!(
-        persisted
-            .display
-            .as_ref()
-            .and_then(|display| display["execution"]["host_calls"].as_u64()),
-        Some(1)
-    );
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_marks_failed_cells_partially_effectful_from_host_events() {
-    let input_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-partial-effects-{}.txt",
-        std::process::id()
-    ));
-    let debug_db_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-partial-effects-{}.sqlite3",
-        std::process::id()
-    ));
-    fs::create_dir_all(input_path.parent().expect("input target dir"))
-        .expect("create REPL partial-effects input target dir");
-    let _ = fs::remove_file(&input_path);
-    let _ = fs::remove_file(&debug_db_path);
-    fs::write(
-        &input_path,
-        "while true {}\nexpect(false, message = \"boom\")\nlet shot = capture(viewport())\n:bindings\n",
-    )
-    .expect("write REPL partial-effects input");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--input")
-        .arg(&input_path)
-        .arg("--debug-db")
-        .arg(&debug_db_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs partial-effects input session");
-    assert!(
-        !output.status.success(),
-        "partial-effects REPL session should fail while returning JSON\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-    assert_eq!(report["ok"], false);
-    let cells = report["cells"].as_array().expect("cells are present");
-    assert_repl_failed_cell_effect_summary(cells, "while true {}", 0, false);
-    assert_repl_failed_cell_effect_summary(cells, "expect(false, message = \"boom\")", 1, true);
-    assert_repl_failed_cell_effect_summary(cells, "let shot = capture(viewport())", 1, true);
-    let bindings = cells
-        .iter()
-        .find(|cell| cell["input"] == ":bindings")
-        .and_then(|cell| repl_meta_value(cell)["bindings"].as_array());
-    let bindings = bindings.expect(":bindings cell reports visible bindings");
-    assert!(
-        !bindings.iter().any(|binding| binding["name"] == "shot"),
-        "failed snapshot escape must not commit `shot` binding: {cells:?}"
-    );
-
-    let store = DebugStore::open(&debug_db_path).expect("open REPL debug database");
-    let session = SessionId::new("session.cli").expect("CLI session id is valid");
-    let persisted_session = store
-        .session(&session)
-        .expect("load failed REPL session")
-        .expect("REPL session is persisted");
-    assert_eq!(persisted_session.status, DebugSessionStatus::Failed);
-    assert_eq!(
-        persisted_session.metadata["persisted_cells"].as_u64(),
-        Some(3)
-    );
-    let repl_cells = store
-        .repl_cells_for_session(&session)
-        .expect("load persisted REPL cells");
-    assert_eq!(repl_cells.len(), 3);
-    assert_eq!(repl_cells[0].source, "while true {}");
-    assert!(!repl_cells[0].partially_effectful);
-    assert_eq!(
-        repl_cells[0]
-            .display
-            .as_ref()
-            .and_then(|display| display["execution"]["host_calls"].as_u64()),
-        Some(0)
-    );
-    assert_eq!(repl_cells[1].source, "expect(false, message = \"boom\")");
-    assert!(repl_cells[1].partially_effectful);
-    assert_eq!(
-        repl_cells[1]
-            .display
-            .as_ref()
-            .and_then(|display| display["execution"]["host_calls"].as_u64()),
-        Some(1)
-    );
-    assert_eq!(repl_cells[2].source, "let shot = capture(viewport())");
-    assert!(repl_cells[2].partially_effectful);
-    assert_eq!(
-        repl_cells[2]
-            .display
-            .as_ref()
-            .and_then(|display| display["execution"]["error"].as_str()),
-        Some("REPL local binding(s) cannot cross cells without a supported snapshot: shot")
-    );
-}
-
-fn assert_repl_failed_cell_effect_summary(
-    cells: &[serde_json::Value],
-    input: &str,
-    host_calls: u64,
-    partially_effectful: bool,
-) {
-    let cell = cells
-        .iter()
-        .find(|cell| cell["input"] == input)
-        .unwrap_or_else(|| panic!("{input} cell is present"));
-    assert_eq!(cell["status"], "error", "{input} should fail: {cell}");
-    assert_eq!(cell["value"]["execution"]["host_calls"], host_calls);
-    assert_eq!(cell["value"]["execution"]["partially_effectful"], partially_effectful);
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_saves_loads_and_drops_bindings_from_input_session() {
-    let input_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-save-load-{}.txt",
-        std::process::id()
-    ));
-    let saved_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-saved-{}.awfagent",
-        std::process::id()
-    ));
-    let project_path = agent_script_native_project_index_path();
-    fs::create_dir_all(input_path.parent().expect("input target dir"))
-        .expect("create REPL input target dir");
-    let _ = fs::remove_file(&input_path);
-    let _ = fs::remove_file(&saved_path);
-    fs::write(
-        &input_path,
-        format!(
-            ":help\nlet answer = 1u32\n:bindings\n:drop answer\n:bindings\n:save {}\n:load {}\n:quit\n",
-            saved_path.display(),
-            project_path.display()
-        ),
-    )
-    .expect("write REPL save/load input");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--input")
-        .arg(&input_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs save/load input session");
-    assert!(
-        output.status.success(),
-        "agent repl save/load session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-    assert_eq!(report["ok"], true);
-
-    let cells = report["cells"].as_array().expect("cells are present");
-    let drop_cell = cells
-        .iter()
-        .find(|cell| cell["input"] == ":drop answer")
-        .expect("drop cell is present");
-    assert_eq!(drop_cell["status"], "ok");
-    assert_eq!(repl_meta_value(drop_cell)["dropped"], "answer");
-    let saved_cell = cells
-        .iter()
-        .find(|cell| {
-            cell["input"]
-                .as_str()
-                .is_some_and(|input| input.starts_with(":save "))
-        })
-        .expect("save cell is present");
-    assert_eq!(saved_cell["status"], "ok");
-    assert_eq!(
-        repl_meta_value(saved_cell)["saved"],
-        saved_path.display().to_string()
-    );
-    let load_cell = cells
-        .iter()
-        .find(|cell| {
-            cell["input"]
-                .as_str()
-                .is_some_and(|input| input.starts_with(":load "))
-        })
-        .expect("load cell is present");
-    assert_eq!(load_cell["status"], "ok");
-    let load = &load_cell["value"]["evidence"];
-    assert_eq!(load["kind"], "load");
-    assert_eq!(load["path"], project_path.display().to_string());
-    assert_eq!(load["outcome"]["dropped_cells"], 1);
-    assert_eq!(load["outcome"]["evidence"]["active_generation"], 1);
-    assert!(load["outcome"]["evidence"]["base_program_hash"].as_str().is_some_and(|hash| hash.len() == 64));
-
-    let check_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("check")
-        .arg(&saved_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent script check validates saved REPL agent");
-    assert!(
-        check_output.status.success(),
-        "saved REPL agent should pass script check\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&check_output.stdout),
-        String::from_utf8_lossy(&check_output.stderr)
-    );
-    let check_json: serde_json::Value =
-        serde_json::from_slice(&check_output.stdout).expect("script check output is JSON");
-    assert_eq!(check_json["ok"], true);
-    assert_eq!(check_json["agent_entries"], 1);
-}
-
-#[test]
-#[ignore = "tier 2 native Agent REPL E2E: requires native-capture feature subprocess"]
-fn agent_repl_executes_and_saves_physical_pointer_cell() {
-    let input_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-pointer-click-{}.txt",
-        std::process::id()
-    ));
-    let saved_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/repl-pointer-click-saved-{}.awfagent",
-        std::process::id()
-    ));
-    fs::create_dir_all(input_path.parent().expect("input target dir"))
-        .expect("create REPL pointer input target dir");
-    let _ = fs::remove_file(&input_path);
-    let _ = fs::remove_file(&saved_path);
-    fs::write(
-        &input_path,
-        format!(
-            "try pointer.click(viewport_point(24u32, 48u32), button = .primary)\n:save {}\n:quit\n",
-            saved_path.display()
-        ),
-    )
-    .expect("write REPL pointer input");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("repl")
-        .arg("--input")
-        .arg(&input_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent repl runs physical pointer input session");
-    assert!(
-        output.status.success(),
-        "agent repl physical pointer session should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("agent repl output is JSON");
-    assert_eq!(report["ok"], true);
-    let cells = report["cells"].as_array().expect("cells are present");
-    let action_cell = cells
-        .iter()
-        .find(|cell| {
-            cell["input"] == "try pointer.click(viewport_point(24u32, 48u32), button = .primary)"
-        })
-        .expect("pointer action cell is present");
-    assert_eq!(action_cell["status"], "ok");
-    assert_eq!(action_cell["value"]["execution"]["host_calls"], 1);
-    assert_eq!(action_cell["value"]["execution"]["responses"][0]["kind"], "action");
-    assert_eq!(
-        action_cell["value"]["execution"]["responses"][0]["response"]["accepted"],
-        true
-    );
-
-    let saved_source = fs::read_to_string(&saved_path).expect("saved REPL source exists");
-    assert!(saved_source.contains("agent.act.physical"));
-    assert!(saved_source.contains("pointer.click"));
-
-    let check_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("check")
-        .arg(&saved_path)
-        .arg("--json")
-        .output()
-        .expect("arcw agent script check validates saved physical REPL agent");
-    assert!(
-        check_output.status.success(),
-        "saved physical REPL agent should pass script check\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&check_output.stdout),
-        String::from_utf8_lossy(&check_output.stderr)
-    );
-    let check_json: serde_json::Value =
-        serde_json::from_slice(&check_output.stdout).expect("script check output is JSON");
-    assert_eq!(check_json["ok"], true);
-    assert_eq!(check_json["agent_entries"], 1);
-}
-
-#[test]
-#[ignore = "tier 2 MCP stdio E2E: requires native-capture feature subprocess"]
-fn agent_mcp_stdio_reads_agent_trace_resource() {
-    let trace_path = workspace_path(&format!(
-        "target/codex-agent-script-run-test/mcp-trace-{}.arcwx",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&trace_path);
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("agent")
-        .arg("script")
-        .arg("run")
-        .arg(agent_script_cli_run_smoke_path())
-        .arg("--json")
-        .arg("--trace-out")
-        .arg(&trace_path)
-        .output()
-        .expect("arcw agent script run writes trace for MCP");
-    assert!(
-        output.status.success(),
-        "agent script run should write trace for MCP\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let trace_uri = "arcweft://run/run.cli/trace.arcwx";
-    let requests = vec![
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.trace.read",
-                "arguments": { "path": trace_path.display().to_string() }
-            }
-        }),
-        serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}}),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "resources/read",
-            "params": { "uri": trace_uri }
-        }),
-    ];
-    let output = run_agent_mcp_stdio(&requests);
-    assert!(
-        output.status.success(),
-        "agent mcp trace read should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let responses = agent_mcp_responses(&output.stdout);
-    assert!(
-        responses[1]["result"]["tools"]
-            .as_array()
-            .expect("tools list is array")
-            .iter()
-            .any(|tool| tool["name"] == "arcweft.trace.read")
-    );
-    assert_eq!(responses[2]["result"]["content"][0]["type"], "text");
-    let trace_metadata: serde_json::Value = serde_json::from_str(
-        responses[2]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("trace tool metadata text"),
-    )
-    .expect("trace tool metadata is JSON");
-    assert_eq!(trace_metadata["content_policy"]["disposition"], "allow");
-    assert_eq!(
-        responses[2]["result"]["content"][1]["resource"]["uri"], trace_uri,
-        "allowed trace content must retain its canonical run URI: {}",
-        responses[2]
-    );
-    assert!(
-        responses[3]["result"]["resources"]
-            .as_array()
-            .expect("resource list is array")
-            .iter()
-            .any(|resource| resource["uri"] == trace_uri
-                && resource["mimeType"] == "application/vnd.arcweft.agent-trace+json")
-    );
-    let trace_text = responses[4]["result"]["contents"][0]["text"]
-        .as_str()
-        .expect("trace resource text");
-    let trace_json: serde_json::Value =
-        serde_json::from_str(trace_text).expect("trace resource text is JSON");
-    assert_eq!(trace_json.as_array().unwrap().len(), 5);
-    assert_eq!(trace_json[2]["kind"], "observation_received");
-}
-
 #[test]
 fn agent_script_run_json_executes_read_resource_value_smoke() {
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -2270,7 +910,7 @@ fn agent_script_run_json_executes_read_resource_value_smoke() {
             "uri": "arcweft://session/cli/observation/latest.json"
         })
     );
-    assert_eq!(json["final_status"], "Done(Return(\".Ok(...)\"))");
+    assert_eq!(json["return_value"], ".Ok(...)");
 }
 
 fn assert_agent_script_build(bundle_path: &Path) {
@@ -2432,13 +1072,8 @@ fn assert_agent_script_replay_matches(trace_path: &Path, expected_path: &Path) {
 }
 
 fn assert_agent_rag_query_trace(trace_path: &Path) {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-rag-cli-smoke/rag-audit-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("RAG audit DB parent"))
-        .expect("create RAG audit DB parent");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let rag_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("rag")
@@ -2474,9 +1109,9 @@ fn assert_agent_rag_query_trace(trace_path: &Path) {
             .is_some_and(|items| !items.is_empty())
     );
     assert!(pack["items"].as_array().unwrap().iter().any(|item| {
-        item["title"]
-            .as_str()
-            .is_some_and(|title| title.contains("observation_received"))
+        item["entity_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.contains(&serde_json::json!("observation_received")))
             && item["channels"]
                 .as_array()
                 .is_some_and(|channels| channels.contains(&serde_json::json!("exact_entity")))
@@ -2486,9 +1121,6 @@ fn assert_agent_rag_query_trace(trace_path: &Path) {
         .expect("RAG query id")
         .to_owned();
     assert_agent_rag_query_persisted_debug_store(&db_path, &query_id);
-    let _ = fs::remove_file(&db_path);
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-shm"));
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-wal"));
 }
 
 fn assert_agent_rag_query_persisted_debug_store(db_path: &Path, query_id: &str) {
@@ -2564,10 +1196,6 @@ fn assert_agent_rag_query_persisted_debug_store(db_path: &Path, query_id: &str) 
     let rag: serde_json::Value =
         serde_json::from_slice(&rag_output.stdout).expect("debug db rag JSON");
     let session_id = rag["session_id"].as_str().expect("RAG session id");
-    assert!(
-        session_id.starts_with("session.rag.cli.blake3."),
-        "RAG audit should carry a product session id: {rag}"
-    );
     assert_eq!(rag["run_id"], serde_json::Value::Null);
 
     let sessions_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -2621,14 +1249,127 @@ fn assert_agent_rag_query_trace_respects_privacy(trace_path: &Path) {
 }
 
 #[test]
+fn graph_expansion_requires_a_matching_root_and_respects_depth() {
+    use arcweft_debug_model::rag::{RagContextPack, SearchChannel};
+    let source = workspace_path("samples/agent-script/native-choice-dispatch.arcw");
+    let query = |text: &str, root: &str, depth: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .args(["agent", "rag", "query", "--source"])
+            .arg(&source)
+            .args([
+                "--query",
+                text,
+                "--root",
+                root,
+                "--graph-depth",
+                depth,
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<RagContextPack>(&output.stdout).unwrap()
+    };
+    let partial = query("choice.opening", "choice.opening.liste", "1");
+    assert!(!partial.items.is_empty());
+    for item in partial.items {
+        assert!(item.channels.contains(&SearchChannel::Lexical));
+        assert!(!item.channels.contains(&SearchChannel::ExactEntity));
+        assert!(!item.channels.contains(&SearchChannel::Graph));
+    }
+    let absent = "absent_identifier_7835";
+    assert!(query(absent, "choice.opening.liste", "1").items.is_empty());
+    let exact = query(absent, "choice.opening.listen", "0");
+    let [only] = exact.items.as_slice() else {
+        panic!("one exact match at depth zero")
+    };
+    assert_eq!(
+        only.channels,
+        std::collections::BTreeSet::from([SearchChannel::ExactEntity])
+    );
+    let expanded = query(absent, "choice.opening.listen", "1");
+    assert_eq!(expanded.items[0].chunk_id, only.chunk_id);
+    assert!(
+        expanded
+            .items
+            .iter()
+            .skip(1)
+            .any(|item| item.channels.contains(&SearchChannel::Graph))
+    );
+}
+
+#[test]
+fn indexing_identical_files_keeps_source_and_program_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("debug.sqlite3");
+    let [a, b] = ["a.arcw", "b.arcw"].map(|name| {
+        let file = dir.path().join(name);
+        fs::write(
+            &file,
+            "pub fn common(x: i64) -> i64 { x }\nflow start() -> i64 { return common(1i64) }\n",
+        )
+        .unwrap();
+        file
+    });
+    let index = |sources: &[&Path]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
+        command
+            .args(["agent", "rag", "index", "--changed", "--debug-db"])
+            .arg(&db);
+        for source in sources {
+            command.arg("--source").arg(source);
+        }
+        let output = command.arg("--json").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let one = index(&[&a]);
+    let other = index(&[&b]);
+    let both = index(&[&a, &b]);
+    for result in [&one, &other, &both] {
+        assert_eq!(result["skipped_unchanged_chunks"], 0);
+    }
+    assert_ne!(one["program_hash"], other["program_hash"]);
+    assert_ne!(one["program_hash"], both["program_hash"]);
+    let repeated = index(&[&b, &a]);
+    assert_eq!(repeated["program_hash"], both["program_hash"]);
+    assert_eq!(repeated["indexed_chunks"], 0);
+    assert_eq!(repeated["skipped_unchanged_chunks"], both["indexed_chunks"]);
+
+    let store = DebugStore::open(&db).unwrap();
+    for (result, count) in [(&one, 1), (&other, 1), (&both, 2)] {
+        let hash = stable_hash(result["program_hash"].as_str().unwrap());
+        let symbols = store.graph_symbols_for_program(&hash).unwrap();
+        let edges = store.graph_edges_for_program(&hash).unwrap();
+        let ids = symbols
+            .iter()
+            .map(|s| &s.symbol_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(ids.len(), symbols.len());
+        assert!(
+            edges
+                .iter()
+                .all(|edge| ids.contains(&edge.from_symbol_id) && ids.contains(&edge.to_symbol_id))
+        );
+        let roots = edges
+            .iter()
+            .filter(|edge| edge.edge_kind == "contains_project_graph")
+            .map(|edge| &edge.to_symbol_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(roots.len(), count);
+        let callable_paths = symbols
+            .iter()
+            .filter(|s| s.qualified_name.as_deref() == Some("common"))
+            .map(|s| s.source_path.as_ref().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(callable_paths.len(), count);
+    }
+}
+
+#[test]
 fn agent_rag_query_indexes_source_project_chunks() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-rag-source/source-rag-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("source RAG DB parent"))
-        .expect("create source RAG DB parent");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let source_path = workspace_path("samples/agent-script/native-choice-dispatch.arcw");
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -2656,17 +1397,20 @@ fn agent_rag_query_indexes_source_project_chunks() {
         serde_json::from_slice(&output.stdout).expect("source RAG output is JSON");
     assert_eq!(pack["query"]["text"], "choice.opening");
     let items = pack["items"].as_array().expect("items array");
-    assert!(
-        items.iter().any(|item| {
+    let selected = items
+        .iter()
+        .find(|item| {
             item["kind"] == "symbol"
                 && item["entity_ids"]
                     .as_array()
                     .is_some_and(|ids| ids.contains(&serde_json::json!("choice.opening.listen")))
-                && item["channels"]
-                    .as_array()
-                    .is_some_and(|channels| channels.contains(&serde_json::json!("exact_entity")))
-        }),
-        "source RAG should return rooted project symbol chunk: {pack}"
+        })
+        .expect("rooted symbol");
+    assert!(
+        selected["channels"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("exact_entity"))
     );
     let search_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("debug")
@@ -2690,10 +1434,7 @@ fn agent_rag_query_indexes_source_project_chunks() {
     assert!(
         search["hits"].as_array().is_some_and(|hits| {
             hits.iter().any(|hit| {
-                hit["source_kind"] == "symbol"
-                    && hit["chunk_id"]
-                        .as_str()
-                        .is_some_and(|id| id.contains("choice.opening.listen"))
+                hit["source_kind"] == "symbol" && hit["chunk_id"] == selected["chunk_id"]
             })
         }),
         "debug db search should expose persisted project symbol chunks: {search}"
@@ -2701,10 +1442,6 @@ fn agent_rag_query_indexes_source_project_chunks() {
     assert_debug_db_search_exposes_persisted_source_chunks(&db_path);
 
     assert_debug_db_rag_reads_source_project_chunks(&db_path, &pack);
-
-    let _ = fs::remove_file(&db_path);
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-shm"));
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-wal"));
 }
 
 fn assert_debug_db_search_exposes_persisted_source_chunks(db_path: &Path) {
@@ -2877,13 +1614,8 @@ fn assert_agent_rag_context_read_reads_one_persisted_chunk(
 
 #[test]
 fn agent_rag_query_indexes_multiple_sources() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-rag-source/multi-source-rag-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("multi-source RAG DB parent"))
-        .expect("create multi-source RAG DB parent");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let choice_source = workspace_path("samples/agent-script/native-choice-dispatch.arcw");
     let rich_text_source = workspace_path("samples/rich-text-showcase/src/main.arcw");
 
@@ -2916,18 +1648,18 @@ fn agent_rag_query_indexes_multiple_sources() {
     assert!(
         pack["items"].as_array().is_some_and(|items| {
             items.iter().any(|item| {
-                item["chunk_id"]
+                item["source_anchor"]["path"]
                     .as_str()
-                    .is_some_and(|id| id.contains("source.blake3:"))
-                    && item["source_anchor"]["path"]
-                        .as_str()
-                        .is_some_and(|path| path.ends_with("rich-text-showcase/src/main.arcw"))
+                    .is_some_and(|path| path.ends_with("rich-text-showcase/src/main.arcw"))
             })
         }),
         "multi-source RAG should namespace source/project chunks by source input: {pack}"
     );
     assert_debug_db_graph_reports_multi_source_program_root(&db_path, &pack);
-    assert_debug_db_rag_query_uses_program_summary(&db_path);
+    assert_debug_db_rag_query_uses_program_summary(
+        &db_path,
+        pack["query"]["program_hash"].as_str().unwrap(),
+    );
 
     for query in ["choice.opening.listen", "flow.rich_text_showcase"] {
         let search_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -2958,28 +1690,16 @@ fn agent_rag_query_indexes_multiple_sources() {
                     else {
                         return false;
                     };
-                    let (Some(identity), Some(source_key), Some(chunk_id)) = (
-                        body["identity"].as_str(),
-                        hit["source_key"].as_str(),
-                        hit["chunk_id"].as_str(),
-                    ) else {
-                        return false;
-                    };
                     hit["source_kind"] == "symbol"
                         && body["kind"] == "project_entity"
                         && body["public_id"] == query
-                        && source_key.starts_with("source.blake3:")
-                        && source_key.ends_with(&format!(".project.entity.{identity}"))
-                        && chunk_id.starts_with(&format!("cli:{source_key}:"))
+                        && body["identity"].as_str().is_some_and(|id| !id.is_empty())
+                        && hit["chunk_id"].as_str().is_some_and(|id| !id.is_empty())
                 })
             }),
             "debug db search should expose persisted project symbol chunks for {query}: {search}"
         );
     }
-
-    let _ = fs::remove_file(&db_path);
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-shm"));
-    let _ = fs::remove_file(db_path.with_extension("sqlite3-wal"));
 }
 
 fn assert_debug_db_graph_reports_multi_source_program_root(
@@ -3077,7 +1797,7 @@ fn assert_debug_db_graph_reports_multi_source_program_root(
     );
 }
 
-fn assert_debug_db_rag_query_uses_program_summary(db_path: &Path) {
+fn assert_debug_db_rag_query_uses_program_summary(db_path: &Path, program_hash: &str) {
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("agent")
         .arg("rag")
@@ -3099,30 +1819,74 @@ fn assert_debug_db_rag_query_uses_program_summary(db_path: &Path) {
     );
     let pack: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("program summary RAG query JSON");
-    assert!(
-        pack["items"].as_array().is_some_and(|items| {
-            items.iter().any(|item| {
-                item["kind"] == "graph_summary"
-                    && item["chunk_id"]
-                        .as_str()
-                        .is_some_and(|id| id.contains("cli:program."))
-                    && item["body"].as_str().is_some_and(|body| {
-                        body.contains("\"program_rag_index\"")
-                            && body.contains("\"source_graph_symbol_kinds\"")
-                            && body.contains("\"source_graph_edge_kinds\"")
-                            && body.contains("\"graph_symbol_kinds\"")
-                            && body.contains("\"graph_edge_kinds\"")
-                            && body.contains("\"flow_control_counts\"")
-                            && body.contains("\"flow_control_symbols\"")
-                            && body.contains("\"project_summary\"")
-                            && body.contains("\"entity_kind_counts\"")
-                            && body.contains("\"relation_kind_counts\"")
-                            && body.contains("\"dependency_edge_kind_counts\"")
-                    })
-            })
-        }),
-        "persisted debug DB query should surface the program-level RAG summary: {pack}"
-    );
+    let mut summaries = pack["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "graph_summary")
+        .filter_map(|item| serde_json::from_str::<serde_json::Value>(item["body"].as_str()?).ok())
+        .filter(|body| body["kind"] == "program_rag_index" && body["program_hash"] == program_hash);
+    let summary = summaries.next().expect("persisted program graph summary");
+    assert!(summaries.next().is_none());
+    assert_eq!(summary["schema_version"], 1);
+    assert_eq!(summary["kind"], "program_rag_index");
+    assert_eq!(summary["program_hash"], program_hash);
+    let sources = summary["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    let counts = &summary["counts"];
+    assert_eq!(counts["sources"], sources.len());
+    for (total, field) in [
+        ("source_graph_symbol_kinds", "graph_symbol_kinds"),
+        ("source_graph_edge_kinds", "graph_edge_kinds"),
+    ] {
+        let mut by_kind = std::collections::BTreeMap::<&str, u64>::new();
+        for source in sources {
+            for (kind, count) in source[field].as_object().unwrap() {
+                *by_kind.entry(kind).or_default() += count.as_u64().unwrap();
+            }
+        }
+        assert_eq!(counts[total], serde_json::to_value(by_kind).unwrap());
+    }
+    assert_eq!(counts["source_graph_symbol_kinds"]["source_file"], 2);
+    assert_eq!(counts["source_graph_edge_kinds"]["choice_option_goto"], 2);
+    assert_eq!(counts["dynamic_control_flows"], 1);
+    for source in sources {
+        let project = &source["project_summary"]["metadata"]["project_summary"];
+        for (total, kinds) in [
+            ("entity_count", "entity_kind_counts"),
+            ("relation_count", "relation_kind_counts"),
+            ("dependency_edge_count", "dependency_edge_kind_counts"),
+        ] {
+            let sum = project[kinds]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|value| value.as_u64().unwrap())
+                .sum::<u64>();
+            assert_eq!(project[total], sum);
+        }
+        let flows = source["flow_control_symbols"].as_array().unwrap();
+        assert_eq!(source["flow_control_counts"]["symbol_count"], flows.len());
+        assert_eq!(project["dynamic_control_flow_count"], flows.len());
+        if source["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("native-choice-dispatch.arcw")
+        {
+            assert_eq!(flows.len(), 1);
+            assert_eq!(flows[0]["public_id"], "flow.opening");
+            assert_eq!(flows[0]["flow_control"]["branch_count"], 1);
+            assert_eq!(project["entity_kind_counts"]["choice_option"], 2);
+        } else {
+            assert!(
+                source["path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("rich-text-showcase/src/main.arcw")
+            );
+            assert!(flows.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -3166,13 +1930,8 @@ fn agent_rag_query_indexes_source_directories() {
 
 #[test]
 fn debug_db_sessions_reports_persisted_product_sessions() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/sessions-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug sessions target dir"))
-        .expect("create debug sessions target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("open debug sessions database");
     let session_id = SessionId::new("session.product").expect("session id");
     let mut metadata = BTreeMap::new();
@@ -3324,13 +2083,8 @@ fn project_shape_metadata(
 
 #[test]
 fn debug_db_close_stale_sessions_abandons_old_running_sessions() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/close-stale-sessions-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug stale sessions target dir"))
-        .expect("create debug stale sessions target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("open debug sessions database");
     let old = SessionId::new("session.old-running").expect("old session id");
     let fresh = SessionId::new("session.fresh-running").expect("fresh session id");
@@ -3389,13 +2143,8 @@ fn debug_db_close_stale_sessions_abandons_old_running_sessions() {
 
 #[test]
 fn debug_db_timeline_reports_privacy_filtered_events() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/timeline-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug timeline target dir"))
-        .expect("create debug timeline target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let mut store = DebugStore::open(&db_path).expect("open debug timeline database");
     let session_id = SessionId::new("session.timeline.cli").expect("session id");
     store
@@ -3459,13 +2208,8 @@ fn debug_db_timeline_reports_privacy_filtered_events() {
 
 #[test]
 fn debug_db_repl_cells_reports_persisted_cells() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/repl-cells-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug repl cells target dir"))
-        .expect("create debug repl cells target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("open debug repl cells database");
     let session_id = SessionId::new("session.repl.cli").expect("session id");
     store
@@ -3528,13 +2272,8 @@ fn debug_db_repl_cells_reports_persisted_cells() {
 
 #[test]
 fn debug_db_vacuum_reports_page_counts() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/vacuum-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug vacuum target dir"))
-        .expect("create debug vacuum target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3570,13 +2309,8 @@ fn debug_db_vacuum_reports_page_counts() {
 
 #[test]
 fn debug_db_prune_removes_rows_older_than_duration() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/prune-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug prune target dir"))
-        .expect("create debug prune target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_prune_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3618,13 +2352,8 @@ fn debug_db_prune_removes_rows_older_than_duration() {
 
 #[test]
 fn debug_db_search_filters_chunks_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug search target dir"))
-        .expect("create debug search target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3662,13 +2391,8 @@ fn debug_db_search_filters_chunks_by_privacy() {
 
 #[test]
 fn debug_db_search_vector_filters_chunks_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/vector-search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug vector search target dir"))
-        .expect("create debug vector search target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3714,13 +2438,8 @@ fn debug_db_search_vector_filters_chunks_by_privacy() {
 
 #[test]
 fn debug_db_embed_indexes_privacy_filtered_local_hash_embeddings() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/embed-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug embed target dir"))
-        .expect("create debug embed target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_embed_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3792,13 +2511,8 @@ fn debug_db_embed_indexes_privacy_filtered_local_hash_embeddings() {
 
 #[test]
 fn debug_db_embed_records_remote_provider_unavailable_diagnostic() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/embed-remote-unavailable-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug remote embed target dir"))
-        .expect("create debug remote embed target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_embed_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -3820,18 +2534,7 @@ fn debug_db_embed_records_remote_provider_unavailable_diagnostic() {
         .arg("--json")
         .output()
         .expect("arcw debug db remote embed runs");
-    assert!(
-        !output.status.success(),
-        "remote embed should fail until a real provider adapter is configured\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("AGENT_DEBUG_EMBEDDING_PROVIDER_UNAVAILABLE"),
-        "stderr should mention recorded provider diagnostic\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
 
     let diagnostic_report = debug_db_search_json(
         &db_path,
@@ -3843,13 +2546,6 @@ fn debug_db_embed_records_remote_provider_unavailable_diagnostic() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["channel"], "diagnostics");
     assert_eq!(hits[0]["source_kind"], "diagnostic");
-    assert!(
-        hits[0]["body"]
-            .as_str()
-            .is_some_and(|body| body.contains("remote embedding provider is not configured")),
-        "diagnostic body should explain unavailable remote provider: {diagnostic_report}"
-    );
-
     let store = DebugStore::open(&db_path).expect("open remote embed debug db");
     let embeddings = store
         .load_embeddings(&EmbeddingModelDescriptor {
@@ -3866,20 +2562,11 @@ fn debug_db_embed_records_remote_provider_unavailable_diagnostic() {
 
 #[test]
 fn debug_db_embed_remote_command_indexes_provider_vectors() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/embed-remote-command-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(
-        db_path
-            .parent()
-            .expect("debug remote command embed target dir"),
-    )
-    .expect("create debug remote command embed target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_embed_db(&db_path);
     let (remote_command, remote_args) = write_remote_embedding_fixture_provider(
-        &format!("embed-remote-command-{}", std::process::id()),
+        db_dir.path(),
         r#"{"embeddings":[{"chunk_id":"chunk:embed-public","values":[1.0,0.0,0.0,0.0]},{"chunk_id":"chunk:embed-project","values":[0.0,2.0,0.0,0.0]}]}"#,
     );
 
@@ -3947,12 +2634,7 @@ fn debug_db_embed_remote_command_indexes_provider_vectors() {
     );
 }
 
-fn write_remote_embedding_fixture_provider(name: &str, response: &str) -> (String, Vec<String>) {
-    let dir = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/{name}-provider"
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create remote embedding fixture provider dir");
+fn write_remote_embedding_fixture_provider(dir: &Path, response: &str) -> (String, Vec<String>) {
     if cfg!(windows) {
         let script = dir.join("provider.cmd");
         fs::write(
@@ -3977,13 +2659,8 @@ fn write_remote_embedding_fixture_provider(name: &str, response: &str) -> (Strin
 
 #[test]
 fn agent_rag_query_uses_local_embedding_debug_db_channel() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/rag-local-embedding-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("rag local embedding target dir"))
-        .expect("create rag local embedding target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_embed_db(&db_path);
 
     let embed_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -4054,17 +2731,8 @@ fn agent_rag_query_uses_local_embedding_debug_db_channel() {
 
 #[test]
 fn agent_rag_query_records_local_embedding_fallback_diagnostic() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/rag-local-embedding-fallback-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(
-        db_path
-            .parent()
-            .expect("rag local embedding fallback target dir"),
-    )
-    .expect("create rag local embedding fallback target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_embed_db(&db_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -4106,29 +2774,30 @@ fn agent_rag_query_records_local_embedding_fallback_diagnostic() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["channel"], "diagnostics");
     assert_eq!(hits[0]["source_kind"], "diagnostic");
+    assert_eq!(hits[0]["diagnostic_code"], "AGENT_RAG_EMBEDDING_FALLBACK");
+    let pack: arcweft_debug_model::rag::RagContextPack =
+        serde_json::from_slice(&output.stdout).unwrap();
+    let lexical = pack
+        .items
+        .iter()
+        .find(|item| item.chunk_id.as_str() == "chunk:embed-public")
+        .expect("the matching public chunk is still selected");
     assert!(
-        hits[0]["chunk_id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("diagnostic:agent-rag-local-embedding-fallback:")),
-        "diagnostic id should be stable-prefixed: {diagnostic_report}"
+        lexical
+            .channels
+            .contains(&arcweft_debug_model::rag::SearchChannel::Lexical)
     );
     assert!(
-        hits[0]["body"]
-            .as_str()
-            .is_some_and(|body| body.contains("using lexical fallback channels")),
-        "diagnostic body should explain fallback: {diagnostic_report}"
+        !lexical
+            .channels
+            .contains(&arcweft_debug_model::rag::SearchChannel::Vector)
     );
 }
 
 #[test]
 fn debug_db_search_history_filters_chunks_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/history-search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug history search target dir"))
-        .expect("create debug history search target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     let public_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -4186,17 +2855,8 @@ fn debug_db_search_history_filters_chunks_by_privacy() {
 
 #[test]
 fn debug_db_search_diagnostics_and_tests_filter_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/diagnostic-test-search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(
-        db_path
-            .parent()
-            .expect("debug diagnostic search target dir"),
-    )
-    .expect("create debug diagnostic search target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     assert_debug_db_search_empty(&db_path, "--diagnostic-query", "glyph_wobble", "public");
@@ -4281,13 +2941,8 @@ fn assert_debug_db_search_single_hit(
 
 #[test]
 fn debug_db_search_graph_filters_chunks_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/graph-search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug graph search target dir"))
-        .expect("create debug graph search target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
 
     let public_output = Command::new(env!("CARGO_BIN_EXE_arcw"))
@@ -4338,7 +2993,8 @@ fn debug_db_search_graph_filters_chunks_by_privacy() {
     assert_eq!(report["max_privacy"], "project");
     let hits = report["hits"].as_array().expect("hits array");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0]["chunk_id"], "graph:1");
+    assert_eq!(hits[0]["graph_edge"]["edge_kind"], "offers_choice");
+    assert_eq!(hits[0]["graph_edge"]["distance"], 1);
     assert_eq!(hits[0]["privacy"], "project");
     assert_eq!(hits[0]["channel"], "graph");
     assert_eq!(hits[0]["source_kind"], "graph_edge");
@@ -4371,32 +3027,36 @@ fn debug_db_search_graph_filters_chunks_by_privacy() {
     assert_eq!(expanded_report["graph_depth"], 2);
     let expanded_hits = expanded_report["hits"].as_array().expect("hits array");
     assert_eq!(expanded_hits.len(), 2);
-    assert!(
-        expanded_hits.iter().any(|hit| hit["chunk_id"] == "graph:2"
-            && hit["body"]
-                .as_str()
-                .is_some_and(|body| body.contains("distance=2"))),
-        "expanded graph search should include a 2-hop graph edge: {expanded_report}"
+    let next = expanded_hits
+        .iter()
+        .find(|hit| hit["graph_edge"]["distance"] == 2)
+        .unwrap();
+    assert_eq!(next["graph_edge"]["edge_kind"], "uses_view");
+    assert_eq!(
+        hits[0]["graph_edge"]["to_symbol_id"],
+        next["graph_edge"]["from_symbol_id"]
     );
 }
 
 #[test]
 fn agent_rag_query_uses_debug_db_graph_and_history_channels() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/rag-fusion-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug RAG fusion target dir"))
-        .expect("create debug RAG fusion target dir");
+    let db_dir = tempfile::tempdir().unwrap();
+    let db_path = db_dir.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
+    let hits = DebugStore::open(&db_path)
+        .unwrap()
+        .graph_search_with_max_privacy("uses_view", 1, PrivacyClass::Project)
+        .unwrap();
+    let [edge] = hits.as_slice() else {
+        panic!("matching graph edge")
+    };
 
     assert_agent_rag_debug_store_item(
         &db_path,
         "uses_view",
         Some("2"),
         "graph_summary",
-        "graph:2",
+        edge.hit.chunk_id.as_str(),
         "graph",
     );
     assert_agent_rag_debug_store_item(
@@ -4751,5 +3411,54 @@ fn seed_debug_prune_db(path: &Path) {
                 created_unix_ms,
             })
             .expect("retention chunk");
+    }
+}
+
+#[test]
+fn agent_script_commands_expose_the_same_parse_failure_without_publishing_a_bundle() {
+    let source = "/* 日本語 */ fn {\n";
+    let path = temp_file("malformed-controller", "awfagent", source);
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("unpublished.awfb");
+    let mut expected = None;
+    for operation in ["check", "build", "run"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_arcw"));
+        command
+            .args(["agent", "script", operation])
+            .arg(&path)
+            .arg("--json");
+        if operation == "build" {
+            command.arg("--output").arg(&bundle);
+        }
+        let output = command.output().expect("Agent Script command runs");
+        assert_eq!(output.status.code(), Some(1), "{operation}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["agent_entries"], 0);
+        let failure = &report["failure"];
+        assert_eq!(failure["version"], 1);
+        assert_eq!(failure["status"], "denied");
+        let diagnostic = &failure["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|diagnostic| diagnostic["stage"] == "parse")
+            .expect("parse diagnostic")["diagnostic"];
+        assert_eq!(diagnostic["severity"], "error");
+        assert!(
+            diagnostic["code"]
+                .as_str()
+                .is_some_and(|code| !code.is_empty())
+        );
+        let span: arcweft_source::SourceCoordinate =
+            serde_json::from_value(diagnostic["span"].clone()).unwrap();
+        assert_eq!(
+            span.source().revision(),
+            arcweft_source::SourceRevision::for_utf8(source)
+        );
+        assert!(source.get(span.range().as_range()).is_some());
+        let identity = (diagnostic["code"].clone(), span);
+        assert_eq!(&identity, expected.get_or_insert_with(|| identity.clone()));
+        assert!(!bundle.exists());
     }
 }

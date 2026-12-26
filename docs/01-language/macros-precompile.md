@@ -2,7 +2,7 @@
 
 ## 宣言的 macro
 
-```arcw
+```arcw design
 macro choice_route($id, $label, $target) {
     option $id {
         label = $label
@@ -17,7 +17,7 @@ choice @choice.opening.first {
 
 ## attribute macro
 
-```arcw
+```arcw design
 #[derive(Serialize, Debug, Format)]
 pub enum GameEvent { ... }
 ```
@@ -26,7 +26,7 @@ pub enum GameEvent { ... }
 
 Template は型付きの高水準 macro。
 
-```arcw
+```arcw design
 template route_gate(
     character: Ref<Character>,
     required: i32,
@@ -44,7 +44,7 @@ template route_gate(
 
 Rust/WASM で実装された precompiler を module item として扱う。
 
-```arcw
+```arcw design
 extern precompile mod route_tools from wasm "tools/route_tools.wasm" {
     pub macro generate_route_map
     pub derive RouteCoverage
@@ -58,7 +58,7 @@ mod generated_routes
 
 precompile 出力は raw text ではなく構造化する。
 
-```arcw
+```arcw design
 pub enum PrecompileOutput {
     ExpandedAst(AstFragment),
     GraphPatch(GraphPatch),
@@ -73,7 +73,7 @@ precompile 生成物も `ModuleItem` として扱う。利用側の構文は通�
 `use` で、生成・読み込みタイミングは compiler-owned demand model と
 build cache が決める。
 
-```arcw
+```arcw design
 use generated.route_map.{RouteMap}
 ```
 

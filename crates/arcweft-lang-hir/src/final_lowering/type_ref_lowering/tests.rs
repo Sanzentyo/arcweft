@@ -41,22 +41,7 @@ fn alias_document(document_id: &str, type_source: &str) -> (SourceName, Arc<Sour
 }
 
 fn parsed_type(document_id: &str, type_source: &str) -> ParsedSource {
-    parsed_alias_type(document_id, type_source)
-}
-
-fn parsed_alias_type(document_id: &str, type_source: &str) -> ParsedSource {
-    let name = SourceName::path(format!("proof/type-lowering/{document_id}.arcw"));
-    let document = Arc::new(
-        SourceDocument::try_new(
-            SourceDocumentId::try_new(format!(
-                "arcweft-test://lang-hir/type-lowering/{document_id}.arcw"
-            ))
-            .expect("type-lowering document ID"),
-            name.clone(),
-            format!("type Values = {type_source}\n"),
-        )
-        .expect("type-alias source"),
-    );
+    let (name, document) = alias_document(document_id, type_source);
     SyntaxDatabase::try_new()
         .expect("type-lowering syntax database")
         .parse_initial(
@@ -68,10 +53,6 @@ fn parsed_alias_type(document_id: &str, type_source: &str) -> ParsedSource {
 }
 
 fn attached_type(parsed: &ParsedSource) -> AttachedTypeRefNode {
-    attached_alias_type(parsed)
-}
-
-fn attached_alias_type(parsed: &ParsedSource) -> AttachedTypeRefNode {
     let item = parsed
         .items()
         .expect("type-alias item inventory")
@@ -297,6 +278,43 @@ fn parent_type_is_reserved_before_exact_attached_children() {
             HirOrigin::Source(key) if key.syntax() == child.node().id()
         ));
     }
+}
+
+#[test]
+fn deeply_nested_type_owners_keep_preorder_ids_and_the_exact_leaf_source() {
+    let layers = 512;
+    let ty = format!("{}i64{}", "Vec<".repeat(layers), ">".repeat(layers));
+    let parsed = parsed_type("deep-generics", &ty);
+    assert_eq!(parsed.diagnostics(), []);
+    let (module, mut owner) = lower_and_publish(&parsed);
+    for _ in 0..layers {
+        let HirTypeKind::Generic(generic) = resolved_type(&module, owner).kind() else {
+            panic!("expected a nested type application");
+        };
+        let [child] = generic.arguments() else {
+            panic!("expected a single type argument")
+        };
+        assert!(owner.raw().slot() < child.raw().slot());
+        owner = *child;
+    }
+    assert!(matches!(
+        resolved_type(&module, owner).kind(),
+        HirTypeKind::Path(_)
+    ));
+    let leaf = module
+        .source_site(
+            parsed.document().identity(),
+            HirSourceQuery::Type {
+                owner,
+                role: HirTypeSourceRole::Whole,
+            },
+        )
+        .unwrap();
+    let HirSourcePresence::Present(HirSourceSite::Span(span)) = leaf.presence() else {
+        panic!("expected the source span of the last type argument")
+    };
+    let start = parsed.document().text().find("i64").unwrap();
+    assert_eq!(span.range(), SourceRange::new(start, start + "i64".len()));
 }
 
 #[test]
@@ -932,8 +950,8 @@ fn function_effect_names_accept_the_exact_byte_limit_and_rollback_one_over() {
     let maximum = HirLimit::NameBytes.maximum();
     let exact_effect = format!("E{}", "a".repeat(maximum - 1));
     let exact = format!("(Input, Context) -> Value effects {{ {exact_effect} }}");
-    let parsed = parsed_alias_type("function-effect-name-exact", &exact);
-    let attached = attached_alias_type(&parsed);
+    let parsed = parsed_type("function-effect-name-exact", &exact);
+    let attached = attached_type(&parsed);
     assert_eq!(attached.family(), AttachedTypeFamily::Function);
     let (module, owner) = lower_attached_and_publish(&parsed, &attached);
     let HirTypeKind::Function(function) = resolved_type(&module, owner).kind() else {
@@ -951,11 +969,11 @@ fn function_effect_names_accept_the_exact_byte_limit_and_rollback_one_over() {
     );
 
     let one_over_effect = format!("E{}", "a".repeat(maximum));
-    let one_over = parsed_alias_type(
+    let one_over = parsed_type(
         "function-effect-name-one-over",
         &format!("(Input, Context) -> Value effects {{ {one_over_effect} }}"),
     );
-    let attached = attached_alias_type(&one_over);
+    let attached = attached_type(&one_over);
     assert_eq!(attached.family(), AttachedTypeFamily::Function);
     assert_attached_lowering_limit(&one_over, &attached, HirLimit::NameBytes);
 }

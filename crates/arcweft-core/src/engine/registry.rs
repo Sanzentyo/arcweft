@@ -510,7 +510,7 @@ impl Engine {
                 None,
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             )
-            .map_err(|message| RuntimeEffectExecutionError::Checkpoint { message })?;
+            .map_err(|source| RuntimeEffectExecutionError::Checkpoint(Box::new(source)))?;
         let (destination, source) = target.origin(activation);
         let prepared = NativePreparedRegistryMutation::prepare(
             &plan,
@@ -545,16 +545,7 @@ impl Engine {
             .and_then(|value| prepared.finish(value, Some(&mut validate)))
         {
             Ok(mutation) => Ok(NativeDialogueRegistryMutation { target, mutation }),
-
-            Err(cause) => {
-                *self = Self::from_rollback_image(image, &owner).map_err(|message| {
-                    RuntimeEffectExecutionError::Rollback {
-                        cause: Box::new(cause.clone()),
-                        message,
-                    }
-                })?;
-                Err(cause)
-            }
+            Err(cause) => Err(self.rollback_effect(image, &owner, cause)),
         }
     }
 
@@ -664,7 +655,7 @@ impl Engine {
         }
         let image = self
             .inert_rollback_image()
-            .map_err(|message| RuntimeEffectExecutionError::Checkpoint { message })?;
+            .map_err(|source| RuntimeEffectExecutionError::Checkpoint(Box::new(source)))?;
         let result = (|| {
             let value = prepared
                 .input()
@@ -678,16 +669,7 @@ impl Engine {
             mutation.commit(registry)?;
             Ok::<_, RuntimeEffectExecutionError>(())
         })();
-        if let Err(cause) = result {
-            *self = Self::from_rollback_image(image, &owner).map_err(|message| {
-                RuntimeEffectExecutionError::Rollback {
-                    cause: Box::new(cause.clone()),
-                    message,
-                }
-            })?;
-            return Err(cause);
-        }
-        Ok(())
+        result.map_err(|cause| self.rollback_effect(image, &owner, cause))
     }
 }
 

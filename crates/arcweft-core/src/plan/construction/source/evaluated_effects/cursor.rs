@@ -43,7 +43,7 @@ pub(super) struct Row<'a> {
     pub field_count: usize,
 }
 impl Row<'_> {
-    pub fn preflight(
+    pub(super) fn preflight(
         &self,
         counts: &mut Counts,
         resources: &ValueResourceAdmission,
@@ -70,39 +70,18 @@ impl Row<'_> {
         fields.finish()
     }
 }
-pub(super) struct Cursor<'a> {
-    bytes: &'a [u8],
-    offset: usize,
-}
+pub(super) type Cursor<'a> = super::super::SourceCursor<'a, Error>;
 impl<'a> Cursor<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, offset: 0 }
-    }
     fn invalid(&self, kind: &'static str) -> Error {
         Error::Invalid {
             kind,
             offset: self.offset,
         }
     }
-    fn raw(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self.offset.checked_add(n).ok_or(Error::Arithmetic)?;
-        let result = self.bytes.get(self.offset..end).ok_or(Error::Truncated {
-            offset: self.offset,
-        })?;
-        self.offset = end;
-        Ok(result)
-    }
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.raw(1)?[0])
-    }
     pub(super) fn count(&mut self) -> Result<usize, Error> {
-        Ok(u32::from_le_bytes(self.raw(4)?.try_into().expect("source u32 width")) as usize)
+        Ok(self.u32()? as usize)
     }
-    pub fn frame(&mut self) -> Result<&'a [u8], Error> {
-        let n = self.count()?;
-        self.raw(n)
-    }
-    pub fn text(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn text(&mut self) -> Result<&'a str, Error> {
         Ok(std::str::from_utf8(self.frame()?)?)
     }
     fn fields(&mut self) -> Result<(&'a [u8], usize), Error> {
@@ -123,7 +102,7 @@ impl<'a> Cursor<'a> {
         Ok((policy, fade))
     }
 
-    pub fn row(&mut self) -> Result<Row<'a>, Error> {
+    pub(super) fn row(&mut self) -> Result<Row<'a>, Error> {
         if self.raw(DOMAIN.len())? != DOMAIN {
             return Err(self.invalid("domain"));
         }
@@ -169,14 +148,9 @@ impl<'a> Cursor<'a> {
                 (Kind::Drop(policy), Some(first))
             }
             9 => {
-                let guard = RuntimeAssertionGuardId::try_from_bytes(
-                    self.raw(16)?.try_into().expect("source guard width"),
-                )?;
-                let profile = match self.byte()? {
-                    0 => RuntimeAssertionProfile::Always,
-                    1 => RuntimeAssertionProfile::DebugOnly,
-                    _ => return Err(self.invalid("assertion profile")),
-                };
+                let guard = RuntimeAssertionGuardId::try_from_bytes(self.fixed::<16>()?)?;
+                let profile = RuntimeAssertionProfile::from_tag(self.byte()?)
+                    .ok_or_else(|| self.invalid("assertion profile"))?;
                 let message = self.text()?;
                 (
                     Kind::Assert {
@@ -199,11 +173,7 @@ impl<'a> Cursor<'a> {
                     1 => RuntimeRegistryReadKind::Optional,
                     _ => return Err(self.invalid("registry drop presence")),
                 };
-                let item_type = RuntimeSemanticTypeId::from_bytes(
-                    self.raw(32)?
-                        .try_into()
-                        .expect("source semantic type width"),
-                );
+                let item_type = RuntimeSemanticTypeId::from_bytes(self.fixed::<32>()?);
                 let (policy, fade) = self.drop_policy()?;
                 (
                     Kind::RegistryDrop {
@@ -224,13 +194,5 @@ impl<'a> Cursor<'a> {
             fields,
             field_count,
         })
-    }
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.offset != self.bytes.len() {
-            return Err(Error::Trailing {
-                offset: self.offset,
-            });
-        }
-        Ok(())
     }
 }

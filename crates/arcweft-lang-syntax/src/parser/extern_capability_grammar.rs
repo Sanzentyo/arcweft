@@ -11,14 +11,14 @@ use super::declaration::{
 use super::expression::emit_expression;
 use super::lexer::LexToken;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     emit_required_punctuation, find_matching_close, find_matching_close_before,
     find_top_level_boundary, first_significant, token_count, token_text, trimmed_end,
 };
 use super::type_ref::emit_type;
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -83,7 +83,7 @@ fn emit_body(parser: &mut DocumentParser<'_, '_>, source: &str) {
     }
 
     parser.start(SyntaxKind::DelimitedGroup, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = token_count(parser);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .or_else(|| recovered_outer_close(parser, source, parser.cursor(), end))
@@ -95,15 +95,14 @@ fn emit_body(parser: &mut DocumentParser<'_, '_>, source: &str) {
     if parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.capability.missing_body_close",
         );
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -228,9 +227,8 @@ fn emit_return_type(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.start(SyntaxKind::ReturnType, SyntaxRole::ReturnType);
     emit_required_punctuation(
         parser,
-        SyntaxKind::ThinArrowNode,
+        FixedPunctuation::THIN_ARROW,
         SyntaxRole::Token,
-        "->",
         "syntax.return.missing_arrow",
         "authored return type requires `->`",
     );
@@ -247,12 +245,16 @@ fn emit_effect_clause(parser: &mut DocumentParser<'_, '_>, end: usize) {
     parser.bump_trivia();
     if !parser.at("{") {
         let at = parser.current_offset();
-        emit_missing_delimiter(parser, SyntaxKind::OpenBraceNode, SyntaxRole::OpenDelimiter);
+        emit_missing_punctuation_node(
+            parser,
+            FixedPunctuation::OPEN_BRACE,
+            SyntaxRole::OpenDelimiter,
+        );
         parser.start(SyntaxKind::ExpressionList, SyntaxRole::Element(0));
         parser.finish();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -264,7 +266,7 @@ fn emit_effect_clause(parser: &mut DocumentParser<'_, '_>, end: usize) {
         return;
     }
 
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     parser.start(SyntaxKind::ExpressionList, SyntaxRole::Element(0));
     let mut ordinal = 0_u32;
@@ -273,7 +275,8 @@ fn emit_effect_clause(parser: &mut DocumentParser<'_, '_>, end: usize) {
         if parser.cursor() >= close {
             break;
         }
-        let expression_end = find_top_level_boundary(parser, parser.cursor(), close, &[","]);
+        let expression_end =
+            super::expression::find_expression_boundary(parser, parser.cursor(), close, &[","]);
         emit_expression(parser, expression_end, SyntaxRole::Element(ordinal));
         bump_until(parser, expression_end);
         ordinal = ordinal.saturating_add(1);
@@ -285,15 +288,14 @@ fn emit_effect_clause(parser: &mut DocumentParser<'_, '_>, end: usize) {
     if parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.capability.missing_effects_close",
         );
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(

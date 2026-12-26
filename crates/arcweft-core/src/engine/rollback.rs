@@ -15,10 +15,154 @@ use super::{
 use crate::plan::RuntimePlan;
 use crate::runtime_id::DialogueActivationId;
 use crate::task::{TaskCorrelation, TaskPublicationCursor, TaskRequest, TaskSpec};
+use crate::value::AwbcRuntimeValueSnapshotError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 mod await_state;
+
+/// An original Plan, execution frame or issued receipt no longer agrees
+/// with the state being captured or resumed.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum NativeSnapshotError {
+    #[error("native control scope allocator is zero")]
+    ScopeAllocator,
+    #[error("scope {token:?} is foreign or unallocated")]
+    ForeignScope {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("scope {token:?} opens twice")]
+    DuplicateOpen {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("scope {token:?} closes twice")]
+    DuplicateClose {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("scope {token:?} has no scheduled close")]
+    MissingClose {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("scope {token:?} has no opening frame")]
+    MissingOpen {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("generated scope {token:?} carries an authored namespace")]
+    GeneratedScopeNamespace {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("native lexical exit has no scope at {target}")]
+    MissingExitScope { target: usize },
+    #[error("native lexical exit does not own scheduled close {token:?}")]
+    ExitScope {
+        token: crate::scope::RuntimeScheduledScopeToken,
+    },
+    #[error("reducer content {content:?} is absent from its original Plan")]
+    MissingReducerContent {
+        content: crate::runtime_id::RuntimeDialogueContentPlanId,
+    },
+
+    #[error("a synchronous expression invocation needs its live evaluator")]
+    SynchronousInvocation,
+    #[error("observed HostCall has no Native continuation")]
+    MissingHostCall,
+    #[error("observed Choice has no Native continuation")]
+    MissingChoice,
+    #[error("dialogue rollback target is not opaque")]
+    DialogueTarget,
+    #[error("dialogue rollback callback is not callable")]
+    DialogueCallback,
+    #[error("dialogue presentation bank differs from its activation {activation:?}")]
+    DialogueBank { activation: DialogueActivationId },
+    #[error("dialogue parent fiber differs from the allocated owner of {activation:?}")]
+    DialogueParent { activation: DialogueActivationId },
+    #[error("native rollback requires its original Plan executable")]
+    MissingPlan,
+    #[error("native rollback belongs to a different original executable")]
+    ForeignPlan,
+    #[error("execution frame requires its original executable")]
+    MissingFrameOwner,
+    #[error("execution frame belongs to a different original executable")]
+    ForeignFrameOwner,
+    #[error("a dialogue activation cannot own a child line receipt")]
+    ActivationChildReceipt,
+    #[error("inline dialogue depth {depth} exceeds the retained limit")]
+    InlineDepth { depth: usize },
+    #[error("inline dialogue {activation:?} has no matching active owner")]
+    InlineOwner { activation: DialogueActivationId },
+    #[error("native child launch {task:?} lacks its executing Program receipt")]
+    MissingLaunch { task: TaskCorrelation },
+    #[error("native child launch {task:?} repeats an executing Program receipt")]
+    DuplicateLaunch { task: TaskCorrelation },
+    #[error("native child launch {task:?} belongs to a different original Program task")]
+    ForeignLaunch { task: TaskCorrelation },
+    #[error("native child launch has no original Program task operation")]
+    MissingLaunchSource,
+    #[error("{receipts} executing Program receipts have {owners} owning Native fibers")]
+    LaunchCount { receipts: usize, owners: usize },
+    #[error("native cleanup has no original registration")]
+    MissingCleanup,
+    #[error("native function {site:?} has no original caller operation")]
+    MissingCaller {
+        site: crate::runtime_id::RuntimeFunctionSiteId,
+    },
+    #[error("native formatter {attempt:?} has an invalid active operand at frontier {next}")]
+    FormatOperand {
+        attempt: crate::runtime_id::RuntimeFormatAttemptId,
+        next: usize,
+    },
+    #[error("native fiber identities do not follow their original allocator")]
+    FiberIdentity,
+    #[error("native control frames disagree with their queued resume markers")]
+    ResumeMarkers,
+    #[error("native task result {actual:?} differs from its owning launch {expected:?}")]
+    TaskResult {
+        expected: Option<TaskCorrelation>,
+        actual: Option<TaskCorrelation>,
+    },
+    #[error("native function result references an absent or impure function {site:?}")]
+    InvalidFunction {
+        site: crate::runtime_id::RuntimeFunctionSiteId,
+    },
+    #[error("native choice instance {instance:?} is unissued or repeated")]
+    ChoiceInstance {
+        instance: arcweft_interaction_model::choice::ChoiceInstanceId,
+    },
+    #[error("native HostCall {sequence} has no matching issue for {task:?}")]
+    HostCall {
+        task: TaskCorrelation,
+        sequence: u64,
+    },
+    #[error("native wait handle differs from its accepted task receipt {task:?}")]
+    WaitReceipt { task: TaskCorrelation },
+    #[error("native wait observer exceeds the retained publication frontier for {task:?}")]
+    WaitFrontier { task: TaskCorrelation },
+    #[error("native Await observer exceeds its local producer frontier for {task:?}")]
+    AwaitFrontier { task: TaskCorrelation },
+    #[error("program fanout base {task:?} differs from its owning launch")]
+    FanoutOwner { task: TaskCorrelation },
+    #[error("pending dialogue command {command:?} differs from its issued activation command")]
+    PendingCommand {
+        command: crate::presentation::RuntimeLineCommandId,
+    },
+    #[error("native child line command {command:?} differs from its source or receipt")]
+    ChildCommand {
+        command: crate::presentation::RuntimeLineCommandId,
+    },
+    #[error("{latest} latest native publications have {frontiers} frontiers")]
+    PublicationCount { latest: usize, frontiers: usize },
+    #[error("latest publication for {task:?} differs from its correlation or frontier")]
+    LatestPublication { task: TaskCorrelation },
+    #[error("queued publication belongs to {actual:?} instead of {expected:?}")]
+    PublicationOwner {
+        expected: TaskCorrelation,
+        actual: TaskCorrelation,
+    },
+    #[error("native publications for {task:?} are out of order")]
+    PublicationOrder { task: TaskCorrelation },
+    #[error("native queued publication tail differs from its frontier for {task:?}")]
+    PublicationTail { task: TaskCorrelation },
+}
 
 impl FlowFiberLaunch {
     fn admit_program<'a, P>(
@@ -44,19 +188,13 @@ impl FlowFiberLaunch {
             matches!(&spec.request,
             TaskRequest::Program(source) if source.belongs_to(plan))
         }) else {
-            return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "native child launch differs from its executing Program receipt".into(),
-            });
+            return Err(NativeSnapshotError::MissingLaunch { task: *correlation }.into());
         };
         if !seen.insert(*correlation) {
-            return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "native child launch repeats an executing Program receipt".into(),
-            });
+            return Err(NativeSnapshotError::DuplicateLaunch { task: *correlation }.into());
         }
         if origin.admit_original_plan(plan, admission)? != spec.producer.plan() {
-            return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "native child launch belongs to a different original Program task".into(),
-            });
+            return Err(NativeSnapshotError::ForeignLaunch { task: *correlation }.into());
         }
         Ok(Some((*correlation, spec)))
     }
@@ -70,9 +208,8 @@ impl NativeProgramTaskOrigin {
     ) -> Result<crate::task::TaskPlanSemanticDigest, crate::value::AwbcRuntimeValueSnapshotError>
     {
         use crate::plan::{FlowOp, RuntimeProgramTaskBody};
-        let invalid = || crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: "native child launch has no original Program task operation".into(),
-        };
+        let invalid =
+            || AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::MissingLaunchSource);
         self.source.admit_retained(admission)?;
         let Some(FlowOp::ProgramTask { template, .. }) = self.source.operation(plan) else {
             return Err(invalid());
@@ -102,11 +239,9 @@ impl FlowScopeCleanup {
         else {
             unreachable!("an admitted cleanup registration has its Plan owner")
         };
-        let (key, _) = self.declaration(&plan).ok_or_else(|| {
-            crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "native cleanup has no original registration".into(),
-            }
-        })?;
+        let Some((key, _)) = self.declaration(&plan) else {
+            return Err(NativeSnapshotError::MissingCleanup.into());
+        };
         admission.validate_metadata_string(key)
     }
 }
@@ -228,9 +363,7 @@ impl<P> FunctionReturnContinuation<P> {
                 unreachable!("an admitted caller operation has its original Plan owner");
             };
             if source.call_result(plan).is_none() {
-                return Err(invalid(
-                    "native function return has no original caller operation",
-                ));
+                return Err(NativeSnapshotError::MissingCaller { site }.into());
             }
         }
         match self {
@@ -239,9 +372,7 @@ impl<P> FunctionReturnContinuation<P> {
                     P::ORIGIN,
                     crate::entry::schema::value_encoding::ValueAdmissionOrigin::InertSnapshot
                 ) {
-                    return Err(invalid(
-                        "a synchronous expression invocation cannot resume without its live evaluator",
-                    ));
+                    return Err(NativeSnapshotError::SynchronousInvocation.into());
                 }
                 let Some(crate::task::RuntimeProgramOwner::Plan(plan)) = admission.program_owner()
                 else {
@@ -391,9 +522,11 @@ impl<V, O> NativeFormatAttemptFrame<V, O> {
         if let Some(active) = &self.active {
             active.source.admit_retained(admission)?;
             if self.original_active_value(&plan).is_none() {
-                return Err(invalid(
-                    "native formatter active operand differs from its original source-order frontier",
-                ));
+                return Err(NativeSnapshotError::FormatOperand {
+                    attempt: self.attempt,
+                    next: self.next_operand,
+                }
+                .into());
             }
             O::admit_queue(&active.caller_pending_ops, admission, binding)?;
         }
@@ -513,7 +646,7 @@ impl<V, P, O, C, A, S, G> NativeFlowExecutionFrame<V, P, O, C, A, S, G> {
     {
         let owner_check = match admission.program_owner() {
             Some(owner) => self.ensure_program_owner(owner),
-            None => Err("execution frame requires its original executable".into()),
+            None => Err(NativeSnapshotError::MissingFrameOwner.into()),
         };
         self.admit_owned_values_with_owner_check(admission, task, owner_check)
     }
@@ -526,10 +659,10 @@ impl super::NativeFlowExecutionFrameRollbackImage<()> {
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
         let owner_check = match admission.program_owner() {
             _ if self.pending_child_line_operation.is_some() => {
-                Err("the activation frame cannot own a child line receipt".into())
+                Err(NativeSnapshotError::ActivationChildReceipt.into())
             }
             Some(crate::task::RuntimeProgramOwner::Plan(_)) => Ok(()),
-            _ => Err("dialogue execution frame requires its enclosing original Plan".into()),
+            _ => Err(NativeSnapshotError::MissingPlan.into()),
         };
         self.admit_owned_values_with_owner_check(admission, None, owner_check)
     }
@@ -623,7 +756,7 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         task: Option<(TaskCorrelation, &TaskSpec<P>)>,
-        owner_check: Result<(), String>,
+        owner_check: Result<(), AwbcRuntimeValueSnapshotError>,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
     where
         V: crate::value::RuntimeStoredValue,
@@ -637,8 +770,7 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
         let invalid =
             |message: String| crate::value::AwbcRuntimeValueSnapshotError::Message { message };
         admission.status()?;
-        if let Err(message) = owner_check {
-            let error = invalid(message);
+        if let Err(error) = owner_check {
             admission.retain_failure(error.clone());
             return Err(error);
         }
@@ -668,12 +800,8 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
         ) {
             self.admit_resume_contour()?;
         }
-        if let Err(message) =
-            self.observations
-                .admit_values(admission, P::borrowed_value, "retained")
-        {
-            return Err(admission.status().err().unwrap_or_else(|| invalid(message)));
-        }
+        self.observations
+            .admit_values(admission, P::borrowed_value)?;
         for (id, stream) in &self.stream_states {
             admission.validate_metadata(id)?;
             if id != &stream.id {
@@ -760,7 +888,10 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
             } else if self.control_stack.get(exit.target..).is_none_or(|scopes| {
                 scopes.is_empty() || scopes.iter().any(|entry| entry.defer_scope().is_none())
             }) {
-                return Err(invalid("native lexical exit target is absent".into()));
+                return Err(NativeSnapshotError::MissingExitScope {
+                    target: exit.target,
+                }
+                .into());
             }
             exit.admit(admission, self.env.function_instantiation())?;
             if let NativeLexicalExitAction::Transfer(transfer) = &exit.action
@@ -802,17 +933,20 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
                 );
             }
             (NativeInvocationRoot::Task(_), _) | (_, Some(_)) => {
-                return Err(invalid(
-                    "native task result differs from its owning accepted launch".into(),
-                ));
+                return Err(NativeSnapshotError::TaskResult {
+                    expected: task.map(|(task, _)| task),
+                    actual: match root {
+                        NativeInvocationRoot::Task(task) => Some(*task),
+                        _ => None,
+                    },
+                }
+                .into());
             }
             _ => {}
         }
         let Some(crate::task::RuntimeProgramOwner::Plan(plan)) = admission.program_owner().cloned()
         else {
-            return Err(invalid(
-                "native invocation result has no original Plan".into(),
-            ));
+            return Err(NativeSnapshotError::MissingPlan.into());
         };
         let expected = match root {
             NativeInvocationRoot::Program(program) => {
@@ -824,7 +958,7 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
             NativeInvocationRoot::Function(site) => {
                 admission.validate_metadata(&site.get())?;
                 let function = crate::pure::RuntimePureFunctionRef::resolve(&plan, *site)
-                    .map_err(|error| invalid(error.to_string()))?;
+                    .map_err(|_| NativeSnapshotError::InvalidFunction { site: *site })?;
                 plan.type_table()
                     .get(function.result_type())
                     .ok_or_else(|| {
@@ -845,9 +979,7 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
         C: ScopeControl<O>,
         S: NativeInvocationStatus,
     {
-        let invalid = || crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: "native control frames disagree with their queued resume markers".into(),
-        };
+        let invalid = || AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::ResumeMarkers);
         let mut markers = self
             .pending_ops
             .iter()
@@ -942,15 +1074,13 @@ impl<V, P, O, C, A, S, G, Program> NativeFlowExecutionFrame<V, P, O, C, A, S, G,
                     return Err(invalid());
                 }
             }
-            if let Some(ScopeState::Pending { queue, .. }) = entry.scope_state() {
-                if let Some(pending_root) = O::queued_function_root_owner(queue, admission)?
-                    && root.replace(pending_root).is_some()
-                {
-                    return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: "native code context retains multiple original function roots"
-                            .into(),
-                    });
-                }
+            if let Some(ScopeState::Pending { queue, .. }) = entry.scope_state()
+                && let Some(pending_root) = O::queued_function_root_owner(queue, admission)?
+                && root.replace(pending_root).is_some()
+            {
+                return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
+                    message: "native code context retains multiple original function roots".into(),
+                });
             }
             let binding = contexts
                 .peek()
@@ -1211,7 +1341,7 @@ impl<N, P, R, FV, FP, O, C, A, S, G, D>
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         suspended: Option<&NativeFlowExecutionFrame<FV, FP, O, C, A, S, G>>,
-    ) -> Result<(), String>
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
     where
         O: ScopeOperation,
         C: ScopeControl<O>,
@@ -1220,12 +1350,8 @@ impl<N, P, R, FV, FP, O, C, A, S, G, D>
         // sets. Saved rows remain inert throughout these same scope laws.
         for fiber in self.session_fibers() {
             let frame = self.session_frame(fiber, suspended);
-            admission
-                .validate_metadata_collection(frame.pending_ops.len())
-                .map_err(|error| error.to_string())?;
-            admission
-                .validate_metadata_collection(frame.control_stack.len())
-                .map_err(|error| error.to_string())?;
+            admission.validate_metadata_collection(frame.pending_ops.len())?;
+            admission.validate_metadata_collection(frame.control_stack.len())?;
             for entry in &frame.control_stack {
                 match entry.scope_state() {
                     Some(ScopeState::Frame(token)) => admission.validate_metadata(&token),
@@ -1233,37 +1359,48 @@ impl<N, P, R, FV, FP, O, C, A, S, G, D>
                         admission.validate_metadata_collection(queue.len())
                     }
                     None => Ok(()),
-                }
-                .map_err(|error| error.to_string())?;
+                }?;
             }
         }
         if self.next_scheduled_scope_sequence == 0 {
-            return Err("native control scope allocator is zero".into());
+            return Err(NativeSnapshotError::ScopeAllocator.into());
         }
         let mut opened = BTreeSet::new();
         let mut closed = BTreeSet::new();
         for fiber in self.session_fibers() {
             let frame = self.session_frame(fiber, suspended);
-            let valid = |token: crate::scope::RuntimeScheduledScopeToken| {
-                token.belongs_to(fiber.execution, fiber.persistent_id)
-                    && token.ordinal().get() < self.next_scheduled_scope_sequence
+            let validate = |token: crate::scope::RuntimeScheduledScopeToken| -> Result<(), AwbcRuntimeValueSnapshotError> {
+                if !token.belongs_to(fiber.execution, fiber.persistent_id)
+                    || token.ordinal().get() >= self.next_scheduled_scope_sequence
+                {
+                    return Err(NativeSnapshotError::ForeignScope { token }.into());
+                }
+                Ok(())
+            };
+            let mut open = |token| -> Result<(), AwbcRuntimeValueSnapshotError> {
+                validate(token)?;
+                if !opened.insert(token) {
+                    return Err(NativeSnapshotError::DuplicateOpen { token }.into());
+                }
+                Ok(())
+            };
+            let mut close = |token| -> Result<(), AwbcRuntimeValueSnapshotError> {
+                validate(token)?;
+                if !closed.insert(token) {
+                    return Err(NativeSnapshotError::DuplicateClose { token }.into());
+                }
+                Ok(())
             };
             for entry in &frame.control_stack {
-                if let Some(ScopeState::Frame(token)) = entry.scope_state()
-                    && (!valid(token) || !opened.insert(token))
-                {
-                    return Err(
-                        "native scope frame has a foreign, repeated, or unallocated token".into(),
-                    );
+                if let Some(ScopeState::Frame(token)) = entry.scope_state() {
+                    open(token)?;
                 }
             }
-            let mut pending = |ops: &VecDeque<O>| -> Result<(), String> {
+            let mut pending = |ops: &VecDeque<O>| -> Result<(), AwbcRuntimeValueSnapshotError> {
                 for op in ops {
                     match op.scope_boundary() {
                         Some(ScopeBoundary::Open(identity, token)) => {
-                            admission
-                                .validate_metadata(identity)
-                                .map_err(|error| error.to_string())?;
+                            admission.validate_metadata(identity)?;
                             if token.kind() == crate::scope::RuntimeScopeFrameKind::Control
                                 && !matches!(
                                     identity,
@@ -1271,19 +1408,13 @@ impl<N, P, R, FV, FP, O, C, A, S, G, D>
                                 )
                             {
                                 return Err(
-                                    "native generated scope carries an authored namespace".into()
+                                    NativeSnapshotError::GeneratedScopeNamespace { token }.into()
                                 );
                             }
-                            if !valid(token) || !opened.insert(token) {
-                                return Err("native pending scope open has a foreign, repeated, or unallocated token".into());
-                            }
+                            open(token)?;
                         }
-                        Some(ScopeBoundary::Close(token))
-                            if !valid(token) || !closed.insert(token) =>
-                        {
-                            return Err("native pending scope close has a foreign, repeated, or unallocated token".into());
-                        }
-                        Some(ScopeBoundary::Close(_)) | None => {}
+                        Some(ScopeBoundary::Close(token)) => close(token)?,
+                        None => {}
                     }
                 }
                 Ok(())
@@ -1297,22 +1428,24 @@ impl<N, P, R, FV, FP, O, C, A, S, G, D>
             if let Some(exit) = &frame.lexical_exit
                 && let NativeLexicalExitAction::Scheduled(token) = exit.action
             {
-                let target = frame
-                    .control_stack
-                    .get(exit.target)
-                    .ok_or_else(|| "native lexical exit target is absent".to_owned())?;
+                let Some(target) = frame.control_stack.get(exit.target) else {
+                    return Err(NativeSnapshotError::MissingExitScope {
+                        target: exit.target,
+                    }
+                    .into());
+                };
                 if !matches!(target.scope_state(), Some(ScopeState::Frame(frame_token)) if frame_token == token)
-                    || !valid(token)
-                    || !closed.insert(token)
                 {
-                    return Err("native lexical exit does not own the exact scheduled close".into());
+                    return Err(NativeSnapshotError::ExitScope { token }.into());
                 }
+                close(token)?;
             }
         }
-        if opened != closed {
-            return Err(
-                "native scope frames and queued exact close markers are not bijective".into(),
-            );
+        if let Some(&token) = opened.difference(&closed).next() {
+            return Err(NativeSnapshotError::MissingClose { token }.into());
+        }
+        if let Some(&token) = closed.difference(&opened).next() {
+            return Err(NativeSnapshotError::MissingOpen { token }.into());
         }
         Ok(())
     }
@@ -1345,6 +1478,7 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
             self.run_child_next,
             self.audio_epoch,
             self.next_audio_sequence,
+            self.next_choice_instance,
             self.next_host_call_sequence,
         ))?;
         admission.validate_metadata(&self.scalar_step_charge)?;
@@ -1378,9 +1512,8 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
         }
         admission.validate_metadata_collection(self.latest_need_publications.len())?;
         admission.validate_metadata_collection(self.child_fibers.len())?;
-        let invalid_identity = || crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: "native fiber identities do not follow their original allocator".into(),
-        };
+        let invalid_identity =
+            || AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::FiberIdentity);
         if self.main_fiber().id.0 != 0
             || self.main_fiber().parent.is_some()
             || self.main_fiber().launch != super::FlowFiberLaunch::Local
@@ -1445,20 +1578,19 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
     where
         P: crate::value::RuntimeStoredValue,
     {
-        let invalid = |message: &str| crate::value::AwbcRuntimeValueSnapshotError::Message {
-            message: message.to_owned(),
-        };
         if self.latest_need_publications.len() != self.need_publication_frontiers.len() {
-            return Err(invalid("native latest publications and frontiers differ"));
+            return Err(NativeSnapshotError::PublicationCount {
+                latest: self.latest_need_publications.len(),
+                frontiers: self.need_publication_frontiers.len(),
+            }
+            .into());
         }
         for (correlation, latest) in &self.latest_need_publications {
             admission.validate_metadata(correlation)?;
             if latest.correlation() != *correlation
                 || self.need_publication_frontiers.get(correlation) != Some(&latest.cursor())
             {
-                return Err(invalid(
-                    "native latest publication differs from its correlation/frontier",
-                ));
+                return Err(NativeSnapshotError::LatestPublication { task: *correlation }.into());
             }
             latest.admit_retained(admission)?;
         }
@@ -1466,14 +1598,17 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
             let mut previous = None;
             for publication in queue {
                 let cursor = publication.cursor();
-                if publication.correlation() != *correlation
-                    || previous.is_some_and(|previous: TaskPublicationCursor| {
-                        previous.compare_same_source(cursor) != Some(std::cmp::Ordering::Less)
-                    })
-                {
-                    return Err(invalid(
-                        "native queued publications are cross-correlation or unordered",
-                    ));
+                if publication.correlation() != *correlation {
+                    return Err(NativeSnapshotError::PublicationOwner {
+                        expected: *correlation,
+                        actual: publication.correlation(),
+                    }
+                    .into());
+                }
+                if previous.is_some_and(|previous: TaskPublicationCursor| {
+                    previous.compare_same_source(cursor) != Some(std::cmp::Ordering::Less)
+                }) {
+                    return Err(NativeSnapshotError::PublicationOrder { task: *correlation }.into());
                 }
                 publication.admit_retained(admission)?;
                 previous = Some(cursor);
@@ -1481,9 +1616,7 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
             if previous.is_some()
                 && self.need_publication_frontiers.get(correlation) != previous.as_ref()
             {
-                return Err(invalid(
-                    "native queued publication tail differs from its frontier",
-                ));
+                return Err(NativeSnapshotError::PublicationTail { task: *correlation }.into());
             }
         }
         Ok(())
@@ -1524,7 +1657,7 @@ impl<N, P, R, F, D> Engine<N, P, R, F, D> {
             };
             if inflight_id != id
                 || expected_deferred_children
-                    .insert(activation.clone(), (id, site))
+                    .insert(*activation, (id, site))
                     .is_some()
             {
                 return Err("native deferred child custody is inconsistent".to_owned());
@@ -1602,17 +1735,16 @@ impl<N, P, R, V, FP, O, C, A, S, G, D>
                     }
                     _ => return Err(invalid()),
                 };
-                if let Some(inflight) = &scope.inflight {
-                    if child.frame.control_stack.len().checked_sub(1) != Some(index)
+                if let Some(inflight) = &scope.inflight
+                    && (child.frame.control_stack.len().checked_sub(1) != Some(index)
                         || pending
                             .insert(
                                 (line.map(|(activation, _)| activation), child.id, index),
                                 (inflight, child.frame.presentation_bank),
                             )
-                            .is_some()
-                    {
-                        return Err(invalid());
-                    }
+                            .is_some())
+                {
+                    return Err(invalid());
                 }
                 for registration in &scope.deferred {
                     for (ordinal, value) in registration.packet.captures().iter().enumerate() {
@@ -1771,15 +1903,9 @@ impl Engine {
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError> {
-        use crate::line_task::RuntimeDialogueRegistrySnapshotError;
         self.dialogue_activations
             .admit_live_with_inline_execution(admission, self.inline_dialogue_execution())
-            .map_err(|error| match error {
-                RuntimeDialogueRegistrySnapshotError::Value(error) => error,
-                error => crate::value::AwbcRuntimeValueSnapshotError::Message {
-                    message: error.to_string(),
-                },
-            })
+            .map_err(Into::into)
     }
 
     pub(super) fn admit_live_fiber_values(
@@ -1800,8 +1926,7 @@ impl Engine {
         }
         self.admit_root_execution(suspended)
             .map_err(|message| AwbcRuntimeValueSnapshotError::Message { message })?;
-        self.validate_scheduled_scope_state(admission, suspended)
-            .map_err(|message| AwbcRuntimeValueSnapshotError::Message { message })?;
+        self.validate_scheduled_scope_state(admission, suspended)?;
         let mut program_launches = BTreeSet::new();
         for fiber in self.session_fibers() {
             let frame = self.session_frame(fiber, suspended);
@@ -1856,7 +1981,7 @@ impl NativeEngineRollbackImage {
             crate::value::AwbcRuntimeValueSnapshot,
         >,
         wait: &super::AwaitStateRollbackImage,
-    ) -> Result<(), String> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         use crate::task::RuntimeNeedPublicationCursor as Cursor;
         self.validate_wait_receipt(receipts, &wait.handle, wait.host_observed_through())?;
         let Some(observed @ (Cursor::Program(_) | Cursor::Timeout(_))) = wait.observed_through
@@ -1877,7 +2002,10 @@ impl NativeEngineRollbackImage {
         }) {
             Ok(())
         } else {
-            Err("native Await observer exceeds its local producer frontier".into())
+            Err(NativeSnapshotError::AwaitFrontier {
+                task: wait.handle.correlation(),
+            }
+            .into())
         }
     }
 
@@ -1889,10 +2017,10 @@ impl NativeEngineRollbackImage {
         >,
         handle: &crate::task::RuntimeNeedHandleSaveSnapshot,
         observed: Option<crate::task::TaskPublicationCursor>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         let correlation = handle.correlation();
         if handle.requires_producer_custody() && !receipts.matches_saved_handle(handle) {
-            return Err("native wait handle differs from its accepted task receipt".into());
+            return Err(NativeSnapshotError::WaitReceipt { task: correlation }.into());
         }
         if observed.is_some_and(|observed| {
             !self
@@ -1905,7 +2033,7 @@ impl NativeEngineRollbackImage {
                     )
                 })
         }) {
-            return Err("native wait observer exceeds its retained publication frontier".into());
+            return Err(NativeSnapshotError::WaitFrontier { task: correlation }.into());
         }
         Ok(())
     }
@@ -1914,21 +2042,18 @@ impl NativeEngineRollbackImage {
         &self,
         owner: &crate::task::RuntimeProgramOwner,
         limits: crate::entry::RuntimeSchemaLimits,
-    ) -> Result<(), String> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         let crate::task::RuntimeProgramOwner::Plan(expected) = owner else {
-            return Err("native rollback requires its original Plan executable".into());
+            return Err(NativeSnapshotError::MissingPlan.into());
         };
         if !Arc::ptr_eq(expected, &self.plan) {
-            return Err("native rollback belongs to a different original executable".into());
+            return Err(NativeSnapshotError::ForeignPlan.into());
         }
         let mut admission =
             crate::value::RuntimeRetainedValueAdmission::for_program(owner.clone(), limits);
-        self.actions
-            .admit_retained(&mut admission)
-            .map_err(|error| error.to_string())?;
+        self.actions.admit_retained(&mut admission)?;
         if let Some(root) = &self.root {
-            root.admit_retained(&mut admission)
-                .map_err(|error| error.to_string())?;
+            root.admit_retained(&mut admission)?;
         }
         self.admit_shared_rollback_state(expected, limits, &mut admission)
     }
@@ -1940,91 +2065,108 @@ impl NativeEngineRollbackImage {
         expected: &RuntimePlan,
         limits: crate::entry::RuntimeSchemaLimits,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), String> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
         self.dialogue_activations.admit_inline_order(
             self.fiber.persistent_id,
             limits,
             admission,
         )?;
-        self.admit_presentation_state(admission)
-            .map_err(|error| error.to_string())?;
-        self.admit_metadata(admission)
-            .map_err(|error| error.to_string())?;
+        self.admit_presentation_state(admission)?;
+        self.admit_metadata(admission)?;
         let receipts = self
             .need_producers
-            .admit_retained_with_receipts(admission)
-            .map_err(|error| error.to_string())?;
-        self.admit_publications(admission)
-            .map_err(|error| error.to_string())?;
-        self.admit_root_execution(None)?;
+            .admit_retained_with_receipts(admission)?;
+        self.admit_publications(admission)?;
+        self.admit_root_execution(None)
+            .map_err(AwbcRuntimeValueSnapshotError::new)?;
         self.validate_scheduled_scope_state(admission, None)?;
+        let mut choice_instances = BTreeSet::new();
         let mut host_sequences = BTreeSet::new();
         let mut host_correlations = BTreeSet::new();
         let mut program_launches = BTreeSet::new();
         let mut child_line_commands = BTreeMap::new();
-        let mut validate_waits = |status: &super::FlowFiberStatusRollbackImage,
-                                  await_observer: Option<&super::AwaitStateRollbackImage>,
-                                  launch: Option<crate::task::TaskCorrelation>,
-                                  dialogue_host_call: Option<
-            &super::host_call::NativeHostCallContinuation,
-        >|
-         -> Result<(), String> {
-            let frame_host_call = match status {
-                FlowFiberStatus::HostCall(state) => Some(state),
-                _ => None,
-            };
-            for state in frame_host_call.into_iter().chain(dialogue_host_call) {
-                if state.sequence >= self.next_host_call_sequence
-                    || !host_sequences.insert(state.sequence)
-                    || !host_correlations.insert(state.correlation)
-                    || !receipts.task_spec(state.correlation).is_some_and(|spec| {
-                        state.matches_receipt(expected, spec, limits.max_encoded_bytes)
-                    })
-                {
-                    return Err(
-                        "Native HostCall differs from its issued task receipt or sequence".into(),
-                    );
+        let mut validate_waits =
+            |status: &super::FlowFiberStatusRollbackImage,
+             await_observer: Option<&super::AwaitStateRollbackImage>,
+             launch: Option<crate::task::TaskCorrelation>,
+             dialogue_host_call: Option<&super::host_call::NativeHostCallContinuation>|
+             -> Result<(), AwbcRuntimeValueSnapshotError> {
+                if let FlowFiberStatus::Choice(choice) = status {
+                    let instance = choice.activation.instance.get();
+                    if self
+                        .next_choice_instance
+                        .last_issued()
+                        .is_none_or(|last| last < instance)
+                        || !choice_instances.insert(instance)
+                    {
+                        return Err(NativeSnapshotError::ChoiceInstance {
+                            instance: choice.activation.instance,
+                        }
+                        .into());
+                    }
                 }
-            }
-            if let Some(wait) = await_observer {
-                self.validate_await_receipt(&receipts, wait)?;
-            }
-            match status {
-                FlowFiberStatus::NeedWaiting(wait) => {
+                let frame_host_call = match status {
+                    FlowFiberStatus::HostCall(state) => Some(state),
+                    _ => None,
+                };
+                for state in frame_host_call.into_iter().chain(dialogue_host_call) {
+                    if state.sequence >= self.next_host_call_sequence
+                        || !host_sequences.insert(state.sequence)
+                        || !host_correlations.insert(state.correlation)
+                        || !receipts.task_spec(state.correlation).is_some_and(|spec| {
+                            state.matches_receipt(expected, spec, limits.max_encoded_bytes)
+                        })
+                    {
+                        return Err(NativeSnapshotError::HostCall {
+                            task: state.correlation,
+                            sequence: state.sequence,
+                        }
+                        .into());
+                    }
+                }
+                if let Some(wait) = await_observer {
                     self.validate_await_receipt(&receipts, wait)?;
                 }
-                FlowFiberStatus::WaitingMany(super::WaitingManyStatus::Native(state)) => {
-                    self.validate_wait_receipt(&receipts, &state.base, None)?;
-                    for flight in &state.in_flight {
-                        self.validate_wait_receipt(
-                            &receipts,
-                            &flight.handle,
-                            flight.observed_through,
-                        )?;
+                match status {
+                    FlowFiberStatus::NeedWaiting(wait) => {
+                        self.validate_await_receipt(&receipts, wait)?;
                     }
+                    FlowFiberStatus::WaitingMany(super::WaitingManyStatus::Native(state)) => {
+                        self.validate_wait_receipt(&receipts, &state.base, None)?;
+                        for flight in &state.in_flight {
+                            self.validate_wait_receipt(
+                                &receipts,
+                                &flight.handle,
+                                flight.observed_through,
+                            )?;
+                        }
+                    }
+                    FlowFiberStatus::WaitingMany(super::WaitingManyStatus::Program(state)) => {
+                        if launch != Some(state.base.correlation()) {
+                            return Err(NativeSnapshotError::FanoutOwner {
+                                task: state.base.correlation(),
+                            }
+                            .into());
+                        }
+                        self.validate_wait_receipt(&receipts, &state.base, None)?;
+                        for flight in &state.in_flight {
+                            self.validate_wait_receipt(
+                                &receipts,
+                                &flight.handle,
+                                flight.observed_through,
+                            )?;
+                        }
+                    }
+                    _ => {}
                 }
-                FlowFiberStatus::WaitingMany(super::WaitingManyStatus::Program(state)) => {
-                    if launch != Some(state.base.correlation()) {
-                        return Err("Program fanout base differs from its owning launch".into());
-                    }
-                    self.validate_wait_receipt(&receipts, &state.base, None)?;
-                    for flight in &state.in_flight {
-                        self.validate_wait_receipt(
-                            &receipts,
-                            &flight.handle,
-                            flight.observed_through,
-                        )?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        };
+                Ok(())
+            };
         for fiber in self.session_fibers() {
             if let Some(pending) = &fiber.frame.pending_child_line_operation {
                 let invalid = || {
-                    "native child line operation differs from its source or issued command"
-                        .to_owned()
+                    AwbcRuntimeValueSnapshotError::from(NativeSnapshotError::ChildCommand {
+                        command: pending.command().clone(),
+                    })
                 };
                 let FlowFiberOwner::LineTask(child) = &fiber.owner else {
                     return Err(invalid());
@@ -2097,29 +2239,19 @@ impl NativeEngineRollbackImage {
                     return Err(invalid());
                 }
             }
-            let task = fiber
-                .launch
-                .admit_program(
-                    expected,
-                    |correlation| receipts.executing_program(correlation),
-                    &mut program_launches,
-                    admission,
-                )
-                .map_err(|error| error.to_string())?;
-            fiber
-                .frame
-                .admit_owned_values(admission, task)
-                .map_err(|error| error.to_string())?;
-            fiber
-                .frame
-                .env
-                .validate_presentation_context(
-                    &fiber.frame.program,
-                    fiber.execution,
-                    fiber.persistent_id,
-                    fiber.frame.presentation_bank,
-                )
-                .map_err(|error| error.to_string())?;
+            let task = fiber.launch.admit_program(
+                expected,
+                |correlation| receipts.executing_program(correlation),
+                &mut program_launches,
+                admission,
+            )?;
+            fiber.frame.admit_owned_values(admission, task)?;
+            fiber.frame.env.validate_presentation_context(
+                &fiber.frame.program,
+                fiber.execution,
+                fiber.persistent_id,
+                fiber.frame.presentation_bank,
+            )?;
             validate_waits(
                 &fiber.frame.status,
                 fiber.frame.await_observer.as_deref(),
@@ -2128,19 +2260,24 @@ impl NativeEngineRollbackImage {
             )?;
         }
         if program_launches.len() != receipts.executing_program_count() {
-            return Err(
-                "executing Program receipts differ from the Native fibers that own them".into(),
-            );
+            return Err(NativeSnapshotError::LaunchCount {
+                receipts: receipts.executing_program_count(),
+                owners: program_launches.len(),
+            }
+            .into());
         }
-        let expected_deferred_children = self.expected_deferred_children(|activation| {
-            self.dialogue_activations
-                .active_line(activation)
-                .and_then(crate::line_task::RuntimeDialogueActivationState::deferred_inflight)
-        })?;
+        let expected_deferred_children = self
+            .expected_deferred_children(|activation| {
+                self.dialogue_activations
+                    .active_line(activation)
+                    .and_then(crate::line_task::RuntimeDialogueActivationState::deferred_inflight)
+            })
+            .map_err(AwbcRuntimeValueSnapshotError::new)?;
         self.validate_lexical_defer_contour(
             |activation| self.dialogue_activations.active_defer_state(activation),
             |token| self.dialogue_activations.published_lease(token),
-        )?;
+        )
+        .map_err(AwbcRuntimeValueSnapshotError::new)?;
         self.dialogue_activations
             .admit_values(
                 admission,
@@ -2166,14 +2303,8 @@ impl NativeEngineRollbackImage {
                         None,
                         dialogue_host_call,
                     )
-                    .map_err(|message| {
-                        crate::value::AwbcRuntimeValueSnapshotError::Message { message }
-                    })
                 },
-            )
-            .map_err(|error| error.to_string())?;
-        admission
-            .finish_presentation_custody()
-            .map_err(|error| error.to_string())
+            )?;
+        admission.finish_presentation_custody()
     }
 }

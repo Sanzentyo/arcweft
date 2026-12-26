@@ -14,7 +14,7 @@ use arcweft_lang_hir::{
     },
     symbol::CallableSymbol,
 };
-use arcweft_lang_sema::project_index::{ProjectEntryRoleTarget, ProjectSemanticIndex};
+use arcweft_lang_sema::project_index::{ProjectEntryRoleEdge, ProjectSemanticIndex};
 use arcweft_source::SourceSpan;
 use arcweft_verify_lsp::LspPositionMapper;
 use lsp_types::{
@@ -185,28 +185,18 @@ fn callable_document_symbol(
     )
     .and_then(|span| source_text(project, &span))
     .unwrap_or_default();
-    let bindings = project
+    let symbol = project
         .project_symbols()
         .callable_symbols()
         .find(|symbol| {
             symbol.source_item() == owner && symbol.source_owner() == HirCallableSourceOwner::Item
         })
-        .map(|symbol| {
-            let Some(binding_symbol) =
-                entry_tool_symbol_for_declaration(index, symbol.declaration())
-            else {
-                return Vec::new();
-            };
-            index.map_or_else(Vec::new, |index| {
-                binding_annotations(index, &binding_symbol)
-            })
-        })
-        .unwrap_or_default();
-    let mut detail = format!("{source_label} {signature}");
-    if !bindings.is_empty() {
-        detail.push_str(" — ");
-        detail.push_str(&bindings.join("; "));
-    }
+        .and_then(|source| entry_tool_symbol_for_declaration(index, source.declaration()));
+    let detail = annotated_detail(
+        format!("{source_label} {signature}"),
+        index,
+        symbol.as_ref(),
+    );
     Some((
         name.to_owned(),
         SymbolKind::FUNCTION,
@@ -336,11 +326,6 @@ pub(crate) fn workspace_symbols_for_profiles<'a>(
             })
         {
             let binding_symbol = entry_tool_symbol_for_declaration(index, source.declaration());
-            let bindings = index.map_or_else(Vec::new, |index| {
-                binding_symbol
-                    .as_ref()
-                    .map_or_else(Vec::new, |symbol| binding_annotations(index, symbol))
-            });
             let module = source
                 .declaration()
                 .module()
@@ -364,13 +349,7 @@ pub(crate) fn workspace_symbols_for_profiles<'a>(
                     name: source.declaration().name().to_owned(),
                     kind: SymbolKind::FUNCTION,
                     tags: None,
-                    container_name: Some(if bindings.is_empty() {
-                        module
-                    } else if module.is_empty() {
-                        bindings.join("; ")
-                    } else {
-                        format!("{module} — {}", bindings.join("; "))
-                    }),
+                    container_name: Some(annotated_detail(module, index, binding_symbol.as_ref())),
                     location: OneOf::Left(location),
                     data: None,
                 },
@@ -396,15 +375,10 @@ pub(crate) fn callable_completions(profile: &LspProfile) -> Vec<CompletionItem> 
             if !matches!(&symbol, EntryToolSymbol::Callable(_)) {
                 return None;
             }
-            let bindings = index.map_or_else(Vec::new, |index| binding_annotations(index, &symbol));
             let signature = callable_signature_span(project, source)
                 .and_then(|span| source_text(project, &span))
                 .unwrap_or_default();
-            let detail = if bindings.is_empty() {
-                signature.to_owned()
-            } else {
-                format!("{signature} — {}", bindings.join("; "))
-            };
+            let detail = annotated_detail(signature.to_owned(), index, Some(&symbol));
             Some(CompletionItem {
                 label: source.declaration().name().to_owned(),
                 kind: Some(CompletionItemKind::FUNCTION),
@@ -416,37 +390,31 @@ pub(crate) fn callable_completions(profile: &LspProfile) -> Vec<CompletionItem> 
         .collect()
 }
 
-pub(super) fn binding_annotations(
-    index: &ProjectSemanticIndex,
-    symbol: &EntryToolSymbol,
-) -> Vec<String> {
-    index
-        .entry_role_edges()
-        .iter()
-        .filter(|edge| match (symbol, edge.target()) {
-            (
-                EntryToolSymbol::Callable(expected),
-                ProjectEntryRoleTarget::Callable { declaration, .. },
-            ) => {
-                expected
-                    == &arcweft_lang_hir::symbol::CallableDeclarationKey::Existing(
-                        declaration.clone(),
-                    )
+fn annotated_detail(
+    mut detail: String,
+    index: Option<&ProjectSemanticIndex>,
+    symbol: Option<&EntryToolSymbol>,
+) -> String {
+    if let (Some(index), Some(symbol)) = (index, symbol) {
+        for (i, edge) in symbol.bindings(index).enumerate() {
+            if i != 0 {
+                detail.push_str("; ");
+            } else if !detail.is_empty() {
+                detail.push_str(" — ");
             }
-            (EntryToolSymbol::Nominal(expected), ProjectEntryRoleTarget::Nominal { key, .. }) => {
-                expected == key
-            }
-            (EntryToolSymbol::Flow(expected), ProjectEntryRoleTarget::Flow { id, .. }) => {
-                expected == id
-            }
-            _ => false,
-        })
-        .map(|edge| {
-            format!(
-                "bound as `{}` by entry `@{}`",
-                edge.role().as_str(),
-                edge.entry().public_id()
-            )
-        })
-        .collect()
+            append_annotation(&mut detail, edge);
+        }
+    }
+    detail
+}
+
+pub(super) fn append_annotation(text: &mut String, edge: &ProjectEntryRoleEdge) {
+    use std::fmt::Write as _;
+    write!(
+        text,
+        "bound as `{}` by entry `@{}`",
+        edge.role().as_str(),
+        edge.entry().public_id()
+    )
+    .expect("formatting into String is infallible");
 }

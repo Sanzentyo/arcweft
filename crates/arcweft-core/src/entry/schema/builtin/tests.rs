@@ -46,23 +46,42 @@ fn builtin_schema_and_value_constructors_agree_on_every_case_and_wrapper() {
             };
             assert_eq!(variant.ordinal(), u32::try_from(ordinal).unwrap());
             assert_eq!(variant.name(), case.name());
+            let encoded = serde_json::to_value(&value).unwrap();
+            assert_eq!(
+                serde_json::from_value::<RuntimeValue>(encoded.clone()).unwrap(),
+                value
+            );
+            let reject_payload = |payload: serde_json::Value| {
+                let mut malformed = encoded.clone();
+                malformed["Variant"]["payload"] = payload;
+                assert!(
+                    serde_json::from_value::<RuntimeValue>(malformed)
+                        .unwrap_err()
+                        .is_data()
+                );
+            };
             for payload in [
-                Some(RuntimeValue::Bool(true)),
-                Some(RuntimeValue::Tuple(vec![])),
-                Some(RuntimeValue::Tuple(vec![RuntimeValue::Bool(true); 2])),
-                Some(RuntimeValue::Tuple(vec![RuntimeValue::Unit])),
+                RuntimeValue::Bool(true),
+                RuntimeValue::Tuple(vec![]),
+                RuntimeValue::Tuple(vec![RuntimeValue::Bool(true); 2]),
             ] {
-                let mut malformed = serde_json::to_value(&value).unwrap();
-                malformed["Variant"]["payload"] = serde_json::to_value(payload).unwrap();
-                match serde_json::from_value::<RuntimeValue>(malformed) {
-                    Ok(malformed) => assert!(schema.validate_value(&malformed, limits).is_err()),
-                    Err(error) => assert!(!error.to_string().is_empty()),
-                }
+                reject_payload(serde_json::to_value(payload).unwrap());
             }
             if case.has_payload() {
-                let mut missing = serde_json::to_value(&value).unwrap();
-                missing["Variant"]["payload"] = serde_json::Value::Null;
-                assert!(serde_json::from_value::<RuntimeValue>(missing).is_err());
+                reject_payload(serde_json::Value::Null);
+                let mut wrong_type = encoded;
+                wrong_type["Variant"]["payload"] =
+                    serde_json::to_value(RuntimeValue::Tuple(vec![RuntimeValue::Unit])).unwrap();
+                let decoded: RuntimeValue = serde_json::from_value(wrong_type).unwrap();
+                assert!(matches!(
+                    schema.validate_value(&decoded, limits),
+                    Err(RuntimeSchemaError::Type { .. })
+                ));
+            } else {
+                reject_payload(
+                    serde_json::to_value(RuntimeValue::Tuple(vec![RuntimeValue::Bool(true)]))
+                        .unwrap(),
+                );
             }
         }
         assert!(builtin.case(owner.cases().len()).is_none());
@@ -84,9 +103,9 @@ fn builtin_schema_rejects_wrong_owner_case_and_name_before_payload_admission() {
         schema.validate_value(&other, limits),
         Err(RuntimeSchemaError::BuiltinVariantOwner {
             expected: RuntimeBuiltinVariantIdentity::Option,
-            actual: RuntimeVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Result),
+            actual,
             ..
-        })
+        }) if *actual == RuntimeVariantIdentity::Builtin(RuntimeBuiltinVariantIdentity::Result)
     ));
     for (ordinal, name) in [(0, "None"), (1, "Some"), (u32::MAX, "Some")] {
         let mut value =

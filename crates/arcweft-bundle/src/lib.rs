@@ -38,9 +38,8 @@ use arcweft_character::presentation_name::CharacterPresentationCatalogData;
 use arcweft_core::awbc::schema::AwbcProgram;
 use arcweft_core::effect::RuntimeArtifactFingerprint;
 use arcweft_core::pattern::RuntimeSemanticTypeId;
-#[cfg(feature = "format-yaml")]
-use arcweft_data::{Number, Value};
 use arcweft_dialogue::CharacterDialogueGenerationDeclaration;
+use arcweft_id::VirtualPathSpace;
 use arcweft_id::view::ViewId;
 use arcweft_interaction_model::presentation::PresentationImage;
 use arcweft_manifest_model::ProjectLocaleSpec;
@@ -48,18 +47,16 @@ use arcweft_resource_manifest::PublishedResourceTypeManifestSetV1;
 use arcweft_source::SourceDocumentId;
 use arcweft_text_model::DialogueContentCatalog;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 #[cfg(feature = "format-cbor")]
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub use bundle_artifact_identity::BundleArtifactIdentity;
-pub use product::BundleArtifact;
+pub use product::{BundleArtifact, StyleCrossSectionReferenceError};
 #[cfg(feature = "format-yaml")]
-use yaml_rust2::yaml::Hash;
-#[cfg(feature = "format-yaml")]
-use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
+use yaml_rust2::{YamlEmitter, YamlLoader};
 
 pub const ARCWEFT_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
@@ -127,7 +124,7 @@ pub struct BundleManifest {
     pub adapter_manifest_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_host_calls: Vec<String>,
-    pub runtime: BundleRuntimeSummary,
+    pub runtime: BundleRuntimeBinding,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,8 +133,8 @@ pub struct BundleAwbcProgram {
     pub program: std::sync::Arc<AwbcProgram>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum BundleAwbcEncoding {
     AwbcV1,
 }
@@ -180,10 +177,19 @@ pub struct BundleAdapterHostCall {
     pub effects: Vec<String>,
 }
 
+/// Persistent identity of the compiled runtime and its selected entry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BundleRuntimeSummary {
+#[serde(deny_unknown_fields)]
+pub struct BundleRuntimeBinding {
     pub artifact_fingerprint: RuntimeArtifactFingerprint,
     pub entry_flow: Option<String>,
+}
+
+/// Reporting projection of the program after all bundle-owned code is linked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct BundleRuntimeSummary<'a> {
+    #[serde(flatten)]
+    pub binding: &'a BundleRuntimeBinding,
     pub flows: usize,
     pub bytecode_instructions: usize,
     pub line_task_groups: usize,
@@ -192,7 +198,7 @@ pub struct BundleRuntimeSummary {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BundleVirtualFile {
-    pub space: BundleVirtualFileSpace,
+    pub space: VirtualPathSpace,
     pub path: String,
     pub bytes: Vec<u8>,
 }
@@ -200,7 +206,7 @@ pub struct BundleVirtualFile {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleVirtualFileRef {
-    pub space: BundleVirtualFileSpace,
+    pub space: VirtualPathSpace,
     pub path: String,
 }
 
@@ -235,15 +241,6 @@ pub enum BundleImageAnimation {
 pub struct BundleImageDimensions {
     pub width: u32,
     pub height: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BundleVirtualFileSpace {
-    Asset,
-    Save,
-    Temp,
-    Export,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -304,22 +301,52 @@ pub enum BundleCodecError {
     },
     #[error("CharacterDialogue generation requires AWFB output; `{format}` would omit it")]
     CharacterDialogueAwfbRequired { format: BundleFormat },
+    #[cfg(feature = "format-yaml")]
+    #[error("failed to encode YAML bundle value: {0}")]
+    EncodeYaml(#[source] arcweft_data::DataError),
+    #[cfg(feature = "format-yaml")]
+    #[error("failed to decode YAML bundle value: {0}")]
+    DecodeYaml(#[source] arcweft_data::DataError),
     #[error("unsupported Arcweft bundle format `{format}`")]
     UnsupportedFormat { format: String },
     #[error("Arcweft product bundle path must use `.awfb`: {path}")]
-    ExpectedProductAwfbPath { path: String },
+    ExpectedProductAwfbPath { path: PathBuf },
+    #[error("invalid AWFB container: {0}")]
+    Container(#[from] container::ContainerError),
+    #[error("invalid AWFB section payload: {0}")]
+    SectionPayload(#[from] container::ExternalSectionPayloadError),
+    #[error("AWFB bundle is missing required {0:?} section")]
+    MissingSection(container::BundleSectionKind),
+    #[error("AWFB bundle contains multiple {0:?} sections")]
+    DuplicateSection(container::BundleSectionKind),
+    #[error("failed to decode AWFB product manifest: {0}")]
+    DecodeManifest(#[source] serde_json::Error),
+    #[error("failed to encode AWFB product manifest: {0}")]
+    EncodeManifest(#[source] serde_json::Error),
+    #[error("invalid AWFB compact section: {0}")]
+    Section(#[from] resource_codec::SectionCodecError),
+    #[error("invalid AWFB effect definitions: {0}")]
+    FxDefinitions(#[from] fx_definitions::FxDefinitionsError),
+    #[error("invalid AWFB source map: {0}")]
+    SourceMapCodec(#[from] resource_codec::SourceMapCodecError),
+    #[error("invalid AWFB locale catalog: {0}")]
+    LocaleCatalog(#[from] resource_codec::CharacterPresentationCatalogCodecError),
+    #[error("cannot encode AWFB Style reference: {0}")]
+    EncodeStyleReference(#[source] Box<StyleCrossSectionReferenceError>),
+    #[error("cannot decode AWFB Style reference: {0}")]
+    DecodeStyleReference(#[source] Box<StyleCrossSectionReferenceError>),
     #[error("failed to encode Arcweft AWFB bundle: {message}")]
     EncodeAwfb { message: String },
     #[error("failed to decode Arcweft AWFB bundle: {message}")]
     DecodeAwfb { message: String },
     #[error("product AWFB manifest is missing its required executable payload discriminator")]
     MissingProductExecutablePayload,
-    #[error("product AWFB contains malformed AWBC executable payload: {message}")]
-    MalformedProductAwbcExecutable { message: String },
+    #[error("product AWFB contains malformed AWBC executable payload: {0}")]
+    MalformedProductAwbcExecutable(#[from] arcweft_core::awbc::codec::AwbcCodecError),
     #[error("unsupported product AWFB executable payload `{actual}`")]
     UnsupportedProductExecutablePayload { actual: String },
-    #[error("product AWBC executable verification failed: {message}")]
-    ProductAwbcVerification { message: String },
+    #[error("product AWBC executable verification failed: {0}")]
+    ProductAwbcVerification(#[from] arcweft_core::awbc::verify::AwbcVerifyError),
     #[error("bundle dialogue Content contract is invalid: {message}")]
     InvalidDialogueContentContract { message: String },
     #[error("Arcweft bundle format `{format}` requires Cargo feature `{feature}`")]
@@ -330,16 +357,22 @@ pub enum BundleCodecError {
     #[error("bundle image asset `{asset_id}` references missing virtual file {space}:{path}")]
     MissingImageFile {
         asset_id: String,
-        space: BundleVirtualFileSpace,
+        space: VirtualPathSpace,
         path: String,
     },
     #[error("bundle audio asset `{asset_id}` references missing asset file {path}")]
     MissingAudioFile { asset_id: String, path: String },
     #[error("bundle contains duplicate adapter manifest id `{id}`")]
     DuplicateAdapterManifest { id: String },
+    #[error("invalid bundle virtual file {space}:{path} ({source})")]
+    InvalidVirtualFile {
+        space: VirtualPathSpace,
+        path: String,
+        source: arcweft_id::VirtualPathError,
+    },
     #[error("bundle contains duplicate virtual file {space}:{path}")]
     DuplicateVirtualFile {
-        space: BundleVirtualFileSpace,
+        space: VirtualPathSpace,
         path: String,
     },
     #[error("bundle contains duplicate image asset id `{id}`")]
@@ -382,205 +415,6 @@ pub enum BundleCodecError {
     InvalidViewHandlerRuntime { message: String },
     #[error(transparent)]
     ResourceTypeManifests(#[from] resource_type_manifests::ResourceTypeManifestSectionError),
-}
-
-#[cfg(feature = "format-yaml")]
-fn bundle_value_to_yaml(value: &Value) -> Result<Yaml, String> {
-    match value {
-        Value::Unit => Ok(Yaml::Null),
-        Value::Bool(value) => Ok(Yaml::Boolean(*value)),
-        Value::Number(Number::I(value)) => i64::try_from(*value)
-            .map(Yaml::Integer)
-            .map_err(|_| "YAML bundle integer is out of i64 range".to_owned()),
-        Value::Number(Number::U(value)) => i64::try_from(*value)
-            .map(Yaml::Integer)
-            .map_err(|_| "YAML bundle unsigned integer is out of i64 range".to_owned()),
-        Value::Number(Number::F32(value)) if value.is_finite() => Ok(Yaml::Real(value.to_string())),
-        Value::Number(Number::F64(value)) if value.is_finite() => Ok(Yaml::Real(value.to_string())),
-        Value::Number(Number::F32(_) | Number::F64(_)) => {
-            Err("YAML bundle floats must be finite".to_owned())
-        }
-        Value::String(value) => Ok(Yaml::String(value.clone())),
-        Value::Char(value) => Ok(Yaml::String(value.to_string())),
-        Value::Bytes(bytes) => Ok(Yaml::Array(
-            bytes
-                .as_slice()
-                .iter()
-                .copied()
-                .map(i64::from)
-                .map(Yaml::Integer)
-                .collect(),
-        )),
-        Value::Seq(values) => values
-            .iter()
-            .map(bundle_value_to_yaml)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Yaml::Array),
-        Value::Option(value) => {
-            let mut hash = Hash::new();
-            hash.insert(
-                Yaml::String("$arcweft".to_owned()),
-                Yaml::String("option".to_owned()),
-            );
-            hash.insert(
-                Yaml::String("present".to_owned()),
-                Yaml::Boolean(value.is_some()),
-            );
-            if let Some(value) = value {
-                hash.insert(
-                    Yaml::String("value".to_owned()),
-                    bundle_value_to_yaml(value)?,
-                );
-            }
-            Ok(Yaml::Hash(hash))
-        }
-        Value::Tuple(values) => {
-            let items = values
-                .iter()
-                .map(bundle_value_to_yaml)
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut hash = Hash::new();
-            hash.insert(
-                Yaml::String("$arcweft".to_owned()),
-                Yaml::String("tuple".to_owned()),
-            );
-            hash.insert(Yaml::String("items".to_owned()), Yaml::Array(items));
-            Ok(Yaml::Hash(hash))
-        }
-        Value::Map { entries, .. } => {
-            let mut hash = Hash::new();
-            // yaml-rust2's Hash preserves insertion order; use the map's
-            // already-projected entry sequence without sorting it here.
-            for (key, value) in entries {
-                let Yaml::String(key) = bundle_value_to_yaml(key)? else {
-                    return Err("YAML bundle map keys must be strings".to_owned());
-                };
-                let key = Yaml::String(key);
-                if hash.contains_key(&key) {
-                    return Err("YAML bundle map contains a duplicate key".to_owned());
-                }
-                hash.insert(key, bundle_value_to_yaml(value)?);
-            }
-            let yaml = Yaml::Hash(hash);
-            reject_yaml_bundle_tag_collision(&yaml)?;
-            Ok(yaml)
-        }
-        Value::Record(entries) => {
-            let mut hash = Hash::new();
-            for (key, value) in entries {
-                hash.insert(Yaml::String(key.clone()), bundle_value_to_yaml(value)?);
-            }
-            let yaml = Yaml::Hash(hash);
-            reject_yaml_bundle_tag_collision(&yaml)?;
-            Ok(yaml)
-        }
-        Value::Enum { variant, payload } => match payload {
-            Some(payload) => {
-                let mut hash = Hash::new();
-                hash.insert(
-                    Yaml::String(variant.clone()),
-                    bundle_value_to_yaml(payload)?,
-                );
-                let yaml = Yaml::Hash(hash);
-                reject_yaml_bundle_tag_collision(&yaml)?;
-                Ok(yaml)
-            }
-            None => Ok(Yaml::String(variant.clone())),
-        },
-    }
-}
-
-#[cfg(feature = "format-yaml")]
-fn reject_yaml_bundle_tag_collision(yaml: &Yaml) -> Result<(), String> {
-    let Yaml::Hash(entries) = yaml else {
-        return Ok(());
-    };
-    let marker = entries.get(&Yaml::String("$arcweft".to_owned()));
-    if matches!(marker, Some(Yaml::String(tag)) if tag == "option" || tag == "tuple") {
-        return Err("YAML bundle mapping uses a reserved $arcweft value tag".to_owned());
-    }
-    Ok(())
-}
-
-#[cfg(feature = "format-yaml")]
-fn bundle_yaml_to_value(yaml: &Yaml) -> Result<Value, String> {
-    match yaml {
-        Yaml::Null => Ok(Value::Unit),
-        Yaml::Boolean(value) => Ok(Value::Bool(*value)),
-        Yaml::Integer(value) => Ok(Value::Number(Number::I(i128::from(*value)))),
-        Yaml::Real(value) => value
-            .parse::<f64>()
-            .map_err(|error| error.to_string())
-            .and_then(|value| {
-                if value.is_finite() {
-                    Ok(Value::Number(Number::F64(value)))
-                } else {
-                    Err("YAML bundle floats must be finite".to_owned())
-                }
-            }),
-        Yaml::String(value) => Ok(Value::String(value.clone())),
-        Yaml::Array(values) => values
-            .iter()
-            .map(bundle_yaml_to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Seq),
-        Yaml::Hash(entries) => {
-            if let Some(value) = decode_yaml_bundle_tag(entries)? {
-                return Ok(value);
-            }
-            entries
-                .iter()
-                .map(|(key, value)| {
-                    let Yaml::String(key) = key else {
-                        return Err("YAML bundle map keys must be strings".to_owned());
-                    };
-                    bundle_yaml_to_value(value).map(|value| (key.clone(), value))
-                })
-                .collect::<Result<BTreeMap<_, _>, _>>()
-                .map(Value::Record)
-        }
-        Yaml::Alias(_) => Err("YAML bundle aliases are not supported".to_owned()),
-        Yaml::BadValue => Err("YAML bundle contains an invalid value".to_owned()),
-    }
-}
-
-#[cfg(feature = "format-yaml")]
-fn decode_yaml_bundle_tag(entries: &Hash) -> Result<Option<Value>, String> {
-    let marker = entries.get(&Yaml::String("$arcweft".to_owned()));
-    match marker {
-        Some(Yaml::String(tag)) if tag == "option" => {
-            let present = entries.get(&Yaml::String("present".to_owned()));
-            match present {
-                Some(Yaml::Boolean(false)) if entries.len() == 2 => Ok(Some(Value::Option(None))),
-                Some(Yaml::Boolean(true)) if entries.len() == 3 => {
-                    let value = entries
-                        .get(&Yaml::String("value".to_owned()))
-                        .ok_or_else(|| "tagged YAML option is missing its value".to_owned())?;
-                    Ok(Some(Value::Option(Some(Box::new(bundle_yaml_to_value(
-                        value,
-                    )?)))))
-                }
-                _ => Err("tagged YAML option fields do not match its presence marker".to_owned()),
-            }
-        }
-        Some(Yaml::String(tag)) if tag == "tuple" => {
-            if entries.len() != 2 {
-                return Err("tagged YAML tuple must contain only its items".to_owned());
-            }
-            let items = entries
-                .get(&Yaml::String("items".to_owned()))
-                .ok_or_else(|| "tagged YAML tuple is missing its items".to_owned())?;
-            let Yaml::Array(items) = items else {
-                return Err("tagged YAML tuple items must be a sequence".to_owned());
-            };
-            items
-                .iter()
-                .map(bundle_yaml_to_value)
-                .collect::<Result<Vec<_>, _>>()
-                .map(|items| Some(Value::Tuple(items)))
-        }
-        _ => Ok(None),
-    }
 }
 
 impl ArcweftBundle {
@@ -848,6 +682,20 @@ impl ArcweftBundle {
         self.product_awbc.program()
     }
 
+    /// Counts are derived from the linked tables, including any standard View
+    /// handlers. A manifest cannot supply or override these values.
+    #[must_use]
+    pub fn runtime_summary(&self) -> BundleRuntimeSummary<'_> {
+        let program = self.product_awbc_program();
+        BundleRuntimeSummary {
+            binding: &self.manifest.runtime,
+            flows: program.flow_executables.len(),
+            bytecode_instructions: program.instructions.len(),
+            line_task_groups: program.line_task_groups.len(),
+            stream_plans: program.stream_plans.len(),
+        }
+    }
+
     /// Admits the exact executable and its original Source against this
     /// bundle's complete View product. Callers retain the returned authority.
     pub fn admit_runtime_program(
@@ -900,14 +748,10 @@ impl ArcweftBundle {
             BundleFormat::Toml => Err(format.disabled_error()),
             #[cfg(feature = "format-yaml")]
             BundleFormat::Yaml => {
-                let value = arcweft_serde_bridge::to_arcweft_value(self).map_err(|error| {
-                    BundleCodecError::EncodeFormat {
-                        format,
-                        message: error.to_string(),
-                    }
-                })?;
-                let yaml = bundle_value_to_yaml(&value)
-                    .map_err(|message| BundleCodecError::EncodeFormat { format, message })?;
+                let value = arcweft_serde_bridge::to_arcweft_value(self)
+                    .map_err(BundleCodecError::EncodeYaml)?;
+                let yaml = arcweft_codec_yaml::to_yaml(&value, arcweft_data::BytesFormat::Array)
+                    .map_err(BundleCodecError::EncodeYaml)?;
                 let mut out = String::new();
                 YamlEmitter::new(&mut out).dump(&yaml).map_err(|error| {
                     BundleCodecError::EncodeFormat {
@@ -1023,14 +867,10 @@ impl ArcweftBundle {
                     };
                     return Err(BundleCodecError::DecodeFormat { format, message });
                 };
-                let value = bundle_yaml_to_value(document)
-                    .map_err(|message| BundleCodecError::DecodeFormat { format, message })?;
-                arcweft_serde_bridge::from_arcweft_value(&value).map_err(|error| {
-                    BundleCodecError::DecodeFormat {
-                        format,
-                        message: error.to_string(),
-                    }
-                })?
+                let value = arcweft_codec_yaml::from_yaml(document)
+                    .map_err(BundleCodecError::DecodeYaml)?;
+                arcweft_serde_bridge::from_arcweft_value(&value)
+                    .map_err(BundleCodecError::DecodeYaml)?
             }
             #[cfg(not(feature = "format-yaml"))]
             BundleFormat::Yaml => return Err(format.disabled_error()),
@@ -1070,11 +910,7 @@ impl ArcweftBundle {
     }
 
     pub fn from_product_path_slice(path: &Path, bytes: &[u8]) -> Result<Self, BundleCodecError> {
-        if BundleFormat::from_path(path) != Some(BundleFormat::Awfb) {
-            return Err(BundleCodecError::ExpectedProductAwfbPath {
-                path: path.display().to_string(),
-            });
-        }
+        BundleFormat::require_product_path(path)?;
         product::from_awfb_slice(bytes)
     }
 
@@ -1083,11 +919,7 @@ impl ArcweftBundle {
         bytes: &[u8],
         base_resource_types: &arcweft_resource_model::registry::ResourceTypeRegistry,
     ) -> Result<Self, BundleCodecError> {
-        if BundleFormat::from_path(path) != Some(BundleFormat::Awfb) {
-            return Err(BundleCodecError::ExpectedProductAwfbPath {
-                path: path.display().to_string(),
-            });
-        }
+        BundleFormat::require_product_path(path)?;
         product::from_awfb_slice_with_resource_types(bytes, base_resource_types)
     }
 
@@ -1103,11 +935,7 @@ impl ArcweftBundle {
         bytes: &[u8],
         external_sections: &[container::ExternalSectionPayload],
     ) -> Result<Self, BundleCodecError> {
-        if BundleFormat::from_path(path) != Some(BundleFormat::Awfb) {
-            return Err(BundleCodecError::ExpectedProductAwfbPath {
-                path: path.display().to_string(),
-            });
-        }
+        BundleFormat::require_product_path(path)?;
         product::from_awfb_slice_with_external_sections(bytes, external_sections)
     }
 
@@ -1182,7 +1010,7 @@ impl ArcweftBundle {
         let Some(file) = self
             .virtual_files
             .iter()
-            .find(|file| file.space == BundleVirtualFileSpace::Asset && file.path == asset.path)
+            .find(|file| file.space == VirtualPathSpace::Asset && file.path == asset.path)
         else {
             return Err(BundleCodecError::MissingAudioFile {
                 asset_id: asset.id.as_str().to_owned(),
@@ -1214,6 +1042,13 @@ impl ArcweftBundle {
 
         let mut virtual_files = BTreeSet::new();
         for file in &self.virtual_files {
+            arcweft_id::RelativeVirtualPath::validate(&file.path).map_err(|source| {
+                BundleCodecError::InvalidVirtualFile {
+                    space: file.space,
+                    path: file.path.clone(),
+                    source,
+                }
+            })?;
             if !virtual_files.insert((file.space.as_str(), file.path.as_str())) {
                 return Err(BundleCodecError::DuplicateVirtualFile {
                     space: file.space,
@@ -1285,7 +1120,7 @@ impl ArcweftBundle {
             && self
                 .view_text
                 .as_ref()
-                .is_some_and(|text| text.requires_program_runtime())
+                .is_some_and(ViewTextResource::requires_program_runtime)
         {
             return Err(BundleCodecError::InvalidViewHandlerRuntime {
                 message: "text expression has no retained View program owner".to_owned(),
@@ -1471,6 +1306,17 @@ impl BundleFormat {
         }
     }
 
+    /// Validates the product extension before the host performs file I/O.
+    pub fn require_product_path(path: &Path) -> Result<(), BundleCodecError> {
+        if Self::from_path(path) == Some(Self::Awfb) {
+            Ok(())
+        } else {
+            Err(BundleCodecError::ExpectedProductAwfbPath {
+                path: path.to_owned(),
+            })
+        }
+    }
+
     #[must_use]
     pub fn from_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?;
@@ -1533,17 +1379,6 @@ impl BundleImageDimensions {
     }
 }
 
-impl BundleVirtualFileSpace {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Asset => "asset",
-            Self::Save => "save",
-            Self::Temp => "temp",
-            Self::Export => "export",
-        }
-    }
-}
-
 impl BundleKind {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1558,12 +1393,6 @@ impl BundleAdapterManifest {
         self.host_calls
             .iter()
             .map(|host_call| host_call.id.as_str())
-    }
-}
-
-impl std::fmt::Display for BundleVirtualFileSpace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -1690,51 +1519,51 @@ mod tests {
 
     #[cfg(feature = "format-yaml")]
     #[test]
-    fn yaml_bundle_conversion_preserves_option_and_tuple_distinctions() {
-        let values = [
-            Value::Option(None),
-            Value::Option(Some(Box::new(Value::Unit))),
-            Value::Tuple(Vec::new()),
-            Value::Tuple(vec![Value::Unit]),
-            Value::Seq(Vec::new()),
-        ];
-        let encoded = values
-            .iter()
-            .map(bundle_value_to_yaml)
-            .collect::<Result<Vec<_>, _>>()
-            .expect("YAML tagged values encode");
+    fn yaml_inspection_uses_the_same_fields_as_json_and_rejects_extra_documents() {
+        let bundle = empty_test_bundle()
+            .with_agent_manifest(test_agent_manifest())
+            .with_virtual_files([BundleVirtualFile {
+                space: VirtualPathSpace::Asset,
+                path: "dialogue/序章.txt".into(),
+                bytes: vec![0, 1, 255],
+            }]);
+        let bytes = bundle.to_format_bytes(BundleFormat::Yaml).unwrap();
+        let decoded = ArcweftBundle::from_format_slice(BundleFormat::Yaml, &bytes).unwrap();
+        assert_eq!(decoded, bundle);
+        assert_eq!(
+            decoded.to_json_bytes().unwrap(),
+            bundle.to_json_bytes().unwrap()
+        );
 
-        assert_ne!(encoded[0], encoded[1]);
-        assert_ne!(encoded[2], encoded[3]);
-        assert_ne!(encoded[2], encoded[4]);
-
-        for (value, yaml) in values.iter().zip(encoded) {
-            let mut source = String::new();
-            YamlEmitter::new(&mut source)
-                .dump(&yaml)
-                .expect("tagged YAML value emits");
-            let documents = YamlLoader::load_from_str(&source).expect("tagged YAML parses");
-            assert_eq!(documents.len(), 1);
-            assert_eq!(
-                bundle_yaml_to_value(&documents[0]).expect("tagged YAML decodes"),
-                *value
-            );
-        }
+        let mut multiple = bytes;
+        multiple.extend_from_slice(b"\n---\nnull\n");
+        assert!(matches!(
+            ArcweftBundle::from_format_slice(BundleFormat::Yaml, &multiple),
+            Err(BundleCodecError::DecodeFormat {
+                format: BundleFormat::Yaml,
+                ..
+            })
+        ));
     }
 
-    #[cfg(feature = "format-yaml")]
     #[test]
-    fn yaml_bundle_mapping_cannot_shadow_arcweft_value_tags() {
-        let record = Value::Record(BTreeMap::from([
-            ("$arcweft".to_owned(), Value::String("option".to_owned())),
-            ("present".to_owned(), Value::Bool(false)),
-        ]));
-
-        assert!(
-            bundle_value_to_yaml(&record)
-                .expect_err("reserved value tag collision is rejected")
-                .contains("reserved $arcweft")
+    fn summaries_count_linked_instructions_and_reject_counts_from_manifest_input() {
+        let bundle = empty_test_bundle();
+        let linked = bundle.product_awbc_program();
+        assert!(linked.instructions.len() > minimal_awbc_program().instructions.len());
+        assert_eq!(
+            bundle.runtime_summary().bytecode_instructions,
+            linked.instructions.len()
         );
+        let bytes = bundle.to_json_bytes().unwrap();
+        let decoded = ArcweftBundle::from_json_slice(&bytes).unwrap();
+        assert_eq!(decoded.runtime_summary(), bundle.runtime_summary());
+
+        let mut wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        wire["manifest"]["runtime"]["bytecode_instructions"] = serde_json::json!(0);
+        let forged = serde_json::to_vec(&wire).unwrap();
+        assert!(matches!(ArcweftBundle::from_json_slice(&forged),
+            Err(BundleCodecError::Decode(error)) if error.is_data()));
     }
 
     #[test]
@@ -1748,13 +1577,9 @@ mod tests {
                 locale: ProjectLocaleSpec::default(),
                 adapter_manifest_ids: vec!["native-file".to_owned()],
                 required_host_calls: vec!["fs.read_text".to_owned()],
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: test_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 3,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("main.arcw", "flow main { return \"ok\" }"),
@@ -1772,7 +1597,7 @@ mod tests {
             }],
         }])
         .with_virtual_files([BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "dialogue/opening.txt".to_owned(),
             bytes: b"hello".to_vec(),
         }]);
@@ -1888,7 +1713,7 @@ mod tests {
     #[test]
     fn bundle_image_assets_resolve_encoded_virtual_file_bytes() {
         let image_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "images/logo.webp".to_owned(),
             bytes: b"webp-bytes".to_vec(),
         };
@@ -1903,9 +1728,8 @@ mod tests {
             }]);
 
         let bytes = bundle.to_json_bytes().expect("bundle encodes");
-        let json = String::from_utf8(bytes.clone()).expect("json is utf8");
-        assert!(json.contains("\"image_assets\""));
-        assert!(json.contains("\"format\": \"webp\""));
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["image_assets"][0]["format"], "webp");
         let decoded = ArcweftBundle::from_json_slice(&bytes).expect("bundle decodes");
 
         let asset = decoded
@@ -1929,7 +1753,7 @@ mod tests {
     #[test]
     fn bundle_rejects_duplicate_image_asset_ids_instead_of_deduplicating() {
         let image_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "images/logo.webp".to_owned(),
             bytes: b"webp-bytes".to_vec(),
         };
@@ -2036,7 +1860,7 @@ mod tests {
         let bundle = empty_test_bundle().with_image_assets([BundleImageAsset {
             id: "asset.bg.room".to_owned(),
             file: BundleVirtualFileRef {
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path: "bg/room.png".to_owned(),
             },
             format: BundleImageFormat::Png,
@@ -2052,7 +1876,7 @@ mod tests {
             error,
             BundleCodecError::MissingImageFile {
                 asset_id,
-                space: BundleVirtualFileSpace::Asset,
+                space: VirtualPathSpace::Asset,
                 path,
             } if asset_id == "asset.bg.room" && path == "bg/room.png"
         ));
@@ -2061,7 +1885,7 @@ mod tests {
     #[test]
     fn bundle_audio_graph_round_trips_and_resolves_asset_bytes() {
         let audio_file = BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "audio/opening.wav".to_owned(),
             bytes: b"wav-bytes".to_vec(),
         };
@@ -2088,9 +1912,8 @@ mod tests {
             });
 
         let bytes = bundle.to_json_bytes().expect("bundle encodes");
-        let json = String::from_utf8(bytes.clone()).expect("json is utf8");
-        assert!(json.contains("\"audio\""));
-        assert!(json.contains("\"format\": \"wav\""));
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["audio"]["assets"][0]["format"], "wav");
         let decoded = ArcweftBundle::from_json_slice(&bytes).expect("bundle decodes");
 
         assert_eq!(
@@ -2112,13 +1935,22 @@ mod tests {
         let bundle = empty_test_bundle().with_agent_manifest(test_agent_manifest());
 
         let bytes = bundle.to_json_bytes().expect("agent bundle encodes");
-        let json = String::from_utf8(bytes.clone()).expect("json is utf8");
-        assert!(json.contains("\"bundle_kind\": \"agent_controller\""));
-        assert!(json.contains("\"agent\""));
-        assert!(json.contains("\"declared_effects\""));
-        assert!(json.contains("\"verified_effects\""));
-        assert!(json.contains("\"semantic_hash\""));
-        assert!(!json.contains("\"type_fingerprint\""));
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["bundle_kind"], "agent_controller");
+        let agent = &wire["agent"];
+        assert_eq!(
+            agent["declared_effects"],
+            serde_json::json!(["agent.observe", "agent.act.semantic"])
+        );
+        assert_eq!(
+            agent["verified_effects"]["inferred"],
+            serde_json::json!(["agent.observe"])
+        );
+        assert_eq!(agent["verified_effects"]["digest"], "blake3:agent-effects");
+        let required = &agent["project_binding"]["required_entities"][0];
+        assert_eq!(required["public_id"], "choice.opening.listen");
+        assert_eq!(required["semantic_hash"], "type:none");
+        assert!(required.get("type_fingerprint").is_none());
 
         let decoded = ArcweftBundle::from_json_slice(&bytes).expect("agent bundle decodes");
         assert_eq!(decoded.bundle_kind, BundleKind::AgentController);
@@ -2159,7 +1991,7 @@ mod tests {
     #[test]
     fn bundle_format_codecs_round_trip_supported_formats() {
         let bundle = empty_test_bundle().with_virtual_files([BundleVirtualFile {
-            space: BundleVirtualFileSpace::Asset,
+            space: VirtualPathSpace::Asset,
             path: "dialogue/opening.txt".to_owned(),
             bytes: b"hello".to_vec(),
         }]);
@@ -2226,9 +2058,10 @@ mod tests {
         let error = ArcweftBundle::from_inspection_path_slice(Path::new("game.awfb"), &bytes)
             .expect_err("AWFB product path must require AWFB bytes");
 
-        assert!(
-            matches!(error, BundleCodecError::DecodeAwfb { message } if message.contains("magic"))
-        );
+        assert!(matches!(
+            error,
+            BundleCodecError::Container(crate::container::ContainerError::BadMagic)
+        ));
     }
 
     #[test]
@@ -2360,13 +2193,9 @@ mod tests {
                 locale: ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: test_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 0,
-                    line_task_groups: 0,
-                    stream_plans: 0,
                 },
             },
             source_map("main.arcw", "flow main { return \"ok\" }"),

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcweft_lang_syntax::ast::module_path::ModulePathRoot;
-use arcweft_lang_syntax::attachment::AttachedTypeRefNode;
+use arcweft_lang_syntax::attachment::{AttachedTypeChild, AttachedTypeRefNode};
 use arcweft_lang_syntax::incremental::ParsedSource;
 use arcweft_lang_syntax::reference::{BorrowKind, RegionSyntax};
 use arcweft_lang_syntax::types::{
@@ -234,10 +234,9 @@ impl HirSourceIndex {
                 return false;
             }
         }
-        let Ok(entries) = types.try_iter_prepared(slots) else {
+        let Ok(mut entries) = types.try_iter_prepared(slots) else {
             return false;
         };
-        let entries = entries.collect::<Vec<_>>();
         let Some(retained_style_expressions) =
             super::item_projection::retained_style_expression_owners(items, slots)
         else {
@@ -257,24 +256,17 @@ impl HirSourceIndex {
         if !expected_synthetic_returns
             .keys()
             .chain(expected_candidate_types.keys())
-            .all(|expected| entries.iter().any(|(owner, _)| owner == expected))
+            .all(|&expected| types.resolve_prepared(slots, expected).is_ok())
         {
             return false;
         }
-        let expected_key_only = entries
-            .iter()
-            .filter_map(|(_, payload)| match payload.kind() {
-                HirTypeKind::Reference(reference) => match reference.region() {
-                    Some(HirTypeRegion::Elided(region)) => Some(region.key()),
-                    Some(HirTypeRegion::Named(_)) | None => None,
-                },
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
-        if expected_key_only != slots.key_only_synthetic_keys().collect::<BTreeSet<_>>() {
-            return false;
-        }
-        entries.into_iter().all(|(owner, payload)| {
+        let mut expected_key_only = BTreeSet::new();
+        entries.all(|(owner, payload)| {
+            if let HirTypeKind::Reference(reference) = payload.kind()
+                && let Some(HirTypeRegion::Elided(region)) = reference.region()
+            {
+                expected_key_only.insert(region.key());
+            }
             let Ok(metadata) = slots.resolve_prepared(owner) else {
                 return false;
             };
@@ -292,28 +284,19 @@ impl HirSourceIndex {
                         && metadata.source_site()
                             == &HirSourceSite::Span(attached.whole_source_span())
                         && type_payload_matches(payload, attached.value())
-                        && match payload.kind() {
-                            HirTypeKind::Reference(reference) => match reference.region() {
-                                Some(HirTypeRegion::Elided(region)) => {
-                                    slots.contains_key_only_synthetic(region.key())
-                                }
-                                Some(HirTypeRegion::Named(_)) | None => true,
-                            },
-                            _ => true,
-                        }
                         && type_children_match(payload.kind(), &attached, slots)
                         && type_manifest_matches(self, parsed, owner, &attached)
                 }
                 HirOrigin::Synthetic(key) => {
                     if expected_synthetic_returns.get(&owner) == Some(key) {
-                        return !source_index_has_type_owner(self, owner);
+                        return !self.has_typed_owner(SyntheticOwner::Type(owner));
                     }
                     if key.role() == SyntheticRole::ContentCallNominalType {
                         // Content-call nominal roots are checked against the
                         // final expression inventory below.  They are
                         // semantic-only and therefore must not acquire a
                         // source-index owner of their own.
-                        return !source_index_has_type_owner(self, owner);
+                        return !self.has_typed_owner(SyntheticOwner::Type(owner));
                     }
                     expected_candidate_types
                         .get(&owner)
@@ -323,14 +306,16 @@ impl HirSourceIndex {
                                 && type_payload_matches(payload, &expected.payload)
                                 && candidate_type_state_matches(payload)
                                 && candidate_type_children_match(payload.kind(), &expected.children)
-                                && !source_index_has_type_owner(self, owner)
+                                && !self.has_typed_owner(SyntheticOwner::Type(owner))
                         })
                 }
             }
-        })
+        }) && expected_key_only
+            .into_iter()
+            .eq(slots.key_only_synthetic_keys())
     }
 
-    /// Re-derives every semantic-only nominal type root attached to a final
+    /// Re-derives every semantic-only nominal type attached to a final
     /// content call and checks it against the immutable expression/type
     /// arenas.  These roots deliberately have no independent syntax owner or
     /// source-index manifest: their source evidence is the typed `type`
@@ -441,7 +426,7 @@ impl HirSourceIndex {
                 || payload.scope() != expected.scope
                 || !matches!(payload.state(), HirPoisonState::Clean)
                 || !matches!(payload.kind(), HirTypeKind::Path(actual) if actual == &expected.path)
-                || source_index_has_type_owner(self, *type_id)
+                || self.has_typed_owner(SyntheticOwner::Type(*type_id))
             {
                 return None;
             }
@@ -462,7 +447,7 @@ impl HirSourceIndex {
                     && payload.scope() == expectation.scope
                     && matches!(payload.state(), HirPoisonState::Clean)
                     && matches!(payload.kind(), HirTypeKind::Path(actual) if actual == &expectation.path)
-                    && !source_index_has_type_owner(self, *type_id)
+                    && !self.has_typed_owner(SyntheticOwner::Type(*type_id))
             })
         });
         valid.then(|| {
@@ -513,19 +498,6 @@ fn candidate_type_children_match(
             .all(|(step, child)| expected.get(&step) == Some(&child))
 }
 
-fn source_index_has_type_owner(index: &HirSourceIndex, owner: TypeId) -> bool {
-    let synthetic = SyntheticOwner::Type(owner);
-    index.syntax_owners.contains_key(&synthetic)
-        || index
-            .requirements
-            .keys()
-            .any(|query| query.owner() == synthetic)
-        || index
-            .components
-            .keys()
-            .any(|query| query.owner() == synthetic)
-}
-
 fn type_manifest_matches(
     index: &HirSourceIndex,
     parsed: &ParsedSource,
@@ -533,21 +505,6 @@ fn type_manifest_matches(
     attached: &AttachedTypeRefNode,
 ) -> bool {
     let expected_requirements = type_requirements(attached.value());
-    let actual_requirements = index
-        .requirements
-        .iter()
-        .filter_map(|(query, requirement)| match *query {
-            HirSourceQuery::Type {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, *requirement)),
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    if actual_requirements != expected_requirements {
-        return false;
-    }
-
     let mut expected_components = BTreeMap::new();
     for component in attached
         .components()
@@ -570,18 +527,15 @@ fn type_manifest_matches(
             return false;
         }
     }
-    let actual_components = index
-        .components
-        .iter()
-        .filter_map(|(query, site)| match *query {
-            HirSourceQuery::Type {
-                owner: candidate,
-                role,
-            } if candidate == owner => Some((role, site.clone())),
+    index.matches_manifest(
+        SyntheticOwner::Type(owner),
+        |query| match query {
+            HirSourceQuery::Type { role, .. } => Some(role),
             _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    actual_components == expected_components
+        },
+        &expected_requirements,
+        &expected_components,
+    )
 }
 
 impl HirTypeKind {
@@ -835,22 +789,17 @@ fn type_children_match(
     let Some(expected) = type_child_ids(kind) else {
         return false;
     };
-    let Ok(actual) = attached.children() else {
+    let Ok(mut actual) = attached.children() else {
         return false;
     };
-    expected.len() == actual.len()
-        && expected.into_iter().all(|(step, child)| {
-            let Some(attached_child) = actual.iter().find(|candidate| candidate.step() == step)
-            else {
-                return false;
-            };
-            slots
-                .resolve_prepared(child)
-                .is_ok_and(|metadata| match metadata.origin() {
-                    HirOrigin::Source(source) => source.syntax() == attached_child.node().id(),
-                    HirOrigin::Synthetic(_) => false,
-                })
+    // Attached children are in source order. HIR groups trait arguments and
+    // associated bindings by structural step even when authors interleave them.
+    actual.sort_unstable_by_key(AttachedTypeChild::step);
+    expected.len() == actual.len() && expected.into_iter().zip(actual).all(|((step, child), attached_child)| {
+        step == attached_child.step() && slots.resolve_prepared(child).is_ok_and(|metadata| {
+            matches!(metadata.origin(), HirOrigin::Source(source) if source.syntax() == attached_child.node().id())
         })
+    })
 }
 
 fn type_child_ids(kind: &HirTypeKind) -> Option<Vec<(TypeRefNodeStep, TypeId)>> {

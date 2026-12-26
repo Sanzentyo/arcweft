@@ -1,0 +1,6 @@
+fn tick() -> Unit { () }
+
+flow example() {
+    let done = true
+    // @example
+}

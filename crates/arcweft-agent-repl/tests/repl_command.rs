@@ -9,8 +9,9 @@ use arcweft_agent_protocol::resource::AgentResource;
 use arcweft_agent_repl::command::{
     BuiltinReplCommandHandler, CellsCommand, ReplBackgroundRequest, ReplBackgroundRequestId,
     ReplBackgroundRequestSink, ReplCommand, ReplCommandContext, ReplCommandDiagnosticCode,
-    ReplCommandEvidence, ReplCommandHandler, ReplCommandStatus, ReplCommandTarget, ReplInput,
-    WarmCommand, parse_repl_command, parse_repl_input,
+    ReplCommandEvidence, ReplCommandHandler, ReplCommandJsonOptions, ReplCommandStatus,
+    ReplCommandTarget, ReplInput, WarmCommand, parse_repl_command, parse_repl_input,
+    repl_command_result_json,
 };
 use arcweft_agent_repl::{ReplBaseSnapshot, ReplSession, ReplSessionOptions};
 use arcweft_agent_runner::policy::RuntimeAgentCapability;
@@ -159,6 +160,11 @@ fn repl_command_background_sink_receives_typed_warm_request() {
 
     assert_eq!(result.status, ReplCommandStatus::Queued);
     assert_eq!(sink.requests.len(), 1);
+    let value = repl_command_result_json(&result, &ReplCommandJsonOptions::default());
+    assert_eq!(value["status"], "queued");
+    assert_eq!(value["evidence"]["kind"], "background_queued");
+    assert_eq!(value["evidence"]["request"]["kind"], "warm");
+    assert_eq!(value["evidence"]["request_id"], 1);
     assert!(matches!(
         result.evidence,
         ReplCommandEvidence::BackgroundQueued(evidence)

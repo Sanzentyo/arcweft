@@ -149,7 +149,7 @@ fn traversal_destructuring_copy_proofs_use_field_types_and_actual_callback_custo
         let mut state = FlowState {
             initialized: vec![RuntimePlaceInitialization::Initialized; 2],
             moved_fields: BTreeMap::new(),
-            copy_proofs: vec![CopyProof::Affine; 2],
+            copy_proofs: std::iter::repeat_n(CopyProof::Affine, 2).collect(),
             scopes: vec![],
             format_attempts: vec![],
         };
@@ -164,7 +164,7 @@ fn traversal_destructuring_copy_proofs_use_field_types_and_actual_callback_custo
             0,
         )
         .unwrap();
-        assert_eq!(state.copy_proofs, expected);
+        assert_eq!(state.copy_proofs, expected.into_iter().collect());
     }
 }
 
@@ -250,9 +250,37 @@ fn collection_intrinsic_verifier_accepts_exact_sequence_and_array_signatures() {
     for receiver in [AwbcTypeId(4), AwbcTypeId(6)] {
         program.signatures[0].params = vec![receiver];
         program.signatures[0].result = Some(AwbcTypeId(1));
-        assert_eq!(verify(&program, RuntimeIntrinsic::CoreSeqSum), Ok(()));
+        assert_eq!(
+            verify(
+                &program,
+                RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64)
+            ),
+            Ok(())
+        );
         program.signatures[0].result = Some(AwbcTypeId(2));
         assert_eq!(verify(&program, RuntimeIntrinsic::CoreSeqLen), Ok(()));
+    }
+}
+
+#[test]
+fn sum_signature_binds_the_item_and_result_to_the_float_accumulator() {
+    use crate::value::{FloatFormat, SumAccumulator};
+    for item in FloatFormat::ALL {
+        let mut program = collection_program();
+        program.runtime_types[0] = AwbcRuntimeType::new(
+            RuntimeSemanticTypeId::from_bytes([1; 32]),
+            AwbcRuntimeTypeShape::Float(item),
+        );
+        for receiver in [AwbcTypeId(4), AwbcTypeId(6)] {
+            program.signatures[0].params = vec![receiver];
+            for format in FloatFormat::ALL {
+                let op = RuntimeIntrinsic::CoreSeqSum(SumAccumulator::Float(format));
+                program.signatures[0].result = Some(AwbcTypeId(0));
+                assert_eq!(verify(&program, op).is_ok(), format == item);
+                program.signatures[0].result = Some(AwbcTypeId(1));
+                assert!(verify(&program, op).is_err());
+            }
+        }
     }
 }
 
@@ -262,20 +290,20 @@ fn collection_intrinsic_verifier_rejects_forged_receiver_and_result_at_the_signa
     program.signatures[0].params = vec![AwbcTypeId(0)];
     assert_rejected(
         &program,
-        RuntimeIntrinsic::CoreSeqSum,
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
         "collection intrinsic requires a sequence receiver",
     );
     program.signatures[0].params = vec![AwbcTypeId(5)];
     assert_rejected(
         &program,
-        RuntimeIntrinsic::CoreSeqSum,
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
         "collection intrinsic has an invalid typed signature",
     );
     program.signatures[0].params = vec![AwbcTypeId(4)];
     program.signatures[0].result = Some(AwbcTypeId(0));
     assert_rejected(
         &program,
-        RuntimeIntrinsic::CoreSeqSum,
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
         "collection intrinsic has an invalid typed signature",
     );
     program.signatures[0].result = Some(AwbcTypeId(1));
@@ -287,7 +315,7 @@ fn collection_intrinsic_verifier_rejects_forged_receiver_and_result_at_the_signa
     program.signatures[0].result = None;
     assert_rejected(
         &program,
-        RuntimeIntrinsic::CoreSeqSum,
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
         "collection intrinsic requires a result",
     );
 }
@@ -299,7 +327,7 @@ fn collection_intrinsic_verifier_rejects_wrong_arity_before_receiver_admission()
         program.signatures[0].params = params;
         assert_rejected(
             &program,
-            RuntimeIntrinsic::CoreSeqSum,
+            RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
             "collection intrinsic requires exactly one receiver",
         );
     }
@@ -313,7 +341,7 @@ fn collection_intrinsic_verifier_rejects_an_actual_nonempty_effect_row() {
     program.signatures[0].effects = AwbcEffectSetId(1);
     assert_rejected(
         &program,
-        RuntimeIntrinsic::CoreSeqSum,
+        RuntimeIntrinsic::CoreSeqSum(crate::value::SumAccumulator::I64),
         "collection intrinsic has an invalid typed signature",
     );
     program.signatures[0].result = Some(AwbcTypeId(2));

@@ -4,7 +4,7 @@
 //! normalized observation schema so tests can feed the same scripted host inputs
 //! into both executors and compare visible behavior.
 
-use super::schema::{AwbcEffectPlanId, AwbcTrapCode};
+use super::schema::AwbcEffectPlanId;
 use super::vm::{VmExit, VmObservation, VmStepOutput};
 use crate::engine::FlowFiberStatus;
 use crate::plan::FlowEvent;
@@ -23,10 +23,11 @@ pub enum ParityEvent {
     },
     ChoicePresented {
         id: Option<String>,
-        options: Vec<(Option<String>, String)>,
+        options: Vec<arcweft_interaction_model::choice::PresentedChoiceOption>,
     },
     ChoiceSelected {
         id: Option<String>,
+        instance: arcweft_interaction_model::choice::ChoiceInstanceId,
         option: String,
     },
     AwaitStarted {
@@ -122,7 +123,7 @@ impl ParityTrace {
                 reason: "cancelled".to_owned(),
             },
             VmExit::Trapped(trap) => ParityEvent::Trap {
-                code: trap_code(trap.code).to_owned(),
+                code: trap.code.as_str().to_owned(),
                 message: trap.message.clone(),
             },
             VmExit::BudgetYield(_) => ParityEvent::Stop {
@@ -153,13 +154,15 @@ fn flow_event(event: &FlowEvent) -> ParityEvent {
         },
         FlowEvent::ChoicePresented { id, options } => ParityEvent::ChoicePresented {
             id: id.clone(),
-            options: options
-                .iter()
-                .map(|option| (option.id.clone(), option.label.clone()))
-                .collect(),
+            options: options.clone(),
         },
-        FlowEvent::ChoiceSelected { id, option } => ParityEvent::ChoiceSelected {
+        FlowEvent::ChoiceSelected {
+            id,
+            instance,
+            option,
+        } => ParityEvent::ChoiceSelected {
             id: id.clone(),
+            instance: *instance,
             option: option.clone(),
         },
         FlowEvent::AwaitStarted { need, task } => ParityEvent::AwaitStarted {
@@ -231,7 +234,7 @@ fn vm_observation(event: &VmObservation) -> ParityEvent {
             ),
         },
         VmObservation::ScopedDeferFailure(trap) => ParityEvent::Trap {
-            code: trap_code(trap.code).to_owned(),
+            code: trap.code.as_str().to_owned(),
             message: trap.message.clone(),
         },
         VmObservation::Drop { policy } => ParityEvent::Effect {
@@ -246,7 +249,7 @@ fn vm_observation(event: &VmObservation) -> ParityEvent {
             id: "drop:default".to_owned(),
         },
         VmObservation::Trap(trap) => ParityEvent::Trap {
-            code: trap_code(trap.code).to_owned(),
+            code: trap.code.as_str().to_owned(),
             message: trap.message.clone(),
         },
     }
@@ -277,21 +280,5 @@ fn fiber_status(status: &FlowFiberStatus) -> String {
         FlowFiberStatus::Choice(_) => "choice".to_owned(),
         FlowFiberStatus::Done(_) => "done".to_owned(),
         FlowFiberStatus::Failed(message) => format!("failed:{message}"),
-    }
-}
-
-fn trap_code(code: AwbcTrapCode) -> &'static str {
-    match code {
-        AwbcTrapCode::TypeMismatch => "type_mismatch",
-        AwbcTrapCode::UninitializedRegister => "uninitialized_register",
-        AwbcTrapCode::InvalidIndex => "invalid_index",
-        AwbcTrapCode::DivisionByZero => "division_by_zero",
-        AwbcTrapCode::PatternMismatch => "pattern_mismatch",
-        AwbcTrapCode::MissingDynamicTarget => "missing_dynamic_target",
-        AwbcTrapCode::HostAbiMismatch => "host_abi_mismatch",
-        AwbcTrapCode::CapabilityDenied => "capability_denied",
-        AwbcTrapCode::ExplicitPanic => "explicit_panic",
-        AwbcTrapCode::InternalInvariant => "internal_invariant",
-        AwbcTrapCode::RetainedSessionLimit => "retained_session_limit",
     }
 }

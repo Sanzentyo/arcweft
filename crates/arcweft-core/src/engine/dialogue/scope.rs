@@ -94,8 +94,7 @@ impl Engine {
                 .inert_rollback_image_with_dialogue(
                     Some(slot.transaction()),
                     crate::entry::RuntimeSchemaLimits::engine_default(),
-                )
-                .map_err(|message| DialogueExecutionError::ActivationExecutionFailed { message })?
+                )?
                 .0;
             let result = (|| {
                 let value = self.evaluate_dialogue_expr(slot, expression, pure_backend)?;

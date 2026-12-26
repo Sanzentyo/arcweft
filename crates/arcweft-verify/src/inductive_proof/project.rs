@@ -1,5 +1,6 @@
 //! Extraction from the accepted HIR, callable, and constructor authorities.
 
+use arcweft_lang_sema::final_analysis::CheckedExpressionExecutionPlan;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcweft_lang_hir::{
@@ -9,7 +10,7 @@ use arcweft_lang_hir::{
         HirFunctionBody, HirItemKind, HirParameter, HirParameterKind, HirProof, HirProofBody,
         ProofTrust,
     },
-    leaf::{HirIntegerLiteral, HirLiteral},
+    leaf::HirLiteral,
     module::HirModule,
     pattern::{HirPatternBinding, HirPatternKind, HirVariantPatternPayload},
     project::HirAnalysisProjectView,
@@ -360,13 +361,21 @@ impl<'p, 's> Project<'p, 's> {
         }
         let ty = checked.value_type()?;
         let sort = self.sort(ty, work, MAX_DEPTH)?;
+        if let Some(integer) = checked
+            .execution_plan()
+            .and_then(CheckedExpressionExecutionPlan::integer)
+        {
+            use arcweft_lang_sema::final_analysis::CheckedInteger;
+            let value = match integer {
+                CheckedInteger::Signed(value) => Integer::Signed(value.as_i128()),
+                CheckedInteger::Unsigned(value) => Integer::Unsigned(value.as_u128()),
+            };
+            return Some(Expression::Integer(value, sort));
+        }
         let kind = module.resolve_expr(id).ok()?.kind();
         Some(match (kind, checked.resolution()) {
             (HirExprKind::Unit, _) => Expression::Unit,
             (HirExprKind::Literal(HirLiteral::Boolean(value)), _) => Expression::Bool(*value),
-            (HirExprKind::Literal(HirLiteral::Integer(literal)), _) => {
-                Expression::Integer(integer(ty, literal)?, sort)
-            }
             (
                 HirExprKind::Path(_) | HirExprKind::ShortVariant(_),
                 CheckedExpressionResolution::Variant(variant),
@@ -641,27 +650,4 @@ fn binary_expression(
         HirBinaryOp::Multiply if runtime => apply(Operation::Multiply, left, right),
         _ => return None,
     })
-}
-
-fn integer(ty: &TypeKind, literal: &HirIntegerLiteral) -> Option<Integer> {
-    let HirIntegerLiteral::Value { magnitude, .. } = literal else {
-        return None;
-    };
-    let limbs = magnitude.limbs_le();
-    if limbs.len() > 4 {
-        return None;
-    }
-    let value = limbs
-        .iter()
-        .rev()
-        .fold(0_u128, |value, limb| (value << 32) | u128::from(*limb));
-    match ty {
-        TypeKind::I8 | TypeKind::I16 | TypeKind::I32 | TypeKind::I64 | TypeKind::I128 => {
-            Some(Integer::Signed(i128::try_from(value).ok()?))
-        }
-        TypeKind::U8 | TypeKind::U16 | TypeKind::U32 | TypeKind::U64 | TypeKind::U128 => {
-            Some(Integer::Unsigned(value))
-        }
-        _ => None,
-    }
 }

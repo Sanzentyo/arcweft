@@ -1153,24 +1153,17 @@ impl AcceptedEnumVariantCase {
         member: &CallableName,
         limits: &CallableLimits,
     ) -> Result<Option<Self>, super::CallableSchemaError> {
-        let Some(schema) = authority
-            .world()
-            .environment()
-            .typecheck_env()
-            .closed_enum(receiver.ty())
-        else {
+        let Some(schema) = authority.world().environment().closed_enum(receiver.ty()) else {
             return Ok(None);
         };
-        let Some(ordinal) = schema
-            .variants()
-            .iter()
-            .position(|case| case.name() == member.as_str())
-        else {
+        let Some((ordinal, _)) = schema.case(member.as_str()) else {
             return Ok(None);
         };
-        let owner =
-            crate::final_analysis::PreparedVariantOwnerSeed::try_environment(schema, receiver.ty())
-                .map_err(|_| super::CallableSchemaError::InvalidCandidateIssuer)?;
+        let owner = crate::final_analysis::PreparedVariantOwnerSeed::try_environment(
+            &schema,
+            receiver.ty(),
+        )
+        .map_err(|_| super::CallableSchemaError::InvalidCandidateIssuer)?;
         let ordinal = u32::try_from(ordinal)
             .map_err(|_| super::CallableSchemaError::InvalidCandidateIssuer)?;
         let selected = owner
@@ -1769,7 +1762,6 @@ pub(crate) struct CallResolverRequest<'a> {
     prepared_continuations: &'a dyn super::PreparedCallContinuationAuthority,
     work: &'a mut ResolverWork,
     limits: &'a CallableLimits,
-    implicit_extension_receiver: Option<PreparedCallValueOperand>,
 }
 
 /// Immutable authorities and controls for one final-HIR call-resolution query.
@@ -1785,7 +1777,6 @@ pub(crate) struct CallResolverContext<'a> {
     pub(crate) cancellation: &'a AtomicBool,
     pub(crate) prepared_continuations: &'a dyn super::PreparedCallContinuationAuthority,
     pub(crate) limits: &'a CallableLimits,
-    pub(crate) implicit_extension_receiver: Option<PreparedCallValueOperand>,
 }
 
 /// The one checked-callable selection authority admitted while a final
@@ -2148,7 +2139,6 @@ impl<'a> CallResolverRequest<'a> {
             prepared_continuations: context.prepared_continuations,
             work,
             limits: context.limits,
-            implicit_extension_receiver: context.implicit_extension_receiver.clone(),
         })
     }
 
@@ -2176,7 +2166,6 @@ impl<'a> CallResolverRequest<'a> {
             prepared_continuations: context.prepared_continuations,
             work,
             limits: context.limits,
-            implicit_extension_receiver: None,
         })
     }
 

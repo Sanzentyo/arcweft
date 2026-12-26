@@ -65,7 +65,7 @@ fn fanout_plan() -> (RuntimePlan, FlowRuntimeId) {
         RuntimeNeedProducerTemplateSeed {
             definition: crate::task::NeedProducerDefinition {
                 function: RuntimeFunctionDefinitionIdentity::from_accepted_identity([identity; 32]),
-                family: family,
+                family,
                 contract: NeedProducerContractDigest::from_bytes([11; 32]),
                 plan: coordinate,
                 producer_site: NeedProducerSiteDigest::from_bytes([identity; 32]),
@@ -262,7 +262,7 @@ fn native_fanout_publications_survive_rollback_without_repeating_progress() {
             &mut image.fiber.frame.status
         {
             let wire = serde_json::to_vec(suspended.as_ref()).unwrap();
-            *suspended = Box::new(serde_json::from_slice(&wire).unwrap());
+            **suspended = serde_json::from_slice(&wire).unwrap();
         }
         engine = Engine::from_rollback_image(image, &owner).unwrap();
         if pending.is_empty() && delay == 0 {

@@ -120,11 +120,7 @@ fn asset_request_v1_serde_accepts_only_the_two_resource_kinds() {
     let unsupported = r#"{"AssetLoad":{"id":"asset.opening","kind":"shader"}}"#;
     let error = serde_json::from_str::<HostTaskRequest<AwbcRuntimeValueSnapshot>>(unsupported)
         .expect_err("unsupported asset kind fails before constructing a saved request");
-    assert!(
-        error
-            .to_string()
-            .contains("expected asset request kind `image` or `voice`")
-    );
+    assert!(error.is_data());
     let unprojected = r#"{"AssetLoad":{"id":"voice.opening","kind":"voice"}}"#;
     assert!(
         serde_json::from_str::<HostTaskRequest<AwbcRuntimeValueSnapshot>>(unprojected).is_err()
@@ -314,9 +310,9 @@ fn later_request_original_state_failure_precedes_earlier_progress_construction()
     ];
     assert_eq!(
         saved.into_live(&owner).unwrap_err(),
-        AwbcRuntimeValueSnapshotError::Message {
-            message: format!("callable state {state} is absent from the selected program"),
-        }
+        AwbcRuntimeValueSnapshotError::Callable(Box::new(
+            crate::value::RuntimeCallableValueError::MissingState { state }
+        ))
     );
 }
 

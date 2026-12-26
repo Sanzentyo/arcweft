@@ -16,7 +16,7 @@ impl FinalFlowLowerer<'_> {
         call: &RuntimeResolvedCall,
         continuation: RuntimeFlowValueContinuation,
         overrides: RuntimeExpressionOverrides,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let producer = call
             .need_producer()
             .ok_or_else(|| RuntimePlanLowerError::new("timeout has no checked producer"))?;
@@ -96,14 +96,14 @@ impl FinalFlowLowerer<'_> {
             order,
         )
         .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
-        let mut ops = vec![RuntimeFlowOpSeed::NeedTimeout {
+        let mut ops = FlowSequence::from(RuntimeFlowOpSeed::NeedTimeout {
             binding: bind_seed(need, local.clone()),
             target,
-        }];
-        ops.extend(self.apply_value_continuation(
+        });
+        ops.extend(self.schedule_continuation(
             local_seed(need, local, RuntimeLocalReadMode::Move),
             continuation,
-        )?);
+        ));
         Ok(ops)
     }
 }

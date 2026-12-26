@@ -5,7 +5,9 @@ use super::{
     RuntimeTaskSourceArtifactError, RuntimeTaskSourceArtifactLimits, RuntimeTaskSourceRef,
 };
 use crate::awbc::schema::AwbcProgram;
-use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext, AwbcVerifyError};
+#[cfg(test)]
+use crate::awbc::verify::{AwbcVerifyBudget, AwbcVerifyContext};
+use crate::awbc::verify::{AwbcVerifyError, VerifiedResumption};
 use crate::plan::{RuntimePlan, ViewTaskPlanAuthority};
 use crate::task::RuntimeProgramOwner;
 use std::sync::Arc;
@@ -15,26 +17,31 @@ pub(super) use execution::{
     RuntimeTaskExecutionRef, RuntimeTaskExecutionRow, RuntimeTaskSourceBorrowError,
 };
 mod host;
+pub(crate) use host::RuntimeAwbcHostSourceError;
+#[cfg(test)]
+pub(crate) use host::RuntimeAwbcHostSourceField;
 #[cfg(test)]
 pub(super) use host::tests::executable as host_executable_fixture;
-pub(crate) use host::{RuntimeAwbcHostSourceError, RuntimeAwbcHostSourceField};
 mod program_task;
 #[cfg(test)]
 pub(crate) use program_task::tests::executable as program_task_executable_fixture;
 #[cfg(test)]
 pub(crate) use program_task::tests::need_executable as program_need_executable_fixture;
 mod selected;
-pub(crate) use program_task::{RuntimeAwbcProgramSourceError, RuntimeAwbcProgramSourceField};
+pub(crate) use program_task::RuntimeAwbcProgramSourceError;
 mod template;
 mod timeout;
-pub(crate) use selected::{RuntimeAwbcSelectedSourceError, RuntimeAwbcSelectedSourceField};
+pub(crate) use selected::RuntimeAwbcSelectedSourceError;
 #[cfg(test)]
 pub(super) use template::tests::{
     executable as template_executable_fixture, original as template_original_fixture,
 };
-pub(crate) use timeout::RuntimeAwbcTimeoutSourceError;
+pub use timeout::RuntimeAwbcTimeoutSourceError;
 mod types;
-pub(crate) use template::{RuntimeAwbcTemplateSourceError, RuntimeAwbcTemplateSourceField};
+pub(crate) use template::RuntimeAwbcTemplateSourceError;
+#[cfg(test)]
+pub(crate) use template::RuntimeAwbcTemplateSourceField;
+pub use types::{RuntimeAwbcSourceTypeError, RuntimeAwbcSourceTypeField};
 
 #[cfg(test)]
 mod tests;
@@ -75,7 +82,7 @@ impl RuntimeTaskSourceProgram {
         identities: impl IntoIterator<Item = crate::pattern::RuntimeSemanticTypeId>,
         limits: crate::plan::RuntimeTaskPlanSealLimits,
         meter: &mut crate::task::semantic::TaskSemanticMeter,
-    ) -> Result<(), types::RuntimeAwbcSourceTypeError> {
+    ) -> Result<(), RuntimeAwbcSourceTypeError> {
         match self.data.as_ref() {
             RuntimeTaskSourceProgramData::Native(_) => {
                 for identity in identities {
@@ -83,7 +90,7 @@ impl RuntimeTaskSourceProgram {
                     self.original()
                         .type_table()
                         .id_for_semantic(identity)
-                        .ok_or(types::RuntimeAwbcSourceTypeError::Missing { identity })?;
+                        .ok_or(RuntimeAwbcSourceTypeError::Missing { identity })?;
                 }
             }
             RuntimeTaskSourceProgramData::Awbc {
@@ -109,6 +116,7 @@ impl RuntimeTaskSourceProgram {
     /// Verifies this actual immutable code lease and admits only the original
     /// Source it carries. Code task-row assertions still require their own
     /// original-row admission before producer publication.
+    #[cfg(test)]
     pub(crate) fn admit_awbc(
         executable: Arc<AwbcProgram>,
         verify: AwbcVerifyBudget,
@@ -116,20 +124,19 @@ impl RuntimeTaskSourceProgram {
         source: RuntimeTaskSourceArtifactLimits,
         authority: Option<&dyn ViewTaskPlanAuthority>,
     ) -> Result<Self, RuntimeTaskSourceProgramError> {
-        Self::prepare_awbc(executable, verify, context, source, authority)?
+        let verified = VerifiedResumption::admit(executable, verify, context)?;
+        Self::prepare_awbc(&verified, source, authority)?
             .ok_or(RuntimeTaskSourceProgramError::MissingOriginalSource)
     }
 
     /// The unadmitted code schema permits Source-free autonomous executables.
     /// Absence grants no selected/original authority and has no fallback reader.
     pub(crate) fn prepare_awbc(
-        executable: Arc<AwbcProgram>,
-        verify: AwbcVerifyBudget,
-        context: AwbcVerifyContext<'_>,
+        verified: &VerifiedResumption,
         source: RuntimeTaskSourceArtifactLimits,
         authority: Option<&dyn ViewTaskPlanAuthority>,
     ) -> Result<Option<Self>, RuntimeTaskSourceProgramError> {
-        executable.verify(verify, context)?;
+        let executable = verified.program();
         let Some(original) = executable.original_source.as_ref() else {
             if executable
                 .instructions
@@ -143,7 +150,7 @@ impl RuntimeTaskSourceProgram {
         let original = original.admit(source, authority)?;
         let program = Self {
             data: Arc::new(RuntimeTaskSourceProgramData::Awbc {
-                executable,
+                executable: Arc::clone(executable),
                 original: Arc::new(original),
             }),
         };

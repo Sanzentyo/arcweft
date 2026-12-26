@@ -466,7 +466,7 @@ fn pure_callable_source_late_abi_failure_cannot_publish_the_earlier_reserved_hel
     let plan = fixture();
     let mut bytes = encode(&plan);
     let second = {
-        let mut c = Cursor::new(&bytes, limits(&plan));
+        let mut c = Cursor::with_limits(&bytes, limits(&plan));
         c.header().unwrap();
         let row = c.helper(0).unwrap();
         let end = row.inputs.as_ptr() as usize + row.inputs.len();
@@ -508,12 +508,10 @@ fn pure_callable_source_encoding_rejects_capacity_without_touching_the_existing_
 fn pure_callable_source_work_exhaustion_stays_on_the_original_bank() {
     let plan = fixture();
     let bytes = encode(&plan);
-    let mut bank = TaskSemanticMeter::new(bytes.len() as u64 * 3 - 1, 1_000_000);
+    let mut bank = TaskSemanticMeter::new(3 * (bytes.len() as u64).div_ceil(32) - 1, 1_000_000);
     assert!(matches!(
         PreparedRuntimePureCallableSources::preflight(&bytes, limits(&plan), &mut bank),
-        Err(Error::Resource(
-            TaskSemanticEncodingError::SemanticWork { .. }
-        ))
+        Err(Error::Resource(TaskSemanticEncodingError::SemanticWork))
     ));
     assert!(PreparedRuntimePureCallableSources::preflight(&[], limits(&plan), &mut bank).is_err());
 }
@@ -581,8 +579,16 @@ fn pure_callable_sources_round_trip_every_physical_abi_receiver_and_optional_ide
         (P::Unsigned(U::U64), I::U64, O::U64),
         (P::Unsigned(U::U128), I::U128, O::U128),
         (P::Unsigned(U::USize), I::USize, O::USize),
-        (P::F32, I::F32, O::F32),
-        (P::F64, I::F64, O::F64),
+        (
+            P::Float(arcweft_primitives::float::FloatFormat::F32),
+            I::Float(arcweft_primitives::float::FloatFormat::F32),
+            O::Float(arcweft_primitives::float::FloatFormat::F32),
+        ),
+        (
+            P::Float(arcweft_primitives::float::FloatFormat::F64),
+            I::Float(arcweft_primitives::float::FloatFormat::F64),
+            O::Float(arcweft_primitives::float::FloatFormat::F64),
+        ),
         (P::Bool, I::Value, O::Bool),
         (P::Bool, I::Value, O::Value),
     ];
@@ -774,7 +780,7 @@ fn pure_callable_preflight_keeps_the_original_finite_bank_after_declaration_and_
     let bytes = encode(&plan);
     let (measured, _) = source(&plan);
     let prelude = measured.meter.totals().0;
-    let limit = prelude + bytes.len() as u64 * 3 - 1;
+    let limit = prelude + 3 * (bytes.len() as u64).div_ceil(32) - 1;
     let (mut source, _) = source_with_bank(&plan, TaskSemanticMeter::new(limit, 100_000_000));
     assert_eq!(source.meter.totals().0, prelude);
     assert!(matches!(

@@ -23,9 +23,7 @@ use crate::{
 use super::super::FinalSemanticAnalysisError;
 use super::super::{CheckedStyleEnvironmentTest, CheckedStyleTokenReference};
 
-#[path = "style/grammar.rs"]
 pub(super) mod grammar;
-#[path = "style/inference.rs"]
 mod inference;
 
 struct StyleTokenDeclaration {

@@ -8,10 +8,11 @@ use super::{
     PendingSyntaxDiagnostic, SourceRange, StyleEnvironmentComparison,
     StyleEnvironmentConditionIssue, StyleEnvironmentField, StyleSyntaxName, SyntaxEvent,
     SyntaxKind, SyntaxRole, bump_trivia_before, bump_until, emit_close_delimiter, emit_expression,
-    emit_missing_delimiter, emit_missing_name, emit_open_delimiter, emit_style_members,
+    emit_missing_name, emit_missing_punctuation_node, emit_open_delimiter, emit_style_members,
     emit_style_name, environment_clause_end, expected, find_matching_close,
     find_top_level_boundary, next_nontrivia, pending_name_range,
 };
+use crate::grammar::kinds::FixedPunctuation;
 
 pub(super) fn emit_environment_block(
     parser: &mut DocumentParser<'_, '_>,
@@ -53,7 +54,7 @@ pub(super) fn emit_environment_block(
         let at = parser.current_offset();
         parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
         parser.push(SyntaxEvent::MissingToken {
-            expected: expected(SyntaxKind::PunctuationToken),
+            expected: FixedPunctuation::OPEN_BRACE.expected(),
             at,
         });
         parser.finish();
@@ -83,11 +84,15 @@ fn emit_environment_condition(
             .current()
             .expect("environment condition open")
             .range();
-        emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+        emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
         PendingStylePunctuation::Authored(source)
     } else {
         let at = parser.current_offset();
-        emit_missing_delimiter(parser, SyntaxKind::OpenParenNode, SyntaxRole::OpenDelimiter);
+        emit_missing_punctuation_node(
+            parser,
+            FixedPunctuation::OPEN_PAREN,
+            SyntaxRole::OpenDelimiter,
+        );
         parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
             "syntax.style.environment_condition",
             SourceRange::new(at, at),
@@ -116,8 +121,7 @@ fn emit_environment_condition(
             .range();
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseParenNode,
-            ")",
+            FixedPunctuation::CLOSE_PAREN,
             "syntax.style.environment_condition_close",
         );
         PendingStylePunctuation::Authored(source)
@@ -125,8 +129,7 @@ fn emit_environment_condition(
         let at = parser.current_offset();
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseParenNode,
-            ")",
+            FixedPunctuation::CLOSE_PAREN,
             "syntax.style.environment_condition_close",
         );
         PendingStylePunctuation::Missing(SourceRange::new(at, at))
@@ -346,11 +349,13 @@ fn emit_missing_environment_comparison(
     parser: &mut DocumentParser<'_, '_>,
 ) -> PendingStyleEnvironmentComparison {
     let at = parser.current_offset();
-    emit_missing_delimiter(
-        parser,
-        SyntaxKind::MissingTokenNode,
-        SyntaxRole::Recovery(0),
-    );
+    // Several comparison operators are valid here.
+    parser.start(SyntaxKind::MissingTokenNode, SyntaxRole::Recovery(0));
+    parser.push(SyntaxEvent::MissingToken {
+        expected: expected(SyntaxKind::PunctuationToken),
+        at,
+    });
+    parser.finish();
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
         "syntax.style.environment_comparison",
         SourceRange::new(at, at),
@@ -366,7 +371,7 @@ fn emit_environment_body(
     enclosing_close: usize,
 ) -> PendingStyleBodyProjection {
     parser.start(SyntaxKind::StyleBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let end = find_matching_close(parser, parser.cursor(), "{")
         .unwrap_or(enclosing_close)
         .min(enclosing_close);
@@ -377,8 +382,7 @@ fn emit_environment_body(
     let closed = parser.at("}");
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.style.environment_body_close",
     );
     parser.finish();

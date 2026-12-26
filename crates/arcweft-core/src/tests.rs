@@ -158,12 +158,9 @@ pub(crate) fn task_spec(
     request: crate::task::HostTaskRequest,
 ) -> crate::task::TaskSpec {
     use crate::task::*;
-    let arguments = request.runtime_values().collect::<Vec<_>>();
-    let arguments = crate::entry::schema::canonical_runtime_value_view_digest(
-        crate::value::RuntimeValueView::Tuple(crate::value::RuntimeTupleView::Borrowed(&arguments)),
-        4096,
-    )
-    .expect("fixture request arguments encode");
+    let arguments =
+        crate::entry::schema::canonical_runtime_tuple_digest(request.runtime_values(), 4096)
+            .expect("fixture request arguments encode");
     let producer = NeedProducerSpec::new(
         NeedProducerFamily::HostAdapterTask,
         NeedProducerContractDigest::from_bytes([1; 32]),

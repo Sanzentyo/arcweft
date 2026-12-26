@@ -94,8 +94,8 @@ pub(super) fn payload_matches(
     };
     let Some(contract_recovery) = contracts_match(
         attached.contracts(),
-        function.requires(),
-        function.ensures(),
+        function.requires().iter().copied(),
+        function.ensures().iter().copied(),
         function.effect_clauses(),
         function.requires_scope(),
         function.ensures_scope(),

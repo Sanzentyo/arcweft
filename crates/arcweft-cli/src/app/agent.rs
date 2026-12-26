@@ -5,11 +5,8 @@ use super::local_embedding::{
     local_hash_query_embedding,
 };
 use super::project::ProfileOptions;
-use super::runtime::options::{
-    CliRuntimeExecutorTier, CliRuntimeMathBackend, CliRuntimePureBackend, CliRuntimePureWorkers,
-    CliRuntimeStepMode,
-};
-use super::runtime::parse::{parse_runtime_binding_arg, parse_runtime_pure_workers};
+use super::runtime::options::CliRuntimeStepMode;
+use super::runtime::parse::parse_runtime_binding_arg;
 use super::shared::print_json;
 use arcweft_agent_protocol::{
     artifact::RequiredEntity,
@@ -39,7 +36,7 @@ use arcweft_debug_model::{
     embedding::EmbeddingModelDescriptor,
     event::{DebugEvent, DebugEventKind},
     graph::{DebugGraphEdge, DebugGraphSymbol},
-    rag::{RagContextItem, RagContextPack, RagQuery, SearchChannel, SearchHit},
+    rag::{RagContextItem, RagContextPack, RagQuery, SearchChannel},
     script::{DebugScriptRun, DebugScriptRunFinish, DebugScriptRunOutcome},
     session::{DebugSession, DebugSessionStatus},
     sink::DebugEventSink,
@@ -48,10 +45,9 @@ use arcweft_debug_model::{
 use arcweft_debug_sqlite::store::DebugStore;
 use arcweft_id::PublicId as SemaPublicId;
 use arcweft_lang_sema::{
-    project_index::{EntitySymbol, ProjectCallableSymbol, ProjectSemanticIndex, SemanticHash},
-    types::{EntityKind, EntityType, TypeKind},
+    project_index::{EntitySymbol, ProjectCallableSymbol, ProjectSemanticIndex},
+    types::TypeKind,
 };
-use arcweft_rag::fusion::{FusionConfig, reciprocal_rank_fusion};
 use arcweft_runtime_host::NativeAdapterRegistrar;
 use arcweft_source::SourceAnchor;
 use clap::{Args, ValueEnum};
@@ -63,10 +59,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, path::Path};
 
 #[cfg(feature = "native-capture")]
-use super::project::{
-    load_and_check_selection, native_host_policy_for_selection, resolve_source_selection,
-};
+use super::project::{load_and_check_selection, resolve_source_selection};
 
+#[cfg(feature = "native-capture")]
+use arcweft_agent_protocol::image::AgentImageScope;
 #[cfg(feature = "native-capture")]
 use arcweft_core::engine::FlowFiberStatus;
 #[cfg(feature = "native-capture")]
@@ -78,26 +74,41 @@ const AGENT_DEBUG_RUNTIME_STALE_AFTER_MILLIS: i64 = 24 * 60 * 60 * 1000;
 const AGENT_DEBUG_RUNTIME_STALE_REASON: &str = "runtime_session_start";
 
 #[derive(Args, Clone, Debug)]
+pub(super) struct AgentObserveArgs {
+    #[command(flatten)]
+    options: AgentObserveOptions,
+    #[arg(long, group = "capture_scope", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    view: Option<String>,
+    #[arg(long, group = "capture_scope", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    layer: Option<String>,
+    #[arg(long, group = "capture_scope", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    object: Option<String>,
+}
+
+#[cfg(feature = "native-capture")]
+impl AgentObserveArgs {
+    fn into_options(self) -> AgentObserveOptions {
+        let scope = match (self.view, self.layer, self.object) {
+            (None, None, None) => AgentImageScope::Viewport,
+            (Some(id), None, None) => AgentImageScope::View { id },
+            (None, Some(id), None) => AgentImageScope::Layer { id },
+            (None, None, Some(id)) => AgentImageScope::Object { id },
+            _ => unreachable!("clap enforces the exclusive capture scope group"),
+        };
+        AgentObserveOptions {
+            scope,
+            ..self.options
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
 pub(super) struct AgentObserveOptions {
     path: Option<PathBuf>,
     #[command(flatten)]
     profile: ProfileOptions,
     #[arg(long)]
     entry: Option<String>,
-    #[arg(long, value_enum, default_value_t = CliRuntimeExecutorTier::BytecodeVm)]
-    executor: CliRuntimeExecutorTier,
-    #[arg(long, value_enum)]
-    pure_backend: Option<CliRuntimePureBackend>,
-    #[arg(long, value_parser = parse_runtime_pure_workers)]
-    pure_workers: Option<CliRuntimePureWorkers>,
-    #[arg(long)]
-    pure_batch_min_len: Option<usize>,
-    #[arg(long)]
-    pure_object_artifacts: bool,
-    #[arg(long, value_enum)]
-    math_backend: Option<CliRuntimeMathBackend>,
-    #[arg(long)]
-    math_wgpu_min_elements: Option<usize>,
     #[arg(long, default_value_t = 8)]
     steps: usize,
     #[arg(long = "capture-step")]
@@ -116,12 +127,9 @@ pub(super) struct AgentObserveOptions {
     image: Option<AgentObserveImageKind>,
     #[arg(long, value_enum)]
     capture: Option<AgentObserveCaptureKind>,
-    #[arg(long)]
-    layer: Option<String>,
-    #[arg(long, conflicts_with_all = ["layer", "object"])]
-    view: Option<String>,
-    #[arg(long)]
-    object: Option<String>,
+    #[cfg(feature = "native-capture")]
+    #[arg(skip)]
+    scope: AgentImageScope,
     #[arg(long)]
     page: Option<usize>,
     #[arg(long = "capture-time")]
@@ -149,20 +157,6 @@ pub(super) struct AgentHitTestOptions {
     profile: ProfileOptions,
     #[arg(long)]
     entry: Option<String>,
-    #[arg(long, value_enum, default_value_t = CliRuntimeExecutorTier::BytecodeVm)]
-    executor: CliRuntimeExecutorTier,
-    #[arg(long, value_enum)]
-    pure_backend: Option<CliRuntimePureBackend>,
-    #[arg(long, value_parser = parse_runtime_pure_workers)]
-    pure_workers: Option<CliRuntimePureWorkers>,
-    #[arg(long)]
-    pure_batch_min_len: Option<usize>,
-    #[arg(long)]
-    pure_object_artifacts: bool,
-    #[arg(long, value_enum)]
-    math_backend: Option<CliRuntimeMathBackend>,
-    #[arg(long)]
-    math_wgpu_min_elements: Option<usize>,
     #[arg(long, default_value_t = 8)]
     steps: usize,
     #[arg(long = "capture-step")]
@@ -210,27 +204,6 @@ pub(super) struct AgentReplOptions {
     #[cfg(feature = "native-capture")]
     #[arg(long)]
     entry: Option<String>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum, default_value_t = CliRuntimeExecutorTier::BytecodeVm)]
-    executor: CliRuntimeExecutorTier,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum)]
-    pure_backend: Option<CliRuntimePureBackend>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_parser = parse_runtime_pure_workers)]
-    pure_workers: Option<CliRuntimePureWorkers>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    pure_batch_min_len: Option<usize>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    pure_object_artifacts: bool,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum)]
-    math_backend: Option<CliRuntimeMathBackend>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    math_wgpu_min_elements: Option<usize>,
     #[cfg(feature = "native-capture")]
     #[arg(long, default_value_t = 1)]
     steps: usize,
@@ -381,27 +354,6 @@ pub(super) struct AgentScriptRunOptions {
     #[arg(long)]
     entry: Option<String>,
     #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum, default_value_t = CliRuntimeExecutorTier::BytecodeVm)]
-    executor: CliRuntimeExecutorTier,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum)]
-    pure_backend: Option<CliRuntimePureBackend>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_parser = parse_runtime_pure_workers)]
-    pure_workers: Option<CliRuntimePureWorkers>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    pure_batch_min_len: Option<usize>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    pure_object_artifacts: bool,
-    #[cfg(feature = "native-capture")]
-    #[arg(long, value_enum)]
-    math_backend: Option<CliRuntimeMathBackend>,
-    #[cfg(feature = "native-capture")]
-    #[arg(long)]
-    math_wgpu_min_elements: Option<usize>,
-    #[cfg(feature = "native-capture")]
     #[arg(long = "native-steps", default_value_t = 8)]
     native_steps: usize,
     #[cfg(feature = "native-capture")]
@@ -506,6 +458,8 @@ enum AgentObserveMcpFormat {
     ToolResult,
 }
 
+#[cfg(all(test, feature = "native-capture"))]
+mod mcp_fixture;
 #[cfg(feature = "native-capture")]
 mod mcp_stdio;
 #[cfg(feature = "native-capture")]
@@ -547,49 +501,37 @@ mod script;
 use rag::agent_rag_command;
 use rag::source_index::parse_agent_privacy_class;
 use script::{
-    AgentScriptTraceReport, agent_script_command, agent_trace_kind_name,
-    parse_agent_script_signal_arg, parse_agent_script_state_arg,
-    read_and_validate_agent_trace_records, validate_agent_trace,
+    agent_script_command, agent_trace_kind_name, parse_agent_script_signal_arg,
+    parse_agent_script_state_arg,
 };
 
 #[cfg(test)]
 mod tests {
-    use super::rag::{AgentRagCandidate, agent_trace_rag_pack_from_candidates};
+    use super::rag::{
+        AgentRagQueryConfig, AgentRagQueryResult, RagCandidate, persist_agent_rag_query_result,
+    };
     use super::*;
 
     fn test_hash(value: &str) -> StableHash {
         StableHash::new(format!("blake3:{value}")).expect("test hash is nonempty")
     }
 
-    fn test_rag_options() -> AgentRagQueryOptions {
-        AgentRagQueryOptions {
-            trace: None,
-            source: vec![PathBuf::from("test.arcw")],
-            query: "alpha".to_owned(),
+    fn config() -> AgentRagQueryConfig {
+        AgentRagQueryConfig {
             roots: Vec::new(),
             graph_depth: 1,
             limit: 2,
             max_context_bytes: 4096,
             max_privacy: PrivacyClass::Project,
-            debug_db: None,
-            local_embedding: false,
-            local_embedding_model_id: DEFAULT_LOCAL_EMBEDDING_MODEL_ID.to_owned(),
-            local_embedding_model_revision: DEFAULT_LOCAL_EMBEDDING_MODEL_REVISION.to_owned(),
-            local_embedding_dimensions: DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
-            json: true,
+            local_embedding: None,
         }
     }
 
-    fn test_rag_query() -> RagQuery {
-        RagQuery {
-            query_id: "query.test".to_owned(),
-            text: "alpha".to_owned(),
-            program_hash: test_hash("program"),
-            roots: Vec::new(),
-            graph_depth: 1,
-            limit: 2,
-            max_context_bytes: 4096,
-        }
+    fn select(config: AgentRagQueryConfig, candidates: &[RagCandidate]) -> RagContextPack {
+        config
+            .execute("alpha", &[], None, candidates.to_vec())
+            .unwrap()
+            .pack
     }
 
     fn test_chunk(
@@ -614,11 +556,8 @@ mod tests {
         }
     }
 
-    fn test_candidate(chunk: DebugChunk) -> AgentRagCandidate {
-        AgentRagCandidate {
-            chunk,
-            preferred_channel: SearchChannel::Lexical,
-        }
+    fn test_candidate(chunk: DebugChunk) -> RagCandidate {
+        RagCandidate::new(chunk, SearchChannel::Lexical)
     }
 
     fn item_ids(pack: &RagContextPack) -> Vec<&str> {
@@ -626,6 +565,39 @@ mod tests {
             .iter()
             .map(|item| item.chunk_id.as_str())
             .collect()
+    }
+
+    #[test]
+    fn entity_and_graph_matches_require_stable_identifiers() {
+        let root = AgentPublicId::new("choice.listen").unwrap();
+        let mut referenced = test_chunk("choice.listen_more", None, None);
+        referenced.title = "alpha".to_owned();
+        referenced.body = format!("alpha {}", root.as_str());
+        let mut declared = test_chunk("other", None, None);
+        declared.title.clone_from(&referenced.title);
+        declared.body.clone_from(&referenced.body);
+        declared.entity_ids.push(root.clone());
+        let candidates = [test_candidate(referenced), test_candidate(declared)];
+        let pack = select(
+            AgentRagQueryConfig {
+                roots: vec![root],
+                ..config()
+            },
+            &candidates,
+        );
+        assert_eq!(item_ids(&pack), ["other", "choice.listen_more"]);
+        assert_eq!(
+            pack.items[0].channels,
+            BTreeSet::from([
+                SearchChannel::Lexical,
+                SearchChannel::Graph,
+                SearchChannel::ExactEntity,
+            ])
+        );
+        assert_eq!(
+            pack.items[1].channels,
+            BTreeSet::from([SearchChannel::Lexical])
+        );
     }
 
     #[test]
@@ -648,13 +620,86 @@ mod tests {
             )),
         ];
 
-        let pack = agent_trace_rag_pack_from_candidates(
-            &test_rag_options(),
-            test_rag_query(),
-            &candidates,
-        );
+        let pack = select(config(), &candidates);
 
         assert_eq!(item_ids(&pack), vec!["chunk:a", "chunk:c"]);
+    }
+
+    #[test]
+    fn persisted_queries_with_distinct_graph_roots_do_not_overwrite_each_other() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("query.sqlite3");
+        let candidates = ["first", "second"].map(|id| test_candidate(test_chunk(id, None, None)));
+        let queries = ["first", "second"].map(|root| {
+            let options = AgentRagQueryConfig {
+                roots: vec![AgentPublicId::new(root).unwrap()],
+                limit: 1,
+                ..config()
+            };
+            let pack = select(options, &candidates);
+            assert_eq!(item_ids(&pack), [root]);
+            let result = AgentRagQueryResult {
+                pack,
+                candidates: candidates.to_vec(),
+                source_indexes: Vec::new(),
+            };
+            persist_agent_rag_query_result(&path, &result, "cli").unwrap();
+            result.pack
+        });
+        assert_ne!(queries[0].query.query_id, queries[1].query.query_id);
+        let store = DebugStore::open(&path).unwrap();
+        for expected in queries {
+            let audit = store
+                .rag_query_audit_with_max_privacy(&expected.query.query_id, PrivacyClass::Project)
+                .unwrap();
+            assert_eq!(audit.pack.query, expected.query);
+            assert_eq!(audit.pack.items, expected.items);
+        }
+    }
+
+    #[test]
+    fn overlapping_providers_contribute_once_per_channel_and_cannot_lower_privacy() {
+        let original = test_candidate(test_chunk("same", None, None));
+        let mut vector = original.clone();
+        vector.record_score(SearchChannel::Vector, 0.9);
+        let both = select(config(), &[original.clone(), vector.clone()]);
+        assert_eq!(both.items.len(), 1);
+        assert_eq!(
+            both.items[0].channels,
+            BTreeSet::from([SearchChannel::Lexical, SearchChannel::Vector])
+        );
+        let duplicate = select(
+            config(),
+            &[original.clone(), vector.clone(), vector.clone()],
+        );
+        assert_eq!(duplicate, both);
+        vector.chunk.privacy = PrivacyClass::Secret;
+        assert!(select(config(), &[original, vector]).items.is_empty());
+    }
+
+    #[test]
+    fn context_uses_the_provider_score_and_limits_utf8_after_privacy_filtering() {
+        let mut internal = test_candidate(test_chunk("internal", None, None));
+        internal.chunk.privacy = PrivacyClass::Secret;
+        let mut visible = test_candidate(test_chunk("visible", None, None));
+        visible.chunk.body = "あいう".to_owned();
+        visible.record_score(SearchChannel::Vector, 0.9);
+        let candidates = [internal, visible];
+        let pack = select(
+            AgentRagQueryConfig {
+                max_context_bytes: 5,
+                ..config()
+            },
+            &candidates,
+        );
+        assert_eq!(item_ids(&pack), ["visible"]);
+        assert_eq!(
+            pack.items[0].channels,
+            BTreeSet::from([SearchChannel::Vector])
+        );
+        assert_eq!(pack.items[0].body, "あ");
+        assert_eq!(pack.items[0].body_prefix(2), "");
+        assert!(pack.truncated);
     }
 
     #[test]
@@ -689,11 +734,7 @@ mod tests {
             )),
         ];
 
-        let pack = agent_trace_rag_pack_from_candidates(
-            &test_rag_options(),
-            test_rag_query(),
-            &candidates,
-        );
+        let pack = select(config(), &candidates);
 
         assert_eq!(item_ids(&pack), vec!["chunk:a", "chunk:c"]);
     }

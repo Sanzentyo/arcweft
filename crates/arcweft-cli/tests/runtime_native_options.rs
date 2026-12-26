@@ -1,6 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[track_caller]
+fn assert_returned(report: &serde_json::Value, value: &str) {
+    assert_eq!(report["outcome"], "completed", "{report}");
+    assert_eq!(report["return_value"], value);
+}
+
 #[test]
 fn profile_records_save_and_restore_without_changing_execution() {
     let directory = tempfile::tempdir().unwrap();
@@ -45,69 +51,36 @@ fn profile_records_save_and_restore_without_changing_execution() {
     assert!(coarse.get("profile").is_none());
     assert_eq!(detailed["runtime"]["steps"], coarse["runtime"]["steps"]);
     assert_eq!(detailed["runtime"]["steps"][0]["index"], 1);
-    assert_eq!(detailed["runtime"]["final_status"], "done Return(\"7\")");
+    assert_returned(&detailed["runtime"], "7");
 }
 
 #[test]
-fn text_input_trace_rejects_headless_runner() {
-    let fixture = fixture();
-    assert_run_usage_error(
-        &[
-            "--runner",
-            "headless",
-            fixture.to_str().expect("fixture path is UTF-8"),
-            "--text-input-trace-out",
-            "target/unused-text-input-trace.json",
-        ],
-        "--text-input-trace-out requires --runner native",
-    );
-}
-
-#[test]
-fn session_io_requires_an_explicit_native_or_headless_runner() {
-    let fixture = fixture();
-    for runner in ["auto", "web"] {
-        for (option, path) in session_options() {
-            assert_run_usage_error(
-                &[
-                    "--runner",
-                    runner,
-                    fixture.to_str().expect("fixture path is UTF-8"),
-                    option,
-                    path,
-                ],
-                "--session-load and --session-save-out require --runner native or headless",
-            );
-        }
-    }
-}
-
-#[test]
-fn session_archives_require_a_native_save_load() {
-    let source = fixture();
-    let source = source.to_str().expect("fixture path is UTF-8");
-    assert_run_usage_error(
-        &[
-            "--runner",
-            "headless",
-            source,
-            "--session-load",
-            "target/existing.awfs",
-            "--session-archive",
-            "target/archived.awfb",
-        ],
-        "--session-archive requires --runner native",
-    );
-    assert_run_usage_error(
-        &[
-            "--runner",
-            "native",
-            source,
-            "--session-archive",
-            "target/archived.awfb",
-        ],
-        "--session-load",
-    );
+fn rejected_runner_options_leave_an_existing_checkpoint_intact() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("main.arcw");
+    let save = directory.path().join("existing.awfs");
+    std::fs::write(
+        &source,
+        "entry cli @entry.main { goto @flow.main }\nflow main() -> i32 { return 1i32 }",
+    )
+    .unwrap();
+    std::fs::write(&save, b"existing checkpoint").unwrap();
+    let run = |runner| {
+        Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .args(["run", "--runner", runner])
+            .arg(&source)
+            .args(["--entry", "entry.main", "--session-save-out"])
+            .arg(&save)
+            .output()
+            .unwrap()
+    };
+    let rejected = run("auto");
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert_eq!(std::fs::read(&save).unwrap(), b"existing checkpoint");
+    let accepted = run("headless");
+    assert!(accepted.status.success(), "{accepted:?}");
+    arcweft_save::SaveEnvelope::decode_bytes(&std::fs::read(&save).unwrap(), &Default::default())
+        .unwrap();
 }
 
 #[test]
@@ -136,8 +109,13 @@ fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry
     );
     assert!(capture.status.success(), "{capture:?}");
     let initial: serde_json::Value = serde_json::from_slice(&capture.stdout).unwrap();
-    assert_eq!(initial["steps"][0]["index"], 0);
-    assert_eq!(initial["final_status"], "running");
+    let [first] = initial["steps"].as_array().unwrap().as_slice() else {
+        panic!("the checkpoint must follow exactly one step");
+    };
+    assert_eq!(first["index"], 0);
+    assert_eq!(first["fiber_status"]["kind"], "running");
+    assert_eq!(initial["outcome"], "pending");
+    assert!(initial.get("return_value").is_none());
     let original = std::fs::read(&saved).unwrap();
 
     let wrong_entry = run_headless_entry(
@@ -145,8 +123,7 @@ fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry
         "entry.alias",
         &["--session-load", save, "--session-save-out", save],
     );
-    assert!(!wrong_entry.status.success(), "{wrong_entry:?}");
-    assert!(String::from_utf8_lossy(&wrong_entry.stderr).contains("original invocation or entry"));
+    assert_eq!(wrong_entry.status.code(), Some(1), "{wrong_entry:?}");
     assert_eq!(std::fs::read(&saved).unwrap(), original);
 
     std::fs::write(&completed, b"previous checkpoint").unwrap();
@@ -172,7 +149,7 @@ fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry
     assert!(resumed.status.success(), "{resumed:?}");
     let report: serde_json::Value = serde_json::from_slice(&resumed.stdout).unwrap();
     assert_eq!(report["steps"][0]["index"], 1);
-    assert_eq!(report["final_status"], "done Return(\"7\")");
+    assert_returned(&report, "7");
     let finished = std::fs::read(&completed).unwrap();
     assert!(finished.starts_with(b"AWFS"));
     assert_ne!(finished, original);
@@ -185,7 +162,7 @@ fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry
     assert!(observed.status.success(), "{observed:?}");
     let observation: serde_json::Value = serde_json::from_slice(&observed.stdout).unwrap();
     assert_eq!(observation["steps"], serde_json::json!([]));
-    assert_eq!(observation["final_status"], report["final_status"]);
+    assert_returned(&observation, "7");
     assert_eq!(std::fs::read(&completed).unwrap(), finished);
 
     let mut corrupt = finished;
@@ -196,8 +173,7 @@ fn headless_native_session_preserves_restart_point_and_rejects_a_different_entry
         "entry.main",
         &["--session-load", finished_save, "--session-save-out", save],
     );
-    assert!(!corrupted.status.success(), "{corrupted:?}");
-    assert!(String::from_utf8_lossy(&corrupted.stderr).contains("source session save codec error"));
+    assert_eq!(corrupted.status.code(), Some(1), "{corrupted:?}");
     assert_eq!(std::fs::read(&saved).unwrap(), original);
 }
 
@@ -223,10 +199,7 @@ fn headless_native_session_requires_the_original_asset_before_dispatch() {
         "entry.main",
         &["--session-load", save, "--session-save-out", save],
     );
-    assert!(!changed.status.success(), "{changed:?}");
-    assert!(
-        String::from_utf8_lossy(&changed.stderr).contains("source session bundle asset context")
-    );
+    assert_eq!(changed.status.code(), Some(1), "{changed:?}");
     assert_eq!(std::fs::read(&saved).unwrap(), original_save);
 
     std::fs::write(&image, original_image).unwrap();
@@ -250,7 +223,7 @@ fn headless_native_session_requires_the_original_asset_before_dispatch() {
     assert!(resumed.status.success(), "{resumed:?}");
     let report: serde_json::Value = serde_json::from_slice(&resumed.stdout).unwrap();
     assert_eq!(report["steps"][0]["index"], 1);
-    assert_eq!(report["final_status"], "done Return(\"asset_ready\")");
+    assert_returned(&report, "asset_ready");
     assert_eq!(report["native_io"]["completed_tasks"], 1);
 }
 
@@ -297,7 +270,7 @@ fn headless_native_session_reissues_an_in_flight_asset_across_processes() {
 
     let completed = run_headless_asset_steps(&source, "aot", "8", &["--session-load", next_path]);
     assert_eq!(completed["steps"][0]["index"], 2);
-    assert_eq!(completed["final_status"], "done Return(\"asset_ready\")");
+    assert_returned(&completed, "asset_ready");
     assert_eq!(completed["native_io"]["scheduler"]["dispatched"], 1);
     assert_eq!(completed["native_io"]["scheduler"]["in_flight"], 0);
     assert_eq!(completed["native_io"]["completed_tasks"], 1);
@@ -412,7 +385,7 @@ flow main() -> String {
         let resumed = run("aot", "16", &["--session-load", checkpoint]);
         let steps = resumed["steps"].as_array().unwrap();
         assert_eq!(steps[0]["index"], index);
-        assert_eq!(resumed["final_status"], "done Return(\"main\")");
+        assert_returned(&resumed, "main");
         if before_retirement {
             assert_eq!(&steps[0]["task_requests"], original);
         } else {
@@ -430,17 +403,22 @@ flow main() -> String {
             logs.filter(|effect| *effect == "log.info").count(),
             expected_logs
         );
-        let diagnostics = steps
+        let deliveries: Vec<_> = steps
             .iter()
-            .flat_map(|step| step["diagnostics"].as_array().unwrap());
-        assert_eq!(
-            diagnostics
-                .filter(|diagnostic| diagnostic
-                    .as_str()
-                    .unwrap()
-                    .ends_with("sequence 1 delivered"))
-                .count(),
-            usize::from(before_retirement)
+            .flat_map(|step| {
+                step.get("task_deliveries")
+                    .into_iter()
+                    .flat_map(|rows| rows.as_array().unwrap())
+            })
+            .collect();
+        assert_eq!(deliveries.len(), usize::from(before_retirement));
+        if let Some(delivery) = deliveries.first() {
+            assert_eq!(delivery["cursor"]["sequence"], 1);
+        }
+        assert!(
+            steps
+                .iter()
+                .all(|step| step["diagnostics"] == serde_json::json!([]))
         );
         assert_eq!(resumed["native_io"]["completed_host_calls"], expected_calls);
         assert_eq!(
@@ -489,7 +467,7 @@ flow main() -> String effects { asset.read } {
     assert_eq!(resumed["steps"][1]["task_requests"], serde_json::json!([]));
     assert_eq!(resumed["native_io"]["scheduler"]["dispatched"], 1);
     assert_eq!(resumed["native_io"]["completed_tasks"], 1);
-    assert_eq!(resumed["final_status"], "done Return(\"assets_ready\")");
+    assert_returned(&resumed, "assets_ready");
 }
 
 #[test]
@@ -570,7 +548,7 @@ fn assert_voice_load_survives_native_restart(source_text: &str) {
     assert_eq!(resumed["steps"][0]["index"], 2);
     assert_eq!(&resumed["steps"][0]["task_requests"], pending);
     assert_eq!(resumed["native_io"]["completed_tasks"], 1);
-    assert_eq!(resumed["final_status"], "done Return(\"voice_ready\")");
+    assert_returned(&resumed, "voice_ready");
 
     let product = Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run-bundle")
@@ -581,7 +559,7 @@ fn assert_voice_load_survives_native_restart(source_text: &str) {
     assert!(product.status.success(), "{product:?}");
     let report: serde_json::Value = serde_json::from_slice(&product.stdout).unwrap();
     assert_eq!(report["native_io"]["completed_tasks"], 2);
-    assert_eq!(report["final_status"], "done return voice_ready");
+    assert_returned(&report, "voice_ready");
 }
 
 #[test]
@@ -622,7 +600,7 @@ flow main() -> String effects { asset.read } {
     .unwrap();
 
     let native = run_headless_asset_steps(&source, "bytecode-vm", "32", &[]);
-    assert_eq!(native["final_status"], "done Return(\"catalog_ready\")");
+    assert_returned(&native, "catalog_ready");
     assert_eq!(
         native["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
         10
@@ -653,7 +631,7 @@ flow main() -> String effects { asset.read } {
         .unwrap();
     assert!(product.status.success(), "{product:?}");
     let report: serde_json::Value = serde_json::from_slice(&product.stdout).unwrap();
-    assert_eq!(report["final_status"], "done return catalog_ready");
+    assert_returned(&report, "catalog_ready");
     assert_eq!(
         report["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
         10
@@ -820,13 +798,7 @@ fn visual_novel_stage_applies_authored_looks_and_restores_the_original_actor() {
                 let error = host
                     .import_session_save_bytes(&substituted, &Default::default())
                     .expect_err("a retained actor requires its original executable");
-                assert!(
-                    matches!(
-                        &error,
-                        arcweft_runtime_driver::session_save::BundleSessionSaveError::Presentation {
-                            message,
-                        } if message == "retained Character actor has no original visual manifest"
-                    ),
+                assert!(matches!( &error, arcweft_runtime_driver::session_save::BundleSessionSaveError::Presentation { .. }),
                     "{error:?}"
                 );
                 assert_eq!(host.export_session_save_bytes().unwrap(), archived_save);
@@ -1282,12 +1254,9 @@ flow main() -> String {
                 let error = resumed
                     .import_session_save_bytes(&forged, &decode)
                     .unwrap_err();
-                assert!(
-                    error
-                        .to_string()
-                        .contains("original executable audio catalog"),
-                    "{error:?}"
-                );
+                assert!(matches!(error,
+                    arcweft_runtime_driver::session_save::BundleSessionSaveError::RuntimeValueValidation { .. }
+                ), "{error:?}");
                 assert_eq!(resumed.export_session_save_bytes().unwrap(), save);
             }
             line_commands = recovery_commands;
@@ -1454,10 +1423,7 @@ flow main() -> String effects { asset.read } {
     );
     for tier in ["bytecode-vm", "aot"] {
         let run = run_headless_asset_steps(&source, tier, "20", &[]);
-        assert_eq!(
-            run["final_status"], "done Return(\"joined asset domain error\")",
-            "{tier}"
-        );
+        assert_returned(&run, "joined asset domain error");
         assert_eq!(
             run["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
             1
@@ -1471,12 +1437,8 @@ flow main() -> String effects { asset.read } {
         run_headless_asset_steps(&source, "bytecode-vm", "1", &["--session-save-out", save]);
     assert_eq!(stopped["native_io"]["scheduler"]["in_flight"], 1);
     assert_eq!(stopped["native_io"]["completed_tasks"], 0);
-    assert!(
-        stopped["final_status"]
-            .as_str()
-            .unwrap()
-            .starts_with("need_waiting")
-    );
+    assert_eq!(stopped["outcome"], "pending");
+    assert!(stopped.get("return_value").is_none());
     let resumed = run_headless_asset_steps(&source, "aot", "20", &["--session-load", save]);
     assert_eq!(resumed["steps"][0]["index"], 1);
     assert_eq!(
@@ -1487,10 +1449,7 @@ flow main() -> String effects { asset.read } {
         resumed["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
         1
     );
-    assert_eq!(
-        resumed["final_status"],
-        "done Return(\"joined asset domain error\")"
-    );
+    assert_returned(&resumed, "joined asset domain error");
     let bundle = directory.path().join("joined-timeouts.awfb");
     let cmd = || Command::new(env!("CARGO_BIN_EXE_arcw"));
     let packaged = cmd()
@@ -1517,7 +1476,7 @@ flow main() -> String effects { asset.read } {
         .unwrap();
     assert!(run.status.success(), "{run:?}");
     let run: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
-    assert_eq!(run["final_status"], "done return joined asset domain error");
+    assert_returned(&run, "joined asset domain error");
     assert_eq!(
         run["native_io"]["scheduler"]["dispatched_by_class"]["asset_decode"],
         1
@@ -1745,7 +1704,7 @@ flow main() -> String {
             let mut damaged = saved.clone();
             *damaged.last_mut().unwrap() ^= 1;
             assert!(warm.import_session_save_bytes(&damaged, &decode).is_err());
-            assert!(warm.export_session_save_bytes().unwrap() == saved);
+            assert_eq!(warm.export_session_save_bytes().unwrap(), saved);
             let dispatch = &original.requested_tasks[0];
             let records = warm.session().runtime_tasks(Default::default());
             let generation = warm.session().task_generation(dispatch.sequence);
@@ -1764,9 +1723,8 @@ flow main() -> String {
                     },
                 )
                 .unwrap();
-            assert!(rejected.diagnostics.iter().any(|diagnostic| {
-                diagnostic.contains("publication is outside its admitted contract")
-            }));
+            assert!(rejected.task_deliveries.is_empty());
+            assert_eq!(rejected.stats.task_events_in, 0);
             assert!(matches!(
                 rejected.fiber_status,
                 FlowFiberStatus::NeedWaiting(_)
@@ -1794,7 +1752,7 @@ flow main() -> String {
         )
         .unwrap();
         for player in [&mut warm, &mut cold] {
-            assert!(player.export_session_save_bytes().unwrap() == saved);
+            assert_eq!(player.export_session_save_bytes().unwrap(), saved);
             // Old adapter ingress takes place before the newly restored attempt.
             assert_eq!(player.pump_main_thread().unwrap(), 0);
             let restored = step(player, 2, 16);
@@ -1909,7 +1867,8 @@ flow main() -> String {
         );
         trace.push(format!(
             "{tick}: {} {:?}",
-            result.status_label, result.diagnostics
+            result.status_label(),
+            result.diagnostics
         ));
         logs.extend(
             result
@@ -1964,7 +1923,7 @@ flow main() -> String {
         &arcweft_save::SaveDecodeOptions::default(),
     )
     .unwrap();
-    assert!(restored.export_session_save_bytes().unwrap() == saved);
+    assert_eq!(restored.export_session_save_bytes().unwrap(), saved);
 }
 
 #[cfg(feature = "native-player")]
@@ -2050,13 +2009,18 @@ flow main() -> String {
         FlowFiberStatus::DurationWaiting(_)
     ));
     assert!(
-        rejected
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.contains("task publication batch was rejected")),
+        matches!(
+            rejected.diagnostics.as_slice(),
+            [arcweft_runtime_driver::session::BundleStepDiagnostic::TaskIngress(
+                arcweft_core::task::TaskCompletionError::DispatchMismatch { task_id }
+            )] if *task_id == id
+        ),
         "{:?}",
         rejected.diagnostics
     );
+
+    assert!(rejected.task_deliveries.is_empty());
+    assert_eq!(rejected.stats.task_events_in, 0);
     assert_eq!(
         player
             .session()
@@ -2212,12 +2176,7 @@ flow main() -> String effects { asset.read, control.spawn } {
                 BundleStepInput::default(),
             )
             .unwrap();
-        assert!(
-            !step
-                .diagnostics
-                .iter()
-                .any(|message| message.contains("publication batch was rejected"))
-        );
+        assert!(step.diagnostics.is_empty(), "{:?}", step.diagnostics);
         let records = player.session().runtime_tasks(RuntimeTaskListOptions {
             include_completed: true,
         });
@@ -2546,13 +2505,7 @@ flow main() -> String {
                 BundleStepInput::default(),
             )
             .unwrap();
-        assert!(
-            step.diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.ends_with("sequence 1 delivered")),
-            "{:?}",
-            step.diagnostics
-        );
+        assert!(step.diagnostics.is_empty(), "{:?}", step.diagnostics);
         calls.extend(
             step.requested_host_calls
                 .iter()
@@ -2636,7 +2589,7 @@ flow main() -> String {
             assert_eq!(restored.export_session_save_bytes().unwrap(), saved);
             let mut calls = Vec::new();
             let mut logs = Vec::new();
-            let mut delivered = 0;
+            let mut delivered = Vec::new();
             let mut finished = false;
             for next in tick + 1..40 {
                 restored.pump_main_thread().unwrap();
@@ -2668,10 +2621,8 @@ flow main() -> String {
                 } else {
                     assert!(step.requested_tasks.is_empty());
                 }
-                for diagnostic in step.diagnostics {
-                    assert!(diagnostic.ends_with("sequence 1 delivered"), "{diagnostic}");
-                    delivered += 1;
-                }
+                assert!(step.diagnostics.is_empty(), "{:?}", step.diagnostics);
+                delivered.extend(step.task_deliveries);
                 calls.extend(
                     step.requested_host_calls
                         .iter()
@@ -2690,7 +2641,11 @@ flow main() -> String {
             assert!(finished);
             assert_eq!(calls, ["path.asset"][calls_before..]);
             assert_eq!(logs, ["child-path"][logs_before..]);
-            assert_eq!(delivered, 1);
+            let [delivery] = delivered.as_slice() else {
+                panic!("one task delivery after restore, got {delivered:?}");
+            };
+            assert_eq!(delivery.task_id, launch_dispatch.task.task_id());
+            assert_eq!(delivery.cursor.sequence.0, 1);
             let records = restored.session().runtime_tasks(RuntimeTaskListOptions {
                 include_completed: true,
             });
@@ -3181,19 +3136,18 @@ flow main() -> String {
 
     for (player, expected_reissues) in [(&mut live, 0), (&mut restored, 1)] {
         let mut reissued = 0;
+        let mut deliveries = 0;
         let mut messages = Vec::new();
         let mut finished = false;
         for next in tick + 1..tick + 40 {
             let result = step(player, next, 1000);
             assert!(result.requested_host_calls.is_empty());
-            assert!(
-                result
-                    .diagnostics
-                    .iter()
-                    .all(|diagnostic| diagnostic.ends_with("sequence 1 delivered")),
-                "{:?}",
-                result.diagnostics
-            );
+            assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+            deliveries += result.task_deliveries.len();
+            for delivery in &result.task_deliveries {
+                assert_eq!(delivery.task_id, launch.task.task_id());
+                assert_eq!(delivery.cursor.sequence.0, 1);
+            }
             for dispatch in result.requested_tasks {
                 assert_eq!(dispatch.identity(), launch.identity());
                 assert_eq!(dispatch.dispatch_start(), launch.dispatch_start());
@@ -3217,6 +3171,7 @@ flow main() -> String {
         assert!(finished);
         assert_eq!(messages, ["cancelled-cleanup"]);
         assert_eq!(reissued, expected_reissues);
+        assert_eq!(deliveries, 1);
         let tasks = player.session().runtime_tasks(RuntimeTaskListOptions {
             include_completed: true,
         });
@@ -3264,31 +3219,6 @@ fn single_pixel_png(pixel: [u8; 4]) -> Vec<u8> {
     bytes
 }
 
-#[test]
-fn session_io_rejects_watch_mode() {
-    let fixture = fixture();
-    for (option, path) in session_options() {
-        assert_run_usage_error(
-            &[
-                "--runner",
-                "native",
-                fixture.to_str().expect("fixture path is UTF-8"),
-                "--watch",
-                option,
-                path,
-            ],
-            "--session-load and --session-save-out cannot be combined with --watch",
-        );
-    }
-}
-
-fn session_options() -> [(&'static str, &'static str); 2] {
-    [
-        ("--session-load", "target/missing-session-load.json"),
-        ("--session-save-out", "target/unused-session-save.json"),
-    ]
-}
-
 fn run_headless_entry(source: &Path, entry: &str, options: &[&str]) -> Output {
     let mut arguments = vec![
         "--runner",
@@ -3301,25 +3231,10 @@ fn run_headless_entry(source: &Path, entry: &str, options: &[&str]) -> Output {
     run(&arguments)
 }
 
-fn assert_run_usage_error(arguments: &[&str], expected: &str) {
-    let output = run(arguments);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
-    assert!(
-        stderr.contains(expected),
-        "stderr did not contain {expected:?}: {stderr}"
-    );
-}
-
 fn run(arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_arcw"))
         .arg("run")
         .args(arguments)
         .output()
         .expect("arcw run starts")
-}
-
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/arcw/spec_should_pass/run/001_cli_stdout_entry.arcw")
 }

@@ -40,7 +40,7 @@ fn program() -> AwbcProgram {
 
 fn context<V>(program: &AwbcProgram) -> FrameValueContext<'_, V> {
     FrameValueContext {
-        program,
+        code: program.resume_validation(),
         function: AwbcFunctionId(0),
         layout: &program.frame_layouts[0],
         binding: None,

@@ -601,11 +601,8 @@ impl Analyzer<'_, '_, '_> {
             let kind = resolve(pattern)?.kind();
             match (kind, step) {
                 (
-                    HirPatternKind::Tuple { elements },
-                    HirSemanticPathStep::Pattern(HirPatternChildRole::Element { ordinal }),
-                )
-                | (
-                    HirPatternKind::BracketSequence { elements, .. },
+                    HirPatternKind::Tuple { elements }
+                    | HirPatternKind::BracketSequence { elements, .. },
                     HirSemanticPathStep::Pattern(HirPatternChildRole::Element { ordinal }),
                 ) => {
                     let family = if matches!(kind, HirPatternKind::Tuple { .. }) {

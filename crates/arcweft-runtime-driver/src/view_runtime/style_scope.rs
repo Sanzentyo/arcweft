@@ -180,8 +180,9 @@ pub(crate) struct LocalStyleApplications {
 }
 
 /// Failure to represent the bounded Style scope stack in its public ID widths.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-pub(crate) enum ViewStyleScopeError {
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewStyleScopeError {
     #[error("View Style scope depth exceeds u16")]
     ScopeDepth,
     #[error("View Style application order exceeds u32")]

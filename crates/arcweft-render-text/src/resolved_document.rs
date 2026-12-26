@@ -9,48 +9,15 @@ use arcweft_text_model::{
     RichTextStyle, RichTextTextRunRange, RichTextWritingMode, presentation_from_styles,
 };
 use serde::{Deserialize, Serialize};
-use std::fmt::{self, Write};
 use thiserror::Error;
 
 mod length;
+mod revision;
 pub use length::{
     ResolvedTextLength, TextLengthResolutionError, TextMetricScale, TextMetricScaleError,
 };
 
-/// Deterministic revision of an owning resolved-text source record.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub struct TextDocumentRevision(u64);
-
-impl TextDocumentRevision {
-    /// Builds a revision from a source-owner revision value.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// Returns the source-owner revision value.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    fn for_source(source: &impl fmt::Debug) -> Self {
-        let mut writer = RevisionWriter(0xcbf2_9ce4_8422_2325);
-        write!(&mut writer, "{source:?}").expect("revision writer is infallible");
-        Self(writer.0)
-    }
-}
-
-struct RevisionWriter(u64);
-
-impl Write for RevisionWriter {
-    fn write_str(&mut self, value: &str) -> fmt::Result {
-        self.0 = value.as_bytes().iter().fold(self.0, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        });
-        Ok(())
-    }
-}
+pub use revision::TextDocumentRevision;
 
 /// Validated BCP-47-style language identifier used during shaping.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -666,6 +633,16 @@ pub struct ResolvedTextDocument<'a> {
 }
 
 impl<'a> ResolvedTextDocument<'a> {
+    fn from_source(
+        text: &'a str,
+        source_origin: usize,
+        runs: Vec<ResolvedTextRun>,
+        ruby: Vec<ResolvedTextRuby>,
+    ) -> Result<Self, TextResolveError> {
+        let revision = TextDocumentRevision::for_source(text, source_origin, &runs, &ruby);
+        Self::new(text, source_origin, runs, ruby, revision)
+    }
+
     /// Creates and validates one complete canonical text projection.
     pub fn new(
         text: &'a str,
@@ -962,13 +939,7 @@ pub fn resolve_stage_document<'a>(
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    ResolvedTextDocument::new(
-        text,
-        source_extent.start,
-        runs,
-        ruby,
-        TextDocumentRevision::for_source(frame),
-    )
+    ResolvedTextDocument::from_source(text, source_extent.start, runs, ruby)
 }
 
 /// Resolves a static rich-text document into the canonical borrowed model.
@@ -985,18 +956,19 @@ pub fn resolve_document_with_source<'a>(
     cascade: &TextStyleCascade,
     source: ResolvedTextRunSource,
 ) -> Result<ResolvedTextDocument<'a>, TextResolveError> {
-    let mut ruby = Vec::new();
-    let mut resolver = StaticDocumentResolver::new(document.resolved_text(), cascade, source);
-    let mut node_index = 0;
-    resolver.resolve_nodes(&document.nodes, &[], &mut node_index, false, &mut ruby)?;
-    ruby.sort_by_key(ResolvedTextRuby::owner_node);
-    ResolvedTextDocument::new(
-        document.resolved_text(),
-        0,
-        resolver.runs,
-        ruby,
-        TextDocumentRevision::for_source(document),
-    )
+    let mut resolver = StaticDocumentResolver {
+        document_text: document.resolved_text(),
+        cascade,
+        source,
+        offset: 0,
+        next_node: 0,
+        styles: Vec::new(),
+        runs: Vec::new(),
+        ruby: Vec::new(),
+    };
+    resolver.resolve_nodes(&document.nodes, false)?;
+    resolver.ruby.sort_by_key(ResolvedTextRuby::owner_node);
+    ResolvedTextDocument::from_source(document.resolved_text(), 0, resolver.runs, resolver.ruby)
 }
 
 struct StaticDocumentResolver<'a> {
@@ -1004,32 +976,28 @@ struct StaticDocumentResolver<'a> {
     cascade: &'a TextStyleCascade,
     source: ResolvedTextRunSource,
     offset: usize,
+    next_node: usize,
+    styles: Vec<&'a RichTextStyle>,
     runs: Vec<ResolvedTextRun>,
+    ruby: Vec<ResolvedTextRuby>,
 }
 
 impl<'a> StaticDocumentResolver<'a> {
-    fn new(
-        document_text: &'a str,
-        cascade: &'a TextStyleCascade,
-        source: ResolvedTextRunSource,
-    ) -> Self {
-        Self {
-            document_text,
-            cascade,
-            source,
-            offset: 0,
-            runs: Vec::new(),
-        }
+    fn current_style(&self) -> Result<(ResolvedTextStyle, RichTextPresentation), TextResolveError> {
+        let style = self.cascade.resolve_style(self.styles.iter().copied())?;
+        let presentation = presentation_from_styles(self.styles.iter().copied());
+        Ok((style, self.cascade.resolve_presentation(&presentation)))
     }
 
-    fn push_text(
-        &mut self,
-        text: &str,
-        node_index: usize,
-        styles: &[RichTextStyle],
-        source: ResolvedTextRunSource,
-    ) -> Result<RichTextRange, TextResolveError> {
-        let range = RichTextRange::new(self.offset, self.offset + text.len());
+    fn push_text(&mut self, text: &str, node_index: usize) -> Result<(), TextResolveError> {
+        let end =
+            self.offset
+                .checked_add(text.len())
+                .ok_or(TextResolveError::SourceOriginOverflow {
+                    source_origin: self.offset,
+                    text_len: text.len(),
+                })?;
+        let range = RichTextRange::new(self.offset, end);
         if self.document_text.get(range.start..range.end) != Some(text) {
             return Err(TextResolveError::SourceTextMismatch {
                 node_index,
@@ -1037,126 +1005,99 @@ impl<'a> StaticDocumentResolver<'a> {
                 end: range.end,
             });
         }
-        self.offset = range.end;
+        self.offset = end;
         if !text.is_empty() {
-            let presentation = presentation_from_styles(styles.iter());
-            let style = self.cascade.resolve_style(styles.iter())?;
+            let (style, presentation) = self.current_style()?;
             self.runs.push(ResolvedTextRun::new(
                 range,
                 range,
                 style,
-                self.cascade.resolve_presentation(&presentation),
-                source,
+                presentation,
+                self.source,
             )?);
         }
-        Ok(range)
+        Ok(())
     }
 
     fn resolve_nodes(
         &mut self,
-        nodes: &[RichTextNode],
-        styles: &[RichTextStyle],
-        node_index: &mut usize,
+        nodes: &'a [RichTextNode],
         in_ruby: bool,
-        ruby: &mut Vec<ResolvedTextRuby>,
     ) -> Result<(), TextResolveError> {
         for node in nodes {
-            let current_index = *node_index;
-            *node_index =
-                (*node_index)
-                    .checked_add(1)
-                    .ok_or(TextResolveError::SourceOriginOverflow {
-                        source_origin: current_index,
-                        text_len: 1,
-                    })?;
+            let index = self.next_node;
+            self.next_node = index
+                .checked_add(1)
+                .ok_or(TextResolveError::RunIndexOverflow { index })?;
             match node {
-                RichTextNode::Text { text } => {
-                    self.push_text(text, current_index, styles, self.source)?;
-                }
-                RichTextNode::Raw { text } => {
-                    self.push_text(text, current_index, styles, self.source)?;
+                RichTextNode::Text { text } | RichTextNode::Raw { text } => {
+                    self.push_text(text, index)?;
                 }
                 RichTextNode::Scope { style, body, .. } => {
-                    let mut nested_styles = styles.to_vec();
-                    nested_styles.push(style.as_ref().clone());
-                    self.resolve_nodes(body, &nested_styles, node_index, in_ruby, ruby)?;
+                    self.styles.push(style);
+                    let result = self.resolve_nodes(body, in_ruby);
+                    self.styles.pop();
+                    result?;
                 }
-                RichTextNode::Ruby { body, ruby: text } => {
-                    let start = self.offset;
-                    let body_start = *node_index;
-                    let run_start = self.runs.len();
-                    self.resolve_nodes(body, styles, node_index, true, ruby)?;
-                    let range = RichTextRange::new(start, self.offset);
-                    if range.start != range.end {
-                        let presentation = presentation_from_styles(styles.iter());
-                        let style = self.cascade.resolve_style(styles.iter())?;
-                        let owner_node =
-                            RichTextNodeIndex::try_from_index(current_index).map_err(|_| {
-                                TextResolveError::RunIndexOverflow {
-                                    index: current_index,
-                                }
-                            })?;
-                        let body_start =
-                            RichTextNodeIndex::try_from_index(body_start).map_err(|_| {
-                                TextResolveError::RunIndexOverflow { index: body_start }
-                            })?;
-                        let body_end =
-                            RichTextNodeIndex::try_from_index(*node_index).map_err(|_| {
-                                TextResolveError::RunIndexOverflow { index: *node_index }
-                            })?;
-                        let run_start = u32::try_from(run_start)
-                            .map_err(|_| TextResolveError::RunIndexOverflow { index: run_start })?;
-                        let run_end = u32::try_from(self.runs.len()).map_err(|_| {
-                            TextResolveError::RunIndexOverflow {
-                                index: self.runs.len(),
-                            }
-                        })?;
-                        ruby.push(ResolvedTextRuby::new(
-                            owner_node,
-                            RichTextNodeRange::new(body_start, body_end),
-                            RichTextTextRunRange::new(run_start, run_end),
-                            range,
-                            range,
-                            text.clone(),
-                            style,
-                            self.cascade.resolve_presentation(&presentation),
-                        )?);
-                    }
-                }
+                RichTextNode::Ruby { body, ruby } => self.resolve_ruby(index, body, ruby)?,
                 RichTextNode::Control {
                     control: RichTextControl::HardBreak,
-                } => {
-                    self.push_text("\n", current_index, styles, self.source)?;
-                }
-                RichTextNode::Control { control }
-                    if in_ruby
-                        && matches!(
-                            control,
-                            RichTextControl::Page
-                                | RichTextControl::LineWait
-                                | RichTextControl::Clear
-                        ) =>
-                {
+                } => self.push_text("\n", index)?,
+                RichTextNode::Control { control } if in_ruby => {
+                    let control = match control {
+                        RichTextControl::Page => "page",
+                        RichTextControl::LineWait => "line_wait",
+                        RichTextControl::Clear => "clear",
+                        _ => continue,
+                    };
                     return Err(TextResolveError::RubyControlForbidden {
-                        node_index: current_index,
-                        control: match control {
-                            RichTextControl::Page => "page",
-                            RichTextControl::LineWait => "line_wait",
-                            RichTextControl::Clear => "clear",
-                            _ => unreachable!("guard restricts ruby controls"),
-                        },
+                        node_index: index,
+                        control,
                     });
                 }
                 RichTextNode::Interpolation { .. }
                 | RichTextNode::ContentInsert { .. }
                 | RichTextNode::FormattedInsert { .. } => {
-                    return Err(TextResolveError::DynamicNode {
-                        node_index: current_index,
-                    });
+                    return Err(TextResolveError::DynamicNode { node_index: index });
                 }
                 RichTextNode::Control { .. } | RichTextNode::HostEvent { .. } => {}
             }
         }
+        Ok(())
+    }
+
+    fn resolve_ruby(
+        &mut self,
+        owner: usize,
+        body: &'a [RichTextNode],
+        text: &str,
+    ) -> Result<(), TextResolveError> {
+        let start = self.offset;
+        let first_node = self.next_node;
+        let first_run = self.runs.len();
+        self.resolve_nodes(body, true)?;
+        if start == self.offset {
+            return Ok(());
+        }
+
+        let range = RichTextRange::new(start, self.offset);
+        let (style, presentation) = self.current_style()?;
+        let node = |index| {
+            RichTextNodeIndex::try_from_index(index)
+                .map_err(|_| TextResolveError::RunIndexOverflow { index })
+        };
+        let run =
+            |index| u32::try_from(index).map_err(|_| TextResolveError::RunIndexOverflow { index });
+        self.ruby.push(ResolvedTextRuby::new(
+            node(owner)?,
+            RichTextNodeRange::new(node(first_node)?, node(self.next_node)?),
+            RichTextTextRunRange::new(run(first_run)?, run(self.runs.len())?),
+            range,
+            range,
+            text.to_owned(),
+            style,
+            presentation,
+        )?);
         Ok(())
     }
 }

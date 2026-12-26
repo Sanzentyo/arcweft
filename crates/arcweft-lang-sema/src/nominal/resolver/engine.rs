@@ -1,4 +1,4 @@
-//! Stateful implementation of the single recursive final-HIR nominal resolver.
+//! Stateful implementation of the final-HIR nominal resolver.
 
 mod resolution;
 mod state;
@@ -15,20 +15,19 @@ use arcweft_lang_hir::{
     type_ref::HirTypeKind,
 };
 use arcweft_lang_syntax::ast::module_path::ModuleSegment;
-use arcweft_source::SourceRange;
+use arcweft_source::{SourceRange, SourceSpan};
 
 use crate::types::{EntityKind, GenericTypeParameterId, TypeKind, TypePoisonId};
 
 use super::super::{
-    AliasExpansionFact, AssociatedTypeScope, BuiltinTypeConstructor, DetachedNominalEvidence,
-    DetachedNominalReason, DetachedTypeRef, ExternalNominalResolution, GenericTypeScope,
-    NominalDiagnosticRelated, NominalRelatedMessage, NominalResolutionLimitKind,
-    NominalTypeDiagnostic, NominalTypeDiagnosticKind, PoisonedTypeRef, ResolvedAliasReference,
-    ResolvedOpenNominal, ResolvedTypeNode, ResolvedTypeProduct, ResolvedTypeRefOutcome,
-    SelfTypeScope, StructuralTypeNodeKind, TypeArgumentExpectation, TypeArgumentKind,
-    TypeArityExpectation, TypeArityTarget, TypeNameResolution, TypePoisonOrigin, TypePoisonRecord,
-    TypeResolutionFailure, TypeResolutionInput, TypeResolutionInputError, TypeResolutionModule,
-    TypeResolutionReport, TypeResolutionWorld, TypeSourceEvidence,
+    AliasExpansionFact, BuiltinTypeConstructor, DetachedNominalEvidence, DetachedNominalReason,
+    DetachedTypeRef, ExternalNominalResolution, NominalDiagnosticRelated, NominalRelatedMessage,
+    NominalResolutionLimitKind, NominalTypeDiagnostic, NominalTypeDiagnosticKind, PoisonedTypeRef,
+    ResolvedAliasReference, ResolvedOpenNominal, ResolvedTypeNode, ResolvedTypeProduct,
+    ResolvedTypeRefOutcome, SelfTypeScope, StructuralTypeNodeKind, TypeArgumentExpectation,
+    TypeArgumentKind, TypeArityExpectation, TypeArityTarget, TypeNameResolution, TypePoisonOrigin,
+    TypePoisonRecord, TypeResolutionFailure, TypeResolutionInput, TypeResolutionInputError,
+    TypeResolutionModule, TypeResolutionReport, TypeResolutionWorld, TypeSourceEvidence,
 };
 use super::hir_path_matches_type_path;
 use support::{
@@ -56,28 +55,29 @@ struct Resolver<'input, 'world> {
     alias_nodes: u64,
     work: u64,
     global_halt: Option<TypePoisonId>,
-    alias_stack: Vec<ProjectNominalDeclarationId>,
+    alias_stack: Vec<PendingAlias<'world>>,
 }
 
 #[derive(Clone, Copy)]
 struct SourceContext<'a> {
     module: TypeResolutionModule<'a>,
-    generics: GenericContext<'a>,
-    associated: Option<&'a AssociatedTypeScope>,
-    alias_target: bool,
     type_argument: bool,
 }
 
-#[derive(Clone, Copy)]
-enum GenericContext<'a> {
-    Input(&'a GenericTypeScope),
-    Alias(&'a BTreeMap<ModuleSegment, AliasBinding>),
+/// An active alias is its own generic scope. The innermost expansion shadows
+/// the entire caller scope, including parameters it does not declare.
+struct PendingAlias<'world> {
+    declaration: ProjectNominalDeclarationId,
+    declaration_source: SourceSpan,
+    target: TypeId,
+    context: SourceContext<'world>,
+    parameters: BTreeMap<ModuleSegment, usize>,
+    substitution: Vec<(GenericTypeParameterId, TypeKind)>,
+    child_causes: Vec<TypePoisonId>,
 }
 
-struct AliasBinding {
-    id: GenericTypeParameterId,
-    value: TypeKind,
-}
+/// Name lookup either finishes the node or continues at an alias target.
+type NameStep<'world> = std::ops::ControlFlow<NameResult, PendingAlias<'world>>;
 
 struct NodeValue {
     ty: Option<TypeKind>,
@@ -121,10 +121,6 @@ impl NodeValue {
 
     fn error(poison: TypePoisonId, causes: impl IntoIterator<Item = TypePoisonId>) -> Self {
         Self::typed(TypeKind::Error(poison), causes.into_iter().chain([poison]))
-    }
-
-    fn recovered_or(&self, fallback: TypeKind) -> TypeKind {
-        self.ty.clone().unwrap_or(fallback)
     }
 
     fn argument_kind(&self) -> Option<TypeArgumentKind> {
@@ -176,22 +172,6 @@ impl SourceContext<'_> {
             HirTypeKind::Generic(generic) => Some(generic.base().clone()),
             HirTypeKind::TraitBound(bound) => Some(bound.base().clone()),
             _ => None,
-        }
-    }
-
-    fn generic(&self, path: &HirPath) -> Option<(GenericTypeParameterId, TypeKind)> {
-        let name = direct_name(path)?;
-        let name = ModuleSegment::new(name).ok()?;
-        match &self.generics {
-            GenericContext::Input(scope) => scope.binding(&name).map(|binding| {
-                (
-                    binding.id().clone(),
-                    TypeKind::generic_parameter(binding.id().clone()),
-                )
-            }),
-            GenericContext::Alias(bindings) => bindings
-                .get(&name)
-                .map(|binding| (binding.id.clone(), binding.value.clone())),
         }
     }
 
@@ -256,15 +236,8 @@ impl<'input, 'world> Resolver<'input, 'world> {
     }
 
     fn resolve(mut self) -> Result<TypeResolutionReport, TypeResolutionInputError> {
-        let root_context = SourceContext {
-            module: self.input.module(),
-            generics: GenericContext::Input(self.input.generics()),
-            associated: self.input.associated(),
-            alias_target: false,
-            type_argument: false,
-        };
         let root = self.input.root();
-        let value = self.resolve_node(&root_context, root, 1)?;
+        let value = self.resolve_root()?;
         let recovered = value.ty.unwrap_or_else(|| {
             value
                 .causes
@@ -291,16 +264,13 @@ impl<'input, 'world> Resolver<'input, 'world> {
         self.diagnostics.dedup_by(|left, right| {
             left.kind() == right.kind() && left.primary() == right.primary()
         });
-        let maximum = usize::from(self.input.limits().diagnostics_per_type_reference());
-        let omitted_diagnostics = self.diagnostics.len().saturating_sub(maximum) as u64;
-        self.diagnostics.truncate(maximum);
         self.poisons.sort_by_key(TypePoisonRecord::id);
         self.poisons.dedup_by_key(|record| record.id());
         Ok(TypeResolutionReport::new(
             outcome,
             self.diagnostics,
             self.poisons,
-            omitted_diagnostics,
+            self.input.limits(),
             self.work,
         ))
     }

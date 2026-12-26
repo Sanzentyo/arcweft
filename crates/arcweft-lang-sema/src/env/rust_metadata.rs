@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(
             variants
                 .iter()
-                .map(|variant| variant.name())
+                .map(AcceptedRustVariantMetadata::name)
                 .collect::<Vec<_>>(),
             ["Bronze", "Custom"]
         );

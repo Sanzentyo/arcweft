@@ -56,10 +56,9 @@ pub(in crate::plan) enum RuntimePatternSourceError {
     },
     #[error("pattern source arithmetic overflow")]
     Arithmetic,
-    #[error("pattern source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("pattern source has trailing data at {offset}")]
-    Trailing { offset: usize },
+    #[error("pattern source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("unknown pattern source tag {tag}")]
     Tag { tag: u8 },
     #[error("pattern source {kind} reference {actual} is outside 1..={maximum}")]
@@ -154,8 +153,8 @@ impl RuntimePattern {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(bytes, limits);
             let nodes = cursor.header()?;
             let mut counts = Counts::new(limits, nodes)?;
             // The header's complete scratch requirement is checked first.
@@ -236,15 +235,5 @@ fn reference(
             maximum,
         });
     }
-    Ok(())
-}
-
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), RuntimePatternSourceError> {
-    let bytes = u64::try_from(bytes).map_err(|_| RuntimePatternSourceError::Arithmetic)?;
-    meter.charge_work(
-        bytes
-            .checked_mul(3)
-            .ok_or(RuntimePatternSourceError::Arithmetic)?,
-    )?;
     Ok(())
 }

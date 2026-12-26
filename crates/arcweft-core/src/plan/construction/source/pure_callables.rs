@@ -47,10 +47,9 @@ pub(in crate::plan) enum RuntimePureCallableSourceError {
     },
     #[error("pure callable source arithmetic overflow")]
     Arithmetic,
-    #[error("pure callable source is truncated at {offset}")]
-    Truncated { offset: usize },
-    #[error("pure callable source has trailing bytes")]
-    Trailing,
+    #[error("pure callable source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("unknown pure callable source {kind} tag {tag}")]
     Tag { kind: &'static str, tag: u8 },
     #[error("pure callable source ordinal {actual} differs from {expected}")]
@@ -208,8 +207,8 @@ impl<'a> PreparedRuntimePureCallableSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(bytes, limits);
             let mut counts = Counts::new(limits);
             let helpers = cursor.header()?;
             for index in 0..helpers {
@@ -248,7 +247,7 @@ impl<'a> PreparedRuntimePureCallableSources<'a> {
     ) -> Result<RuntimePureCallableSourceHandles, Error> {
         source.meter.status()?;
         let result = (|| {
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             for (kind, expected, actual) in [
                 ("type", self.limits.type_count, source.builder.types.len()),
                 ("local", self.limits.local_count, source.locals.len()),
@@ -288,7 +287,7 @@ impl<'a> PreparedRuntimePureCallableSources<'a> {
                     return Err(Error::ForeignFunction);
                 }
             }
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let helpers = cursor.header()?;
             let mut helper_handles = Vec::with_capacity(helpers);
             for index in 0..helpers {
@@ -374,7 +373,7 @@ impl RuntimePlanSourceConstruction {
         bytes: &[u8],
         limits: RuntimePureCallableSourceLimits,
     ) -> Result<Box<[RuntimeCallableParameterSeed]>, Error> {
-        let mut cursor = Cursor::new(bytes, limits);
+        let mut cursor = Cursor::with_limits(bytes, limits);
         let mut inputs = Vec::with_capacity(bytes.len() / cursor::INPUT_BYTES);
         for _ in 0..bytes.len() / cursor::INPUT_BYTES {
             let row = cursor.input()?;
@@ -410,14 +409,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .ok()
-            .and_then(|n| n.checked_mul(3))
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

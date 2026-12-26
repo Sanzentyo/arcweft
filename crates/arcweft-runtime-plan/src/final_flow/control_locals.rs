@@ -1,13 +1,14 @@
-//! Generated locals for one closed executable view. Map iteration temporaries
+//! Generated locals for one closed executable view. Transformation iteration temporaries
 //! remain borrowed requests until their complete inventory passes the Core issuer.
 use super::{AwaitLocalSeeds, ScopeLocalSeeds, TryLocalSeeds};
 use crate::errors::RuntimePlanLowerError;
 use crate::semantic_facts::{
     RuntimeExecutableSemanticFactView, RuntimeNormalizedType, RuntimeScopeOwner,
-    RuntimeStandardMapCollection,
+    RuntimeStandardTransform,
 };
 use arcweft_core::plan::{RuntimeLocalDeclarationSeed, RuntimeLocalSeedId, RuntimePlanBuilder};
 use arcweft_lang_hir::identity::ExprId;
+use arcweft_lang_sema::final_analysis::CheckedPipeBindingIdentity;
 use arcweft_lang_sema::semantic_coordinate::{
     CheckedGeneratedLocalRole as Role, CheckedSemanticPath,
 };
@@ -17,14 +18,19 @@ use std::collections::BTreeMap;
 pub(super) struct ControlLocals {
     pub(super) awaits: BTreeMap<ExprId, AwaitLocalSeeds>,
     pub(super) tries: BTreeMap<ExprId, TryLocalSeeds>,
-    pub(super) pipes: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) pipes: BTreeMap<CheckedPipeBindingIdentity, RuntimeLocalSeedId>,
     pub(super) expression_values: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) extension_receivers: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) extension_prefixes: BTreeMap<ExprId, RuntimeLocalSeedId>,
     pub(super) guard_values: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) choice_alternatives: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) choice_predicates: BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pub(super) choice_selections: BTreeMap<ExprId, RuntimeLocalSeedId>,
     pub(super) expression_final_values: BTreeMap<ExprId, RuntimeLocalSeedId>,
     pub(super) scopes: BTreeMap<RuntimeScopeOwner, ScopeLocalSeeds>,
-    pub(super) maps: BTreeMap<ExprId, MapLocalSeeds>,
-    pub(super) map_frames: BTreeMap<ExprId, MapFrameLocalSeeds>,
-    pub(super) map_functions: BTreeMap<ExprId, arcweft_core::plan::RuntimeFunctionSiteSeedId>,
+    pub(super) transforms: BTreeMap<ExprId, TransformLocalSeeds>,
+    pub(super) transform_frames: BTreeMap<ExprId, TransformFrameLocalSeeds>,
+    pub(super) transform_functions: BTreeMap<ExprId, arcweft_core::plan::RuntimeFunctionSiteSeedId>,
     pub(super) fanouts: BTreeMap<ExprId, FanoutLocalSeeds>,
     pub(super) action_receivers: BTreeMap<ExprId, (RuntimeLocalSeedId, RuntimeLocalSeedId)>,
 }
@@ -38,15 +44,15 @@ pub(super) struct FanoutLocalSeeds {
     pub(super) result: RuntimeLocalSeedId,
 }
 #[derive(Clone)]
-pub(super) struct MapFrameLocalSeeds {
+pub(super) struct TransformFrameLocalSeeds {
     pub(super) source: RuntimeLocalSeedId,
     pub(super) result: RuntimeLocalSeedId,
 }
 #[derive(Clone)]
-pub(super) struct MapLocalSeeds {
+pub(super) struct TransformLocalSeeds {
     pub(super) callable: RuntimeLocalSeedId,
     pub(super) item: RuntimeLocalSeedId,
-    pub(super) mapped: RuntimeLocalSeedId,
+    pub(super) callback_result: RuntimeLocalSeedId,
     pub(super) iterator: Option<RuntimeLocalSeedId>,
     pub(super) next_iterator: Option<RuntimeLocalSeedId>,
     pub(super) accumulator: Option<RuntimeLocalSeedId>,
@@ -55,21 +61,31 @@ pub(super) struct MapLocalSeeds {
 #[derive(Clone, Copy)]
 enum ValueRole {
     Await,
-    Pipe,
+    Pipe(CheckedPipeBindingIdentity),
     Expression,
     FinalExpression,
     ImplicitBodyResult,
+    ExtensionReceiver,
+    ExtensionPrefix,
     Guard,
+    ChoiceAlternative,
+    ChoicePredicate,
+    ChoiceSelection,
 }
 impl ValueRole {
     const fn semantic_role(self) -> Role {
         match self {
             Self::Await => Role::AwaitPayload,
-            Self::Pipe => Role::PipeOperand,
+            Self::Pipe(_) => Role::PipeOperand,
             Self::Expression => Role::ExpressionSource,
             Self::FinalExpression => Role::ExpressionResult,
             Self::ImplicitBodyResult => Role::ImplicitBodyResult,
+            Self::ExtensionReceiver => Role::ExtensionReceiver,
+            Self::ExtensionPrefix => Role::ExtensionPrefix,
             Self::Guard => Role::GuardValue,
+            Self::ChoiceAlternative => Role::ChoiceAlternative,
+            Self::ChoicePredicate => Role::ChoicePredicate,
+            Self::ChoiceSelection => Role::ChoiceSelection,
         }
     }
 }
@@ -83,7 +99,7 @@ enum RequestKind<'a> {
         owner: ExprId,
         contract: crate::semantic_facts::RuntimeProgramFanoutContract<'a>,
     },
-    MapFrame {
+    TransformFrame {
         owner: ExprId,
         receiver: &'a RuntimeNormalizedType,
         result: &'a RuntimeNormalizedType,
@@ -98,7 +114,7 @@ enum RequestKind<'a> {
         success: &'a RuntimeNormalizedType,
         residual: Option<&'a RuntimeNormalizedType>,
     },
-    Map {
+    Transform {
         owner: ExprId,
         callable: &'a RuntimeNormalizedType,
         input: &'a RuntimeNormalizedType,
@@ -124,8 +140,8 @@ impl LocalRequest<'_> {
             RequestKind::ActionReceive { owner, .. }
             | RequestKind::Value { owner, .. }
             | RequestKind::Try { owner, .. }
-            | RequestKind::Map { owner, .. } => RuntimeScopeOwner::Expression(*owner),
-            RequestKind::MapFrame { owner, .. } => RuntimeScopeOwner::Expression(*owner),
+            | RequestKind::Transform { owner, .. } => RuntimeScopeOwner::Expression(*owner),
+            RequestKind::TransformFrame { owner, .. } => RuntimeScopeOwner::Expression(*owner),
             RequestKind::Fanout { owner, .. } => RuntimeScopeOwner::Expression(*owner),
             RequestKind::Scope { owner, .. } => *owner,
         }
@@ -135,8 +151,8 @@ impl LocalRequest<'_> {
             RequestKind::ActionReceive { .. } => Role::ActionChannel,
             RequestKind::Value { role, .. } => role.semantic_role(),
             RequestKind::Try { .. } => Role::TrySuccess,
-            RequestKind::Map { .. } => Role::MapCallable,
-            RequestKind::MapFrame { .. } => Role::MapOutput,
+            RequestKind::Transform { .. } => Role::TransformCallable,
+            RequestKind::TransformFrame { .. } => Role::TransformOutput,
             RequestKind::Fanout { .. } => Role::FanoutSource,
             RequestKind::Scope { .. } => Role::ScopeCarrier,
         }
@@ -146,10 +162,10 @@ impl LocalRequest<'_> {
             RequestKind::ActionReceive { .. } => 2,
             RequestKind::Value { .. } => 1,
             RequestKind::Fanout { .. } => 6,
-            RequestKind::MapFrame { .. } => 2,
+            RequestKind::TransformFrame { .. } => 2,
             RequestKind::Try { residual, .. } => 1 + u64::from(residual.is_some()),
             RequestKind::Scope { residual, .. } => 2 + u64::from(residual.is_some()),
-            RequestKind::Map {
+            RequestKind::Transform {
                 iterator,
                 accumulator,
                 residual,
@@ -168,7 +184,7 @@ impl LocalRequest<'_> {
             arcweft_core::plan::RuntimeLocalDeclarationSource,
         ) -> Result<(), RuntimePlanLowerError>,
     ) -> Result<(), RuntimePlanLowerError> {
-        if let RequestKind::MapFrame {
+        if let RequestKind::TransformFrame {
             receiver, result, ..
         } = &self.kind
         {
@@ -177,7 +193,7 @@ impl LocalRequest<'_> {
                 .runtime_function_definition()
                 .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?
                 .generated_child(
-                    arcweft_core::plan::RuntimeGeneratedFunctionRole::StandardMapContinuation,
+                    arcweft_core::plan::RuntimeGeneratedFunctionRole::StandardTransformContinuation,
                 );
             visit(
                 receiver,
@@ -188,7 +204,7 @@ impl LocalRequest<'_> {
             visit(
                 result,
                 self.coordinate
-                    .runtime_generated_local_source(Role::MapOutput)
+                    .runtime_generated_local_source(Role::TransformOutput)
                     .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
             )?;
             return Ok(());
@@ -208,7 +224,9 @@ impl LocalRequest<'_> {
                 visit(channel, Role::ActionChannel)?;
                 visit(payload, Role::ActionPayload)?;
             }
-            RequestKind::MapFrame { .. } => unreachable!("frame declarations were emitted above"),
+            RequestKind::TransformFrame { .. } => {
+                unreachable!("frame declarations were emitted above")
+            }
             RequestKind::Fanout { contract, .. } => {
                 visit(contract.source, Role::FanoutSource)?;
                 visit(contract.limit, Role::FanoutLimit)?;
@@ -226,7 +244,7 @@ impl LocalRequest<'_> {
                     visit(ty, Role::TryResidual)?;
                 }
             }
-            RequestKind::Map {
+            RequestKind::Transform {
                 callable,
                 input,
                 output,
@@ -235,18 +253,18 @@ impl LocalRequest<'_> {
                 residual,
                 ..
             } => {
-                visit(callable, Role::MapCallable)?;
-                visit(input, Role::MapItem { ordinal: 0 })?;
-                visit(output, Role::MapResult { ordinal: 0 })?;
+                visit(callable, Role::TransformCallable)?;
+                visit(input, Role::TransformItem { ordinal: 0 })?;
+                visit(output, Role::TransformResult { ordinal: 0 })?;
                 if let Some(ty) = iterator {
-                    visit(ty, Role::MapIterator)?;
-                    visit(ty, Role::MapNextIterator)?;
+                    visit(ty, Role::TransformIterator)?;
+                    visit(ty, Role::TransformNextIterator)?;
                 }
                 if let Some(ty) = accumulator {
-                    visit(ty, Role::MapAccumulator)?;
+                    visit(ty, Role::TransformAccumulator)?;
                 }
                 if let Some(ty) = residual {
-                    visit(ty, Role::MapResidual)?;
+                    visit(ty, Role::TransformResidual)?;
                 }
             }
             RequestKind::Scope {
@@ -291,10 +309,10 @@ impl LocalRequest<'_> {
                     },
                 );
             }
-            RequestKind::MapFrame { owner, .. } => {
-                result.map_frames.insert(
+            RequestKind::TransformFrame { owner, .. } => {
+                result.transform_frames.insert(
                     *owner,
-                    MapFrameLocalSeeds {
+                    TransformFrameLocalSeeds {
                         source: next()?,
                         result: next()?,
                     },
@@ -308,14 +326,33 @@ impl LocalRequest<'_> {
                             .awaits
                             .insert(*owner, AwaitLocalSeeds { payload: local });
                     }
-                    ValueRole::Pipe => {
-                        result.pipes.insert(*owner, local);
+                    ValueRole::Pipe(binding) => {
+                        if result.pipes.insert(*binding, local).is_some() {
+                            return Err(RuntimePlanLowerError::new(
+                                "repeated pipe binding in one executable scope",
+                            ));
+                        }
                     }
                     ValueRole::Expression | ValueRole::ImplicitBodyResult => {
                         result.expression_values.insert(*owner, local);
                     }
                     ValueRole::FinalExpression => {
                         result.expression_final_values.insert(*owner, local);
+                    }
+                    ValueRole::ExtensionReceiver => {
+                        result.extension_receivers.insert(*owner, local);
+                    }
+                    ValueRole::ExtensionPrefix => {
+                        result.extension_prefixes.insert(*owner, local);
+                    }
+                    ValueRole::ChoiceSelection => {
+                        result.choice_selections.insert(*owner, local);
+                    }
+                    ValueRole::ChoicePredicate => {
+                        result.choice_predicates.insert(*owner, local);
+                    }
+                    ValueRole::ChoiceAlternative => {
+                        result.choice_alternatives.insert(*owner, local);
                     }
                     ValueRole::Guard => {
                         result.guard_values.insert(*owner, local);
@@ -333,23 +370,23 @@ impl LocalRequest<'_> {
                     },
                 );
             }
-            RequestKind::Map {
+            RequestKind::Transform {
                 owner,
                 iterator,
                 accumulator,
                 residual,
                 ..
             } => {
-                let map = MapLocalSeeds {
+                let map = TransformLocalSeeds {
                     callable: next()?,
                     item: next()?,
-                    mapped: next()?,
+                    callback_result: next()?,
                     iterator: iterator.is_some().then(&mut next).transpose()?,
                     next_iterator: iterator.is_some().then(&mut next).transpose()?,
                     accumulator: accumulator.is_some().then(&mut next).transpose()?,
                     residual: residual.is_some().then(&mut next).transpose()?,
                 };
-                result.maps.insert(*owner, map);
+                result.transforms.insert(*owner, map);
             }
             RequestKind::Scope {
                 owner, residual, ..
@@ -399,7 +436,7 @@ impl<'a> ControlLocalInventory<'a> {
                         "pipe {owner:?} has no closed left operand type"
                     ))
                 })?;
-                inventory.value(facts, owner, left, ValueRole::Pipe)
+                inventory.value(facts, owner, left, ValueRole::Pipe(pipe.binding_identity()))
             })();
         });
         checked?;
@@ -493,6 +530,36 @@ impl<'a> ControlLocalInventory<'a> {
         if source.identity() != ty.identity() {
             self.value(facts, owner, ty, ValueRole::FinalExpression)?;
         }
+        if let Some((prefix, receiver)) = facts
+            .call(owner)
+            .and_then(|call| call.project_function())
+            .and_then(|plan| plan.receiver_application())
+        {
+            self.value(facts, owner, receiver, ValueRole::ExtensionReceiver)?;
+            self.value(facts, owner, prefix, ValueRole::ExtensionPrefix)?;
+        }
+        // The resume register carries a public option ID. Only the selected
+        // arm evaluates its authored expression, whose result may have any type.
+        if let Some(choice) = facts.choice(owner)
+            && let Some(row) = choice.options().iter().find(|row| row.target().is_none())
+        {
+            let string = facts.expression_type(row.label()).ok_or_else(|| {
+                RuntimePlanLowerError::new("choice label has no admitted string type")
+            })?;
+            self.value(facts, owner, string, ValueRole::ChoiceSelection)?;
+        }
+        if facts
+            .expression_coordinate(owner)
+            .is_some_and(CheckedSemanticPath::is_choice_predicate)
+        {
+            self.value(facts, owner, ty, ValueRole::ChoicePredicate)?;
+        }
+        if facts
+            .expression_coordinate(owner)
+            .is_some_and(CheckedSemanticPath::is_choice_branch_test)
+        {
+            self.value(facts, owner, ty, ValueRole::ChoiceAlternative)?;
+        }
         if facts.is_pattern_guard(owner)
             && !matches!(ty.shape(), crate::semantic_facts::RuntimeTypeShape::Never)
         {
@@ -520,11 +587,11 @@ impl<'a> ControlLocalInventory<'a> {
                     "pipe {owner:?} has no closed left operand type"
                 ))
             })?;
-            self.value(facts, owner, left, ValueRole::Pipe)?;
+            self.value(facts, owner, left, ValueRole::Pipe(pipe.binding_identity()))?;
         }
         if let Some(call) = facts.call(owner)
             && let crate::semantic_facts::RuntimeResolvedCallDispatch::Static(
-                crate::semantic_facts::RuntimeResolvedStaticCallTarget::StandardMapPrefix(map),
+                crate::semantic_facts::RuntimeResolvedStaticCallTarget::TransformPrefix(map),
             ) = call.dispatch()
         {
             let crate::semantic_facts::RuntimeTypeShape::Function {
@@ -532,33 +599,32 @@ impl<'a> ControlLocalInventory<'a> {
             } = ty.shape()
             else {
                 return Err(RuntimePlanLowerError::new(
-                    "Map prefix has no function signature",
+                    "Transformation prefix has no function signature",
                 ));
             };
             let [receiver] = parameters.as_ref() else {
                 return Err(RuntimePlanLowerError::new(
-                    "Map prefix must retain one receiver formal",
+                    "Transformation prefix must retain one receiver formal",
                 ));
             };
-            let callable = facts
-                .expression_type(map.mapping())
-                .ok_or_else(|| RuntimePlanLowerError::new("Map prefix mapping type is absent"))?;
+            let callable = facts.expression_type(map.callback()).ok_or_else(|| {
+                RuntimePlanLowerError::new("Transformation prefix mapping type is absent")
+            })?;
             self.requests.push(LocalRequest {
                 coordinate,
-                kind: RequestKind::MapFrame {
+                kind: RequestKind::TransformFrame {
                     owner,
                     receiver,
                     result,
                 },
             });
-            self.map_request(
+            self.transform_request(
                 coordinate,
                 owner,
-                map.family(),
+                map.transform(),
                 callable,
                 receiver,
                 result,
-                map.collection(),
             )?;
         }
         if let Some(call) = facts.call(owner)
@@ -583,57 +649,53 @@ impl<'a> ControlLocalInventory<'a> {
         }
         if let Some(call) = facts.call(owner)
             && let crate::semantic_facts::RuntimeResolvedCallDispatch::Static(
-                crate::semantic_facts::RuntimeResolvedStaticCallTarget::StandardMap(map),
+                crate::semantic_facts::RuntimeResolvedStaticCallTarget::StandardTransform(map),
             ) = call.dispatch()
         {
             let receiver = facts
                 .expression_source_type(map.receiver())
-                .ok_or_else(|| RuntimePlanLowerError::new("Map receiver has no checked type"))?;
+                .ok_or_else(|| {
+                    RuntimePlanLowerError::new("Transformation receiver has no checked type")
+                })?;
             let callable = facts
-                .expression_source_type(map.mapping())
-                .ok_or_else(|| RuntimePlanLowerError::new("Map callback has no checked type"))?;
-            self.map_request(
+                .expression_source_type(map.callback())
+                .ok_or_else(|| {
+                    RuntimePlanLowerError::new("Transformation callback has no checked type")
+                })?;
+            self.transform_request(
                 coordinate,
                 owner,
-                map.family(),
+                map.transform(),
                 callable,
                 receiver,
                 source,
-                map.collection(),
             )?;
         }
         Ok(())
     }
-    fn map_request(
+    fn transform_request(
         &mut self,
         coordinate: &'a CheckedSemanticPath,
         owner: ExprId,
-        family: crate::semantic_facts::RuntimeStandardMapFamily,
+        transform: &'a RuntimeStandardTransform,
         callable: &'a RuntimeNormalizedType,
         receiver: &'a RuntimeNormalizedType,
         result: &'a RuntimeNormalizedType,
-        collection: Option<&'a RuntimeStandardMapCollection>,
     ) -> Result<(), RuntimePlanLowerError> {
-        let (input, output) = family.item_types(receiver, result).ok_or_else(|| {
-            RuntimePlanLowerError::new("Map family has inconsistent checked types")
-        })?;
-        let accumulator = match family {
-            crate::semantic_facts::RuntimeStandardMapFamily::Array => Some(
-                collection
-                    .ok_or_else(|| {
-                        RuntimePlanLowerError::new("Array Map collection contract is absent")
-                    })?
-                    .accumulator(),
-            ),
-            _ => None,
-        };
+        let (input, output) = transform
+            .callback_types(callable, receiver, result)
+            .ok_or_else(|| RuntimePlanLowerError::new("inconsistent transformation types"))?;
+        let collection = transform.collection();
+        let accumulator = collection
+            .filter(|sequence| sequence.needs_array_seal())
+            .map(crate::semantic_facts::RuntimeSequenceTransform::accumulator);
         let residual = match receiver.shape() {
             crate::semantic_facts::RuntimeTypeShape::Result { error, .. } => Some(error.as_ref()),
             _ => None,
         };
         self.requests.push(LocalRequest {
             coordinate,
-            kind: RequestKind::Map {
+            kind: RequestKind::Transform {
                 owner,
                 callable,
                 input,
@@ -712,8 +774,8 @@ impl ControlLocals {
                 "control temporary admission retained an extra local",
             ));
         }
-        result.map_functions =
-            super::standard_map::admit_prefix_functions(facts, &result, builder)?;
+        result.transform_functions =
+            super::standard_transform::admit_prefix_functions(facts, &result, builder)?;
         Ok(result)
     }
 }

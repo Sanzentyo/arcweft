@@ -1,7 +1,7 @@
 use crate::geometry::{AgentBBox, AgentPoint};
 use crate::image::{
-    AgentImageAlignment, AgentImageFit, AgentImageObjectParam, AgentImageTransform,
-    AgentLayerCaptureRefs, AgentObjectCaptureRefs, AgentViewCaptureRefs,
+    AgentCaptureRefs, AgentImageAlignment, AgentImageFit, AgentImageObjectParam,
+    AgentImageTransform, AgentObjectCaptureRefs,
 };
 use crate::proxy::AgentPresentationObjectProxyRef;
 use crate::rich_text::AgentRichTextElementRef;
@@ -20,7 +20,7 @@ pub struct AgentObservedLayer {
     pub visible: bool,
     pub bbox: AgentBBox,
     pub object_count: usize,
-    pub capture_refs: AgentLayerCaptureRefs,
+    pub capture_refs: AgentCaptureRefs,
 }
 
 /// Stable view boundary known to the Agent observer.
@@ -34,7 +34,7 @@ pub struct AgentObservedView {
     pub object_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_refs: Vec<String>,
-    pub capture_refs: AgentViewCaptureRefs,
+    pub capture_refs: AgentCaptureRefs,
 }
 
 /// Visible object or View element known to the Agent observer.

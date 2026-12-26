@@ -1,13 +1,11 @@
 //! Borrowed invocation inventories use the same counted writer for sizing and
 //! reserved-capacity emission. No code table or identity payload is cloned.
 
-use super::{
-    Counts, DOMAIN, Error, Footprint, RuntimeInvocationSourceLimits, charge, limit, reference,
-};
+use super::{Counts, DOMAIN, Error, Footprint, RuntimeInvocationSourceLimits, limit, reference};
 use crate::entry::{RuntimeCallableExecutableCode, RuntimeCallableRole};
 use crate::plan::{FlowRuntimeId, RuntimePlan};
 use crate::runtime_id::{RuntimeIdFamily, RuntimeIdPath};
-use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::{TaskSemanticMeter, TaskSourceFrame};
 
 pub(in crate::plan) struct PreparedRuntimeInvocationEncoding<'a> {
     plan: &'a RuntimePlan,
@@ -72,7 +70,7 @@ impl RuntimePlan {
             }
             let mut writer = Writer {
                 output: None,
-                meter: Some(meter),
+                meter: Some(meter.source_frame(3)),
                 bytes: 0,
                 maximum: limits.encoded_bytes,
             };
@@ -90,20 +88,20 @@ impl RuntimePlan {
 }
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     bytes: usize,
     maximum: usize,
 }
 impl Writer<'_> {
     fn raw(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(meter) = self.meter.as_mut() {
-            charge(meter, bytes.len())?;
-        }
         self.bytes = self
             .bytes
             .checked_add(bytes.len())
             .ok_or(Error::Arithmetic)?;
         limit("encoded bytes", self.bytes, self.maximum)?;
+        if let Some(meter) = self.meter.as_mut() {
+            meter.advance(bytes.len())?;
+        }
         if let Some(output) = self.output.as_mut() {
             output.extend_from_slice(bytes);
         }

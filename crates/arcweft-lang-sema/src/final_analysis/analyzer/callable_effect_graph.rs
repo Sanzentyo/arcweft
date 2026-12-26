@@ -222,7 +222,7 @@ impl CallableEffectGraph {
             }
             let immediate_map = !application.retains_inputs()
                 && matches!(selected.schema().validator(),
-                    CallableValidator::StandardMap(family) if family.callback_is_immediate());
+                    CallableValidator::StandardTransform(family) if family.callback_is_immediate());
             let starts_need_producer = !application.retains_inputs()
                 && matches!(
                     selected.schema().validator(),

@@ -512,10 +512,6 @@ fn bind_product<'a>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the closed ViewElementKind-to-product ownership table is kept exhaustive at one typed boundary"
-)]
 fn bind_element<'a>(
     input: &ViewGeometryFrameInput<'a>,
     mount: &BundleViewMountOutput,

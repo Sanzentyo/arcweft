@@ -247,7 +247,8 @@ fn type_and_local_frames_preflight_together_on_one_original_bank() {
         .local_declarations()
         .encode_sources(limits(3), &mut meter())
         .unwrap();
-    let work = 3 * u64::try_from(type_bytes.len() + local_bytes.len()).unwrap();
+    let work =
+        3 * ((type_bytes.len() as u64).div_ceil(32) + (local_bytes.len() as u64).div_ceil(32));
     let mut bank = TaskSemanticMeter::new(work, u64::MAX);
     let types =
         RuntimePlanTypeTable::preflight_sources(&type_bytes, type_limits, &mut bank).unwrap();
@@ -484,7 +485,7 @@ fn exact_storage_and_shared_original_work_cover_all_source_rows() {
                 .is_err()
         );
     }
-    let work = 3 * u64::try_from(bytes.len()).unwrap();
+    let work = 3 * (bytes.len() as u64).div_ceil(32);
     let mut bank = TaskSemanticMeter::new(work + 1, u64::MAX);
     bank.charge_work(1).unwrap();
     let source =

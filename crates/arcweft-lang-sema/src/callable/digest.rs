@@ -596,7 +596,7 @@ impl CanonicalEncoder {
             CallableValidator::Promotion(_) => 19,
             CallableValidator::LineContext(_) => 20,
             CallableValidator::ViewModifier(_) => 21,
-            CallableValidator::StandardMap(_) => 22,
+            CallableValidator::StandardTransform(_) => 22,
             CallableValidator::Content(_) => 23,
             CallableValidator::BuiltinFx(_) => 24,
             CallableValidator::Format => 25,
@@ -659,7 +659,7 @@ impl CanonicalEncoder {
                 super::DropCallableId::OnDrop => 3,
             });
         }
-        if let CallableValidator::StandardMap(family) = validator {
+        if let CallableValidator::StandardTransform(family) = validator {
             self.tag(u16::from(family.intrinsic_owner_tag()));
         }
     }

@@ -28,18 +28,20 @@ pub use cell::{
     ReplCellRecord, ReplEvaluateOutcome, ReplProgramStats, ReplResetOptions, ReplResetOutcome,
     ReplUndoOptions, ReplUndoOutcome,
 };
+pub use compile::ReplCellInspection;
 pub use diagnostics::{
-    AgentDiagnosticProjection, AgentDiagnosticProjector, AgentSyntaxDiagnosticProjection,
-    AgentSyntaxDiagnosticProjectionError, RuntimeAssertionDebugContext,
+    AgentDiagnosticProjection, AgentDiagnosticProjector, AgentSourceProjectionError,
+    AgentSyntaxDiagnosticProjection, RuntimeAssertionDebugContext,
     project_runtime_assertion_debug_diagnostic,
 };
 pub use error::{ReplParseCoordinateSpace, ReplTransactionError, ReplTransactionPhase};
 pub use evidence::{
-    ReplBindingEvidence, ReplDebugEventCount, ReplExecutionRecord, ReplGenerationEvidence,
-    ReplGenerationId, ReplHostEffectEvidence,
+    ReplAssertionDiagnostic, ReplBindingEvidence, ReplDebugEventCount, ReplExecutionError,
+    ReplExecutionRecord, ReplGenerationEvidence, ReplGenerationId, ReplHostEffectEvidence,
 };
 pub use runtime::{ReplCapabilityReport, ReplCapabilitySet, ReplEvaluationRuntime};
 pub use session::{ReplBaseChangeOutcome, ReplBaseSnapshot, ReplSession, ReplSessionOptions};
+pub use source::{ParsedReplCell, ReplSyntaxNode};
 pub use tier::{
     ReplExecutableCell, ReplExecutableSnapshot, ReplTierCursor, ReplTierInvalidationReason,
     ReplTierInvalidationToken, ReplTierStatusProjection, ReplTierStatusRecord,

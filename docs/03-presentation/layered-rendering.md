@@ -2,9 +2,27 @@
 
 ## View scene paint order
 
-The native View renderer submits an ordered `ViewScene` paint graph through `ViewCompositor`. A `ViewPaintNode::Direct` names a primitive range and renders it into the active target. A `ViewPaintNode::Group` owns bounds, isolation, compositing effects, and child nodes; its children retain their scene order inside the group target. Direct nodes and groups therefore share one ordered scene graph while using different render paths.
+The shared View renderer submits an ordered `ViewScene` paint graph through
+`ViewCompositor`. A `ViewPaintNode::Direct` draws a primitive range into the active
+target. A `ViewPaintNode::Group` owns its bounds, isolation, effects and child
+nodes. An automatic group with no local effects draws its children directly
+into the parent in scene order. A child can need an intermediate surface
+without isolating the group. Explicit isolation starts with a transparent surface.
 
-For each group, the compositor renders outer box shadows, visits child nodes in order, then renders inset shadows. It applies the group’s foreground filters, clip path, and mask in that order. A backdrop filter copies the already-rendered parent target and filters that copy; the group is then composited over the parent using its blend mode and opacity. Nested groups follow the same sequence.
+For a group with effects or isolation, the compositor performs these steps.
+
+1. Draw outer box shadows, then children in order, then inset shadows.
+2. Apply the foreground filters.
+3. For a non-normal blend, read the already painted parent while writing the
+   new layer to a separate target. If the parent has no coverage, preserve the
+   source color. A backdrop filter first takes a copy of the parent and filters
+   it. The filtered backdrop is visible only within the group's bounds.
+4. Clip and mask the resulting layer, then apply group opacity once when
+   compositing it over the parent.
+
+The plan counts each intermediate target acquisition, including reuse of a
+pooled texture. Only a filtered backdrop needs a copy. Direct sampling of the
+parent adds a shader pass and leaves the parent available for the final draw.
 
 The clip, mask, filter, blend, and shadow vocabularies and their typed failure cases are listed in the [WGPU renderer contract](wgpu-renderer.md). Unsupported geometry or effects remain explicit planning or compositor errors.
 

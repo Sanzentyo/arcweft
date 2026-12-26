@@ -422,9 +422,12 @@ fn discarded_dialogue_handle_refuses_without_losing_result_and_retries_after_ack
     for _ in 0..2 {
         let result = executor.step(Default::default(), one_op());
         assert_eq!(result.output.diagnostics.len(), 1);
-        assert!(result.output.diagnostics[0].message.contains(
-            &crate::presentation::RuntimePresentationError::RetirementCapacity.to_string()
-        ));
+        assert_eq!(
+            result.output.diagnostics[0].presentation_error(),
+            Some(crate::presentation::RuntimePresentationError::RetirementCapacity),
+            "{:?}",
+            result.output.diagnostics[0]
+        );
         assert!(result.output.requests.line_commands.is_empty());
         assert!(result.output.flow_events.is_empty());
         assert_eq!(executor.snapshot().unwrap(), before);

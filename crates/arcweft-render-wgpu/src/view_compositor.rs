@@ -4,17 +4,19 @@
 //! owns the wgpu pipelines, offscreen texture pool, and callback boundaries that
 //! let the existing renderer draw direct primitive ranges inside a group target.
 
+mod group;
+
 use crate::geometry::PaintRectClip;
 use crate::renderer::SharedRenderer;
-use crate::view_blend::{ViewBlendPassPlan, ViewBlendShaderMode};
+use crate::view_blend::{GroupBackdrop, ViewBlendPassPlan};
 use crate::view_box_shadow::{ViewBoxShadowPassPlan, ViewBoxShadowPlanError};
 use crate::view_clip_path::{ViewClipGeometryPlan, ViewClipPathPlanError};
 use crate::view_compositor_uniform::ViewCompositorUniform;
 use crate::view_effects::{ViewEffectPass, ViewFilterPassPlan, ViewTextureExtent};
-use crate::view_mask::{ViewMaskChainPlan, ViewMaskChannel, ViewMaskImagePlan, ViewMaskPlanError};
+use crate::view_mask::{ViewMaskChainPlan, ViewMaskChannel, ViewMaskPlanError};
 use crate::view_scene::{
-    PreparedTextId, ViewBlendMode, ViewBoxShadowKind, ViewCompositingGroup, ViewFilter,
-    ViewFilterList, ViewMaskImage, ViewPaintNode, ViewPrimitiveRange, ViewScene, ViewSceneContext,
+    PreparedTextId, ViewBlendMode, ViewBoxShadowKind, ViewFilter, ViewFilterList, ViewMaskImage,
+    ViewPaintNode, ViewPrimitiveRange, ViewScene, ViewSceneContext,
 };
 use arcweft_glyphon::PreparedTextPhysicalBoundsError;
 use arcweft_presentation::{
@@ -433,7 +435,7 @@ impl ViewCompositor {
                 backdrop: None,
                 mask: None,
                 output: final_target,
-                uniform: ViewCompositorUniform::composite(1.0, ViewBlendShaderMode::Normal),
+                uniform: ViewCompositorUniform::composite(1.0),
                 load: wgpu::LoadOp::Load,
                 blend_over_existing: true,
             },
@@ -575,7 +577,6 @@ impl ViewCompositor {
                 output: frame.output.view,
                 uniform: ViewCompositorUniform::clipped_composite(
                     1.0,
-                    ViewBlendShaderMode::Normal,
                     [
                         frame.bounds.x,
                         frame.bounds.y,
@@ -693,7 +694,7 @@ impl ViewCompositor {
                 backdrop: None,
                 mask: None,
                 output: frame.output,
-                uniform: ViewCompositorUniform::composite(1.0, ViewBlendShaderMode::Normal),
+                uniform: ViewCompositorUniform::composite(1.0),
                 load: wgpu::LoadOp::Load,
                 blend_over_existing: true,
             },
@@ -752,11 +753,7 @@ impl ViewCompositor {
                 backdrop: None,
                 mask: None,
                 output,
-                uniform: ViewCompositorUniform::composite_to_final_target(
-                    1.0,
-                    ViewBlendShaderMode::Normal,
-                    self.format,
-                ),
+                uniform: ViewCompositorUniform::composite_to_final_target(1.0, self.format),
                 load: wgpu::LoadOp::Clear(clear),
                 blend_over_existing: false,
             },
@@ -786,198 +783,6 @@ impl ViewCompositor {
             }
             ViewPaintNode::Group(group) => self.render_group(state, group, target),
         }
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Group rendering coordinates ordered compositor passes; splitting would obscure pass order."
-    )]
-    fn render_group(
-        &mut self,
-        state: &mut ViewCompositorRenderState<'_>,
-        group: &ViewCompositingGroup,
-        parent_target: ViewCompositorTarget<'_>,
-    ) -> Result<(), ViewCompositorError> {
-        // A group keeps the parent target's coordinate space. This makes
-        // transforms, text glyph positions, clips, and fullscreen shader
-        // passes agree without stretching a bounds-sized texture over the
-        // parent during composition. Pooling keeps this root-sized allocation
-        // bounded and reusable.
-        let group_extent = parent_target.extent;
-        let mut group_target = self.pool.acquire(
-            state.device,
-            self.format,
-            group_extent,
-            "arcweft-view-compositing-group",
-        );
-        state.stats.offscreen_targets = state.stats.offscreen_targets.saturating_add(1);
-        clear_target(state.encoder, &group_target.view);
-
-        let box_shadow_plan =
-            ViewBoxShadowPassPlan::from_shadows(&group.effects.box_shadows, group.bounds)?;
-        self.render_box_shadows(
-            state,
-            &group_target,
-            &box_shadow_plan,
-            ViewBoxShadowKind::Outer,
-            parent_target.origin_logical,
-            parent_target.logical_extent,
-        );
-
-        for child in &group.children {
-            self.render_node(
-                state,
-                child,
-                group_target.as_target(parent_target.origin_logical, parent_target.logical_extent),
-            )?;
-        }
-
-        self.render_box_shadows(
-            state,
-            &group_target,
-            &box_shadow_plan,
-            ViewBoxShadowKind::Inset,
-            parent_target.origin_logical,
-            parent_target.logical_extent,
-        );
-
-        group_target = self.apply_filter_plan(
-            state,
-            group_target,
-            &ViewFilterPassPlan::from_filter_list_fixed_extent(
-                &group.effects.filters,
-                group_extent,
-                state.device_pixel_ratio,
-            )
-            .within(
-                group.bounds,
-                parent_target.origin_logical,
-                parent_target.logical_extent,
-            ),
-        )?;
-        group_target = self.apply_clip_plan(
-            state,
-            group_target,
-            group,
-            parent_target.origin_logical,
-            parent_target.logical_extent,
-        )?;
-        group_target = self.apply_mask_plan(state, group_target, group)?;
-
-        let mut backdrop_target = None;
-        if !group.effects.backdrop_filters.is_empty() {
-            let mut backdrop = self.pool.acquire(
-                state.device,
-                self.format,
-                parent_target.extent,
-                "arcweft-view-backdrop-copy",
-            );
-            state.stats.offscreen_targets = state.stats.offscreen_targets.saturating_add(1);
-            state.encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: parent_target.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &backdrop.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                extent3d(parent_target.extent),
-            );
-            state.stats.backdrop_copies = state.stats.backdrop_copies.saturating_add(1);
-            backdrop = self.apply_filter_plan(
-                state,
-                backdrop,
-                &ViewFilterPassPlan::from_filter_list_fixed_extent(
-                    &group.effects.backdrop_filters,
-                    parent_target.extent,
-                    state.device_pixel_ratio,
-                )
-                .within(
-                    group.bounds,
-                    parent_target.origin_logical,
-                    parent_target.logical_extent,
-                ),
-            )?;
-            backdrop_target = Some(backdrop);
-        }
-
-        let blend = ViewBlendPassPlan::from_mode(group.effects.blend_mode).ok_or(
-            ViewCompositorError::UnsupportedBlendMode(group.effects.blend_mode),
-        )?;
-        self.run_shader_pass(
-            state.device,
-            state.encoder,
-            &ShaderPassInputs {
-                source: &group_target.view,
-                backdrop: backdrop_target.as_ref().map(|target| &target.view),
-                mask: None,
-                output: parent_target.view,
-                uniform: ViewCompositorUniform::composite(group.effects.opacity, blend.shader_mode),
-                load: wgpu::LoadOp::Load,
-                blend_over_existing: !blend.samples_backdrop,
-            },
-        );
-        state.stats.shader_passes = state.stats.shader_passes.saturating_add(1);
-
-        self.pool.release(group_target);
-        if let Some(backdrop) = backdrop_target {
-            self.pool.release(backdrop);
-        }
-        Ok(())
-    }
-
-    fn render_box_shadows(
-        &mut self,
-        state: &mut ViewCompositorRenderState<'_>,
-        target: &ViewOffscreenTarget,
-        plan: &ViewBoxShadowPassPlan,
-        kind: ViewBoxShadowKind,
-        origin_logical: [f32; 2],
-        logical_extent: [f32; 2],
-    ) {
-        let target = target.as_target(origin_logical, logical_extent);
-        for pass in plan.passes_for_kind(kind) {
-            self.run_shader_pass(
-                state.device,
-                state.encoder,
-                &ShaderPassInputs {
-                    source: &self.defaults.transparent.view,
-                    backdrop: None,
-                    mask: None,
-                    output: target.view,
-                    uniform: ViewCompositorUniform::box_shadow(
-                        pass,
-                        target.origin_logical,
-                        target.logical_extent,
-                    ),
-                    load: wgpu::LoadOp::Load,
-                    blend_over_existing: true,
-                },
-            );
-            state.stats.shader_passes = state.stats.shader_passes.saturating_add(1);
-            state.stats.box_shadow_passes = state.stats.box_shadow_passes.saturating_add(1);
-        }
-    }
-
-    fn apply_filter_plan(
-        &mut self,
-        state: &mut ViewCompositorRenderState<'_>,
-        source: ViewOffscreenTarget,
-        plan: &ViewFilterPassPlan,
-    ) -> Result<ViewOffscreenTarget, ViewCompositorError> {
-        self.apply_filter_plan_to_target(
-            state.device,
-            state.encoder,
-            &mut state.stats,
-            source,
-            plan,
-            None,
-        )
     }
 
     fn apply_filter_plan_to_target(
@@ -1052,112 +857,6 @@ impl ViewCompositor {
                 region,
             );
             stats.shader_passes = stats.shader_passes.saturating_add(1);
-            self.pool.release(source);
-            source = output;
-        }
-        Ok(source)
-    }
-
-    fn apply_clip_plan(
-        &mut self,
-        state: &mut ViewCompositorRenderState<'_>,
-        source: ViewOffscreenTarget,
-        group: &ViewCompositingGroup,
-        origin_logical: [f32; 2],
-        logical_extent: [f32; 2],
-    ) -> Result<ViewOffscreenTarget, ViewCompositorError> {
-        let plan =
-            ViewClipGeometryPlan::from_clip_path(group.effects.clip_path.as_deref(), group.bounds)?;
-        if !plan.requires_geometry_pass() {
-            return Ok(source);
-        }
-        let output = self.pool.acquire(
-            state.device,
-            self.format,
-            source.extent,
-            "arcweft-view-clip-pass",
-        );
-        self.run_shader_pass(
-            state.device,
-            state.encoder,
-            &ShaderPassInputs {
-                source: &source.view,
-                backdrop: None,
-                mask: None,
-                output: &output.view,
-                uniform: ViewCompositorUniform::clip(&plan, logical_extent, origin_logical),
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                blend_over_existing: false,
-            },
-        );
-        state.stats.shader_passes = state.stats.shader_passes.saturating_add(1);
-        state.stats.clip_passes = state.stats.clip_passes.saturating_add(1);
-        state.stats.offscreen_targets = state.stats.offscreen_targets.saturating_add(1);
-        self.pool.release(source);
-        Ok(output)
-    }
-
-    fn apply_mask_plan(
-        &mut self,
-        state: &mut ViewCompositorRenderState<'_>,
-        mut source: ViewOffscreenTarget,
-        group: &ViewCompositingGroup,
-    ) -> Result<ViewOffscreenTarget, ViewCompositorError> {
-        let mask_plan = ViewMaskChainPlan::from_masks(&group.effects.masks, ViewMaskChannel::Alpha);
-        for pass in mask_plan.passes() {
-            let output = self.pool.acquire(
-                state.device,
-                self.format,
-                source.extent,
-                "arcweft-view-mask-pass",
-            );
-            let (mask_view, mask_channel, mask_extent) = match &pass.image {
-                ViewMaskImagePlan::None => (
-                    Some(&self.defaults.white.view),
-                    pass.channel,
-                    ViewTextureExtent::new(1, 1),
-                ),
-                ViewMaskImagePlan::Texture { .. } => {
-                    let image = &group.effects.masks[pass.mask_index].image;
-                    let mask = state
-                        .mask_textures
-                        .texture_for(image)
-                        .ok_or_else(|| ViewCompositorError::MissingMaskTexture(image.clone()))?;
-                    (Some(mask.view), mask.channel, mask.extent)
-                }
-                ViewMaskImagePlan::Gradient(_) => (None, pass.channel, source.extent),
-                ViewMaskImagePlan::Element(_) | ViewMaskImagePlan::Unsupported(_) => {
-                    pass.sampling_plan(source.extent, ViewTextureExtent::new(1, 1))?;
-                    unreachable!("unsupported mask image must return before sampling")
-                }
-            };
-            let sampling = pass.sampling_plan(source.extent, mask_extent)?;
-            let gradient = pass.gradient_plan(sampling.tile_size_px)?;
-            let uniform = if let Some(gradient) = gradient.as_ref() {
-                ViewCompositorUniform::gradient_mask(
-                    mask_channel,
-                    sampling,
-                    gradient,
-                    source.extent,
-                )
-            } else {
-                ViewCompositorUniform::mask(mask_channel, sampling, source.extent)
-            };
-            self.run_shader_pass(
-                state.device,
-                state.encoder,
-                &ShaderPassInputs {
-                    source: &source.view,
-                    backdrop: None,
-                    mask: mask_view,
-                    output: &output.view,
-                    uniform,
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    blend_over_existing: false,
-                },
-            );
-            state.stats.shader_passes = state.stats.shader_passes.saturating_add(1);
-            state.stats.offscreen_targets = state.stats.offscreen_targets.saturating_add(1);
             self.pool.release(source);
             source = output;
         }
@@ -1529,23 +1228,31 @@ fn count_node(node: &ViewCompositorNodePlan) -> PlanCounters {
         ViewCompositorNodePlan::Group {
             effects, children, ..
         } => {
-            let mut counters = PlanCounters {
-                offscreen_targets: usize::from(effects.requires_offscreen),
-                shader_passes: effects.filters.passes().len()
-                    + effects.backdrop_filters.passes().len()
-                    + effects
-                        .box_shadows
+            let backdrop = effects.blend.map_or(GroupBackdrop::None, |blend| {
+                blend.backdrop(&effects.backdrop_filters)
+            });
+            let group = usize::from(effects.requires_offscreen);
+            let backdrop_copies = usize::from(backdrop == GroupBackdrop::Filtered);
+            // Each image transform writes a fresh target. Shadows draw into the
+            // group, and a filtered backdrop starts with a texture copy.
+            let transforms = effects.filters.passes().len()
+                + effects.backdrop_filters.passes().len()
+                + effects.masks.passes().len()
+                + usize::from(
+                    effects
+                        .clip_path
                         .as_ref()
-                        .map_or(0, |plan| plan.passes().len())
-                    + effects.masks.passes().len()
-                    + usize::from(
-                        effects
-                            .clip_path
-                            .as_ref()
-                            .is_ok_and(ViewClipGeometryPlan::requires_geometry_pass),
-                    )
-                    + usize::from(effects.blend.is_some()),
-                backdrop_copies: usize::from(!effects.backdrop_filters.is_empty()),
+                        .is_ok_and(ViewClipGeometryPlan::requires_geometry_pass),
+                )
+                + usize::from(backdrop != GroupBackdrop::None);
+            let shadows = effects
+                .box_shadows
+                .as_ref()
+                .map_or(0, |plan| plan.passes().len());
+            let mut counters = PlanCounters {
+                offscreen_targets: group + transforms + backdrop_copies,
+                shader_passes: group + transforms + shadows,
+                backdrop_copies,
             };
             for child in children {
                 let child_counts = count_node(child);

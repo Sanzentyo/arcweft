@@ -7,12 +7,12 @@ use super::declaration::emit_visibility;
 use super::lexer::LexToken;
 use super::path::{PathSeparatorGrammar, emit_path, path_component};
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter, expected,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter, expected,
     find_matching_close, first_significant, token_count, token_text, trimmed_end,
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::grammar::source_projection::{
     PendingPathProjection, PendingPathRoot, PendingUseAlias, PendingUseGroupMember,
     PendingUseProjection, PendingUseTreeKind,
@@ -122,7 +122,7 @@ fn emit_grouped_use(
     bump_until(parser, open);
 
     parser.start(SyntaxKind::DelimitedGroup, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{").unwrap_or(end);
     let mut name_ordinal = 0_u32;
     let mut alias_ordinal = 0_u16;
@@ -155,14 +155,13 @@ fn emit_grouped_use(
     if parser.cursor() == close && parser.at("}") {
         emit_close_delimiter(
             parser,
-            SyntaxKind::CloseBraceNode,
-            "}",
+            FixedPunctuation::CLOSE_BRACE,
             "syntax.use.missing_group_close",
         );
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseBraceNode,
+            FixedPunctuation::CLOSE_BRACE,
             SyntaxRole::CloseDelimiter,
         );
         let at = parser.current_offset();

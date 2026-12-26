@@ -1,80 +1,111 @@
 use super::*;
 use crate::awbc_lower::AwbcLowerOptions;
 use arcweft_core::entry::RuntimeMapKind;
-use arcweft_core::pattern::RuntimeSemanticTypeId;
+use arcweft_core::pattern::{RuntimeCheckedType, RuntimeSemanticTypeId};
 use arcweft_core::plan::{RuntimePlanBuilder, RuntimePlanTypeSeed};
+
+/// Exercise the same type preflight as real programs. Each expected type uses
+/// its own semantic identity so ordinal and identity mix-ups cannot cancel out.
+fn check_projections(
+    cases: impl IntoIterator<
+        Item = (
+            RuntimeCheckedType,
+            RuntimePlanTypeProjection<RuntimeSemanticTypeId>,
+        ),
+    >,
+) {
+    let cases: Vec<_> = cases.into_iter().collect();
+    let primitives = [
+        RuntimePlanTypeSeed::new(
+            RuntimeCheckedType::Bool.semantic_identity_digest(),
+            RuntimePlanTypeProjection::Bool,
+        ),
+        RuntimePlanTypeSeed::new(
+            RuntimeCheckedType::String.semantic_identity_digest(),
+            RuntimePlanTypeProjection::String,
+        ),
+    ];
+    let mut builder = RuntimePlanBuilder::new();
+    builder
+        .admit_type_batch(
+            primitives
+                .into_iter()
+                .chain(cases.iter().map(|(checked, projection)| {
+                    RuntimePlanTypeSeed::new(checked.semantic_identity_digest(), projection.clone())
+                })),
+            [],
+        )
+        .expect("closed primitive and composite types");
+    let plan = builder.finish().expect("type-only plan");
+    let mut inventory = AwbcInventory::new(AwbcLowerOptions::default());
+    preflight_plan_types(&mut inventory, &plan).expect("plan types preflight");
+    let expected = cases
+        .into_iter()
+        .map(|(checked, _)| {
+            let ty = inventory
+                .semantic_type(checked.semantic_identity_digest())
+                .expect("reserved type");
+            (ty, checked)
+        })
+        .collect::<Vec<_>>();
+    let ids: std::collections::BTreeSet<_> = expected.iter().map(|(ty, _)| *ty).collect();
+    assert_eq!(ids.len(), expected.len());
+    let program = inventory.finish();
+    for (ty, checked) in expected {
+        assert_eq!(program.checked_type(ty).unwrap(), checked);
+        if let RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::DataShape(expected_child)) =
+            checked
+        {
+            let AwbcRuntimeTypeShape::Agent(AwbcAgentTypeShape::DataShape(child)) =
+                program.runtime_types[ty.index()].shape()
+            else {
+                panic!("DataShape keeps a typed AWBC child reference")
+            };
+            assert_eq!(program.checked_type(*child).unwrap(), *expected_child);
+        }
+    }
+}
 
 #[test]
 fn agent_probe_results_remain_distinct_through_awbc_interning() {
-    let mut inventory = AwbcInventory::new(AwbcLowerOptions::default());
-    let probes: Vec<_> = [RuntimeCheckedType::Bool, RuntimeCheckedType::String]
-        .into_iter()
-        .map(|result| {
-            let checked =
-                RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::Probe(Box::new(result)));
-            let ty = intern_runtime_type(&mut inventory, &checked);
-            (ty, checked)
-        })
-        .collect();
-    assert_ne!(probes[0].0, probes[1].0);
-    let program = inventory.finish();
-    for (ty, checked) in probes {
-        assert_eq!(program.checked_type(ty).unwrap(), checked);
-    }
+    check_projections(
+        [RuntimeCheckedType::Bool, RuntimeCheckedType::String].map(|result| {
+            let id = result.semantic_identity_digest();
+            (
+                RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::Probe(Box::new(result))),
+                RuntimePlanTypeProjection::Agent(RuntimeAgentTypeProjection::Probe(id)),
+            )
+        }),
+    );
 }
 
 #[test]
 fn data_shape_children_remain_exact_through_awbc_interning() {
-    let mut inventory = AwbcInventory::new(AwbcLowerOptions::default());
-    let shapes: Vec<_> = [RuntimeCheckedType::Bool, RuntimeCheckedType::String]
-        .into_iter()
-        .map(|value| {
-            let checked =
-                RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::DataShape(Box::new(value)));
-            let ty = intern_runtime_type(&mut inventory, &checked);
-            (ty, checked)
-        })
-        .collect();
-    assert_ne!(shapes[0].0, shapes[1].0);
-    let program = inventory.finish();
-    for (ty, checked) in shapes {
-        assert_eq!(program.checked_type(ty).unwrap(), checked);
-        let row = &program.runtime_types[ty.index()];
-        let AwbcRuntimeTypeShape::Agent(AwbcAgentTypeShape::DataShape(child)) = row.shape() else {
-            panic!("DataShape keeps a typed AWBC child reference")
-        };
-        let RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::DataShape(expected_child)) =
-            checked
-        else {
-            panic!("fixture has a checked DataShape projection")
-        };
-        assert_eq!(
-            program.checked_type(*child).unwrap(),
-            expected_child.as_ref().clone()
-        );
-    }
+    check_projections(
+        [RuntimeCheckedType::Bool, RuntimeCheckedType::String].map(|value| {
+            let id = value.semantic_identity_digest();
+            (
+                RuntimeCheckedType::Agent(RuntimeAgentTypeProjection::DataShape(Box::new(value))),
+                RuntimePlanTypeProjection::Agent(RuntimeAgentTypeProjection::DataShape(id)),
+            )
+        }),
+    );
 }
 
 #[test]
 fn checked_array_lengths_remain_distinct_through_awbc_interning_and_projection() {
-    let mut inventory = AwbcInventory::new(AwbcLowerOptions::default());
-    let arrays: Vec<_> = [0, 1, 2, u64::MAX]
-        .into_iter()
-        .map(|length| {
-            let checked = RuntimeCheckedType::Array {
+    check_projections([0, 1, 2, u64::MAX].map(|length| {
+        (
+            RuntimeCheckedType::Array {
                 item: Box::new(RuntimeCheckedType::Bool),
                 length,
-            };
-            let ty = intern_runtime_type(&mut inventory, &checked);
-            (ty, checked)
-        })
-        .collect();
-    let program = inventory.finish();
-    let ids: std::collections::BTreeSet<_> = arrays.iter().map(|(ty, _)| *ty).collect();
-    assert_eq!(ids.len(), arrays.len());
-    for (ty, checked) in arrays {
-        assert_eq!(program.checked_type(ty).unwrap(), checked);
-    }
+            },
+            RuntimePlanTypeProjection::Array {
+                item: RuntimeCheckedType::Bool.semantic_identity_digest(),
+                length: arcweft_core::plan::RuntimeArrayLength::Constant(length),
+            },
+        )
+    }));
 }
 
 #[test]

@@ -683,6 +683,31 @@ impl CheckedSemanticPath {
         self.root
     }
 
+    /// A predicate's accepted value survives a choice suspension. Its
+    /// evaluation may already need the expression's source local for a call.
+    pub fn is_choice_predicate(&self) -> bool {
+        use CheckedExpressionChildRole as Child;
+        matches!(
+            self.steps.last(),
+            Some(CheckedSemanticPathStep::Expression(
+                Child::ChoiceIfCondition { .. }
+                    | Child::ChoiceCompactCondition { .. }
+                    | Child::ChoiceOptionEnabled { .. }
+                    | Child::ChoiceOptionVisible { .. }
+            ))
+        )
+    }
+
+    /// A rejected branch is active only when the parent test was actually visited.
+    pub fn is_choice_branch_test(&self) -> bool {
+        matches!(
+            self.steps.last(),
+            Some(CheckedSemanticPathStep::Expression(
+                CheckedExpressionChildRole::ChoiceIfCondition { .. }
+            ))
+        )
+    }
+
     pub(crate) fn steps(&self) -> &[CheckedSemanticPathStep] {
         &self.steps
     }
@@ -1483,18 +1508,18 @@ pub enum CheckedGeneratedLocalRole {
         parameter: arcweft_core::value::RuntimeFmtParameterId,
     },
     DialogueDisplaySource,
-    MapCallable,
-    MapItem {
+    TransformCallable,
+    TransformItem {
         ordinal: u32,
     },
-    MapResult {
+    TransformResult {
         ordinal: u32,
     },
-    MapIterator,
-    MapNextIterator,
-    MapResidual,
-    MapOutput,
-    MapAccumulator,
+    TransformIterator,
+    TransformNextIterator,
+    TransformResidual,
+    TransformOutput,
+    TransformAccumulator,
     FanoutSource,
     FanoutLimit,
     FanoutCallable,
@@ -1504,6 +1529,11 @@ pub enum CheckedGeneratedLocalRole {
     ActionChannel,
     ActionPayload,
     ImplicitBodyResult,
+    ExtensionReceiver,
+    ExtensionPrefix,
+    ChoiceAlternative,
+    ChoicePredicate,
+    ChoiceSelection,
 }
 
 impl CheckedGeneratedLocalRole {
@@ -1522,14 +1552,14 @@ impl CheckedGeneratedLocalRole {
             Self::CallOperand { .. } => 10,
             Self::FormatOperand { .. } => 11,
             Self::DialogueDisplaySource => 12,
-            Self::MapCallable => 13,
-            Self::MapItem { .. } => 14,
-            Self::MapResult { .. } => 15,
-            Self::MapIterator => 16,
-            Self::MapNextIterator => 17,
-            Self::MapResidual => 18,
-            Self::MapOutput => 19,
-            Self::MapAccumulator => 20,
+            Self::TransformCallable => 13,
+            Self::TransformItem { .. } => 14,
+            Self::TransformResult { .. } => 15,
+            Self::TransformIterator => 16,
+            Self::TransformNextIterator => 17,
+            Self::TransformResidual => 18,
+            Self::TransformOutput => 19,
+            Self::TransformAccumulator => 20,
             Self::FanoutSource => 21,
             Self::FanoutLimit => 22,
             Self::FanoutCallable => 23,
@@ -1539,13 +1569,18 @@ impl CheckedGeneratedLocalRole {
             Self::ActionChannel => 27,
             Self::ActionPayload => 28,
             Self::ImplicitBodyResult => 29,
+            Self::ExtensionReceiver => 30,
+            Self::ExtensionPrefix => 31,
+            Self::ChoiceAlternative => 32,
+            Self::ChoicePredicate => 33,
+            Self::ChoiceSelection => 34,
         };
         hasher.update(&[tag]);
         match self {
             Self::CallOperand { source_ordinal } => {
                 hasher.update(&source_ordinal.to_le_bytes());
             }
-            Self::MapItem { ordinal } | Self::MapResult { ordinal } => {
+            Self::TransformItem { ordinal } | Self::TransformResult { ordinal } => {
                 hasher.update(&ordinal.to_le_bytes());
             }
             Self::FormatOperand { parameter } => {
@@ -2204,15 +2239,18 @@ fn write_declaration_contract_role<W: MatchSourceSink>(
     role: HirDeclarationContractRootRole,
 ) {
     match role {
-        HirDeclarationContractRootRole::Requires { ordinal } => {
+        HirDeclarationContractRootRole::Requires { ordinal, mode } => {
+            output.push(mode.semantic_transcript_tag());
             output.push(0);
             output.extend_from_slice(&ordinal.to_le_bytes());
         }
-        HirDeclarationContractRootRole::Ensures { ordinal } => {
+        HirDeclarationContractRootRole::Ensures { ordinal, mode } => {
+            output.push(mode.semantic_transcript_tag());
             output.push(1);
             output.extend_from_slice(&ordinal.to_le_bytes());
         }
-        HirDeclarationContractRootRole::Invariant { ordinal } => {
+        HirDeclarationContractRootRole::Invariant { ordinal, mode } => {
+            output.push(mode.semantic_transcript_tag());
             output.push(2);
             output.extend_from_slice(&ordinal.to_le_bytes());
         }
@@ -2841,10 +2879,15 @@ mod tests {
             CheckedGeneratedLocalRole::ExpressionSource,
             CheckedGeneratedLocalRole::ExpressionResult,
             CheckedGeneratedLocalRole::GuardValue,
+            CheckedGeneratedLocalRole::ChoiceAlternative,
+            CheckedGeneratedLocalRole::ChoicePredicate,
+            CheckedGeneratedLocalRole::ChoiceSelection,
             CheckedGeneratedLocalRole::AwaitPayload,
             CheckedGeneratedLocalRole::TrySuccess,
             CheckedGeneratedLocalRole::TryResidual,
             CheckedGeneratedLocalRole::PipeOperand,
+            CheckedGeneratedLocalRole::ExtensionReceiver,
+            CheckedGeneratedLocalRole::ExtensionPrefix,
             CheckedGeneratedLocalRole::ScopeCarrier,
             CheckedGeneratedLocalRole::ScopeSuccess,
             CheckedGeneratedLocalRole::ScopeResidual,

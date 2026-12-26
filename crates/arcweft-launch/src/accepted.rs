@@ -8,7 +8,7 @@ use crate::{
     resolve,
     source_map::{
         ContentUnitField, ManifestPath, ManifestPathSegment, ManifestRootField, ManifestSourceKey,
-        ManifestSourceMap, ManifestSourceSlot, ManifestTokenPath, ManifestTokenSlot,
+        ManifestSourceMap, ManifestSourceSlot, ManifestTokenPath, ManifestTokenSlot, PackageField,
         ProfileContentField, ProfileField,
     },
 };
@@ -24,7 +24,6 @@ thread_local! {
 /// One accepted manifest and every typed product derived from its sole parse.
 #[derive(Clone, Debug)]
 pub struct SourceBackedManifest {
-    document: Arc<SourceDocument>,
     manifest: ArcweftManifestDocument,
     source_map: ManifestSourceMap,
 }
@@ -64,29 +63,80 @@ impl SourceBackedManifest {
         let DecodedManifest {
             manifest,
             source_map,
-        } = decode::decode(Arc::clone(&document))?;
-        if !Arc::ptr_eq(&document, source_map.document())
-            || document.identity() != source_map.document().identity()
-        {
-            return Err(ManifestReport::single(ManifestDiagnostic::new(
-                ManifestDiagnosticCode::TomlSyntax,
-                "accepted manifest products do not share the decoded source document",
-                document.start_span(),
-            )));
-        }
+        } = decode::decode(document)?;
         Ok(Self {
-            document,
             manifest,
             source_map,
         })
     }
 
+    /// Decode a primary project manifest once. Filesystem location remains
+    /// available for diagnostics and editor ownership. Published source facts
+    /// use the selected package coordinate and the logical primary file.
+    pub fn decode_primary(document: Arc<SourceDocument>) -> Result<Self, ManifestReport> {
+        let mut accepted = Self::decode(document)?;
+        let start = accepted.document().start_span();
+        let id = Self::primary_document_id(accepted.manifest.package()).map_err(|error| {
+            ManifestReport::single(ManifestDiagnostic::new(
+                ManifestDiagnosticCode::RequiredPackage,
+                error.to_string(),
+                start.clone(),
+            ))
+        })?;
+        accepted.source_map = accepted.source_map.into_namespace(id).map_err(|error| {
+            ManifestReport::single(ManifestDiagnostic::new(
+                ManifestDiagnosticCode::TomlSyntax,
+                error.to_string(),
+                start,
+            ))
+        })?;
+        Ok(accepted)
+    }
+
+    /// Package-relative identity shared by real and in-memory primary manifests.
+    pub fn primary_document_id(
+        package: &arcweft_manifest_model::PackageSpec,
+    ) -> Result<arcweft_source::SourceDocumentId, arcweft_source::SourceDocumentIdError> {
+        arcweft_source::SourceDocumentId::try_new(format!(
+            "arcweft-project://{}@{}/arcw.toml",
+            package.id, package.version
+        ))
+    }
+
     pub const fn document(&self) -> &Arc<SourceDocument> {
-        &self.document
+        self.source_map.document()
     }
 
     pub const fn manifest(&self) -> &ArcweftManifestDocument {
         &self.manifest
+    }
+
+    /// Returns the authored manifest with one validated package coordinate
+    /// substituted at the parser-issued scalar span. All other bytes survive.
+    pub fn with_package_id_text(
+        &self,
+        package: &arcweft_manifest_model::PackageId,
+    ) -> Result<String, ManifestReport> {
+        let span = self
+            .source_map
+            .get(&ManifestSourceKey {
+                path: ManifestPath::new([
+                    ManifestPathSegment::Root(ManifestRootField::Package),
+                    ManifestPathSegment::Package(PackageField::Id),
+                ]),
+                slot: ManifestSourceSlot::ScalarValue,
+            })
+            .ok_or_else(|| {
+                ManifestReport::single(ManifestDiagnostic::new(
+                    ManifestDiagnosticCode::RequiredPackage,
+                    "missing source location for package.id".to_owned(),
+                    self.document().start_span(),
+                ))
+            })?;
+        let mut text = self.document().text().to_owned();
+        // PackageId admits only lower-kebab ASCII components and dots.
+        text.replace_range(span.range().as_range(), &format!("\"{package}\""));
+        Ok(text)
     }
 
     pub fn resource_type_manifest_span(&self) -> Option<&SourceSpan> {
@@ -108,6 +158,11 @@ impl SourceBackedManifest {
             ]),
             slot: ManifestSourceSlot::ScalarValue,
         })
+    }
+
+    /// All authored profiles, including profiles that infer their entry.
+    pub fn profile_ids(&self) -> impl ExactSizeIterator<Item = &ProfileId> {
+        self.manifest.profiles.keys()
     }
 
     /// Iterates every authored profile entry with its exact accepted source span.
@@ -385,6 +440,24 @@ mod tests {
             accepted.source_map().document().identity()
         );
         assert_eq!(accepted.manifest().package.id.as_str(), "org.arcweft.test");
+    }
+
+    #[test]
+    fn package_replacement_preserves_unrelated_bytes_after_logical_rebinding() {
+        let source = "schema = 1\r\n[package]\r\nid = 'org.example.old' # org.example.old\r\nversion = \"1.2.3\"\r\n";
+        let document = SourceDocument::try_new(
+            SourceDocumentId::try_new("local-manifest").unwrap(),
+            SourceName::Memory,
+            source,
+        )
+        .unwrap();
+        let accepted = SourceBackedManifest::decode_primary(document.into()).unwrap();
+        let replacement = arcweft_manifest_model::PackageId::new("org.example.new").unwrap();
+        assert_eq!(
+            accepted.with_package_id_text(&replacement).unwrap(),
+            source.replacen("'org.example.old'", "\"org.example.new\"", 1)
+        );
+        assert_eq!(accepted.document().text(), source);
     }
 
     #[test]

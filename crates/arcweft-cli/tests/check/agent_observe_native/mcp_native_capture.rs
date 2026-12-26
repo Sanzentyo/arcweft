@@ -1,78 +1,22 @@
 #[test]
 #[ignore = "tier 2 MCP stdio E2E: slow subprocess/native-capture coverage"]
 fn agent_mcp_stdio_lists_resource_templates_before_observe() {
-    let requests = [
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "resources/templates/list", "params": {}}),
-    ];
-    let output = run_agent_mcp_stdio(&requests);
-    assert!(
-        output.status.success(),
-        "agent mcp resource templates should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let mut session = NativeMcpSession::start(&[]);
+    let result = session.rpc("resources/templates/list", serde_json::json!({}));
+    session.close();
+    let received: arcweft_agent_mcp::model::McpListResourceTemplatesResult =
+        serde_json::from_value(result).expect("MCP resource templates");
+    assert_eq!(
+        received,
+        arcweft_agent_mcp::resources::list_resource_templates_result()
     );
-    let responses = agent_mcp_responses(&output.stdout);
-    assert_eq!(responses.len(), 2);
-    let templates = responses[1]["result"]["resourceTemplates"]
-        .as_array()
-        .expect("resource templates are listed");
-    assert!(templates.iter().any(|template| {
-        template["name"] == "viewport-capture"
-            && template["uriTemplate"]
-                .as_str()
-                .is_some_and(|uri| uri.contains("/{capture}.{extension}"))
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "presentation-tree"
-            && template["uriTemplate"]
-                .as_str()
-                .is_some_and(|uri| uri.ends_with("/presentation-tree.json"))
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "presentation-tree-filter"
-            && template["uriTemplate"].as_str().is_some_and(|uri| {
-                uri.contains("presentation-tree.json?{filter_key}={filter_value}")
-            })
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "layer-mask-capture"
-            && template["uriTemplate"]
-                .as_str()
-                .is_some_and(|uri| uri.contains("layer.{layer_id}.mask.{extension}"))
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "layer-object-id-capture"
-            && template["uriTemplate"]
-                .as_str()
-                .is_some_and(|uri| uri.contains("layer.{layer_id}.object-id.{extension}"))
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "object-color-capture"
-            && template["description"]
-                .as_str()
-                .is_some_and(|description| description.contains("rich-text child objects"))
-    }));
-    assert!(templates.iter().any(|template| {
-        template["name"] == "object-object-id-capture"
-            && template["uriTemplate"]
-                .as_str()
-                .is_some_and(|uri| uri.contains("object.{object_id}.object-id.{extension}"))
-            && template["description"]
-                .as_str()
-                .is_some_and(|description| description.contains("rich-text child objects"))
-    }));
 }
 
 #[test]
 #[ignore = "tier 2 MCP stdio E2E: requires native-capture feature subprocess"]
 fn agent_mcp_stdio_debug_script_runs_reads_persisted_runs() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/mcp-script-runs-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug script runs target dir"))
-        .expect("create debug script runs target dir");
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("debug.sqlite3");
     let store = DebugStore::open(&db_path).expect("open debug script runs db");
     let session_id = SessionId::new("session.mcp.script").expect("session id");
     store
@@ -100,40 +44,18 @@ fn agent_mcp_stdio_debug_script_runs_reads_persisted_runs() {
             })
             .expect("seed script run");
     }
-    let requests = [
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    drop(store);
+    let mut session = NativeMcpSession::start(&[]);
+    session.assert_tool_available("arcweft.debug.script.runs");
+    let result = session.tool(
+        "arcweft.debug.script.runs",
         serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.debug.script.runs",
-                "arguments": {
-                    "path": db_path.display().to_string(),
-                    "session_id": "session.mcp.script",
-                    "limit": 2
-                }
-            }
+            "path": db_path, "session_id": "session.mcp.script", "limit": 2,
         }),
-    ];
-    let output = run_agent_mcp_stdio(&requests);
-    assert!(
-        output.status.success(),
-        "agent mcp debug script runs should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
     );
-    let responses = agent_mcp_responses(&output.stdout);
-    assert_eq!(responses.len(), 3);
-    assert!(
-        responses[1]["result"]["tools"]
-            .as_array()
-            .expect("tools list is array")
-            .iter()
-            .any(|tool| tool["name"] == "arcweft.debug.script.runs")
-    );
+    session.close();
     let report = mcp_content_metadata(
-        &responses[2]["result"]["content"][0],
+        &result["content"][0],
         "MCP debug script runs result is JSON",
     );
     assert_eq!(report["session_id"], "session.mcp.script");
@@ -155,102 +77,41 @@ fn agent_mcp_stdio_debug_script_runs_reads_persisted_runs() {
 #[test]
 #[ignore = "tier 2 MCP stdio E2E: requires native-capture feature subprocess"]
 fn agent_mcp_stdio_debug_search_filters_chunks_by_privacy() {
-    let db_path = workspace_path(&format!(
-        "target/codex-agent-debug-search-test/mcp-search-{}.sqlite3",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&db_path);
-    fs::create_dir_all(db_path.parent().expect("debug search target dir"))
-        .expect("create debug search target dir");
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("debug.sqlite3");
     seed_debug_search_db(&db_path);
-    let requests = [
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    let mut session = NativeMcpSession::start(&[]);
+    let query = "arcweft.debug.search";
+    session.assert_tool_available(query);
+    assert_mcp_debug_search_lexical_response(&session.tool(
+        query,
         serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.debug.search",
-                "arguments": {
-                    "path": db_path.display().to_string(),
-                    "query": "opening",
-                    "limit": 4,
-                    "max_privacy": "public"
-                }
-            }
+            "path": db_path, "query":"opening", "limit":4, "max_privacy":"public"
         }),
+    ));
+    assert_mcp_debug_search_graph_response(&session.tool(query, serde_json::json!({
+        "path": db_path, "graph_query":"opening", "graph_depth":2, "limit":10, "max_privacy":"project"
+    })));
+    assert_mcp_debug_search_history_response(&session.tool(
+        query,
         serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.debug.search",
-                "arguments": {
-                    "path": db_path.display().to_string(),
-                    "graph_query": "opening",
-                    "graph_depth": 2,
-                    "limit": 10,
-                    "max_privacy": "project"
-                }
-            }
+            "path": db_path, "history_query":"opening", "limit":4, "max_privacy":"project"
         }),
+    ));
+    assert_mcp_debug_search_vector_response(&session.tool(
+        query,
         serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.debug.search",
-                "arguments": {
-                    "path": db_path.display().to_string(),
-                    "history_query": "opening",
-                    "limit": 4,
-                    "max_privacy": "project"
-                }
-            }
+            "path": db_path, "query_vector":[1.0,0.0], "model_id":"fixture", "model_revision":"1",
+            "limit":4, "max_privacy":"secret"
         }),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {
-                "name": "arcweft.debug.search",
-                "arguments": {
-                    "path": db_path.display().to_string(),
-                    "query_vector": [1.0, 0.0],
-                    "model_id": "fixture",
-                    "model_revision": "1",
-                    "limit": 4,
-                    "max_privacy": "secret"
-                }
-            }
-        }),
-    ];
-    let output = run_agent_mcp_stdio(&requests);
-    assert!(
-        output.status.success(),
-        "agent mcp debug search should succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let responses = agent_mcp_responses(&output.stdout);
-    assert_eq!(responses.len(), 6);
-    assert!(
-        responses[1]["result"]["tools"]
-            .as_array()
-            .expect("tools list is array")
-            .iter()
-            .any(|tool| tool["name"] == "arcweft.debug.search")
-    );
-    assert_mcp_debug_search_lexical_response(&responses[2]);
-    assert_mcp_debug_search_graph_response(&responses[3]);
-    assert_mcp_debug_search_history_response(&responses[4]);
-    assert_mcp_debug_search_vector_response(&responses[5]);
+    ));
+    session.close();
 }
 
 fn assert_mcp_debug_search_lexical_response(response: &serde_json::Value) {
-    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(response["isError"], false);
     let search = mcp_content_metadata(
-        &response["result"]["content"][0],
+        &response["content"][0],
         "MCP debug search lexical result is JSON",
     );
     assert_eq!(search["query"], "opening");
@@ -263,38 +124,34 @@ fn assert_mcp_debug_search_lexical_response(response: &serde_json::Value) {
 }
 
 fn assert_mcp_debug_search_graph_response(response: &serde_json::Value) {
-    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(response["isError"], false);
     let search = mcp_content_metadata(
-        &response["result"]["content"][0],
+        &response["content"][0],
         "MCP debug search graph result is JSON",
     );
     assert_eq!(search["graph_query"], "opening");
     assert_eq!(search["graph_depth"], 2);
     assert_eq!(search["max_privacy"], "project");
     let hits = search["hits"].as_array().expect("graph hits array");
-    assert!(
-        hits.iter().any(|hit| hit["chunk_id"] == "graph:1"
-            && hit["channel"] == "graph"
-            && hit["privacy"] == "project"
-            && hit["body"]
-                .as_str()
-                .is_some_and(|body| body.contains("distance=1"))),
-        "graph search should include the directly matched edge: {search}"
-    );
-    assert!(
-        hits.iter().any(|hit| hit["chunk_id"] == "graph:2"
-            && hit["channel"] == "graph"
-            && hit["body"]
-                .as_str()
-                .is_some_and(|body| body.contains("distance=2"))),
-        "graph search should include the 2-hop expanded symbol: {search}"
+    let [direct, expanded] = hits.as_slice() else {
+        panic!("two edges expected")
+    };
+    for (hit, distance, kind) in [(direct, 1, "offers_choice"), (expanded, 2, "uses_view")] {
+        assert_eq!(hit["channel"], "graph");
+        assert_eq!(hit["privacy"], "project");
+        assert_eq!(hit["graph_edge"]["distance"], distance);
+        assert_eq!(hit["graph_edge"]["edge_kind"], kind);
+    }
+    assert_eq!(
+        direct["graph_edge"]["to_symbol_id"],
+        expanded["graph_edge"]["from_symbol_id"]
     );
 }
 
 fn assert_mcp_debug_search_history_response(response: &serde_json::Value) {
-    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(response["isError"], false);
     let search = mcp_content_metadata(
-        &response["result"]["content"][0],
+        &response["content"][0],
         "MCP debug search history result is JSON",
     );
     assert_eq!(search["history_query"], "opening");
@@ -306,9 +163,9 @@ fn assert_mcp_debug_search_history_response(response: &serde_json::Value) {
 }
 
 fn assert_mcp_debug_search_vector_response(response: &serde_json::Value) {
-    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(response["isError"], false);
     let search = mcp_content_metadata(
-        &response["result"]["content"][0],
+        &response["content"][0],
         "MCP debug search vector result is JSON",
     );
     assert_eq!(search["query_vector_dimensions"], 2);
@@ -322,4 +179,61 @@ fn assert_mcp_debug_search_vector_response(response: &serde_json::Value) {
 
 fn mcp_content_metadata(block: &serde_json::Value, parse_message: &str) -> serde_json::Value {
     serde_json::from_str(block["text"].as_str().unwrap()).expect(parse_message)
+}
+
+#[test]
+#[ignore = "tier 2 MCP stdio E2E: requires native-capture feature subprocess"]
+fn agent_mcp_stdio_reads_agent_trace_resource() {
+    let scratch = tempfile::tempdir().unwrap();
+    let trace_path = scratch.path().join("mcp-trace.arcwx");
+    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+        .arg("agent")
+        .arg("script")
+        .arg("run")
+        .arg(super::agent_script_cli_run_smoke_path())
+        .arg("--json")
+        .arg("--trace-out")
+        .arg(&trace_path)
+        .output()
+        .expect("arcw agent script run writes trace for MCP");
+    assert!(
+        output.status.success(),
+        "agent script run should write trace for MCP\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let trace_uri = "arcweft://run/run.cli/trace.arcwx";
+    let mut session = NativeMcpSession::start(&[]);
+    session.assert_tool_available("arcweft.trace.read");
+    let tool = session.tool(
+        "arcweft.trace.read",
+        serde_json::json!({"path": trace_path}),
+    );
+    let list = session.rpc("resources/list", serde_json::json!({}));
+    let read = session.rpc("resources/read", serde_json::json!({"uri":trace_uri}));
+    session.close();
+    assert_eq!(tool["content"][0]["type"], "text");
+    let trace_metadata = mcp_content_metadata(&tool["content"][0], "trace tool metadata");
+    assert_eq!(trace_metadata["content_policy"]["disposition"], "allow");
+    assert_eq!(
+        tool["content"][1]["resource"]["uri"], trace_uri,
+        "allowed trace content must retain its canonical run URI: {}",
+        tool
+    );
+    assert!(
+        list["resources"]
+            .as_array()
+            .expect("resource list is array")
+            .iter()
+            .any(|resource| resource["uri"] == trace_uri
+                && resource["mimeType"] == "application/vnd.arcweft.agent-trace+json")
+    );
+    let trace_text = read["contents"][0]["text"]
+        .as_str()
+        .expect("trace resource text");
+    let trace_json: serde_json::Value =
+        serde_json::from_str(trace_text).expect("trace resource text is JSON");
+    assert_eq!(trace_json.as_array().unwrap().len(), 5);
+    assert_eq!(trace_json[2]["kind"], "observation_received");
 }

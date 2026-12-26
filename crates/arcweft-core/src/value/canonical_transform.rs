@@ -44,6 +44,48 @@ fn normalize_runtime_value(
     value: RuntimeValue,
 ) -> Result<RuntimeValue, RuntimeValueNormalizationError> {
     match value {
+        RuntimeValue::F16(value) => {
+            if !value.is_finite() {
+                return Err(RuntimeSchemaError::NonFinite {
+                    path: "$".to_owned(),
+                    kind: "f16",
+                }
+                .into());
+            }
+            Ok(RuntimeValue::F16(if value == super::F16::ZERO {
+                super::F16::ZERO
+            } else {
+                value
+            }))
+        }
+        RuntimeValue::BF16(value) => {
+            if !value.is_finite() {
+                return Err(RuntimeSchemaError::NonFinite {
+                    path: "$".to_owned(),
+                    kind: "bf16",
+                }
+                .into());
+            }
+            Ok(RuntimeValue::BF16(if value == super::BF16::ZERO {
+                super::BF16::ZERO
+            } else {
+                value
+            }))
+        }
+        RuntimeValue::F128(value) => {
+            if !value.is_finite() {
+                return Err(RuntimeSchemaError::NonFinite {
+                    path: "$".to_owned(),
+                    kind: "f128",
+                }
+                .into());
+            }
+            Ok(RuntimeValue::F128(if value == super::F128::ZERO {
+                super::F128::ZERO
+            } else {
+                value
+            }))
+        }
         RuntimeValue::F32(value) => {
             if !value.is_finite() {
                 return Err(RuntimeSchemaError::NonFinite {
@@ -246,7 +288,9 @@ mod tests {
                         RuntimeNominalSchemaCase::new(
                             0,
                             "Full".to_owned(),
-                            Some(RuntimeTypeSchema::F64),
+                            Some(RuntimeTypeSchema::Float(
+                                arcweft_primitives::float::FloatFormat::F64,
+                            )),
                         ),
                         RuntimeNominalSchemaCase::new(1, "Empty".to_owned(), None),
                     ]

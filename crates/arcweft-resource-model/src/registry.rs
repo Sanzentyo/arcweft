@@ -455,6 +455,10 @@ impl ResourceRegistryPublicationError {
         &self.issues
     }
 
+    pub fn into_issues(self) -> Vec<ResourceRegistryIssue> {
+        self.issues
+    }
+
     pub(crate) fn new(issues: Vec<ResourceRegistryIssue>) -> Self {
         Self { issues }
     }

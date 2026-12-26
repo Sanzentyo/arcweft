@@ -22,6 +22,7 @@ use super::{
 use crate::callable::{
     CallableResultSchema, CheckedCallSite, EffectPermission, PreparedCallGraphSelectedNode,
 };
+use crate::final_analysis::{EffectContribution, EffectContributionKind};
 use crate::types::{TypeCompatibilityControl, TypeProjectionControl};
 use arcweft_lang_hir::{
     body_edges::{HirBodyChild, HirBodyProjection},
@@ -32,10 +33,10 @@ use arcweft_lang_hir::{
     stmt::{HirStatementBodyRole, HirStatementChild, HirStatementChildRole},
 };
 
-fn prepared_call_node<'a>(
-    prepared_calls: &'a AnalyzerPreparedCallGraph,
+fn prepared_call_node(
+    prepared_calls: &AnalyzerPreparedCallGraph,
     owner: ExprId,
-) -> Option<PreparedCallGraphSelectedNode<'a, AnalyzerPreparedCallPrefix>> {
+) -> Option<PreparedCallGraphSelectedNode<'_, AnalyzerPreparedCallPrefix>> {
     prepared_calls
         .selected_nodes()
         .find(|node| node.site() == CheckedCallSite::HirCall(owner))
@@ -238,9 +239,8 @@ pub(super) fn result_schema_has_omitted_function_rows(
     clippy::too_many_lines,
     reason = "effect trace construction joins the accepted module, scope, staged calls, symbols, modules, and missing effect without a side table"
 )]
-fn effect_trace_notes(
+fn effect_contributions(
     module: &HirModule,
-    owner: ItemId,
     input: &FinalSemanticAnalysisInput,
     call_authority: &PreparedEffectTraceCallAuthority<'_>,
     root_expressions: &std::collections::BTreeSet<ExprId>,
@@ -248,12 +248,16 @@ fn effect_trace_notes(
     symbols: &ProjectSymbolTable,
     modules: &BTreeMap<super::HirModuleId, &HirModule>,
     missing: &EffectSet,
-) -> Result<Vec<String>, FinalSemanticAnalysisError> {
-    let callable = callable_label(module, owner)?;
-    let mut notes = Vec::new();
+) -> Result<Vec<EffectContribution>, FinalSemanticAnalysisError> {
+    let mut contributions = Vec::new();
     for effect in missing {
-        notes.push(format!("effect trace for `{effect}`:"));
-        let mut direct_perform = false;
+        let mut record = |span: SourceSpan, kind| {
+            contributions.push(EffectContribution {
+                effect: effect.clone(),
+                span,
+                kind,
+            });
+        };
         let trace = function_value_effect_trace(
             module,
             input,
@@ -272,27 +276,32 @@ fn effect_trace_notes(
                 .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
             match expression.kind() {
                 HirExprKind::Await(_) if checked.effects().contains(effect) => {
-                    notes.push(format!("`{callable}` performs `{effect}` via await"));
-                    direct_perform = true;
+                    record(
+                        super::statements::expression_span(module, *owner)?,
+                        EffectContributionKind::Await,
+                    );
                 }
                 HirExprKind::Call(call) => {
-                    let Some(label) = call_label(module, call) else {
-                        continue;
+                    let mut record_call = |kind| -> Result<(), FinalSemanticAnalysisError> {
+                        record(super::statements::expression_span(module, *owner)?, kind);
+                        Ok(())
                     };
                     if trace.function_value_calls.contains(owner) {
-                        notes.push(format!("function value call `{label}`"));
-                        direct_perform = true;
+                        record_call(EffectContributionKind::FunctionValueCall(call_label(
+                            module, call,
+                        )))?;
                     }
                     if trace.returned_calls.contains(owner) {
-                        notes.push(format!("returned function value from `{label}`"));
+                        record_call(EffectContributionKind::ReturnedFunction(call_label(
+                            module, call,
+                        )))?;
                     }
-                    let selected = call_authority.selected_call(*owner);
                     if checked.effects().contains(effect)
-                        && selected
+                        && call_authority
+                            .selected_call(*owner)
                             .is_some_and(|call| call.dispatch == EffectTraceCallDispatch::Direct)
                     {
-                        notes.push(format!("call `{label}`"));
-                        direct_perform = true;
+                        record_call(EffectContributionKind::DirectCall(call_label(module, call)))?;
                     }
                 }
                 _ => {}
@@ -325,11 +334,10 @@ fn effect_trace_notes(
                 let HirExprKind::Call(call) = expression.kind() else {
                     continue;
                 };
-                let Some(label) = call_label(callback_module, call) else {
-                    continue;
-                };
-                notes.push(format!("call `{label}`"));
-                direct_perform = true;
+                record(
+                    super::statements::expression_span(callback_module, candidate)?,
+                    EffectContributionKind::DirectCall(call_label(callback_module, call)),
+                );
             }
         }
         for returned in &trace.returned_closures {
@@ -362,18 +370,22 @@ fn effect_trace_notes(
                 let local = returned_module
                     .resolve_local(capture.local())
                     .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
-                notes.push(format!(
-                    "higher-order argument `{}` captured by returned closure",
-                    local.name().as_str()
-                ));
+                let span = source_span(
+                    returned_module,
+                    HirSourceQuery::Local {
+                        owner: capture.local(),
+                        role: arcweft_lang_hir::source_index::HirLocalSourceRole::Name,
+                    },
+                )?;
+                record(
+                    span,
+                    EffectContributionKind::CapturedBinding(local.name().as_str().to_owned()),
+                );
             }
         }
-        if !direct_perform && !notes.iter().any(|note| note == &format!("call `{effect}`")) {
-            notes.push(format!("`{callable}` performs `{effect}`"));
-        }
     }
-    notes.dedup();
-    Ok(notes)
+    contributions.dedup();
+    Ok(contributions)
 }
 
 #[derive(Default)]
@@ -571,6 +583,45 @@ fn expression_label(module: &HirModule, owner: ExprId) -> Option<String> {
 }
 
 impl Analyzer<'_, '_, '_> {
+    /// Registration, dialogue checks and projection all require a portable
+    /// public identity, even when nothing refers to the declaration yet.
+    pub(super) fn validate_character_ids(&self) -> Result<(), FinalSemanticAnalysisError> {
+        use arcweft_lang_hir::{item::HirPublicIdOrigin, source_index::HirDeclarationSourceRole};
+
+        for module in self.modules.values().copied() {
+            for (owner, item) in module.items() {
+                let HirItemKind::Character(character) = item.kind() else {
+                    continue;
+                };
+                let identity = character.header().public_id();
+                let Some(id) = identity.resolved() else {
+                    return Err(FinalSemanticAnalysisError::RecoveredOwner);
+                };
+                if let Err(cause) = arcweft_character::id::CharacterId::validate_source(id.as_str())
+                {
+                    let role = match identity
+                        .origin()
+                        .ok_or(FinalSemanticAnalysisError::RecoveredOwner)?
+                    {
+                        HirPublicIdOrigin::DerivedFromName => HirDeclarationSourceRole::Name,
+                        HirPublicIdOrigin::Explicit => HirDeclarationSourceRole::PublicId,
+                    };
+                    return Err(FinalSemanticAnalysisError::InvalidCharacterIdentity {
+                        source_span: source_span(
+                            module,
+                            HirSourceQuery::Item {
+                                owner,
+                                role: HirItemSourceRole::Declaration(role),
+                            },
+                        )?,
+                        cause,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn analyze_items(
         &self,
         input: &mut FinalSemanticAnalysisInput,
@@ -1119,9 +1170,8 @@ impl Analyzer<'_, '_, '_> {
                     return Err(FinalSemanticAnalysisError::EffectUpperBoundExceeded {
                         owner: body.item,
                         callable: callable_label(module, body.item)?,
-                        trace_notes: effect_trace_notes(
+                        contributions: effect_contributions(
                             module,
-                            body.item,
                             input,
                             &call_authority,
                             &root_expressions,
@@ -1176,6 +1226,58 @@ impl Analyzer<'_, '_, '_> {
             executable_suspensions,
             type_effects,
         ))
+    }
+
+    /// A Flow is statement-oriented. A reachable end contributes Unit, even
+    /// when another arm returns, transfers to another Flow, or diverges.
+    pub(super) fn validate_flow_completions(&self) -> Result<(), FinalSemanticAnalysisError> {
+        for module in self.modules.values().copied() {
+            for (owner, item) in module.items() {
+                self.control.check()?;
+                let HirItemKind::Flow(flow) = item.kind() else {
+                    continue;
+                };
+                let Some(result) = flow.result().authored_type() else {
+                    continue;
+                };
+                let ty = self
+                    .types
+                    .get(&result)
+                    .ok_or(FinalSemanticAnalysisError::TypeResolutionFailed { owner: result })?;
+                if matches!(ty, TypeKind::Unit) {
+                    continue;
+                }
+                let completion = self
+                    .flow_body_completion(module, flow.body())
+                    .map_err(|error| error.into_public_at(None))?;
+                if completion.continues() {
+                    return Err(FinalSemanticAnalysisError::FlowFallsThrough {
+                        witness: completion
+                            .witness()
+                            .map(|(query, message)| {
+                                source_span(module, query).map(|span| (span, message))
+                            })
+                            .transpose()?,
+                        expected: ty.source_label(),
+                        end: source_span(
+                            module,
+                            HirSourceQuery::Item {
+                                owner,
+                                role: HirItemSourceRole::Flow(HirFlowSourceRole::BodyClose),
+                            },
+                        )?,
+                        declaration: source_span(
+                            module,
+                            HirSourceQuery::Type {
+                                owner: result,
+                                role: arcweft_lang_hir::source_index::HirTypeSourceRole::Whole,
+                            },
+                        )?,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Validates authored Flow effect upper bounds after selected calls and
@@ -1253,9 +1355,8 @@ impl Analyzer<'_, '_, '_> {
                 return Err(FinalSemanticAnalysisError::EffectUpperBoundExceeded {
                     owner,
                     callable: callable_label(module, owner)?,
-                    trace_notes: effect_trace_notes(
+                    contributions: effect_contributions(
                         module,
-                        owner,
                         input,
                         &call_authority,
                         &root_expressions,

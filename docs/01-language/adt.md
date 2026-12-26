@@ -2,7 +2,7 @@
 
 ## enum
 
-```arcw
+```arcw module
 pub enum Route {
     Opening,
     AliceIntro { from_choice: Ref<ChoiceOption> },
@@ -17,7 +17,7 @@ pub enum BadEndReason {
 
 ## match
 
-```arcw
+```arcw fragment adt
 fn route_title(route: Route) -> String {
     match route {
         .Opening => "Opening",
@@ -33,7 +33,7 @@ match は exhaustive check される。
 
 匿名直和は variant 名ではなく型そのもので分岐する。
 
-```arcw
+```arcw design
 fn read_payload(path: VirtualPath) -> String | Bytes {
     if is_text(path) { read_text(path) } else { read_bytes(path) }
 }
@@ -47,7 +47,7 @@ match read_payload(path) {
 `A | B` は型だけで区別できる private helper、local return、error set、
 variadic argument に向く。branch 名が意味を持つ場合は `enum` を使う。
 
-```arcw
+```arcw design
 // OK: type identity is enough
 String | Bytes
 IoError | ParseError
@@ -65,7 +65,7 @@ refined/nominal newtype を使う。
 
 ## derive
 
-```arcw
+```arcw design
 #[derive(Clone, Debug, Format, Serialize, Eq)]
 pub enum GameEvent {
     StartGame,
@@ -77,7 +77,7 @@ pub enum GameEvent {
 
 ## struct
 
-```arcw
+```arcw module
 pub struct SettingsInput {
     text_speed: f32,
     master_volume: f32,
@@ -86,7 +86,7 @@ pub struct SettingsInput {
 
 ## newtype
 
-```arcw
+```arcw design
 pub type PlayerName = String
 where len(self) >= 1
 where len(self) <= 16
@@ -96,7 +96,7 @@ where len(self) <= 16
 
 組み込み ADT として扱う。
 
-```arcw
+```arcw design
 Option<T> = Some(T) | None
 Result<T, E> = Ok(T) | Err(E)
 ```

@@ -129,13 +129,12 @@ fn project_display_text_seals_exact_method_and_closed_type() {
     let report = analyze(&fixture).expect("valid standard DisplayText implementation");
     let conformance = report
         .calls()
-        .filter_map(|(_, call)| {
+        .find_map(|(_, call)| {
             call.selected_application()?
                 .format_call()?
                 .witness()
                 .project_conformance()
         })
-        .next()
         .expect("fmt(RouteInfo) selects the project method");
     assert!(matches!(conformance.target(), TypeKind::ProjectNominal(_)));
     assert_eq!(conformance.method_ordinal(), 0);

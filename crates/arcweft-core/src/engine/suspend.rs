@@ -1,11 +1,10 @@
 use super::DialogueRuntimePhase;
 use super::dialogue::DialogueLineTaskState;
 use super::{
-    AwaitItemType, AwaitManyInFlight, AwaitManyState, AwaitState, CancelScopeId, ChoiceState,
-    Engine, FlowEvent, FlowExit, FlowFiberStatus, HostCallState, LineEffectRequest,
-    RuntimeDiagnostic, RuntimeEvalError, RuntimePayload, RuntimeStepInput, RuntimeStepOutput,
-    RuntimeValue, TaskEvent, TaskEventKind, TaskKey, TaskPolicy, TaskPriority, TaskSpec,
-    WaitingManyStatus, runtime_value_into_sequence_values,
+    AwaitItemType, AwaitManyInFlight, AwaitManyState, AwaitState, ChoiceState, Engine, FlowEvent,
+    FlowExit, FlowFiberStatus, HostCallState, LineEffectRequest, RuntimeDiagnostic,
+    RuntimeEvalError, RuntimePayload, RuntimeStepInput, RuntimeStepOutput, RuntimeValue, TaskEvent,
+    TaskEventKind, TaskSpec, WaitingManyStatus, runtime_value_into_sequence_values,
 };
 use crate::line_task::{
     LineTaskOwnerClose, cancel_live_line_task_group, close_live_line_task_group,
@@ -16,9 +15,9 @@ use crate::plan::task_source::RuntimeTaskSourceProgram;
 use crate::pure::RuntimeCallBackend;
 use crate::step::RuntimeDiagnosticCategory;
 use crate::task::{
-    AwaitManyTarget, NeedId, NeedProducerRuntimeArgument, NeedProducerTaskDisposition,
+    AwaitManyTarget, NeedProducerRuntimeArgument, NeedProducerTaskDisposition,
     RuntimeHostArgumentTemplate, RuntimeNeedProducerState, RuntimeNeedPublication,
-    RuntimeTaskTemplateArguments, TaskId,
+    RuntimeTaskTemplateArguments,
 };
 use crate::value::{RuntimeRetainedValueAdmission, RuntimeValueSource};
 use arcweft_need::Need;
@@ -553,11 +552,10 @@ impl Engine {
                 ..
             } => {
                 let message = format!("await Need {} failed: {failure}", correlation.need);
-                self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    RuntimeDiagnosticCategory::Host,
-                    message,
-                ));
+                self.fail_immediately(
+                    RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                    output,
+                );
             }
             RuntimeNeedPublication::State {
                 state: need_state, ..
@@ -592,11 +590,13 @@ impl Engine {
                             "await Need {} published a payload outside its checked item type",
                             state.handle.need_id()
                         );
-                        self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                        output.diagnostics.push(RuntimeDiagnostic::categorized(
-                            RuntimeDiagnosticCategory::Host,
-                            message,
-                        ));
+                        self.fail_immediately(
+                            RuntimeDiagnostic::categorized(
+                                RuntimeDiagnosticCategory::Host,
+                                message,
+                            ),
+                            output,
+                        );
                         return;
                     }
                     if let Some(binding) = binding {
@@ -608,13 +608,13 @@ impl Engine {
                         ) {
                             Ok(true) => {}
                             Ok(false) => {
-                                self.fiber.frame.status = FlowFiberStatus::Failed(
-                                    "await result did not match binding pattern".to_owned(),
+                                self.fail_immediately(
+                                    RuntimeDiagnostic::trapped(
+                                        crate::step::RuntimeTrapCode::PatternMismatch,
+                                        "await result did not match binding pattern",
+                                    ),
+                                    output,
                                 );
-                                output.diagnostics.push(RuntimeDiagnostic::new(
-                                    "await result did not match binding pattern".to_owned(),
-                                ));
-                                return;
                             }
                             Err(error) => {
                                 self.fail_eval(error, output);
@@ -926,11 +926,10 @@ impl Engine {
         output: &mut RuntimeStepOutput,
     ) {
         let message = message.into();
-        self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-        output.diagnostics.push(RuntimeDiagnostic::categorized(
-            RuntimeDiagnosticCategory::Budget,
-            message,
-        ));
+        self.fail_immediately(
+            RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Budget, message),
+            output,
+        );
     }
 
     /// Deliver replies before spending the source-operation budget. The call
@@ -988,11 +987,10 @@ impl Engine {
             .and_then(|state| state.declaration(&plan))
         else {
             let message = super::host_call::invalid_host_call().to_string();
-            self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                RuntimeDiagnosticCategory::Host,
-                message,
-            ));
+            self.fail_immediately(
+                RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                output,
+            );
             return;
         };
         let result = input.host_call_results.remove(index);
@@ -1003,24 +1001,27 @@ impl Engine {
                     value.value(),
                     crate::entry::RuntimeSchemaLimits::engine_default(),
                 ) {
-                    self.fiber.frame.status = FlowFiberStatus::Failed(error.to_string());
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Host,
-                        error.to_string(),
-                    ));
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(
+                            RuntimeDiagnosticCategory::Host,
+                            error.to_string(),
+                        ),
+                        output,
+                    );
                     return;
                 }
                 if let Some(binding) = binding {
                     match self.try_bind_pattern_owned(binding, value.into_value()) {
                         Ok(None) => {}
                         Ok(Some(_value)) => {
-                            self.fiber.frame.status = FlowFiberStatus::Failed(
-                                "host-call result did not match binding pattern".to_owned(),
+                            self.fail_immediately(
+                                RuntimeDiagnostic::categorized(
+                                    RuntimeDiagnosticCategory::Host,
+                                    "host-call result did not match binding pattern",
+                                )
+                                .with_trap(crate::step::RuntimeTrapCode::PatternMismatch),
+                                output,
                             );
-                            output.diagnostics.push(RuntimeDiagnostic::categorized(
-                                RuntimeDiagnosticCategory::Host,
-                                "host-call result did not match binding pattern".to_owned(),
-                            ));
                             return;
                         }
                         Err(error) => {
@@ -1041,11 +1042,10 @@ impl Engine {
                         RuntimeDiagnosticCategory::Host
                     }
                 };
-                self.fiber.frame.status = FlowFiberStatus::Failed(error.message.clone());
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    category,
-                    error.message.clone(),
-                ));
+                self.fail_immediately(
+                    RuntimeDiagnostic::categorized(category, error.message),
+                    output,
+                );
             }
         }
     }
@@ -1069,34 +1069,15 @@ impl Engine {
             return;
         }
         if state.selected().is_none() {
-            let Some((requested_choice, selection)) = input_choice_selection(input) else {
-                self.fiber.frame.status = FlowFiberStatus::Choice(state);
-                return;
-            };
-            if requested_choice.is_some() && requested_choice != state.id() {
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    RuntimeDiagnosticCategory::Input,
-                    format!(
-                        "stale choice selection for `{}` while waiting on `{}`",
-                        requested_choice.unwrap_or_default(),
-                        state.id().unwrap_or("-")
-                    ),
-                ));
-                self.fiber.frame.status = FlowFiberStatus::Choice(state);
-                return;
-            }
-            let Some(position) = state.options().iter().position(|option| {
-                option.id.as_deref() == Some(selection) || option.label == selection
-            }) else {
-                output.diagnostics.push(RuntimeDiagnostic::categorized(
-                    RuntimeDiagnosticCategory::Input,
-                    format!(
-                        "invalid option `{selection}` for choice `{}`",
-                        state.id().unwrap_or("-")
-                    ),
-                ));
-                self.fiber.frame.status = FlowFiberStatus::Choice(state);
-                return;
+            let position = match input.choice_position(&state) {
+                Ok(Some(position)) => position,
+                result => {
+                    if let Err(diagnostic) = result {
+                        output.diagnostics.push(diagnostic);
+                    }
+                    self.fiber.frame.status = FlowFiberStatus::Choice(state);
+                    return;
+                }
             };
             state.select(position);
         }
@@ -1104,10 +1085,16 @@ impl Engine {
             self.fiber.frame.status = FlowFiberStatus::Choice(state);
             return;
         }
-        let position = state.selected().expect("accepted original Choice ordinal");
-        let option = &state.options()[position];
-        let selected = option.id.clone().unwrap_or_else(|| option.label.clone());
+        let option = state
+            .selected_option()
+            .expect("accepted original Choice ordinal");
+        let selected = option.id.as_str().to_owned();
         output.flow_events.push(FlowEvent::ChoiceSelected {
+            instance: state
+                .continuation()
+                .expect("native choice")
+                .activation
+                .instance,
             id: state.id().map(str::to_owned),
             option: selected,
         });
@@ -1118,6 +1105,12 @@ impl Engine {
         if let Some(target) = &option.target {
             self.goto(target, state.selected_goto(), output, pure_backend);
         } else {
+            if let Some(local) = state.selection_destination() {
+                self.fiber
+                    .frame
+                    .env
+                    .set(local, RuntimeValue::String(option.id.as_str().to_owned()));
+            }
             self.fiber.frame.status = FlowFiberStatus::Running;
         }
     }
@@ -1547,11 +1540,10 @@ impl Engine {
                         in_flight.handle.correlation().task_id,
                         in_flight.index
                     );
-                    self.fiber.frame.status = FlowFiberStatus::Failed(message.clone());
-                    output.diagnostics.push(RuntimeDiagnostic::categorized(
-                        RuntimeDiagnosticCategory::Host,
-                        message,
-                    ));
+                    self.fail_immediately(
+                        RuntimeDiagnostic::categorized(RuntimeDiagnosticCategory::Host, message),
+                        output,
+                    );
                     return;
                 }
                 RuntimeNeedPublication::State {
@@ -1846,18 +1838,4 @@ fn take_admitted_need_publication(
     queue[index]
         .copy_for_observer_admitted()
         .or_else(|| queue.remove(index))
-}
-
-fn input_choice_selection(input: &RuntimeStepInput) -> Option<(Option<&str>, &str)> {
-    input.input_events.iter().find_map(|event| {
-        let trigger = crate::step::input_event_trigger_name(event)?;
-        let selection = crate::step::input_event_text_payload(event)?;
-        match trigger {
-            "choice" | "select" => Some((None, selection)),
-            trigger => trigger
-                .strip_prefix("choice:")
-                .or_else(|| trigger.strip_prefix("select:"))
-                .map(|choice| (Some(choice), selection)),
-        }
-    })
 }

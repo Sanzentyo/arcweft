@@ -10,14 +10,13 @@ use crate::expressions::{
     SyntaxPostfixCandidateFailure, SyntaxPostfixCandidateFailureKind,
     SyntaxPostfixCandidateFailureSite, SyntaxPostfixDialogueCandidate, SyntaxPostfixIndexCandidate,
 };
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::parser::cursor::{
     CandidateTokenInterval, DocumentParser, StagedParserEvents, is_trivia_kind,
 };
 use crate::parser::rich_text_grammar::emit_dialogue_content;
 use crate::parser::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_open_delimiter, find_top_level_boundary,
-    first_significant,
+    bump_until, emit_close_delimiter, emit_open_delimiter, first_significant,
 };
 
 pub(super) fn emit_postfix_bracket(
@@ -36,7 +35,7 @@ pub(super) fn emit_postfix_bracket(
     let owner =
         parser.insert_projected_start(left.start_event, SyntaxKind::PostfixBracketExpression, role);
     parser.set_start_role(left.start_event + 1, SyntaxRole::Target);
-    emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     let staged = match stage_postfix_bracket_candidates(parser, end, target_range, open_range) {
         Ok(staged) => staged,
         Err(interval) => return finish_postfix_limit(parser, interval, left),
@@ -51,8 +50,7 @@ pub(super) fn emit_postfix_bracket(
     );
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.expression.missing_postfix_bracket_close",
     );
     if matches!(
@@ -116,7 +114,7 @@ fn stage_postfix_bracket_candidates(
     target: SourceRange,
     open: SourceRange,
 ) -> Result<StagedPostfixBracket, CandidateTokenInterval> {
-    let payload_end = find_top_level_boundary(parser, parser.cursor(), end, &["]"]);
+    let payload_end = super::find_expression_boundary(parser, parser.cursor(), end, &["]"]);
     let interval = parser
         .candidate_interval(payload_end)
         .expect("postfix candidates share one validated lexer interval");
@@ -361,8 +359,7 @@ fn finish_postfix_limit(
     parser.emit_raw_interval(interval);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.expression.missing_postfix_bracket_close",
     );
     parser.finish();

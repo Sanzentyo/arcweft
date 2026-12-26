@@ -108,7 +108,7 @@ pub fn native_http_manifest() -> AdapterManifest {
 pub fn inference_tensor_manifest() -> AdapterManifest {
     let tensor = AdapterTypeKind::DenseNumeric {
         ty: arcweft_manifest_model::RuntimeDenseNumericType::Tensor(
-            arcweft_manifest_model::RuntimeFloatWidth::F32,
+            arcweft_manifest_model::FloatFormat::F32,
         ),
     };
     let manifest = AdapterManifest::new(INFERENCE_TENSOR_ADAPTER_ID, "Inference Tensor");
@@ -591,7 +591,7 @@ mod tests {
         assert!(manifest.host_calls().is_empty());
         let tensor = AdapterTypeKind::DenseNumeric {
             ty: arcweft_manifest_model::RuntimeDenseNumericType::Tensor(
-                arcweft_manifest_model::RuntimeFloatWidth::F32,
+                arcweft_manifest_model::FloatFormat::F32,
             ),
         };
 

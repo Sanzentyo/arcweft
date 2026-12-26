@@ -16,7 +16,7 @@ use crate::model::{
 };
 
 pub fn agent_resource_templates() -> Vec<McpResourceTemplateDescriptor> {
-    vec![
+    let mut templates = vec![
         resource_template(
             "arcweft://session/{session_id}/context.json",
             "session-context",
@@ -60,55 +60,30 @@ pub fn agent_resource_templates() -> Vec<McpResourceTemplateDescriptor> {
             None,
         ),
         resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/layer.{layer_id}.{extension}",
-            "layer-color-capture",
-            "Layer color capture",
-            "Selected layer color capture. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/layer.{layer_id}.object-id.{extension}",
-            "layer-object-id-capture",
-            "Layer object-id capture",
-            "Selected layer object-id capture. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/layer.{layer_id}.mask.{extension}",
-            "layer-mask-capture",
-            "Layer mask capture",
-            "Selected layer mask capture. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/object.{object_id}.{extension}",
-            "object-color-capture",
-            "Object color capture",
-            "Selected object color capture, including rich-text child objects. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/object.{object_id}.object-id.{extension}",
-            "object-object-id-capture",
-            "Object object-id capture",
-            "Selected object object-id capture, including rich-text child objects. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
-            "arcweft://session/{session_id}/frame/{tick}/object.{object_id}.mask.{extension}",
-            "object-mask-capture",
-            "Object mask capture",
-            "Selected object mask capture, including rich-text child objects. extension is png or rgba.",
-            None,
-        ),
-        resource_template(
             "arcweft://run/{run_id}/trace.arcwx",
             "agent-trace",
             "Agent trace",
             "Validated Agent execution trace records for read-only replay and regression comparison.",
             Some(AGENT_TRACE_MIME_TYPE),
         ),
-    ]
+    ];
+    for scope in ["view", "layer", "object"] {
+        for kind in ["color", "object-id", "mask"] {
+            let suffix = if kind == "color" {
+                String::new()
+            } else {
+                format!(".{kind}")
+            };
+            templates.push(resource_template(
+                &format!("arcweft://session/{{session_id}}/frame/{{tick}}/{scope}.{{{scope}_id}}{suffix}.{{extension}}"),
+                &format!("{scope}-{kind}-capture"),
+                &format!("{scope} {kind} capture"),
+                &format!("Selected {scope} {kind} capture in PNG or raw RGBA. Use the encoded target id from the capture reference."),
+                None,
+            ));
+        }
+    }
+    templates
 }
 
 /// Converts the static Agent Debug Bus templates into an MCP

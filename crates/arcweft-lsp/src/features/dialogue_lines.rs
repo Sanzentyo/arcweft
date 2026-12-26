@@ -3,19 +3,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use arcweft_id::dialogue::DialogueLineId;
-use arcweft_lang_hir::{
-    dialogue_application::HirAttachedContentApplicationFamily,
-    expr::HirExprKind,
-    module::HirModule,
-    project::{
-        AcceptedDialogueLine, AcceptedDialogueLineInventory, HirPackageModuleKey, HirProject,
-    },
-    source_index::{
-        HirExprSourceRole, HirSourceOwnerStatus, HirSourcePresence, HirSourceQuery, HirSourceSite,
-    },
-};
+use arcweft_lang_hir::project::{AcceptedDialogueLine, AcceptedDialogueLineInventory, HirProject};
 use arcweft_lang_sema::project_index::ProjectSemanticIndex;
 use arcweft_source::{SourceDocumentIdentity, SourceSpan};
+use arcweft_tooling::dialogue::{DialogueEdits, generated_anchor};
 use arcweft_verify_lsp::LspPositionMapper;
 use lsp_types::{
     GotoDefinitionResponse, Location, PrepareRenameResponse, TextEdit, Uri, WorkspaceEdit,
@@ -126,10 +117,6 @@ pub(crate) fn prepare_rename(
     })
 }
 
-#[allow(
-    clippy::mutable_key_type,
-    reason = "LSP WorkspaceEdit requires Uri keys"
-)]
 pub(crate) fn rename(
     profile: &LspProfile,
     documents: &DocumentStore,
@@ -145,49 +132,74 @@ pub(crate) fn rename(
     let lines = semantic.final_analysis().dialogue_lines();
     let cursor = symbol_at(project, hir, lines, index, document, offset)?;
     let replacement = DialogueLineId::try_new(new_name.to_owned()).ok()?;
-    if matches!(
-        cursor.line.text_key_origin(),
-        arcweft_lang_hir::line_identity::DialogueTextKeyOrigin::Derived
-    ) && replacement.generated_text_key().is_err()
-    {
-        return None;
-    }
-    if replacement != *cursor.line.id() && lines.get(&replacement).is_some() {
-        return None;
-    }
+    let edits = DialogueEdits::rename(hir, lines, index, cursor.line.id(), replacement).ok()?;
+    workspace_edit(project, documents, &edits)
+}
 
-    let mut changes = HashMap::<Uri, Vec<TextEdit>>::new();
-    if let Some(declaration) = cursor.line.source().id_coordinate_span() {
-        push_edit(
-            project,
-            &mut changes,
-            declaration,
-            &format!("@{replacement}"),
-        )?;
-    } else {
-        push_generated_id_materialization(project, hir, &mut changes, cursor.line, &replacement)?;
-    }
-    for reference in index
-        .dialogue_line_references()
-        .iter()
-        .filter(|reference| reference.target() == cursor.line.id())
-    {
-        push_edit(
-            project,
-            &mut changes,
-            reference.source(),
-            &format!("@{replacement}"),
-        )?;
-    }
-    if !changes.keys().all(|uri| {
-        documents.get(uri).is_none_or(|open| {
-            project
-                .sources()
-                .by_uri(uri)
-                .is_some_and(|source| source.document().text() == open.text())
-        })
+/// Offer one project-wide edit from a draft line. The action must not silently
+/// renumber other drafts while materializing just the selected declaration.
+pub(crate) fn stabilize_action(
+    profile: &LspProfile,
+    documents: &DocumentStore,
+    document: &DocumentSnapshot,
+    position: lsp_types::Position,
+) -> Option<lsp_types::CodeAction> {
+    let accepted = exact_environment(profile, document)?;
+    let semantic = accepted.analysis()?;
+    let project = accepted.project();
+    let lines = semantic.final_analysis().dialogue_lines();
+    let offset = document
+        .line_index()
+        .try_byte_offset_from_position(position)
+        .ok()?;
+    let identity = document.source_document().identity();
+    if !lines.records().iter().any(|line| {
+        line.source().id_coordinate_span().is_none()
+            && span_contains(line.source().application_span(), identity, offset)
     }) {
         return None;
+    }
+    let edits =
+        DialogueEdits::stabilize(project.hir_project(), lines, semantic.semantic_index()).ok()?;
+    Some(lsp_types::CodeAction {
+        title: format!(
+            "Assign stable IDs to {} draft dialogue lines",
+            edits.replacements().len()
+        ),
+        kind: Some(lsp_types::CodeActionKind::REFACTOR_REWRITE),
+        edit: Some(workspace_edit(project, documents, &edits)?),
+        ..lsp_types::CodeAction::default()
+    })
+}
+
+#[allow(
+    clippy::mutable_key_type,
+    reason = "LSP WorkspaceEdit requires Uri keys"
+)]
+fn workspace_edit(
+    project: &AcceptedProjectSnapshot,
+    documents: &DocumentStore,
+    edits: &DialogueEdits,
+) -> Option<WorkspaceEdit> {
+    let mut changes = HashMap::<Uri, Vec<TextEdit>>::new();
+    for (identity, replacements) in edits.documents() {
+        let accepted = project.source(identity)?;
+        let uri = accepted.locator().uri()?.clone();
+        if documents
+            .get(&uri)
+            .is_some_and(|open| open.text() != accepted.document().text())
+        {
+            return None;
+        }
+        let changes = changes.entry(uri).or_default();
+        changes.extend(replacements.iter().map(|edit| {
+            TextEdit::new(
+                accepted
+                    .line_index()
+                    .range_from_byte_span(edit.start, edit.end),
+                edit.replacement.clone(),
+            )
+        }));
     }
     Some(WorkspaceEdit {
         changes: Some(changes),
@@ -256,26 +268,6 @@ fn declaration_source(line: &AcceptedDialogueLine) -> &SourceSpan {
         .unwrap_or_else(|| line.source().application_span())
 }
 
-fn generated_anchor<'project>(
-    hir: &'project HirProject,
-    line: &'project AcceptedDialogueLine,
-) -> Option<&'project SourceSpan> {
-    let source = line.source();
-    let module = hir
-        .module_by_key(&HirPackageModuleKey::from(source.module()))?
-        .module();
-    [HirExprSourceRole::OpenBracket, HirExprSourceRole::Colon]
-        .into_iter()
-        .find_map(|role| {
-            present_span(
-                module,
-                source.application_span().source(),
-                source.source_application(),
-                role,
-            )
-        })
-}
-
 fn span_contains(source: &SourceSpan, identity: &SourceDocumentIdentity, offset: usize) -> bool {
     source.source() == identity && source.range().start() <= offset && offset < source.range().end()
 }
@@ -288,162 +280,4 @@ fn location(project: &AcceptedProjectSnapshot, source: &SourceSpan) -> Option<Lo
             .line_index()
             .range_from_byte_span(source.range().start(), source.range().end()),
     ))
-}
-
-#[allow(
-    clippy::mutable_key_type,
-    reason = "LSP WorkspaceEdit requires Uri keys"
-)]
-fn push_edit(
-    project: &AcceptedProjectSnapshot,
-    changes: &mut HashMap<Uri, Vec<TextEdit>>,
-    source: &SourceSpan,
-    replacement: &str,
-) -> Option<()> {
-    let accepted = project.source(source.source())?;
-    let uri = accepted.locator().uri()?.clone();
-    let range = accepted
-        .line_index()
-        .range_from_byte_span(source.range().start(), source.range().end());
-    changes
-        .entry(uri)
-        .or_default()
-        .push(TextEdit::new(range, replacement.to_owned()));
-    Some(())
-}
-
-#[allow(
-    clippy::mutable_key_type,
-    reason = "LSP WorkspaceEdit requires Uri keys"
-)]
-fn push_generated_id_materialization(
-    project: &AcceptedProjectSnapshot,
-    hir: &HirProject,
-    changes: &mut HashMap<Uri, Vec<TextEdit>>,
-    line: &AcceptedDialogueLine,
-    replacement: &DialogueLineId,
-) -> Option<()> {
-    let source = line.source();
-    let module = hir
-        .module_by_key(&HirPackageModuleKey::from(source.module()))?
-        .module();
-    let application = module.resolve_expr(source.semantic_application()).ok()?;
-    let HirExprKind::AttachedContentApplication(application) = application.kind() else {
-        return None;
-    };
-    let HirAttachedContentApplicationFamily::DialogueLine { target, .. } = application.family()
-    else {
-        return None;
-    };
-    let target_id = *target;
-    let target = module.resolve_expr(target_id).ok()?;
-    let (identity, offset, text) = if let HirExprKind::Call(call) = target.kind() {
-        if call.arguments().is_empty() {
-            let site = present_site(
-                module,
-                source.application_span().source(),
-                target_id,
-                HirExprSourceRole::CallArgumentListEmptyInsertion,
-            )?;
-            (
-                site.source_identity(),
-                source_site_offset(site),
-                format!("id = @{replacement}"),
-            )
-        } else {
-            let close = present_site(
-                module,
-                source.application_span().source(),
-                target_id,
-                HirExprSourceRole::CallArgumentListClose,
-            )?;
-            let has_trailing_separator = present_site(
-                module,
-                source.application_span().source(),
-                target_id,
-                HirExprSourceRole::CallArgumentTrailingSeparator,
-            )
-            .is_some();
-            (
-                close.source_identity(),
-                source_site_offset(close),
-                format!(
-                    "{}id = @{replacement}",
-                    if has_trailing_separator { " " } else { ", " }
-                ),
-            )
-        }
-    } else {
-        generated_anchor(hir, line)?;
-        let target = present_span(
-            module,
-            source.application_span().source(),
-            source.source_application(),
-            HirExprSourceRole::Target,
-        )?;
-        (
-            target.source(),
-            target.range().end(),
-            format!("(id = @{replacement})"),
-        )
-    };
-    push_insertion(project, changes, identity, offset, &text)
-}
-
-fn present_site<'module>(
-    module: &'module HirModule,
-    source: &SourceDocumentIdentity,
-    owner: arcweft_lang_hir::identity::ExprId,
-    role: HirExprSourceRole,
-) -> Option<&'module HirSourceSite> {
-    let lookup = module
-        .source_site(source, HirSourceQuery::Expr { owner, role })
-        .ok()?;
-    if lookup.owner_status() != HirSourceOwnerStatus::Clean {
-        return None;
-    }
-    match lookup.presence() {
-        HirSourcePresence::Present(site) => Some(site),
-        HirSourcePresence::AbsentOptional => None,
-    }
-}
-
-fn present_span<'module>(
-    module: &'module HirModule,
-    source: &SourceDocumentIdentity,
-    owner: arcweft_lang_hir::identity::ExprId,
-    role: HirExprSourceRole,
-) -> Option<&'module SourceSpan> {
-    match present_site(module, source, owner, role)? {
-        HirSourceSite::Span(span) => Some(span),
-        HirSourceSite::Insertion(_) => None,
-    }
-}
-
-fn source_site_offset(site: &HirSourceSite) -> usize {
-    match site {
-        HirSourceSite::Span(span) => span.range().start(),
-        HirSourceSite::Insertion(insertion) => insertion.offset(),
-    }
-}
-
-#[allow(
-    clippy::mutable_key_type,
-    reason = "LSP WorkspaceEdit requires Uri keys"
-)]
-fn push_insertion(
-    project: &AcceptedProjectSnapshot,
-    changes: &mut HashMap<Uri, Vec<TextEdit>>,
-    source: &SourceDocumentIdentity,
-    offset: usize,
-    replacement: &str,
-) -> Option<()> {
-    let accepted = project.source(source)?;
-    let uri = accepted.locator().uri()?.clone();
-    let range = accepted.line_index().range_from_byte_span(offset, offset);
-    changes
-        .entry(uri)
-        .or_default()
-        .push(TextEdit::new(range, replacement.to_owned()));
-    Some(())
 }

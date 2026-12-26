@@ -15,7 +15,12 @@ impl Identifier {
     /// Returns [`IdentifierError`] when the trimmed value is empty.
     pub fn new(value: impl Into<String>) -> Result<Self, IdentifierError> {
         let value = value.into();
-        Ok(Self(Self::validate_source(&value)?.to_owned()))
+        let trimmed = Self::validate_source(&value)?;
+        if trimmed.len() == value.len() {
+            Ok(Self(value))
+        } else {
+            Ok(Self(trimmed.to_owned()))
+        }
     }
 
     /// Validates borrowed source and returns its normalized identity slice.

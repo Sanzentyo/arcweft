@@ -1,0 +1,5 @@
+fn add_affection(delta: i32) -> Unit { () }
+
+flow example() {
+    // @example
+}

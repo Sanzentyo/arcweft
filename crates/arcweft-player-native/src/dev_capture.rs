@@ -121,6 +121,8 @@ pub fn capture_bundle_frame(
     let fonts = PlayerFontSet::bundled_default();
     let mut planner = PlayerFramePlannerState::new();
     fonts.register_with_planner(&mut planner)?;
+    // This probe waits for the first authored visual. The player-owned backlog
+    // button would make an otherwise blank frame look ready.
     let mut input = InputController::default();
     let viewport = capture_viewport(request)?;
     let mut capture = pollster::block_on(SharedOffscreenCapture::new(
@@ -307,7 +309,7 @@ fn capture_content_stats(
     let mut max_x = 0;
     let mut max_y = 0;
     let mut content_pixels = 0_u64;
-    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+    for (index, &pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
         if pixel == [0, 0, 0, 255] {
             continue;
         }
@@ -347,7 +349,7 @@ fn capture_content_stats(
 mod tests {
     use super::*;
     use arcweft_bundle::resource_codec::SourceMapSection;
-    use arcweft_bundle::{BundleManifest, BundleRuntimeSummary};
+    use arcweft_bundle::{BundleManifest, BundleRuntimeBinding};
     use arcweft_core::entry::{FlowContractHash, RuntimeFlowExecutable, RuntimeFlowSchema};
     use arcweft_core::plan::{
         FlowRuntimeId, RuntimeDialogueContentPlanSeed, RuntimeFlowOpSeed, RuntimeFlowSeed,
@@ -604,6 +606,7 @@ mod tests {
         let source_map = source_map("capture.arcw", "flow main { dialogue }");
         let spec = DialogueContentSpec::try_new(
             line,
+            arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
             TextKey::try_new("text.capture").expect("text key"),
             &template,
             crate::test_character_plan(),
@@ -633,13 +636,9 @@ mod tests {
                 locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
                 adapter_manifest_ids: Vec::new(),
                 required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
+                runtime: BundleRuntimeBinding {
                     artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                     entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: 2,
-                    line_task_groups: 1,
-                    stream_plans: 0,
                 },
             },
             source_map,

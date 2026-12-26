@@ -45,7 +45,7 @@ The type rule is stable for every payload:
 await : Need<T> -> T effects { control.suspend }
 ```
 
-```arcw
+```arcw fragment await
 let outcome = await fs.read_text(path)
 // outcome: Result<String, FsError>
 
@@ -107,7 +107,7 @@ both
 `with` belongs to the Await expression. It observes temporal behavior; it does
 not inspect the payload's Result/Option carrier.
 
-```arcw
+```arcw fragment await
 let outcome = await fs.read_text(path) with {
     pending _ => { log.info("file read pending") }
 }
@@ -125,7 +125,7 @@ observer changed the registration.
 
 Handle domain errors after Await or with `try`.
 
-```arcw
+```arcw fragment log
 match outcome {
     .Ok(contents) => log.info(contents)
     .Err(_) => log.info("file read failed")
@@ -145,7 +145,7 @@ persistence rules specified in
 
 `try` is the sole propagation surface for `Result` and `Option`:
 
-```arcw
+```arcw fragment labels
 let config = try load_config()
 let selected = try state.selection
 ```
@@ -160,7 +160,7 @@ HirTryExpr { operand }
 Arcweft has no postfix `?`, `await?`, TryAwait, TryPipe, TryPartial, or special
 TryBlock carrier.
 
-```arcw
+```arcw fragment callee
 try {
     compute_result()
 }
@@ -179,7 +179,7 @@ function writes its success carrier explicitly.
 `result` creates a local Result boundary. Normal completion wraps the tail in
 `Ok`; Try targeting the block exits with its `Err` residual.
 
-```arcw
+```arcw design
 let model: Result<Model, LoadError> = result {
     let config = try parse_config(source)
     let bytes = try await fetch(config.url)
@@ -189,7 +189,7 @@ let model: Result<Model, LoadError> = result {
 
 The block does not flatten a Result-valued tail:
 
-```arcw
+```arcw fragment parse
 result {
     parse(source)
 }
@@ -224,7 +224,7 @@ keyword is needed for carrier propagation.
 `option` creates the corresponding Option boundary. Normal completion wraps
 the tail in `Some`; Try targeting the block exits with `None`.
 
-```arcw
+```arcw design
 let label: Option<String> = option {
     let user = try users.get(id)
     let profile = try user.profile
@@ -292,7 +292,7 @@ callable. If the surrounding parameter already satisfies the formal, the
 argument reads that parameter. An argument evaluated as an ordinary value
 remains part of the surrounding body, even when it passes its own callback.
 
-```arcw
+```arcw design
 await _
 // Need<T> -> T effects { control.suspend }
 
@@ -314,7 +314,7 @@ boundary error, not a syntax ban or special diagnostic.
 `^` reads the enclosing pipe's once-evaluated left binding and creates no
 callable boundary:
 
-```arcw
+```arcw design
 need |> await ^
 
 result {
@@ -359,7 +359,7 @@ diagnostic, and typed AWBC constant rules are specified in
 Try residuals cannot cross a const phase fence. A carrier must be completed
 inside const and then handled in runtime phase:
 
-```arcw
+```arcw design
 result {
     let parsed = const {
         result {

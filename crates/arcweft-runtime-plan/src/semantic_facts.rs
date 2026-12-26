@@ -13,12 +13,25 @@
 //! module.
 
 use arcweft_lang_hir::identity::HirValueTypeOwner;
+use arcweft_lang_sema::final_analysis::ChoiceRoute;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
+mod control_admission;
 mod flow_include;
+mod normalized_type;
+pub(crate) use normalized_type::RuntimeNormalizedVariantSelectionError;
+pub use normalized_type::{
+    RuntimeAgentTypeShape, RuntimeCheckedTypeProjectionError, RuntimeNormalizedType,
+    RuntimeRecordTypeField, RuntimeSequenceKind, RuntimeTypeProjectionPath,
+    RuntimeTypeProjectionStep, RuntimeTypeShape, RuntimeUnsupportedTypeShape,
+};
+use normalized_type::{
+    normalized_payload_matches_schema, normalized_type_matches_schema, validate_normalized_type,
+    validate_normalized_variant_payloads,
+};
 mod nominal_definitions;
 mod suspension;
 pub use nominal_definitions::RuntimeNominalDefinition;
@@ -54,15 +67,13 @@ use arcweft_dialogue::{CharacterDialoguePolicyTypeGraph, CharacterDialoguePolicy
 use arcweft_id::runtime_program::RuntimePureProgramId;
 use arcweft_id::{DeclarationIdentityFamily, PublicId};
 use arcweft_lang_hir::expr::{
-    HirAwaitBranchKind, HirCallArgument, HirCallInvocation, HirChoiceCompactAction, HirChoiceItem,
-    HirExprKind, HirPlaceholderKind, HirRecordField,
+    HirAwaitBranchKind, HirCallArgument, HirCallInvocation, HirExprKind, HirPlaceholderKind,
+    HirRecordField,
 };
 use arcweft_lang_hir::identity::{
     CaptureId, ExprId, HirModuleId, HirSnapshotId, ItemId, LocalId, PatternId, StmtId, TypeId,
 };
-use arcweft_lang_hir::item::{
-    HirEntryMember, HirEnumVariantPayload, HirImplMember, HirItemFamily, HirItemKind,
-};
+use arcweft_lang_hir::item::{HirEntryMember, HirEnumVariantPayload, HirItemFamily, HirItemKind};
 use arcweft_lang_hir::leaf::HirName;
 use arcweft_lang_hir::module::HirModule;
 use arcweft_lang_hir::pattern::{HirPatternField, HirPatternKind};
@@ -77,9 +88,9 @@ use arcweft_lang_hir::source_index::{
     HirCallableSourceOwner, HirExprSourceRole, HirSourcePresence, HirSourceQuery, HirSourceSite,
 };
 use arcweft_lang_hir::stmt::{HirCancelTrigger, HirStmtKind, HirTrigger};
-use arcweft_lang_hir::symbol::ImplMethodDeclarationId;
 use arcweft_lang_hir::symbol::{
-    CallableDeclarationKey, CallableDeclarationOwner, nominal::ProjectNominalDeclarationId,
+    CallableDeclarationKey, CallableDeclarationOwner, ImplMethodDeclarationId, ImplMethodKind,
+    nominal::ProjectNominalDeclarationId,
 };
 use arcweft_lang_syntax::name::CallArgumentName;
 use arcweft_text_model::DialogueContentSpec;
@@ -118,6 +129,12 @@ pub use scope_continuation::{
     RuntimeScopeOrigin, RuntimeScopeOwner,
 };
 mod project_function;
+mod transform;
+pub use transform::{
+    RuntimeSequenceTransform, RuntimeStandardTransform, RuntimeTransformCall,
+    RuntimeTransformOperandOrder, RuntimeTransformPrefix,
+};
+use transform::{runtime_transform_matches_operands, runtime_transform_prefix_matches_operands};
 mod type_dependencies;
 
 use arcweft_lang_sema::final_analysis::CheckedLocalUseAuthority;
@@ -163,1135 +180,6 @@ impl RuntimeRegisteredValueId {
 
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
-    }
-}
-
-/// Exact normalized shape of a semantic type owned by the Agent Prelude.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RuntimeAgentTypeShape {
-    DebugStatePath,
-    ObservationFieldPath,
-    Probe(Box<RuntimeNormalizedType>),
-    Predicate,
-    Observation,
-    ObservedObject,
-    BoundingBox,
-    ActionName,
-    ActionTarget,
-    ActionResult,
-    DataShape(Box<RuntimeNormalizedType>),
-    EntityMetadata,
-    SourceAnchor,
-    ProjectGraphNeighborhood,
-    ProjectGraphSymbol,
-    ProjectGraphEdge,
-    CaptureTarget,
-    CaptureReference,
-    Resource,
-    RagContextPack,
-    ObservedObjectId,
-    Diagnostics,
-    WaitError,
-    ViewportPoint,
-    RagError,
-    SourcePosition,
-    ProjectFlowControlSummary,
-    ProjectGraphSummary,
-    BinaryResourceBody,
-    BinaryData,
-}
-
-/// Runtime-relevant shape paired with an exact semantic type identity.
-///
-/// `Opaque` is not an unresolved type. It is a fully resolved semantic type
-/// whose runtime operations are owned by a registered producer rather than the
-/// Arcweft core value algebra. Its exact identity remains in
-/// [`RuntimeNormalizedType::identity`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "checked type facts preserve a direct exhaustive semantic shape; they are immutable generation-bound inputs rather than a hot runtime value representation"
-)]
-pub enum RuntimeTypeShape {
-    PresentationResource(arcweft_interaction_model::presentation::PresentationResourceKind),
-    BoundType(arcweft_core::plan::RuntimeBoundTypeReference),
-    Unit,
-    Never,
-    Bool,
-    Signed(RuntimeSignedIntWidth),
-    Unsigned(RuntimeUnsignedIntWidth),
-    F32,
-    F64,
-    String,
-    Color,
-    Char,
-    Bytes,
-    Duration,
-    Progress,
-    DenseNumeric(arcweft_core::math::RuntimeDenseNumericType),
-    EntityReference(arcweft_core::value::RuntimeEntityReferenceType<Box<RuntimeNormalizedType>>),
-    AgentValue,
-    Range(Box<RuntimeNormalizedType>),
-    Iterator(Box<RuntimeNormalizedType>),
-    Sequence {
-        kind: RuntimeSequenceKind,
-        item: Box<RuntimeNormalizedType>,
-    },
-    Array {
-        item: Box<RuntimeNormalizedType>,
-        length: arcweft_core::plan::RuntimeArrayLength,
-    },
-    Map {
-        kind: RuntimePlanMapKind,
-        key: Box<RuntimeNormalizedType>,
-        value: Box<RuntimeNormalizedType>,
-    },
-    Need(Box<RuntimeNormalizedType>),
-    Traversal {
-        source: Box<RuntimeNormalizedType>,
-        mapping: Box<RuntimeNormalizedType>,
-    },
-    Stream {
-        item: Box<RuntimeNormalizedType>,
-        error: Box<RuntimeNormalizedType>,
-    },
-    Parser {
-        item: Box<RuntimeNormalizedType>,
-        error: Box<RuntimeNormalizedType>,
-    },
-    Result {
-        value: Box<RuntimeNormalizedType>,
-        error: Box<RuntimeNormalizedType>,
-        value_payload: Box<RuntimeNormalizedType>,
-        error_payload: Box<RuntimeNormalizedType>,
-    },
-    Option {
-        item: Box<RuntimeNormalizedType>,
-        some_payload: Box<RuntimeNormalizedType>,
-    },
-    BuiltinVariant {
-        owner: RuntimeBuiltinVariantIdentity,
-        cases: Box<[Option<RuntimeNormalizedType>]>,
-    },
-    ThreadHandle(Box<RuntimeNormalizedType>),
-    Shared(Box<RuntimeNormalizedType>),
-    Reference(Box<RuntimeNormalizedType>),
-    Function {
-        contract: arcweft_core::plan::RuntimeFunctionTypeContract,
-        parameters: Box<[RuntimeNormalizedType]>,
-        result: Box<RuntimeNormalizedType>,
-    },
-    Nominal {
-        nominal: RuntimeResolvedNominal,
-        arguments: Box<[RuntimeNormalizedType]>,
-    },
-    Tuple(Box<[RuntimeNormalizedType]>),
-    Record(Box<[RuntimeRecordTypeField]>),
-    Choice(Box<[RuntimeNormalizedType]>),
-    Opaque {
-        producer: RuntimeOpaqueTypeProducerId,
-        admission: RuntimeOpaqueTypeAdmission,
-        value_class: RuntimeOpaqueValueClass,
-        persistence: RuntimeOpaquePersistence,
-        arguments: Box<[RuntimeNormalizedType]>,
-    },
-    Agent(RuntimeAgentTypeShape),
-}
-
-/// One declaration-ordered field of an exact anonymous record runtime type.
-///
-/// The label is retained for runtime record mechanics and diagnostics. Exact
-/// type equality is owned by declaration position plus the recursive semantic
-/// type, so a diagnostic rename cannot change Match or checked-type identity.
-#[derive(Clone, Debug)]
-pub struct RuntimeRecordTypeField {
-    diagnostic_name: String,
-    ty: RuntimeNormalizedType,
-}
-
-impl PartialEq for RuntimeRecordTypeField {
-    fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty
-    }
-}
-
-impl Eq for RuntimeRecordTypeField {}
-
-impl RuntimeRecordTypeField {
-    pub fn new(diagnostic_name: impl Into<String>, ty: RuntimeNormalizedType) -> Self {
-        Self {
-            diagnostic_name: diagnostic_name.into(),
-            ty,
-        }
-    }
-
-    pub fn diagnostic_name(&self) -> &str {
-        &self.diagnostic_name
-    }
-
-    pub const fn ty(&self) -> &RuntimeNormalizedType {
-        &self.ty
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeSequenceKind {
-    Vec,
-    Array,
-    Slice,
-    Seq,
-}
-
-/// One deterministic descent from a normalized runtime type to a checked leaf.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeTypeProjectionStep {
-    EntityPayload,
-    TraversalSource,
-    TraversalMapping,
-    SequenceItem,
-    MapKey,
-    MapValue,
-    NominalArgument(u32),
-    TupleItem(u32),
-    RecordField(u32),
-    ChoiceAlternative(u32),
-    OpaqueArgument(u32),
-    ResultOk,
-    ResultError,
-    OptionItem,
-    BuiltinVariantCase(u32),
-    AgentProbeValue,
-    AgentDataShapeValue,
-}
-
-/// Typed location of the first checked-type projection failure.
-#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct RuntimeTypeProjectionPath(Box<[RuntimeTypeProjectionStep]>);
-
-impl RuntimeTypeProjectionPath {
-    #[must_use]
-    pub fn root() -> Self {
-        Self(Box::new([]))
-    }
-
-    #[must_use]
-    pub fn pushed(&self, step: RuntimeTypeProjectionStep) -> Self {
-        let mut steps = self.0.to_vec();
-        steps.push(step);
-        Self(steps.into_boxed_slice())
-    }
-
-    #[must_use]
-    pub const fn steps(&self) -> &[RuntimeTypeProjectionStep] {
-        &self.0
-    }
-}
-
-/// Closed diagnostic category for shapes outside the checked value algebra.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeUnsupportedTypeShape {
-    Traversal,
-    Bound,
-    Range,
-    Iterator,
-    Stream,
-    Parser,
-    ThreadHandle,
-    Shared,
-    Reference,
-    Function,
-}
-
-/// Failure to project a normalized semantic type into the closed runtime algebra.
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum RuntimeCheckedTypeProjectionError {
-    #[error("runtime type `{type_label}` has no opaque producer evidence")]
-    MissingOpaqueProducerEvidence {
-        semantic_identity: RuntimeSemanticTypeId,
-        path: RuntimeTypeProjectionPath,
-        type_label: String,
-    },
-    #[error("runtime type shape `{shape:?}` is not representable")]
-    UnsupportedRuntimeShape {
-        semantic_identity: RuntimeSemanticTypeId,
-        path: RuntimeTypeProjectionPath,
-        shape: RuntimeUnsupportedTypeShape,
-    },
-    #[error("builtin variant `{owner:?}` has a non-canonical payload schema")]
-    InvalidBuiltinVariant {
-        semantic_identity: RuntimeSemanticTypeId,
-        path: RuntimeTypeProjectionPath,
-        owner: RuntimeBuiltinVariantIdentity,
-    },
-    #[error("record runtime type has a non-canonical field schema")]
-    InvalidRecord {
-        semantic_identity: RuntimeSemanticTypeId,
-        path: RuntimeTypeProjectionPath,
-        reason: RuntimeCheckedRecordTypeError,
-    },
-}
-
-/// One normalized semantic type that can be compared without source spelling.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeNormalizedType {
-    identity: RuntimeSemanticTypeId,
-    scope: arcweft_core::plan::RuntimeTypeScope,
-    shape: RuntimeTypeShape,
-}
-
-/// One exact case selected directly from a normalized runtime variant type.
-///
-/// This borrowed view retains the exact normalized payload under the core
-/// builtin case schema. Synthetic lowering paths cannot substitute a raw
-/// item type for the case's structural payload type or erase its identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RuntimeNormalizedVariantSelection<'a> {
-    owner: &'a RuntimeNormalizedType,
-    ordinal: u32,
-    payload: Option<&'a RuntimeNormalizedType>,
-}
-
-impl RuntimeNormalizedVariantSelection<'_> {
-    pub(crate) const fn owner(&self) -> &RuntimeNormalizedType {
-        self.owner
-    }
-
-    pub(crate) const fn ordinal(&self) -> u32 {
-        self.ordinal
-    }
-
-    pub(crate) const fn payload(&self) -> Option<&RuntimeNormalizedType> {
-        self.payload
-    }
-
-    pub(crate) fn single_payload_item(
-        &self,
-    ) -> Result<Option<&RuntimeNormalizedType>, RuntimeNormalizedVariantSelectionError> {
-        match self.payload {
-            Some(payload) => match payload.shape() {
-                RuntimeTypeShape::Tuple(items) if items.len() == 1 => Ok(items.first()),
-                RuntimeTypeShape::Tuple(items) => {
-                    Err(RuntimeNormalizedVariantSelectionError::PayloadArity {
-                        owner: self.owner.identity(),
-                        ordinal: self.ordinal,
-                        actual: items.len(),
-                    })
-                }
-                _ => Err(RuntimeNormalizedVariantSelectionError::NonTuplePayload {
-                    owner: self.owner.identity(),
-                    ordinal: self.ordinal,
-                }),
-            },
-            None => Ok(None),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub(crate) enum RuntimeNormalizedVariantSelectionError {
-    #[error("normalized type {owner:?} is not a closed runtime variant owner")]
-    InvalidOwner { owner: RuntimeSemanticTypeId },
-    #[error("normalized variant type {owner:?} disagrees with the {builtin:?} case schema")]
-    InvalidCaseSchema {
-        owner: RuntimeSemanticTypeId,
-        builtin: RuntimeBuiltinVariantIdentity,
-    },
-    #[error("normalized variant type {owner:?} has {count} cases, exceeding u32 ordinals")]
-    CaseCountOverflow {
-        owner: RuntimeSemanticTypeId,
-        count: usize,
-    },
-    #[error("normalized variant type {owner:?} has no case {ordinal} among {case_count} cases")]
-    CaseOrdinal {
-        owner: RuntimeSemanticTypeId,
-        ordinal: u32,
-        case_count: u32,
-    },
-    #[error("normalized variant type {owner:?} case {ordinal} disagrees with its declared payload")]
-    PayloadMismatch {
-        owner: RuntimeSemanticTypeId,
-        ordinal: u32,
-    },
-    #[error("normalized variant type {owner:?} case {ordinal} payload is not a tuple")]
-    NonTuplePayload {
-        owner: RuntimeSemanticTypeId,
-        ordinal: u32,
-    },
-    #[error(
-        "normalized variant type {owner:?} case {ordinal} payload has {actual} fields instead of one"
-    )]
-    PayloadArity {
-        owner: RuntimeSemanticTypeId,
-        ordinal: u32,
-        actual: usize,
-    },
-}
-
-impl RuntimeNormalizedType {
-    pub const fn new(identity: RuntimeSemanticTypeId, shape: RuntimeTypeShape) -> Self {
-        Self {
-            identity,
-            scope: arcweft_core::plan::RuntimeTypeScope::root(),
-            shape,
-        }
-    }
-
-    pub fn with_scope(mut self, scope: arcweft_core::plan::RuntimeTypeScope) -> Self {
-        self.scope = scope;
-        self
-    }
-
-    pub const fn scope(&self) -> &arcweft_core::plan::RuntimeTypeScope {
-        &self.scope
-    }
-
-    pub const fn identity(&self) -> RuntimeSemanticTypeId {
-        self.identity
-    }
-
-    pub const fn shape(&self) -> &RuntimeTypeShape {
-        &self.shape
-    }
-
-    pub(crate) fn is_function_suffix_of(&self, declaration: &Self, first_parameter: usize) -> bool {
-        match (self.shape(), declaration.shape()) {
-            (
-                RuntimeTypeShape::Function {
-                    contract,
-                    parameters,
-                    result,
-                },
-                RuntimeTypeShape::Function {
-                    contract: declared_contract,
-                    parameters: declared_parameters,
-                    result: declared_result,
-                },
-            ) => {
-                contract == declared_contract
-                    && result == declared_result
-                    && declared_parameters.get(first_parameter..) == Some(parameters.as_ref())
-            }
-            _ => false,
-        }
-    }
-
-    fn matches_entity_type(&self, expected: &arcweft_lang_sema::types::TypeKind) -> bool {
-        let RuntimeTypeShape::EntityReference(actual) = self.shape() else {
-            return false;
-        };
-        let arcweft_lang_sema::types::TypeKind::Ref(entity) = expected else {
-            return false;
-        };
-        entity.runtime_reference_type().is_some_and(|expected| {
-            expected.matches_type(actual, |expected, actual| {
-                expected
-                    .semantic_identity_digest()
-                    .is_ok_and(|identity| identity.as_bytes() == actual.identity().as_bytes())
-            })
-        })
-    }
-
-    /// Borrows the result of the accepted awaitable constructor, preserving
-    /// the distinction between a Need and a scoped Thread handle.
-    pub(crate) fn awaited_payload(&self) -> Option<&Self> {
-        match self.shape() {
-            RuntimeTypeShape::Need(item) | RuntimeTypeShape::ThreadHandle(item) => Some(item),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn variant_selection(
-        &self,
-        ordinal: u32,
-    ) -> Result<RuntimeNormalizedVariantSelection<'_>, RuntimeNormalizedVariantSelectionError> {
-        match self.shape() {
-            RuntimeTypeShape::Result {
-                value,
-                error,
-                value_payload,
-                error_payload,
-            } => {
-                self.validate_unary_case_payload(0, value, value_payload)?;
-                self.validate_unary_case_payload(1, error, error_payload)?;
-                self.select_builtin_case(
-                    RuntimeBuiltinVariantIdentity::Result,
-                    ordinal,
-                    [Some(value_payload.as_ref()), Some(error_payload.as_ref())].into_iter(),
-                )
-            }
-            RuntimeTypeShape::Option { item, some_payload } => {
-                self.validate_unary_case_payload(0, item, some_payload)?;
-                self.select_builtin_case(
-                    RuntimeBuiltinVariantIdentity::Option,
-                    ordinal,
-                    [Some(some_payload.as_ref()), None].into_iter(),
-                )
-            }
-            RuntimeTypeShape::BuiltinVariant { owner, cases } => {
-                self.select_builtin_case(*owner, ordinal, cases.iter().map(Option::as_ref))
-            }
-            _ => Err(RuntimeNormalizedVariantSelectionError::InvalidOwner {
-                owner: self.identity(),
-            }),
-        }
-    }
-
-    fn validate_unary_case_payload(
-        &self,
-        ordinal: u32,
-        item: &Self,
-        payload: &Self,
-    ) -> Result<(), RuntimeNormalizedVariantSelectionError> {
-        // The aggregate type inventory owns each identity's definition. A
-        // unary case must reference that exact item, not an equal checked shape.
-        if matches!(payload.shape(), RuntimeTypeShape::Tuple(items)
-            if matches!(items.as_ref(), [actual] if actual.identity() == item.identity()))
-        {
-            Ok(())
-        } else {
-            Err(RuntimeNormalizedVariantSelectionError::PayloadMismatch {
-                owner: self.identity(),
-                ordinal,
-            })
-        }
-    }
-
-    fn select_builtin_case<'a>(
-        &'a self,
-        builtin: RuntimeBuiltinVariantIdentity,
-        ordinal: u32,
-        cases: impl ExactSizeIterator<Item = Option<&'a Self>>,
-    ) -> Result<RuntimeNormalizedVariantSelection<'a>, RuntimeNormalizedVariantSelectionError> {
-        let schemas = builtin.cases();
-        let case_count = u32::try_from(cases.len()).map_err(|_| {
-            RuntimeNormalizedVariantSelectionError::CaseCountOverflow {
-                owner: self.identity(),
-                count: cases.len(),
-            }
-        })?;
-        if cases.len() != schemas.len() {
-            return Err(RuntimeNormalizedVariantSelectionError::InvalidCaseSchema {
-                owner: self.identity(),
-                builtin,
-            });
-        }
-        if ordinal >= case_count {
-            return Err(RuntimeNormalizedVariantSelectionError::CaseOrdinal {
-                owner: self.identity(),
-                ordinal,
-                case_count,
-            });
-        }
-        let mut selected = None;
-        for ((index, payload), schema) in cases.enumerate().zip(schemas) {
-            if schema.has_payload() != payload.is_some() {
-                return Err(RuntimeNormalizedVariantSelectionError::InvalidCaseSchema {
-                    owner: self.identity(),
-                    builtin,
-                });
-            }
-            if u32::try_from(index).ok() == Some(ordinal) {
-                selected = payload;
-            }
-        }
-        Ok(RuntimeNormalizedVariantSelection {
-            owner: self,
-            ordinal,
-            payload: selected,
-        })
-    }
-
-    pub fn checked_type(&self) -> Result<RuntimeCheckedType, RuntimeCheckedTypeProjectionError> {
-        self.checked_type_at(&RuntimeTypeProjectionPath::root())
-    }
-
-    /// Projects this accepted semantic type into the single plan-owned type
-    /// graph. Child references remain semantic identities until the aggregate
-    /// builder atomically rewrites the complete batch to plan-local IDs.
-    pub fn runtime_plan_type_seed(
-        &self,
-    ) -> Result<RuntimePlanTypeSeed, RuntimeCheckedTypeProjectionError> {
-        Ok(
-            RuntimePlanTypeSeed::new(self.identity, self.runtime_plan_type_projection())
-                .with_scope(self.scope.clone()),
-        )
-    }
-
-    fn runtime_plan_type_projection(&self) -> RuntimePlanTypeProjection<RuntimeSemanticTypeId> {
-        let child = |ty: &RuntimeNormalizedType| ty.identity();
-        match self.shape() {
-            RuntimeTypeShape::BoundType(reference) => {
-                RuntimePlanTypeProjection::BoundType(*reference)
-            }
-            RuntimeTypeShape::Never => RuntimePlanTypeProjection::Never,
-            RuntimeTypeShape::Unit => RuntimePlanTypeProjection::Unit,
-            RuntimeTypeShape::Bool => RuntimePlanTypeProjection::Bool,
-            RuntimeTypeShape::Signed(width) => RuntimePlanTypeProjection::Signed(*width),
-            RuntimeTypeShape::Unsigned(width) => RuntimePlanTypeProjection::Unsigned(*width),
-            RuntimeTypeShape::F32 => RuntimePlanTypeProjection::F32,
-            RuntimeTypeShape::F64 => RuntimePlanTypeProjection::F64,
-            RuntimeTypeShape::String => RuntimePlanTypeProjection::String,
-            RuntimeTypeShape::Color => RuntimePlanTypeProjection::Color,
-            RuntimeTypeShape::Char => RuntimePlanTypeProjection::Char,
-            RuntimeTypeShape::Bytes => RuntimePlanTypeProjection::Bytes,
-            RuntimeTypeShape::Duration => RuntimePlanTypeProjection::Duration,
-            RuntimeTypeShape::Progress => RuntimePlanTypeProjection::Progress,
-            RuntimeTypeShape::DenseNumeric(dense) => {
-                RuntimePlanTypeProjection::DenseNumeric(*dense)
-            }
-            RuntimeTypeShape::EntityReference(reference) => {
-                RuntimePlanTypeProjection::EntityReference(
-                    reference.as_ref().map(|payload| payload.identity()),
-                )
-            }
-            RuntimeTypeShape::AgentValue => RuntimePlanTypeProjection::AgentValue,
-            RuntimeTypeShape::PresentationResource(kind) => {
-                RuntimePlanTypeProjection::PresentationResource(*kind)
-            }
-            RuntimeTypeShape::Range(item) => RuntimePlanTypeProjection::Range(child(item)),
-            RuntimeTypeShape::Iterator(item) => RuntimePlanTypeProjection::Iterator(child(item)),
-            RuntimeTypeShape::Sequence { kind, item } => RuntimePlanTypeProjection::Sequence {
-                kind: kind.runtime_plan_kind(),
-                item: child(item),
-            },
-            RuntimeTypeShape::Array { item, length } => RuntimePlanTypeProjection::Array {
-                item: child(item),
-                length: *length,
-            },
-            RuntimeTypeShape::Map { kind, key, value } => RuntimePlanTypeProjection::Map {
-                kind: *kind,
-                key: child(key),
-                value: child(value),
-            },
-            RuntimeTypeShape::Need(item) => RuntimePlanTypeProjection::Need(child(item)),
-            RuntimeTypeShape::Traversal { source, mapping } => {
-                RuntimePlanTypeProjection::Traversal {
-                    source: child(source),
-                    mapping: child(mapping),
-                }
-            }
-            RuntimeTypeShape::Stream { item, error } => RuntimePlanTypeProjection::Stream {
-                item: child(item),
-                error: child(error),
-            },
-            RuntimeTypeShape::Parser { .. } => {
-                unreachable!("unsupported Parser shape cannot enter RuntimePlan type admission")
-            }
-            RuntimeTypeShape::Result {
-                value,
-                error,
-                value_payload,
-                error_payload,
-            } => RuntimePlanTypeProjection::Result {
-                value: child(value),
-                error: child(error),
-                value_payload: child(value_payload),
-                error_payload: child(error_payload),
-            },
-            RuntimeTypeShape::Option { item, some_payload } => RuntimePlanTypeProjection::Option {
-                item: child(item),
-                some_payload: child(some_payload),
-            },
-            RuntimeTypeShape::BuiltinVariant { owner, cases } => {
-                RuntimePlanTypeProjection::BuiltinVariant {
-                    owner: *owner,
-                    cases: cases
-                        .iter()
-                        .map(|payload| payload.as_ref().map(RuntimeNormalizedType::identity))
-                        .collect(),
-                }
-            }
-            RuntimeTypeShape::ThreadHandle(result) => {
-                RuntimePlanTypeProjection::ThreadHandle(child(result))
-            }
-            RuntimeTypeShape::Shared(inner) => RuntimePlanTypeProjection::Shared(child(inner)),
-            RuntimeTypeShape::Reference(inner) => {
-                RuntimePlanTypeProjection::Reference(child(inner))
-            }
-            RuntimeTypeShape::Function {
-                contract,
-                parameters,
-                result,
-            } => RuntimePlanTypeProjection::Function {
-                contract: contract.clone(),
-                parameters: parameters
-                    .iter()
-                    .map(RuntimeNormalizedType::identity)
-                    .collect(),
-                result: child(result),
-            },
-            RuntimeTypeShape::Nominal { nominal, arguments } => {
-                RuntimePlanTypeProjection::Nominal {
-                    nominal: nominal.runtime_nominal_id(),
-                    layout: nominal.layout(),
-                    arguments: arguments
-                        .iter()
-                        .map(RuntimeNormalizedType::identity)
-                        .collect(),
-                }
-            }
-            RuntimeTypeShape::Tuple(items) => RuntimePlanTypeProjection::Tuple(
-                items.iter().map(RuntimeNormalizedType::identity).collect(),
-            ),
-            RuntimeTypeShape::Record(fields) => RuntimePlanTypeProjection::Record(
-                fields
-                    .iter()
-                    .map(|field| {
-                        RuntimePlanRecordField::new(field.diagnostic_name(), field.ty().identity())
-                    })
-                    .collect(),
-            ),
-            RuntimeTypeShape::Choice(items) => RuntimePlanTypeProjection::Choice(
-                items.iter().map(RuntimeNormalizedType::identity).collect(),
-            ),
-            RuntimeTypeShape::Opaque {
-                producer,
-                admission,
-                value_class,
-                persistence,
-                arguments,
-            } => RuntimePlanTypeProjection::Opaque {
-                producer: producer.clone(),
-                admission: *admission,
-                value_class: *value_class,
-                persistence: *persistence,
-                arguments: arguments
-                    .iter()
-                    .map(RuntimeNormalizedType::identity)
-                    .collect(),
-            },
-            RuntimeTypeShape::Agent(agent) => {
-                RuntimePlanTypeProjection::Agent(agent.runtime_plan_projection())
-            }
-        }
-    }
-
-    pub(crate) fn append_runtime_plan_type_seeds(
-        &self,
-        seeds: &mut Vec<RuntimePlanTypeSeed>,
-    ) -> Result<(), RuntimeCheckedTypeProjectionError> {
-        seeds.push(self.runtime_plan_type_seed()?);
-        for child in self.children() {
-            child.append_runtime_plan_type_seeds(seeds)?;
-        }
-        Ok(())
-    }
-
-    fn children(&self) -> Vec<&RuntimeNormalizedType> {
-        match self.shape() {
-            RuntimeTypeShape::EntityReference(reference) => {
-                reference.payload().map(Box::as_ref).into_iter().collect()
-            }
-            RuntimeTypeShape::PresentationResource(_) => Vec::new(),
-            RuntimeTypeShape::Range(item)
-            | RuntimeTypeShape::Iterator(item)
-            | RuntimeTypeShape::ThreadHandle(item)
-            | RuntimeTypeShape::Shared(item)
-            | RuntimeTypeShape::Reference(item)
-            | RuntimeTypeShape::Sequence { item, .. }
-            | RuntimeTypeShape::Array { item, .. }
-            | RuntimeTypeShape::Need(item)
-            | RuntimeTypeShape::Agent(RuntimeAgentTypeShape::Probe(item)) => vec![item],
-            RuntimeTypeShape::Map { key, value, .. }
-            | RuntimeTypeShape::Traversal {
-                source: key,
-                mapping: value,
-            }
-            | RuntimeTypeShape::Stream {
-                item: key,
-                error: value,
-            }
-            | RuntimeTypeShape::Parser {
-                item: key,
-                error: value,
-            } => vec![key, value],
-            RuntimeTypeShape::Result {
-                value: key,
-                error: value,
-                value_payload,
-                error_payload,
-            } => vec![key, value, value_payload, error_payload],
-            RuntimeTypeShape::Option { item, some_payload } => vec![item, some_payload],
-            RuntimeTypeShape::BuiltinVariant { cases, .. } => {
-                cases.iter().filter_map(Option::as_ref).collect()
-            }
-            RuntimeTypeShape::Function {
-                parameters, result, ..
-            } => parameters
-                .iter()
-                .chain(std::iter::once(result.as_ref()))
-                .collect(),
-            RuntimeTypeShape::Nominal { arguments, .. }
-            | RuntimeTypeShape::Tuple(arguments)
-            | RuntimeTypeShape::Choice(arguments)
-            | RuntimeTypeShape::Opaque { arguments, .. } => arguments.iter().collect(),
-            RuntimeTypeShape::Record(fields) => {
-                fields.iter().map(RuntimeRecordTypeField::ty).collect()
-            }
-            RuntimeTypeShape::BoundType(_)
-            | RuntimeTypeShape::Never
-            | RuntimeTypeShape::Unit
-            | RuntimeTypeShape::Bool
-            | RuntimeTypeShape::Signed(_)
-            | RuntimeTypeShape::Unsigned(_)
-            | RuntimeTypeShape::F32
-            | RuntimeTypeShape::F64
-            | RuntimeTypeShape::String
-            | RuntimeTypeShape::Color
-            | RuntimeTypeShape::Char
-            | RuntimeTypeShape::Bytes
-            | RuntimeTypeShape::Duration
-            | RuntimeTypeShape::Progress
-            | RuntimeTypeShape::DenseNumeric(_)
-            | RuntimeTypeShape::AgentValue
-            | RuntimeTypeShape::Agent(_) => Vec::new(),
-        }
-    }
-
-    fn checked_type_at(
-        &self,
-        path: &RuntimeTypeProjectionPath,
-    ) -> Result<RuntimeCheckedType, RuntimeCheckedTypeProjectionError> {
-        if matches!(
-            self.shape(),
-            RuntimeTypeShape::Function { .. } | RuntimeTypeShape::Need(_)
-        ) {
-            return Ok(RuntimeCheckedType::ExecutableRef(self.identity()));
-        }
-        if let Some(checked) = self.checked_leaf_type() {
-            return Ok(checked);
-        }
-        if let Some(shape) = unsupported_runtime_shape(self.shape()) {
-            return Err(self.unsupported(path, shape));
-        }
-        Ok(match self.shape() {
-            RuntimeTypeShape::PresentationResource(kind) => {
-                RuntimeCheckedType::PresentationResource(*kind)
-            }
-            RuntimeTypeShape::Sequence { item, .. } => RuntimeCheckedType::Sequence(Box::new(
-                item.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::SequenceItem))?,
-            )),
-            RuntimeTypeShape::Map { kind, key, value } => RuntimeCheckedType::Map {
-                kind: *kind,
-                key: Box::new(
-                    key.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::MapKey))?,
-                ),
-                value: Box::new(
-                    value.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::MapValue))?,
-                ),
-            },
-            RuntimeTypeShape::Array { item, length } => RuntimeCheckedType::Array {
-                item: Box::new(
-                    item.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::SequenceItem))?,
-                ),
-                length: length
-                    .constant()
-                    .ok_or_else(|| self.unsupported(path, RuntimeUnsupportedTypeShape::Bound))?,
-            },
-            RuntimeTypeShape::Nominal { nominal, arguments } => RuntimeCheckedType::Nominal {
-                nominal: nominal.runtime_nominal_id(),
-                semantic_identity: self.identity(),
-                layout: nominal.layout(),
-                arguments: arguments
-                    .iter()
-                    .enumerate()
-                    .map(|(index, argument)| {
-                        argument.checked_type_at(&path.pushed(
-                            RuntimeTypeProjectionStep::NominalArgument(projection_index(index)),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
-            RuntimeTypeShape::Choice(alternatives) => RuntimeCheckedType::Choice(
-                alternatives
-                    .iter()
-                    .enumerate()
-                    .map(|(index, alternative)| {
-                        alternative.checked_type_at(&path.pushed(
-                            RuntimeTypeProjectionStep::ChoiceAlternative(projection_index(index)),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            RuntimeTypeShape::Tuple(items) => RuntimeCheckedType::Tuple(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        item.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::TupleItem(
-                            projection_index(index),
-                        )))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            RuntimeTypeShape::Record(fields) => {
-                let mut checked = Vec::with_capacity(fields.len());
-                for (index, field) in fields.iter().enumerate() {
-                    let field_path = path.pushed(RuntimeTypeProjectionStep::RecordField(
-                        projection_index(index),
-                    ));
-                    let field_id = RuntimeRecordFieldId::try_from_zero_based_ordinal(index)
-                        .map_err(|_| RuntimeCheckedTypeProjectionError::InvalidRecord {
-                            semantic_identity: self.identity(),
-                            path: field_path.clone(),
-                            reason: RuntimeCheckedRecordTypeError::FieldOrdinalOverflow,
-                        })?;
-                    checked.push((
-                        field_id,
-                        field.diagnostic_name().to_owned(),
-                        field.ty().checked_type_at(&field_path)?,
-                    ));
-                }
-                RuntimeCheckedType::try_record(checked).map_err(|reason| {
-                    RuntimeCheckedTypeProjectionError::InvalidRecord {
-                        semantic_identity: self.identity(),
-                        path: path.clone(),
-                        reason,
-                    }
-                })?
-            }
-            RuntimeTypeShape::Result {
-                value,
-                error,
-                value_payload,
-                error_payload,
-            } => {
-                let value =
-                    value.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::ResultOk))?;
-                let error =
-                    error.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::ResultError))?;
-                let checked_value_payload = value_payload.checked_type_at(
-                    &path.pushed(RuntimeTypeProjectionStep::BuiltinVariantCase(0)),
-                )?;
-                let checked_error_payload = error_payload.checked_type_at(
-                    &path.pushed(RuntimeTypeProjectionStep::BuiltinVariantCase(1)),
-                )?;
-                if checked_value_payload != RuntimeCheckedType::Tuple(vec![value.clone()])
-                    || checked_error_payload != RuntimeCheckedType::Tuple(vec![error.clone()])
-                {
-                    return Err(RuntimeCheckedTypeProjectionError::InvalidBuiltinVariant {
-                        semantic_identity: self.identity(),
-                        path: path.clone(),
-                        owner: RuntimeBuiltinVariantIdentity::Result,
-                    });
-                }
-                RuntimeCheckedType::Result {
-                    ok: Box::new(value),
-                    error: Box::new(error),
-                }
-            }
-            RuntimeTypeShape::Option { item, some_payload } => {
-                let item =
-                    item.checked_type_at(&path.pushed(RuntimeTypeProjectionStep::OptionItem))?;
-                let checked_payload = some_payload.checked_type_at(
-                    &path.pushed(RuntimeTypeProjectionStep::BuiltinVariantCase(0)),
-                )?;
-                if checked_payload != RuntimeCheckedType::Tuple(vec![item.clone()]) {
-                    return Err(RuntimeCheckedTypeProjectionError::InvalidBuiltinVariant {
-                        semantic_identity: self.identity(),
-                        path: path.clone(),
-                        owner: RuntimeBuiltinVariantIdentity::Option,
-                    });
-                }
-                RuntimeCheckedType::Option(Box::new(item))
-            }
-            RuntimeTypeShape::BuiltinVariant { owner, cases } => {
-                let payloads = cases
-                    .iter()
-                    .enumerate()
-                    .map(|(index, payload)| {
-                        payload
-                            .as_ref()
-                            .map(|payload| {
-                                payload.checked_type_at(&path.pushed(
-                                    RuntimeTypeProjectionStep::BuiltinVariantCase(
-                                        projection_index(index),
-                                    ),
-                                ))
-                            })
-                            .transpose()
-                    })
-                    .collect::<Result<Vec<_>, RuntimeCheckedTypeProjectionError>>()?;
-                RuntimeCheckedType::try_builtin_variant(*owner, payloads).map_err(|_| {
-                    RuntimeCheckedTypeProjectionError::InvalidBuiltinVariant {
-                        semantic_identity: self.identity(),
-                        path: path.clone(),
-                        owner: *owner,
-                    }
-                })?
-            }
-            RuntimeTypeShape::Opaque {
-                producer,
-                admission,
-                value_class,
-                persistence,
-                ..
-            } => RuntimeCheckedType::Opaque {
-                owner: RuntimeOpaqueTypeOwner::with_admission(
-                    producer.clone(),
-                    self.identity(),
-                    *admission,
-                    *value_class,
-                    *persistence,
-                ),
-            },
-            RuntimeTypeShape::BoundType(_)
-            | RuntimeTypeShape::Never
-            | RuntimeTypeShape::Unit
-            | RuntimeTypeShape::Bool
-            | RuntimeTypeShape::Signed(_)
-            | RuntimeTypeShape::Unsigned(_)
-            | RuntimeTypeShape::F32
-            | RuntimeTypeShape::F64
-            | RuntimeTypeShape::String
-            | RuntimeTypeShape::Color
-            | RuntimeTypeShape::Char
-            | RuntimeTypeShape::Bytes
-            | RuntimeTypeShape::Duration
-            | RuntimeTypeShape::Progress
-            | RuntimeTypeShape::DenseNumeric(_)
-            | RuntimeTypeShape::EntityReference(_)
-            | RuntimeTypeShape::AgentValue
-            | RuntimeTypeShape::Range(_)
-            | RuntimeTypeShape::Iterator(_)
-            | RuntimeTypeShape::Need(_)
-            | RuntimeTypeShape::Traversal { .. }
-            | RuntimeTypeShape::Stream { .. }
-            | RuntimeTypeShape::Parser { .. }
-            | RuntimeTypeShape::ThreadHandle(_)
-            | RuntimeTypeShape::Shared(_)
-            | RuntimeTypeShape::Reference(_)
-            | RuntimeTypeShape::Function { .. } => {
-                unreachable!("leaf and unsupported shapes returned before recursive projection")
-            }
-            RuntimeTypeShape::Agent(agent) => {
-                RuntimeCheckedType::Agent(agent.try_project(|child, step| {
-                    child.checked_type_at(&path.pushed(step)).map(Box::new)
-                })?)
-            }
-        })
-    }
-
-    fn checked_leaf_type(&self) -> Option<RuntimeCheckedType> {
-        match self.shape() {
-            RuntimeTypeShape::Never => Some(RuntimeCheckedType::Never),
-            RuntimeTypeShape::Unit => Some(RuntimeCheckedType::Unit),
-            RuntimeTypeShape::Bool => Some(RuntimeCheckedType::Bool),
-            RuntimeTypeShape::Signed(width) => Some(RuntimeCheckedType::Signed(*width)),
-            RuntimeTypeShape::Unsigned(width) => Some(RuntimeCheckedType::Unsigned(*width)),
-            RuntimeTypeShape::F32 => Some(RuntimeCheckedType::F32),
-            RuntimeTypeShape::F64 => Some(RuntimeCheckedType::F64),
-            RuntimeTypeShape::String => Some(RuntimeCheckedType::String),
-            RuntimeTypeShape::Color => Some(RuntimeCheckedType::Color),
-            RuntimeTypeShape::Char => Some(RuntimeCheckedType::Char),
-            RuntimeTypeShape::Bytes => Some(RuntimeCheckedType::Bytes),
-            RuntimeTypeShape::Duration => Some(RuntimeCheckedType::Duration),
-            RuntimeTypeShape::Progress => Some(RuntimeCheckedType::Progress),
-            RuntimeTypeShape::DenseNumeric(dense) => Some(RuntimeCheckedType::DenseNumeric(*dense)),
-            RuntimeTypeShape::EntityReference(reference) => {
-                Some(RuntimeCheckedType::EntityReference(
-                    reference.as_ref().map(|payload| payload.identity()),
-                ))
-            }
-            RuntimeTypeShape::AgentValue => Some(RuntimeCheckedType::AgentValue),
-            _ => None,
-        }
-    }
-
-    fn unsupported(
-        &self,
-        path: &RuntimeTypeProjectionPath,
-        shape: RuntimeUnsupportedTypeShape,
-    ) -> RuntimeCheckedTypeProjectionError {
-        RuntimeCheckedTypeProjectionError::UnsupportedRuntimeShape {
-            semantic_identity: self.identity(),
-            path: path.clone(),
-            shape,
-        }
-    }
-}
-
-fn projection_index(index: usize) -> u32 {
-    u32::try_from(index).expect("normalized type collections fit the u32 contract")
-}
-
-fn unsupported_runtime_shape(shape: &RuntimeTypeShape) -> Option<RuntimeUnsupportedTypeShape> {
-    match shape {
-        RuntimeTypeShape::BoundType(_) => Some(RuntimeUnsupportedTypeShape::Bound),
-        RuntimeTypeShape::Range(_) => Some(RuntimeUnsupportedTypeShape::Range),
-        RuntimeTypeShape::Iterator(_) => Some(RuntimeUnsupportedTypeShape::Iterator),
-        RuntimeTypeShape::Traversal { .. } => Some(RuntimeUnsupportedTypeShape::Traversal),
-        RuntimeTypeShape::Stream { .. } => Some(RuntimeUnsupportedTypeShape::Stream),
-        RuntimeTypeShape::Parser { .. } => Some(RuntimeUnsupportedTypeShape::Parser),
-        RuntimeTypeShape::ThreadHandle(_) => Some(RuntimeUnsupportedTypeShape::ThreadHandle),
-        RuntimeTypeShape::Shared(_) => Some(RuntimeUnsupportedTypeShape::Shared),
-        RuntimeTypeShape::Reference(_) => Some(RuntimeUnsupportedTypeShape::Reference),
-        RuntimeTypeShape::Function { .. } => Some(RuntimeUnsupportedTypeShape::Function),
-        _ => None,
-    }
-}
-
-impl RuntimeAgentTypeShape {
-    fn runtime_plan_projection(&self) -> RuntimeAgentTypeProjection<RuntimeSemanticTypeId> {
-        self.try_project(|value, _step| Ok::<_, std::convert::Infallible>(value.identity()))
-            .unwrap_or_else(|impossible| match impossible {})
-    }
-
-    fn try_project<R, E>(
-        &self,
-        mut project: impl FnMut(&RuntimeNormalizedType, RuntimeTypeProjectionStep) -> Result<R, E>,
-    ) -> Result<RuntimeAgentTypeProjection<R>, E> {
-        Ok(match self {
-            Self::DebugStatePath => RuntimeAgentTypeProjection::DebugStatePath,
-            Self::ObservationFieldPath => RuntimeAgentTypeProjection::ObservationFieldPath,
-            Self::Probe(value) => RuntimeAgentTypeProjection::Probe(project(
-                value,
-                RuntimeTypeProjectionStep::AgentProbeValue,
-            )?),
-            Self::Predicate => RuntimeAgentTypeProjection::Predicate,
-            Self::Observation => RuntimeAgentTypeProjection::Observation,
-            Self::ObservedObject => RuntimeAgentTypeProjection::ObservedObject,
-            Self::BoundingBox => RuntimeAgentTypeProjection::BoundingBox,
-            Self::ActionName => RuntimeAgentTypeProjection::ActionName,
-            Self::ActionTarget => RuntimeAgentTypeProjection::ActionTarget,
-            Self::ActionResult => RuntimeAgentTypeProjection::ActionResult,
-            Self::DataShape(value) => RuntimeAgentTypeProjection::DataShape(project(
-                value,
-                RuntimeTypeProjectionStep::AgentDataShapeValue,
-            )?),
-            Self::EntityMetadata => RuntimeAgentTypeProjection::EntityMetadata,
-            Self::SourceAnchor => RuntimeAgentTypeProjection::SourceAnchor,
-            Self::ProjectGraphNeighborhood => RuntimeAgentTypeProjection::ProjectGraphNeighborhood,
-            Self::ProjectGraphSymbol => RuntimeAgentTypeProjection::ProjectGraphSymbol,
-            Self::ProjectGraphEdge => RuntimeAgentTypeProjection::ProjectGraphEdge,
-            Self::CaptureTarget => RuntimeAgentTypeProjection::CaptureTarget,
-            Self::CaptureReference => RuntimeAgentTypeProjection::CaptureReference,
-            Self::Resource => RuntimeAgentTypeProjection::Resource,
-            Self::RagContextPack => RuntimeAgentTypeProjection::RagContextPack,
-            Self::ObservedObjectId => RuntimeAgentTypeProjection::ObservedObjectId,
-            Self::Diagnostics => RuntimeAgentTypeProjection::Diagnostics,
-            Self::WaitError => RuntimeAgentTypeProjection::WaitError,
-            Self::ViewportPoint => RuntimeAgentTypeProjection::ViewportPoint,
-            Self::RagError => RuntimeAgentTypeProjection::RagError,
-            Self::SourcePosition => RuntimeAgentTypeProjection::SourcePosition,
-            Self::ProjectFlowControlSummary => {
-                RuntimeAgentTypeProjection::ProjectFlowControlSummary
-            }
-            Self::ProjectGraphSummary => RuntimeAgentTypeProjection::ProjectGraphSummary,
-            Self::BinaryResourceBody => RuntimeAgentTypeProjection::BinaryResourceBody,
-            Self::BinaryData => RuntimeAgentTypeProjection::BinaryData,
-        })
-    }
-}
-
-impl RuntimeSequenceKind {
-    const fn runtime_plan_kind(self) -> RuntimePlanSequenceKind {
-        match self {
-            Self::Vec => RuntimePlanSequenceKind::Vec,
-            Self::Array => RuntimePlanSequenceKind::Array,
-            Self::Slice => RuntimePlanSequenceKind::Slice,
-            Self::Seq => RuntimePlanSequenceKind::Seq,
-        }
     }
 }
 
@@ -1473,12 +361,9 @@ impl RuntimeCallableAttachedContentAbi {
         self.default.as_ref()
     }
 
-    pub(crate) fn append_runtime_plan_type_seeds(
-        &self,
-        seeds: &mut Vec<RuntimePlanTypeSeed>,
-    ) -> Result<(), RuntimeCheckedTypeProjectionError> {
-        self.binding_ty.append_runtime_plan_type_seeds(seeds)?;
-        self.abi_ty.append_runtime_plan_type_seeds(seeds)
+    pub(crate) fn append_runtime_plan_type_seeds(&self, seeds: &mut Vec<RuntimePlanTypeSeed>) {
+        self.binding_ty.append_runtime_plan_type_seeds(seeds);
+        self.abi_ty.append_runtime_plan_type_seeds(seeds);
     }
 }
 
@@ -1726,66 +611,56 @@ pub struct RuntimeAwaitFact {
     observers: Box<[RuntimeAwaitPendingObserverFact]>,
 }
 
-/// Exact runtime Flow selected for one compact Choice `goto` arm.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeChoiceGotoFact {
-    arm: u32,
-    target: RuntimeProjectItem,
-}
+/// Order-preserving projection of the checked Choice routes.
+pub type RuntimeChoiceFact = arcweft_lang_sema::final_analysis::ChoiceRoutes<RuntimeProjectItem>;
 
-impl RuntimeChoiceGotoFact {
-    pub const fn new(arm: u32, target: RuntimeProjectItem) -> Self {
-        Self { arm, target }
-    }
-
-    pub const fn arm(&self) -> u32 {
-        self.arm
-    }
-
-    pub const fn target(&self) -> &RuntimeProjectItem {
-        &self.target
-    }
-}
-
-/// Generation-bound semantic additions consumed when lowering one Choice.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeChoiceFact {
-    public_id: Option<PublicId>,
-    option_ids: Box<[PublicId]>,
-    gotos: Box<[RuntimeChoiceGotoFact]>,
-}
-
-impl RuntimeChoiceFact {
-    pub fn new(
-        public_id: Option<PublicId>,
-        option_ids: impl Into<Box<[PublicId]>>,
-        gotos: impl Into<Box<[RuntimeChoiceGotoFact]>>,
-    ) -> Self {
-        Self {
-            public_id,
-            option_ids: option_ids.into(),
-            gotos: gotos.into(),
+fn validate_choice(
+    modules: &BTreeMap<HirModuleId, &HirModule>,
+    expression: ExprId,
+    fact: &RuntimeChoiceFact,
+    hir: &HirExprKind,
+) -> Result<(), RuntimeSemanticFactsError> {
+    use arcweft_lang_hir::expr::HirChoiceAction;
+    use arcweft_lang_sema::final_analysis::ChoiceAction;
+    let invalid = || RuntimeSemanticFactsError::InvalidChoiceFact { expression };
+    let HirExprKind::Choice(choice) = hir else {
+        return Err(invalid());
+    };
+    let menu = choice
+        .static_menu(module_for(modules, expression.module())?)
+        .map_err(|_| invalid())?;
+    let mut ids = BTreeSet::new();
+    for id in fact
+        .public_id()
+        .into_iter()
+        .chain(fact.options().iter().map(ChoiceRoute::id))
+    {
+        if id.as_str().split('.').next() != Some("choice") || !ids.insert(id) {
+            return Err(invalid());
         }
     }
-
-    pub const fn public_id(&self) -> Option<&PublicId> {
-        self.public_id.as_ref()
+    if menu.fallback.is_some() != fact.fallback().is_some()
+        || menu.offers().count() != fact.options().len()
+    {
+        return Err(invalid());
     }
-
-    pub fn option_ids(&self) -> &[PublicId] {
-        &self.option_ids
+    for (offer, option) in menu.offers().zip(fact.options()) {
+        if offer.label != option.label() {
+            return Err(invalid());
+        }
+        match (offer.action, option.action()) {
+            (HirChoiceAction::Goto { .. }, ChoiceAction::Goto(_)) => {}
+            (HirChoiceAction::Out(expected), ChoiceAction::Out(actual)) if expected == *actual => {}
+            _ => return Err(invalid()),
+        }
     }
-
-    pub fn gotos(&self) -> &[RuntimeChoiceGotoFact] {
-        &self.gotos
+    for target in fact.targets() {
+        if target.family() != DeclarationIdentityFamily::Flow {
+            return Err(invalid());
+        }
+        validate_project_item(modules, target)?;
     }
-
-    pub fn goto_for_arm(&self, arm: u32) -> Option<&RuntimeProjectItem> {
-        self.gotos
-            .binary_search_by_key(&arm, RuntimeChoiceGotoFact::arm)
-            .ok()
-            .map(|index| self.gotos[index].target())
-    }
+    Ok(())
 }
 
 impl RuntimeAwaitFact {
@@ -2816,6 +1691,7 @@ impl RuntimeResolvedValue {
                 | Self::Entity(_)
                 | Self::Intrinsic(_)
                 | Self::Registered(_)
+                | Self::Constant(_)
         )
     }
 }
@@ -3719,18 +2595,12 @@ pub enum RuntimeResolvedCallError {
     AbiPositionOutOfRange { position: u32, operand_count: u32 },
     #[error("runtime call repeats ABI position {position}")]
     DuplicateAbiPosition { position: u32 },
-    #[error("runtime call omits ABI position {position}")]
-    MissingAbiPosition { position: u32 },
-    #[error("runtime call contains duplicate operand origin")]
-    DuplicateOperandOrigin,
     #[error("runtime call physical operands are not in canonical source order")]
     NonCanonicalSourceOrder,
     #[error(
         "runtime call request role evidence disagrees with operand origin at ABI position {position}"
     )]
     RequestRoleIdentity { position: u32 },
-    #[error("runtime call contains more than one receiver operand")]
-    MultipleReceivers,
     #[error("runtime attached-content ABI position {actual} is not the final position {expected}")]
     NonTerminalAttachedContentPosition { expected: u32, actual: u32 },
     #[error("runtime call attached-content operand does not match the selected callable interface")]
@@ -4128,15 +2998,13 @@ impl RuntimeResolvedCall {
                 operand_count: u32::MAX,
             }
         })?;
-        let mut abi_positions = vec![false; operands.len()];
-        if operands
-            .windows(2)
-            .any(|pair| pair[0].origin() >= pair[1].origin())
-        {
+        // Strict source order proves uniqueness, including the single
+        // possible receiver and callee. With n distinct in-range ABI
+        // destinations the row is necessarily a complete permutation.
+        if !operands.iter().is_sorted_by(|a, b| a.origin() < b.origin()) {
             return Err(RuntimeResolvedCallError::NonCanonicalSourceOrder);
         }
-        let mut origins = BTreeSet::new();
-        let mut receivers = 0_u8;
+        let mut abi_positions = vec![false; operands.len()];
         for operand in &operands {
             let position = operand.abi_position();
             if matches!(
@@ -4161,30 +3029,9 @@ impl RuntimeResolvedCall {
             if std::mem::replace(seen, true) {
                 return Err(RuntimeResolvedCallError::DuplicateAbiPosition { position });
             }
-            if !origins.insert(operand.origin().clone()) {
-                return Err(RuntimeResolvedCallError::DuplicateOperandOrigin);
-            }
-            if matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver) {
-                receivers = receivers.saturating_add(1);
-            }
-        }
-        if receivers > 1 {
-            return Err(RuntimeResolvedCallError::MultipleReceivers);
-        }
-        if let Some(position) = abi_positions.iter().position(|seen| !seen) {
-            return Err(RuntimeResolvedCallError::MissingAbiPosition {
-                position: u32::try_from(position).map_err(|_| {
-                    RuntimeResolvedCallError::MissingAbiPosition { position: u32::MAX }
-                })?,
-            });
         }
         if let Some(positioned) = &positioned_attached_content {
-            let expected = u32::try_from(operands.len()).map_err(|_| {
-                RuntimeResolvedCallError::NonTerminalAttachedContentPosition {
-                    expected: u32::MAX,
-                    actual: positioned.abi_position(),
-                }
-            })?;
+            let expected = operand_count;
             if positioned.abi_position() != expected {
                 return Err(
                     RuntimeResolvedCallError::NonTerminalAttachedContentPosition {
@@ -4238,6 +3085,22 @@ impl RuntimeResolvedCall {
         }
         if let Some(plan) = &project_function {
             let mut covered = vec![false; operands.len()];
+            if let Some((_, expected)) = plan.receiver_application() {
+                let Some(receiver) = operands.first() else {
+                    return Err(RuntimeResolvedCallError::ProjectFunctionMaterializationMismatch);
+                };
+                if !matches!(
+                    receiver.origin(),
+                    RuntimeResolvedCallOperandOrigin::Receiver
+                ) || !matches!(
+                    receiver.projection(),
+                    RuntimeResolvedCallOperandProjection::Scalar
+                ) || receiver.ty() != expected
+                {
+                    return Err(RuntimeResolvedCallError::ProjectFunctionMaterializationMismatch);
+                }
+                covered[0] = true;
+            }
             for materialization in plan.current_group_materialization() {
                 let indices = materialization.operand_indices();
                 let expected_group =
@@ -4264,9 +3127,13 @@ impl RuntimeResolvedCall {
                     }
                     covered[index] = true;
                     let origin_matches = match materialization.kind() {
-                        RuntimeProjectParameterKind::Receiver => {
-                            matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
-                        }
+                        RuntimeProjectParameterKind::Receiver => match operand.origin() {
+                            RuntimeResolvedCallOperandOrigin::Receiver => true,
+                            RuntimeResolvedCallOperandOrigin::Argument { .. } => {
+                                operand.parameter() == Some(expected)
+                            }
+                            RuntimeResolvedCallOperandOrigin::Callee => false,
+                        },
                         RuntimeProjectParameterKind::Fixed
                         | RuntimeProjectParameterKind::RestPositional => {
                             matches!(
@@ -4549,15 +3416,28 @@ impl RuntimeResolvedCall {
             })
     }
 
-    /// Derived ABI view. The stored row remains source-ordered; this iterator
-    /// performs no evaluation and allocates no parallel operand inventory.
-    pub fn abi_operands(&self) -> impl Iterator<Item = &RuntimeResolvedCallOperand> {
-        (0..self.operands.len()).filter_map(|position| {
-            let position = u32::try_from(position).ok()?;
-            self.operands
-                .iter()
-                .find(|operand| operand.abi_position() == position)
-        })
+    /// Source indices in ABI order. A positional call needs no allocation.
+    /// Only a reordered call constructs a temporary inverse permutation.
+    pub(crate) fn abi_source_indices(&self) -> impl ExactSizeIterator<Item = usize> {
+        let len = self.operands.len();
+        let positions = self
+            .operands
+            .iter()
+            .map(RuntimeResolvedCallOperand::abi_position);
+        let inverse = (!positions.clone().is_sorted()).then(|| {
+            let mut indices = vec![0; len];
+            for (source, destination) in positions.enumerate() {
+                indices[usize::try_from(destination).expect("checked ABI position")] = source;
+            }
+            indices
+        });
+        (0..len).map(move |i| inverse.as_ref().map_or(i, |indices| indices[i]))
+    }
+
+    /// The source row stays in evaluation order. This projection only
+    /// reorders references to operands that have already been admitted.
+    pub fn abi_operands(&self) -> impl ExactSizeIterator<Item = &RuntimeResolvedCallOperand> {
+        self.abi_source_indices().map(|index| &self.operands[index])
     }
 
     pub const fn completed_group(&self) -> arcweft_lang_sema::callable::CallableGroupIndex {
@@ -4991,8 +3871,8 @@ impl RuntimeResolvedCallDispatch {
                 | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                 | RuntimeResolvedStaticCallTarget::Reduction(_)
                 | RuntimeResolvedStaticCallTarget::CharacterDialogue(_)
-                | RuntimeResolvedStaticCallTarget::StandardMap(_)
-                | RuntimeResolvedStaticCallTarget::StandardMapPrefix(_)
+                | RuntimeResolvedStaticCallTarget::StandardTransform(_)
+                | RuntimeResolvedStaticCallTarget::TransformPrefix(_)
                 | RuntimeResolvedStaticCallTarget::Traverse
                 | RuntimeResolvedStaticCallTarget::ProgramNeed(_)
                 | RuntimeResolvedStaticCallTarget::Registered(_)
@@ -5077,156 +3957,20 @@ pub enum RuntimeResolvedStaticCallTarget {
     Reduction(RuntimeReductionConstructor),
     /// Exact immutable dialogue producer operation, consumed through source-row ANF.
     CharacterDialogue(RuntimeCharacterDialogueCall),
-    /// One checked standard `map` overload with exact callback and receiver
+    /// One checked standard transformation with exact callback and receiver
     /// expression coordinates. The ordinary callable identity is retained by
     /// semantic analysis; this projection selects its closed executable
     /// constructor family without falling through to a registered backend.
-    StandardMap(RuntimeStandardMapCall),
+    StandardTransform(RuntimeTransformCall),
     /// Captures the first group's evaluated mapping into an ordinary
     /// executable function site for the remaining receiver group.
-    StandardMapPrefix(RuntimeStandardMapPrefix),
+    TransformPrefix(RuntimeTransformPrefix),
     /// A checked line capability retained as typed operation identity. It has
     /// no ordinary runtime-call fallback and is consumed only by line-plan
     /// lowering.
     Line(RuntimeLineCallable),
     Registered(arcweft_lang_sema::callable::CheckedCallableId),
     Host(RuntimeResolvedHostCall),
-}
-
-/// Closed, instantiated constructor family selected for one standard `map`
-/// call. Generic arguments are read from the call's normalized operand/result
-/// types; the family variant prevents a spelling or callable-digest lookup at
-/// lowering time.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeStandardMapFamily {
-    Vec,
-    Seq,
-    Array,
-    Slice,
-    Option,
-    Result,
-}
-
-impl From<RuntimeStandardMapFamily> for arcweft_core::value::RuntimeStandardMapFamily {
-    fn from(family: RuntimeStandardMapFamily) -> Self {
-        match family {
-            RuntimeStandardMapFamily::Vec => Self::Vec,
-            RuntimeStandardMapFamily::Seq => Self::Seq,
-            RuntimeStandardMapFamily::Array => Self::Array,
-            RuntimeStandardMapFamily::Slice => Self::Slice,
-            RuntimeStandardMapFamily::Option => Self::Option,
-            RuntimeStandardMapFamily::Result => Self::Result,
-        }
-    }
-}
-
-/// Iterator state and owned accumulation type issued for a collection Map.
-/// Array accumulates into Vec and seals its exact result only after iteration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeStandardMapCollection {
-    iteration: RuntimeBuiltinIteratorFact,
-    accumulator: RuntimeNormalizedType,
-}
-
-impl RuntimeStandardMapCollection {
-    pub fn new(iteration: RuntimeBuiltinIteratorFact, accumulator: RuntimeNormalizedType) -> Self {
-        Self {
-            iteration,
-            accumulator,
-        }
-    }
-
-    pub const fn iteration(&self) -> &RuntimeBuiltinIteratorFact {
-        &self.iteration
-    }
-
-    pub const fn accumulator(&self) -> &RuntimeNormalizedType {
-        &self.accumulator
-    }
-}
-
-/// Exact final-HIR operands of one fully applied standard `map` call.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeStandardMapCall {
-    family: RuntimeStandardMapFamily,
-    mapping: ExprId,
-    receiver: ExprId,
-    order: RuntimeStandardMapOperandOrder,
-    collection: Option<Box<RuntimeStandardMapCollection>>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeStandardMapPrefix {
-    family: RuntimeStandardMapFamily,
-    mapping: ExprId,
-    collection: Option<Box<RuntimeStandardMapCollection>>,
-}
-
-impl RuntimeStandardMapPrefix {
-    pub fn new(
-        family: RuntimeStandardMapFamily,
-        mapping: ExprId,
-        collection: Option<RuntimeStandardMapCollection>,
-    ) -> Self {
-        Self {
-            family,
-            mapping,
-            collection: collection.map(Box::new),
-        }
-    }
-    pub const fn family(&self) -> RuntimeStandardMapFamily {
-        self.family
-    }
-    pub const fn mapping(&self) -> ExprId {
-        self.mapping
-    }
-    pub fn collection(&self) -> Option<&RuntimeStandardMapCollection> {
-        self.collection.as_deref()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeStandardMapOperandOrder {
-    MappingThenReceiver,
-    ReceiverThenMapping,
-}
-
-impl RuntimeStandardMapCall {
-    pub fn new(
-        family: RuntimeStandardMapFamily,
-        mapping: ExprId,
-        receiver: ExprId,
-        order: RuntimeStandardMapOperandOrder,
-        collection: Option<RuntimeStandardMapCollection>,
-    ) -> Self {
-        Self {
-            family,
-            mapping,
-            receiver,
-            order,
-            collection: collection.map(Box::new),
-        }
-    }
-
-    pub const fn family(&self) -> RuntimeStandardMapFamily {
-        self.family
-    }
-
-    pub const fn mapping(&self) -> ExprId {
-        self.mapping
-    }
-
-    pub const fn receiver(&self) -> ExprId {
-        self.receiver
-    }
-
-    pub const fn order(&self) -> RuntimeStandardMapOperandOrder {
-        self.order
-    }
-
-    pub fn collection(&self) -> Option<&RuntimeStandardMapCollection> {
-        self.collection.as_deref()
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -5875,7 +4619,8 @@ impl RuntimeTraitMethodFact {
         self_type: RuntimeNormalizedType,
         definition: Arc<arcweft_lang_sema::final_analysis::CheckedExecutionInputAbi>,
     ) -> Result<Self, RuntimeSemanticFactsError> {
-        if !matches!(definition.source(),
+        if declaration.kind() != ImplMethodKind::Trait
+            || !matches!(definition.source(),
             arcweft_lang_sema::final_analysis::CheckedExecutionSource::InvokeBody(
                 arcweft_lang_sema::final_analysis::CheckedExecutionBodyOwner::Declaration {
                     declaration: CallableDeclarationKey::ImplMethod(actual),
@@ -6331,6 +5076,7 @@ pub struct RuntimePlanSemanticFactInput {
         arcweft_lang_sema::final_analysis::CheckedEntityPatternProjection,
     )>,
     values: Vec<(ExprId, RuntimeResolvedValue)>,
+    contracts: Arc<arcweft_lang_sema::final_analysis::CheckedContractCatalog>,
     checked_local_uses: Option<Arc<arcweft_lang_sema::final_analysis::CheckedLocalUseCatalog>>,
     selects: Vec<(ExprId, RuntimeResolvedSelect)>,
     nominal_records: Vec<(ExprId, RuntimeRecordExpressionFact)>,
@@ -6393,6 +5139,7 @@ impl RuntimePlanSemanticFactInput {
             pattern_literals: Vec::new(),
             pattern_items: Vec::new(),
             values: Vec::new(),
+            contracts: Arc::default(),
             checked_local_uses: None,
             selects: Vec::new(),
             nominal_records: Vec::new(),
@@ -6597,6 +5344,12 @@ impl RuntimePlanSemanticFactInput {
         self.values.push((owner, value));
     }
 
+    pub fn attach_contracts(
+        &mut self,
+        contracts: Arc<arcweft_lang_sema::final_analysis::CheckedContractCatalog>,
+    ) {
+        self.contracts = contracts;
+    }
     /// Stages the complete checked local-use authority with its accepted HIR
     /// generation lease; individual rows cannot be spliced across analyses.
     pub fn attach_checked_local_uses(
@@ -6859,6 +5612,7 @@ impl RuntimePlanSemanticFactInput {
 /// Immutable semantic fact set bound to one exact executable project generation.
 #[derive(Clone, Debug)]
 pub struct RuntimePlanSemanticFacts {
+    pub(crate) constants: crate::flow::ConstValues,
     callable_sources: BTreeMap<RuntimeProjectCallableSourceKey, RuntimeProjectCallableSourceFact>,
     callable_specializations:
         BTreeMap<RuntimeCallableSpecializationKey, RuntimeCallableSpecializationFact>,
@@ -6885,6 +5639,7 @@ pub struct RuntimePlanSemanticFacts {
     pattern_items:
         BTreeMap<PatternId, arcweft_lang_sema::final_analysis::CheckedEntityPatternProjection>,
     values: BTreeMap<ExprId, RuntimeResolvedValue>,
+    contracts: Arc<arcweft_lang_sema::final_analysis::CheckedContractCatalog>,
     checked_local_uses: Option<Arc<arcweft_lang_sema::final_analysis::CheckedLocalUseCatalog>>,
     selects: BTreeMap<ExprId, RuntimeResolvedSelect>,
     nominal_records: BTreeMap<ExprId, RuntimeRecordExpressionFact>,
@@ -8742,18 +7497,13 @@ impl RuntimePlanSemanticFacts {
             input.expression_literals,
             RuntimeSemanticFactFamily::ExpressionLiteral,
         )?;
-        for expression in expression_literals.keys() {
+        for (expression, literal) in &expression_literals {
             require_expr_family(
                 &modules,
                 runtime_owners,
                 *expression,
                 RuntimeSemanticFactFamily::ExpressionLiteral,
-                |kind| {
-                    matches!(
-                        kind,
-                        HirExprKind::Literal(_) | HirExprKind::NumericBracketSequence(_)
-                    )
-                },
+                |kind| owns_literal(&modules, kind, literal),
             )?;
         }
 
@@ -8869,18 +7619,12 @@ impl RuntimePlanSemanticFacts {
                 return Err(RuntimeSemanticFactsError::InvalidLocalUse { site });
             }
         }
-        let synthetic_uses: BTreeMap<
-            ExprId,
-            arcweft_lang_sema::final_analysis::CheckedSyntheticUse,
-        > = collect_unique(
-            input
-                .checked_local_uses
-                .as_ref()
-                .into_iter()
-                .flat_map(|catalog| catalog.synthetic_rows()),
-            RuntimeSemanticFactFamily::SyntheticUse,
-        )?;
-        for &expression in synthetic_uses.keys() {
+        for (expression, _) in input
+            .checked_local_uses
+            .as_ref()
+            .into_iter()
+            .flat_map(|catalog| catalog.synthetic_rows())
+        {
             if modules
                 .get(&expression.module())
                 .is_none_or(|module| module.resolve_expr(expression).is_err())
@@ -9275,8 +8019,8 @@ impl RuntimePlanSemanticFacts {
                     | RuntimeResolvedStaticCallTarget::Variant(_)
                     | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                     | RuntimeResolvedStaticCallTarget::Reduction(_)
-                    | RuntimeResolvedStaticCallTarget::StandardMap(_)
-                    | RuntimeResolvedStaticCallTarget::StandardMapPrefix(_)
+                    | RuntimeResolvedStaticCallTarget::StandardTransform(_)
+                    | RuntimeResolvedStaticCallTarget::TransformPrefix(_)
                     | RuntimeResolvedStaticCallTarget::Traverse
                     | RuntimeResolvedStaticCallTarget::ProgramNeed(_)
                     | RuntimeResolvedStaticCallTarget::CharacterDialogue(_)
@@ -9328,390 +8072,9 @@ impl RuntimePlanSemanticFacts {
         }
 
         let choices = collect_unique(input.choices, RuntimeSemanticFactFamily::Choice)?;
-        for (expression, fact) in &choices {
-            require_runtime_expression_owner(
-                runtime_owners,
-                *expression,
-                RuntimeSemanticFactFamily::Choice,
-            )?;
-            let HirExprKind::Choice(choice) = resolve_expr(&modules, *expression)? else {
-                return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                    expression: *expression,
-                });
-            };
-            if fact.option_ids().len() != choice.body().items().len()
-                || fact
-                    .public_id()
-                    .is_some_and(|id| id.as_str().split('.').next() != Some("choice"))
-                || fact
-                    .option_ids()
-                    .iter()
-                    .any(|id| id.as_str().split('.').next() != Some("choice"))
-            {
-                return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                    expression: *expression,
-                });
-            }
-            let mut previous = None;
-            for goto in fact.gotos() {
-                if previous.is_some_and(|previous| previous >= goto.arm()) {
-                    return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                        expression: *expression,
-                    });
-                }
-                let index = usize::try_from(goto.arm()).map_err(|_| {
-                    RuntimeSemanticFactsError::InvalidChoiceFact {
-                        expression: *expression,
-                    }
-                })?;
-                if !matches!(
-                    choice.body().items().get(index),
-                    Some(HirChoiceItem::CompactArm(arm))
-                        if matches!(arm.action(), HirChoiceCompactAction::Goto(_))
-                ) || goto.target().family() != DeclarationIdentityFamily::Flow
-                {
-                    return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                        expression: *expression,
-                    });
-                }
-                validate_project_item(&modules, goto.target())?;
-                let RuntimeProjectItemOwner::StructuralFlow { owner, runtime } =
-                    goto.target().owner()
-                else {
-                    return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                        expression: *expression,
-                    });
-                };
-                if flows.get(owner).map(RuntimeFlowFact::identity) != Some(runtime) {
-                    return Err(RuntimeSemanticFactsError::InvalidChoiceFact {
-                        expression: *expression,
-                    });
-                }
-                previous = Some(goto.arm());
-            }
-        }
-
         let awaits = collect_unique(input.awaits, RuntimeSemanticFactFamily::Await)?;
-        for (expression, fact) in &awaits {
-            require_runtime_expression_owner(
-                runtime_owners,
-                *expression,
-                RuntimeSemanticFactFamily::Await,
-            )?;
-            fact.validate(
-                *expression,
-                resolve_expr(&modules, *expression)?,
-                expression_types.get(&fact.operand()),
-                expression_types.get(expression),
-                |pattern| pattern_types.get(&pattern).copied(),
-            )?;
-        }
-
-        for (expression, fact) in &implicit_callables {
-            require_runtime_expression_owner(
-                runtime_owners,
-                *expression,
-                RuntimeSemanticFactFamily::ImplicitCallable,
-            )?;
-            let Some(expression_type) = expression_types.get(expression) else {
-                return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                    expression: *expression,
-                });
-            };
-            let RuntimeTypeShape::Function {
-                parameters, result, ..
-            } = expression_type.shape()
-            else {
-                return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                    expression: *expression,
-                });
-            };
-            if parameters.len() != 1
-                || &parameters[0] != fact.parameter()
-                || result.as_ref() != fact.result()
-                || fact.placeholders().is_empty()
-                || !all_unique(fact.placeholders())
-                || fact.definition().owner() != *expression
-                || fact.call_result().is_some() != calls.contains_key(expression)
-                || !matches!(fact.formal().authority(), CheckedLocalUseAuthority::Global(catalog)
-                    if input.checked_local_uses.as_ref() == Some(catalog))
-            {
-                return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                    expression: *expression,
-                });
-            }
-            let kind = resolve_expr(&modules, *expression)?;
-            if matches!(kind, HirExprKind::Record(_) | HirExprKind::RecordLiteral(_))
-                && nominal_records.get(expression).is_none_or(|record| {
-                    record.nominal().nominal().identity() != fact.result().identity()
-                })
-                || matches!(kind, HirExprKind::Select(_)) && !selects.contains_key(expression)
-            {
-                return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                    expression: *expression,
-                });
-            }
-            for placeholder in fact.placeholders() {
-                if !matches!(
-                    resolve_expr(&modules, *placeholder)?,
-                    HirExprKind::Placeholder(HirPlaceholderKind::PartialApplication)
-                ) || (*placeholder != *expression
-                    && expression_types.get(placeholder) != Some(fact.parameter()))
-                    || synthetic_uses.get(placeholder).is_none_or(|row| {
-                        row.owner()
-                            != arcweft_lang_sema::final_analysis::CheckedSyntheticUseOwner::ImplicitParameter(
-                                fact.identity(),
-                            )
-                    })
-                {
-                    return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                        expression: *expression,
-                    });
-                }
-            }
-            for capture in fact.captures() {
-                if !local_declarations.contains_key(&capture.local())
-                    || input
-                        .checked_local_uses
-                        .as_ref()
-                        .and_then(|catalog| {
-                            catalog.value_transfer_at(
-                                arcweft_lang_sema::final_analysis::CheckedLocalUseSite::Capture {
-                                    owner: *expression,
-                                    local: capture.local(),
-                                },
-                            )
-                        })
-                        .as_ref()
-                        != Some(capture.transfer())
-                {
-                    return Err(RuntimeSemanticFactsError::InvalidImplicitCallableFact {
-                        expression: *expression,
-                    });
-                }
-            }
-        }
-
         let pipes = collect_unique(input.pipes, RuntimeSemanticFactFamily::Pipe)?;
-        for (expression, fact) in &pipes {
-            require_runtime_expression_owner(
-                runtime_owners,
-                *expression,
-                RuntimeSemanticFactFamily::Pipe,
-            )?;
-            let HirExprKind::Pipe(pipe) = resolve_expr(&modules, *expression)? else {
-                return Err(RuntimeSemanticFactsError::InvalidPipeFact {
-                    expression: *expression,
-                });
-            };
-            let Some(left_type) = expression_types.get(&fact.left()) else {
-                return Err(RuntimeSemanticFactsError::InvalidPipeFact {
-                    expression: *expression,
-                });
-            };
-            if pipe.left() != fact.left()
-                || pipe.right() != fact.right()
-                || !all_unique(fact.placeholders())
-            {
-                return Err(RuntimeSemanticFactsError::InvalidPipeFact {
-                    expression: *expression,
-                });
-            }
-            for placeholder in fact.placeholders() {
-                if !matches!(
-                    resolve_expr(&modules, *placeholder)?,
-                    HirExprKind::Placeholder(HirPlaceholderKind::PipeLeft)
-                ) || expression_types.get(placeholder) != Some(left_type)
-                    || synthetic_uses.get(placeholder).is_none_or(|row| {
-                        row.owner()
-                            != arcweft_lang_sema::final_analysis::CheckedSyntheticUseOwner::Pipe(
-                                fact.binding_identity(),
-                            )
-                    })
-                {
-                    return Err(RuntimeSemanticFactsError::InvalidPipeFact {
-                        expression: *expression,
-                    });
-                }
-            }
-        }
-
         let try_facts = collect_unique(input.tries, RuntimeSemanticFactFamily::Try)?;
-        for (expression, fact) in &try_facts {
-            require_runtime_expression_owner(
-                runtime_owners,
-                *expression,
-                RuntimeSemanticFactFamily::Try,
-            )?;
-            let HirExprKind::Try(tried) = resolve_expr(&modules, *expression)? else {
-                return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                    expression: *expression,
-                });
-            };
-            let result_matches = implicit_callables.get(expression).map_or_else(
-                || expression_types.get(expression) == Some(fact.carrier().success()),
-                |callable| fact.matches_implicit_body_result(*expression, callable.result()),
-            );
-            if tried.operand() != fact.operand() || !result_matches {
-                return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                    expression: *expression,
-                });
-            }
-            let Some(operand) = expression_types.get(&fact.operand()) else {
-                return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                    expression: *expression,
-                });
-            };
-            if operand != fact.carrier_type() {
-                return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                    expression: *expression,
-                });
-            }
-            let carrier_matches = match (fact.carrier(), operand.shape()) {
-                (
-                    RuntimeTryCarrierFact::Result { success, residual },
-                    RuntimeTypeShape::Result { value, error, .. },
-                ) => success == value.as_ref() && residual.as_ref() == error.as_ref(),
-                (
-                    RuntimeTryCarrierFact::Option { success },
-                    RuntimeTypeShape::Option { item, .. },
-                ) => success == item.as_ref(),
-                _ => false,
-            };
-            if !carrier_matches || !try_boundary_type_matches(fact) {
-                return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                    expression: *expression,
-                });
-            }
-            match fact.boundary() {
-                RuntimeTryBoundaryOwner::Infallible => {
-                    if !matches!(
-                        fact.carrier(),
-                            RuntimeTryCarrierFact::Result { residual, .. }
-                                if matches!(residual.shape(), RuntimeTypeShape::Never)
-                    ) {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-                RuntimeTryBoundaryOwner::CarrierBlock(boundary) => {
-                    let HirExprKind::ComputationBlock(block) = resolve_expr(&modules, boundary)?
-                    else {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    };
-                    let family_matches = matches!(
-                        (block.kind(), fact.carrier()),
-                        (
-                            arcweft_lang_hir::expr::HirComputationBlockKind::Result,
-                            RuntimeTryCarrierFact::Result { .. }
-                        ) | (
-                            arcweft_lang_hir::expr::HirComputationBlockKind::Option,
-                            RuntimeTryCarrierFact::Option { .. }
-                        )
-                    );
-                    let carrier = expression_scopes
-                        .get(&boundary)
-                        .and_then(RuntimeScopeFact::carrier_block);
-                    if !family_matches
-                        || carrier.map(RuntimeCarrierBlock::carrier_type)
-                            != Some(fact.boundary_type())
-                    {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-                RuntimeTryBoundaryOwner::Thread(boundary) => {
-                    let kind = resolve_expr(&modules, boundary)?;
-                    let result = expression_types
-                        .get(&boundary)
-                        .and_then(|ty| match ty.shape() {
-                            RuntimeTypeShape::ThreadHandle(result) => Some(result.as_ref()),
-                            _ => None,
-                        });
-                    if !matches!(kind, HirExprKind::Thread(_))
-                        || result != Some(fact.boundary_type())
-                    {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-                RuntimeTryBoundaryOwner::ExplicitFunctionSite(boundary) => {
-                    let kind = resolve_expr(&modules, boundary)?;
-                    let valid_owner = matches!(kind, HirExprKind::Closure(_));
-                    let boundary_result =
-                        expression_types
-                            .get(&boundary)
-                            .and_then(|ty| match ty.shape() {
-                                RuntimeTypeShape::Function { result, .. } => Some(result.as_ref()),
-                                _ => None,
-                            });
-                    if !valid_owner || boundary_result != Some(fact.boundary_type()) {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-                RuntimeTryBoundaryOwner::ImplicitFunctionSite(boundary) => {
-                    if implicit_callables
-                        .get(&boundary)
-                        .is_none_or(|callable| callable.result() != fact.boundary_type())
-                    {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-                RuntimeTryBoundaryOwner::Callable(boundary) => {
-                    if !boundary.as_bytes().iter().any(|byte| *byte != 0) {
-                        return Err(RuntimeSemanticFactsError::InvalidTryFact {
-                            expression: *expression,
-                        });
-                    }
-                }
-            }
-        }
-
-        for (owner, fact) in &expression_scopes {
-            let semantic = type_projections
-                .get(&HirValueTypeOwner::Expression(*owner))
-                .is_some_and(|projection| projection.semantic_value_type().is_some());
-            lexical_scope::validate_semantic_result(&modules, *owner, fact, semantic)?;
-            let implicit = implicit_callables.get(owner);
-            lexical_scope::validate_carrier_block(
-                &modules,
-                *owner,
-                fact,
-                implicit,
-                expression_types.get(owner),
-            )?;
-            lexical_scope::validate_continuation(
-                &modules,
-                RuntimeScopeOwner::Expression(*owner),
-                fact,
-                fact.semantic_unit()
-                    .or_else(|| {
-                        implicit_callables
-                            .get(owner)
-                            .map(RuntimeImplicitCallableFact::result)
-                    })
-                    .or_else(|| expression_types.get(owner)),
-                try_facts.iter().map(|(owner, tried)| (*owner, tried)),
-            )?;
-        }
-        for (owner, fact) in &statement_scopes {
-            lexical_scope::validate_continuation(
-                &modules,
-                RuntimeScopeOwner::Statement(*owner),
-                fact,
-                None,
-                try_facts.iter().map(|(owner, tried)| (*owner, tried)),
-            )?;
-        }
 
         let postfix_candidates = collect_unique(
             input.postfix_candidates,
@@ -10400,6 +8763,8 @@ impl RuntimePlanSemanticFacts {
             pattern_literals,
             pattern_items,
             values,
+            constants: crate::flow::ConstValues::default(),
+            contracts: input.contracts,
             checked_local_uses: input.checked_local_uses,
             selects,
             nominal_records,
@@ -10435,6 +8800,7 @@ impl RuntimePlanSemanticFacts {
             character_dialogue_policy_types,
             character_dialogue_generation,
         };
+        facts.validate_control_flow(&modules, runtime_owners)?;
         for program in facts.pure_programs.values() {
             let semantics = facts.pure_program_semantics.get(&program.program()).ok_or(
                 RuntimeSemanticFactsError::InvalidPureProgram {
@@ -10715,12 +9081,10 @@ impl RuntimePlanSemanticFacts {
             return Err(RuntimeSemanticFactsError::WrongProjectGeneration);
         }
         let mut valid = true;
-        let mut pending = self.all_normalized_type_roots();
-        while let Some(ty) = pending.pop() {
+        for ty in RuntimeNormalizedType::walk(self.all_normalized_type_roots()) {
             if let RuntimeTypeShape::Nominal { nominal, .. } = ty.shape() {
                 valid &= nominal.valid_for_project(project);
             }
-            pending.extend(ty.children());
         }
         for record in self.nominal_records.values() {
             valid &= record.nominal().nominal().valid_for_project(project);
@@ -10844,13 +9208,11 @@ impl RuntimePlanSemanticFacts {
     /// Complete recursive semantic type batch required by the aggregate plan
     /// builder. Duplicate identities remain in traversal order so the sole
     /// interner can reject inconsistent projections atomically.
-    pub fn runtime_plan_type_seeds(
-        &self,
-    ) -> Result<Vec<RuntimePlanTypeSeed>, RuntimeCheckedTypeProjectionError> {
-        let mut seeds = Vec::new();
-        for ty in self.all_normalized_type_roots() {
-            ty.append_runtime_plan_type_seeds(&mut seeds)?;
-        }
+    #[must_use]
+    pub fn runtime_plan_type_seeds(&self) -> Vec<RuntimePlanTypeSeed> {
+        let mut seeds = RuntimeNormalizedType::walk(self.all_normalized_type_roots())
+            .map(RuntimeNormalizedType::runtime_plan_type_seed)
+            .collect::<Vec<_>>();
         seeds.extend(
             self.nominal_definitions
                 .values()
@@ -10859,7 +9221,7 @@ impl RuntimePlanSemanticFacts {
         if let Some(policy_types) = &self.character_dialogue_policy_types {
             seeds.extend(policy_types.type_seeds());
         }
-        Ok(seeds)
+        seeds
     }
 
     /// Borrows source-issued nominal documents carried by the selected facts.
@@ -10868,12 +9230,10 @@ impl RuntimePlanSemanticFacts {
         &self,
     ) -> Result<RuntimeNominalSchemaGraph, RuntimeNominalSchemaGraphError> {
         let mut graphs = Vec::new();
-        let mut pending = self.all_normalized_type_roots();
-        while let Some(ty) = pending.pop() {
+        for ty in RuntimeNormalizedType::walk(self.all_normalized_type_roots()) {
             if let RuntimeTypeShape::Nominal { nominal, .. } = ty.shape() {
                 graphs.push(Arc::clone(nominal.source_graph()));
             }
-            pending.extend(ty.children());
         }
         for record in self.nominal_records.values() {
             graphs.push(Arc::clone(record.nominal().nominal().source_graph()));
@@ -11403,6 +9763,25 @@ impl RuntimePlanSemanticFacts {
         &self,
     ) -> impl ExactSizeIterator<Item = (&ExprId, &RuntimeImplicitCallableFact)> {
         self.implicit_callables.iter()
+    }
+
+    pub const fn const_values(&self) -> &crate::flow::ConstValues {
+        &self.constants
+    }
+
+    /// Attach only typed values issued by the verified evaluator. The owner
+    /// and snapshot are rechecked when a specialized body consumes a value.
+    #[must_use]
+    pub fn with_constants(mut self, constants: crate::flow::ConstValues) -> Self {
+        self.constants = constants;
+        self
+    }
+
+    pub(crate) fn contract(
+        &self,
+        owner: arcweft_lang_hir::identity::ItemId,
+    ) -> Option<&arcweft_lang_sema::final_analysis::CheckedCallableContracts> {
+        self.contracts.get(owner)
     }
 
     pub fn pipe(&self, expression: ExprId) -> Option<&RuntimePipeFact> {
@@ -11992,8 +10371,6 @@ pub enum RuntimeSemanticFactsError {
         "runtime call fact references authored argument {ordinal}, but the call has {count} arguments"
     )]
     InvalidCallArgumentOrdinal { ordinal: u32, count: usize },
-    #[error("runtime call fact repeats one argument projection")]
-    DuplicateCallArgument,
     #[error("runtime function-value call fact is attached to a call without a value callee")]
     MissingFunctionValueCallee,
     #[error(
@@ -12068,7 +10445,6 @@ pub enum RuntimeSemanticFactsError {
 pub enum RuntimeSemanticFactFamily {
     LocalDeclaration,
     LocalUse,
-    SyntheticUse,
     FlowIdentity,
     Include,
     Suspension,
@@ -12302,6 +10678,34 @@ fn resolve_pattern<'project>(
         .resolve_pattern(id)
         .map(arcweft_lang_hir::pattern::HirPattern::kind)
         .map_err(|_| RuntimeSemanticFactsError::UnresolvedPattern { pattern: id })
+}
+
+/// Validate literal ownership for both top-level and instantiated functions.
+/// The positive child of a negative integer is an unevaluated magnitude.
+fn owns_literal(
+    modules: &BTreeMap<HirModuleId, &HirModule>,
+    kind: &HirExprKind,
+    value: &RuntimeValue,
+) -> bool {
+    use arcweft_lang_hir::{
+        expr::HirUnaryOp,
+        leaf::{HirIntegerLiteral, HirLiteral},
+    };
+    match (kind, value) {
+        (HirExprKind::Literal(_) | HirExprKind::NumericBracketSequence(_), _) => true,
+        (HirExprKind::Unary(negation), RuntimeValue::Int(integer))
+            if negation.operator() == HirUnaryOp::Negate =>
+        {
+            let signed = integer.as_i128();
+            signed <= 0
+                && matches!(
+                    resolve_expr(modules, negation.operand()),
+                    Ok(HirExprKind::Literal(HirLiteral::Integer(HirIntegerLiteral::Value { magnitude, .. })))
+                        if magnitude.to_u128() == Some(signed.unsigned_abs())
+                )
+        }
+        _ => false,
+    }
 }
 
 fn require_expr_family(
@@ -12769,422 +11173,6 @@ fn hir_variant_payload_matches_normalized(
     }
 }
 
-fn normalized_payload_matches_schema(
-    normalized: Option<&RuntimeNormalizedType>,
-    schema: Option<&RuntimeTypeSchema>,
-    graph: &RuntimeNominalSchemaGraph,
-) -> bool {
-    match (normalized, schema) {
-        (None, None) => true,
-        (Some(normalized), Some(schema)) => {
-            normalized_type_matches_schema(normalized, schema, graph)
-        }
-        _ => false,
-    }
-}
-
-/// Correlates the complete normalized payload with the sealed source graph.
-/// Nominal references terminate recursive schemas at their exact instance ID.
-fn normalized_type_matches_schema(
-    normalized: &RuntimeNormalizedType,
-    schema: &RuntimeTypeSchema,
-    graph: &RuntimeNominalSchemaGraph,
-) -> bool {
-    let mut pending = vec![(normalized, schema)];
-    while let Some((normalized, schema)) = pending.pop() {
-        if let RuntimeTypeSchema::ExecutableRef(identity) = schema {
-            if normalized.identity() != *identity {
-                return false;
-            }
-            continue;
-        }
-        match (normalized.shape(), schema) {
-            (RuntimeTypeShape::Unit, RuntimeTypeSchema::Unit)
-            | (RuntimeTypeShape::Never, RuntimeTypeSchema::Never)
-            | (RuntimeTypeShape::Bool, RuntimeTypeSchema::Bool)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::I8), RuntimeTypeSchema::I8)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::I16), RuntimeTypeSchema::I16)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::I32), RuntimeTypeSchema::I32)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::I64), RuntimeTypeSchema::I64)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::I128), RuntimeTypeSchema::I128)
-            | (RuntimeTypeShape::Signed(RuntimeSignedIntWidth::ISize), RuntimeTypeSchema::ISize)
-            | (RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U8), RuntimeTypeSchema::U8)
-            | (RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U16), RuntimeTypeSchema::U16)
-            | (RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U32), RuntimeTypeSchema::U32)
-            | (RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U64), RuntimeTypeSchema::U64)
-            | (
-                RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::U128),
-                RuntimeTypeSchema::U128,
-            )
-            | (
-                RuntimeTypeShape::Unsigned(RuntimeUnsignedIntWidth::USize),
-                RuntimeTypeSchema::USize,
-            )
-            | (RuntimeTypeShape::F32, RuntimeTypeSchema::F32)
-            | (RuntimeTypeShape::F64, RuntimeTypeSchema::F64)
-            | (RuntimeTypeShape::String, RuntimeTypeSchema::String)
-            | (RuntimeTypeShape::Color, RuntimeTypeSchema::Color)
-            | (RuntimeTypeShape::Char, RuntimeTypeSchema::Char)
-            | (RuntimeTypeShape::Duration, RuntimeTypeSchema::Duration)
-            | (RuntimeTypeShape::Progress, RuntimeTypeSchema::Progress)
-            | (RuntimeTypeShape::AgentValue, RuntimeTypeSchema::AgentValue)
-            | (
-                RuntimeTypeShape::Bytes,
-                RuntimeTypeSchema::Bytes {
-                    format: RuntimeBytesFormat::Binary,
-                },
-            ) => {}
-            (
-                RuntimeTypeShape::EntityReference(expected),
-                RuntimeTypeSchema::EntityReference(actual),
-            ) if expected.as_ref().map(|payload| payload.identity()) == *actual => {}
-            (RuntimeTypeShape::DenseNumeric(expected), RuntimeTypeSchema::DenseNumeric(actual))
-                if expected == actual => {}
-            (RuntimeTypeShape::Sequence { kind, item }, RuntimeTypeSchema::Seq(schema))
-                if !matches!(kind, RuntimeSequenceKind::Array) =>
-            {
-                pending.push((item, schema));
-            }
-            (
-                RuntimeTypeShape::Array { item, length },
-                RuntimeTypeSchema::Array {
-                    item: schema,
-                    length: expected,
-                },
-            ) if length.constant() == Some(*expected) => {
-                pending.push((item, schema));
-            }
-            (
-                RuntimeTypeShape::Map { kind, key, value },
-                RuntimeTypeSchema::Map {
-                    kind: expected,
-                    key: schema_key,
-                    value: schema_value,
-                },
-            ) if kind == expected => {
-                pending.push((key, schema_key));
-                pending.push((value, schema_value));
-            }
-            (
-                RuntimeTypeShape::Option { item, some_payload },
-                RuntimeTypeSchema::Builtin(schema),
-            ) if schema.owner() == RuntimeBuiltinVariantIdentity::Option
-                && matches!(some_payload.shape(), RuntimeTypeShape::Tuple(fields)
-                    if matches!(fields.as_ref(), [wrapped] if wrapped == item.as_ref())) =>
-            {
-                let [expected] = schema.payloads() else {
-                    return false;
-                };
-                pending.push((item, expected));
-            }
-            (
-                RuntimeTypeShape::Result {
-                    value,
-                    error,
-                    value_payload,
-                    error_payload,
-                },
-                RuntimeTypeSchema::Builtin(schema),
-            ) if schema.owner() == RuntimeBuiltinVariantIdentity::Result
-                && matches!(value_payload.shape(), RuntimeTypeShape::Tuple(fields)
-                    if matches!(fields.as_ref(), [wrapped] if wrapped == value.as_ref()))
-                && matches!(error_payload.shape(), RuntimeTypeShape::Tuple(fields)
-                    if matches!(fields.as_ref(), [wrapped] if wrapped == error.as_ref())) =>
-            {
-                let [expected_value, expected_error] = schema.payloads() else {
-                    return false;
-                };
-                pending.push((value, expected_value));
-                pending.push((error, expected_error));
-            }
-            (
-                RuntimeTypeShape::BuiltinVariant { owner, cases },
-                RuntimeTypeSchema::Builtin(schema),
-            ) if *owner == schema.owner() && cases.len() == owner.cases().len() => {
-                for (ordinal, case) in cases.iter().enumerate() {
-                    let Some((_, expected)) = schema.case(ordinal) else {
-                        return false;
-                    };
-                    match (case, expected) {
-                        (None, None) => {}
-                        (Some(payload), Some(expected)) => {
-                            let RuntimeTypeShape::Tuple(fields) = payload.shape() else {
-                                return false;
-                            };
-                            let [field] = fields.as_ref() else {
-                                return false;
-                            };
-                            pending.push((field, expected));
-                        }
-                        _ => return false,
-                    }
-                }
-            }
-            (RuntimeTypeShape::Tuple(items), RuntimeTypeSchema::Tuple(expected))
-            | (RuntimeTypeShape::Choice(items), RuntimeTypeSchema::Choice(expected))
-                if items.len() == expected.len() =>
-            {
-                pending.extend(items.iter().zip(expected.iter()));
-            }
-            (
-                RuntimeTypeShape::Record(fields),
-                RuntimeTypeSchema::RecordValue { fields: expected },
-            ) if fields.len() == expected.len() => {
-                for (ordinal, (field, expected)) in fields.iter().zip(expected.iter()).enumerate() {
-                    if u32::try_from(ordinal).ok() != Some(expected.field().zero_based())
-                        || field.diagnostic_name() != expected.name()
-                    {
-                        return false;
-                    }
-                    pending.push((field.ty(), expected.schema()));
-                }
-            }
-            (
-                RuntimeTypeShape::Nominal { nominal, arguments },
-                RuntimeTypeSchema::NominalRef(expected),
-            ) if nominal.identity() == expected.semantic_identity()
-                && nominal.runtime_nominal_id() == expected.nominal().clone() =>
-            {
-                let Some(definition) = graph.definition(expected.semantic_identity()) else {
-                    return false;
-                };
-                if definition.identity() != expected
-                    || definition.arguments().len() != arguments.len()
-                {
-                    return false;
-                }
-                pending.extend(arguments.iter().zip(definition.arguments()));
-            }
-            (
-                RuntimeTypeShape::Opaque {
-                    producer,
-                    admission,
-                    value_class,
-                    persistence,
-                    arguments,
-                },
-                RuntimeTypeSchema::ExactOpaque {
-                    owner,
-                    arguments: expected,
-                },
-            ) if owner
-                == &RuntimeOpaqueTypeOwner::with_admission(
-                    producer.clone(),
-                    normalized.identity(),
-                    *admission,
-                    *value_class,
-                    *persistence,
-                )
-                && arguments.len() == expected.len() =>
-            {
-                pending.extend(arguments.iter().zip(expected.iter()));
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn validate_normalized_variant_payloads(
-    modules: &BTreeMap<HirModuleId, &HirModule>,
-    cases: &[RuntimeNormalizedVariantCase],
-) -> Result<(), RuntimeSemanticFactsError> {
-    for case in cases {
-        if let Some(payload) = case.payload() {
-            validate_normalized_type(modules, payload)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_normalized_type(
-    modules: &BTreeMap<HirModuleId, &HirModule>,
-    ty: &RuntimeNormalizedType,
-) -> Result<(), RuntimeSemanticFactsError> {
-    match ty.shape() {
-        RuntimeTypeShape::EntityReference(reference) => {
-            if let Some(payload) = reference.payload() {
-                validate_normalized_type(modules, payload)?;
-            }
-            Ok(())
-        }
-        RuntimeTypeShape::Range(item)
-        | RuntimeTypeShape::Iterator(item)
-        | RuntimeTypeShape::Sequence { item, .. }
-        | RuntimeTypeShape::Array { item, .. }
-        | RuntimeTypeShape::ThreadHandle(item)
-        | RuntimeTypeShape::Shared(item)
-        | RuntimeTypeShape::Reference(item)
-        | RuntimeTypeShape::Need(item) => validate_normalized_type(modules, item),
-        RuntimeTypeShape::Agent(
-            RuntimeAgentTypeShape::Probe(value) | RuntimeAgentTypeShape::DataShape(value),
-        ) => validate_normalized_type(modules, value),
-        RuntimeTypeShape::Traversal { source, mapping } => {
-            validate_normalized_type(modules, source)?;
-            validate_normalized_type(modules, mapping)?;
-            let invalid = || RuntimeSemanticFactsError::InvalidTraversalType {
-                identity: ty.identity(),
-            };
-            let input = match source.shape() {
-                RuntimeTypeShape::Sequence { item, .. } | RuntimeTypeShape::Array { item, .. } => {
-                    item
-                }
-                _ => return Err(invalid()),
-            };
-            let RuntimeTypeShape::Function {
-                parameters, result, ..
-            } = mapping.shape()
-            else {
-                return Err(invalid());
-            };
-            if parameters.len() != 1 || parameters[0].identity() != input.identity() {
-                return Err(invalid());
-            }
-            let RuntimeTypeShape::Need(payload) = result.shape() else {
-                return Err(invalid());
-            };
-            if !matches!(payload.shape(), RuntimeTypeShape::Result { .. }) {
-                return Err(invalid());
-            }
-            Ok(())
-        }
-        RuntimeTypeShape::Map { key, value, .. }
-        | RuntimeTypeShape::Stream {
-            item: key,
-            error: value,
-        }
-        | RuntimeTypeShape::Parser {
-            item: key,
-            error: value,
-        } => {
-            validate_normalized_type(modules, key)?;
-            validate_normalized_type(modules, value)
-        }
-        RuntimeTypeShape::Option { item, some_payload } => {
-            validate_normalized_type(modules, item)?;
-            validate_normalized_type(modules, some_payload)?;
-            if normalized_tuple_payload_matches(some_payload, std::slice::from_ref(&item.as_ref()))
-            {
-                Ok(())
-            } else {
-                Err(RuntimeSemanticFactsError::WrongVariantIdentity)
-            }
-        }
-        RuntimeTypeShape::Result {
-            value,
-            error,
-            value_payload,
-            error_payload,
-        } => {
-            validate_normalized_type(modules, value)?;
-            validate_normalized_type(modules, error)?;
-            validate_normalized_type(modules, value_payload)?;
-            validate_normalized_type(modules, error_payload)?;
-            if normalized_tuple_payload_matches(
-                value_payload,
-                std::slice::from_ref(&value.as_ref()),
-            ) && normalized_tuple_payload_matches(
-                error_payload,
-                std::slice::from_ref(&error.as_ref()),
-            ) {
-                Ok(())
-            } else {
-                Err(RuntimeSemanticFactsError::WrongVariantIdentity)
-            }
-        }
-        RuntimeTypeShape::BuiltinVariant { cases, .. } => {
-            for payload in cases.iter().flatten() {
-                validate_normalized_type(modules, payload)?;
-            }
-            ty.checked_type()
-                .map(|_| ())
-                .map_err(|_| RuntimeSemanticFactsError::WrongVariantIdentity)
-        }
-        RuntimeTypeShape::Function {
-            parameters, result, ..
-        } => {
-            for parameter in parameters {
-                validate_normalized_type(modules, parameter)?;
-            }
-            validate_normalized_type(modules, result)
-        }
-        RuntimeTypeShape::Nominal { nominal, arguments } => {
-            validate_nominal(modules, nominal)?;
-            for argument in arguments {
-                validate_normalized_type(modules, argument)?;
-            }
-            Ok(())
-        }
-        RuntimeTypeShape::Opaque { arguments, .. } => {
-            for argument in arguments {
-                validate_normalized_type(modules, argument)?;
-            }
-            Ok(())
-        }
-        RuntimeTypeShape::Tuple(items) | RuntimeTypeShape::Choice(items) => {
-            for item in items {
-                validate_normalized_type(modules, item)?;
-            }
-            Ok(())
-        }
-        RuntimeTypeShape::Record(fields) => {
-            for field in fields {
-                validate_normalized_type(modules, field.ty())?;
-            }
-            ty.checked_type()
-                .map(|_| ())
-                .map_err(|_| RuntimeSemanticFactsError::WrongVariantIdentity)
-        }
-        RuntimeTypeShape::BoundType(_)
-        | RuntimeTypeShape::PresentationResource(_)
-        | RuntimeTypeShape::Unit
-        | RuntimeTypeShape::Never
-        | RuntimeTypeShape::Bool
-        | RuntimeTypeShape::Signed(_)
-        | RuntimeTypeShape::Unsigned(_)
-        | RuntimeTypeShape::F32
-        | RuntimeTypeShape::F64
-        | RuntimeTypeShape::String
-        | RuntimeTypeShape::Color
-        | RuntimeTypeShape::Char
-        | RuntimeTypeShape::Bytes
-        | RuntimeTypeShape::Duration
-        | RuntimeTypeShape::Progress
-        | RuntimeTypeShape::DenseNumeric(_)
-        | RuntimeTypeShape::AgentValue
-        | RuntimeTypeShape::Agent(
-            RuntimeAgentTypeShape::DebugStatePath
-            | RuntimeAgentTypeShape::ObservationFieldPath
-            | RuntimeAgentTypeShape::Predicate
-            | RuntimeAgentTypeShape::Observation
-            | RuntimeAgentTypeShape::ObservedObject
-            | RuntimeAgentTypeShape::BoundingBox
-            | RuntimeAgentTypeShape::ActionName
-            | RuntimeAgentTypeShape::ActionTarget
-            | RuntimeAgentTypeShape::ActionResult
-            | RuntimeAgentTypeShape::EntityMetadata
-            | RuntimeAgentTypeShape::SourceAnchor
-            | RuntimeAgentTypeShape::ProjectGraphNeighborhood
-            | RuntimeAgentTypeShape::ProjectGraphSymbol
-            | RuntimeAgentTypeShape::ProjectGraphEdge
-            | RuntimeAgentTypeShape::CaptureTarget
-            | RuntimeAgentTypeShape::CaptureReference
-            | RuntimeAgentTypeShape::Resource
-            | RuntimeAgentTypeShape::RagContextPack
-            | RuntimeAgentTypeShape::ObservedObjectId
-            | RuntimeAgentTypeShape::Diagnostics
-            | RuntimeAgentTypeShape::WaitError
-            | RuntimeAgentTypeShape::ViewportPoint
-            | RuntimeAgentTypeShape::RagError
-            | RuntimeAgentTypeShape::SourcePosition
-            | RuntimeAgentTypeShape::ProjectFlowControlSummary
-            | RuntimeAgentTypeShape::ProjectGraphSummary
-            | RuntimeAgentTypeShape::BinaryResourceBody
-            | RuntimeAgentTypeShape::BinaryData,
-        ) => Ok(()),
-    }
-}
-
 fn validate_call(
     modules: &BTreeMap<HirModuleId, &HirModule>,
     expression_types: &RuntimeExpressionTypeView<'_>,
@@ -13578,17 +11566,19 @@ fn validate_call(
             | RuntimeResolvedStaticCallTarget::Format(_)
             | RuntimeResolvedStaticCallTarget::Registered(_),
         ) => {}
-        RuntimeResolvedCallDispatch::Static(
-            RuntimeResolvedStaticCallTarget::StandardMapPrefix(map),
-        ) => {
-            if !runtime_standard_map_prefix_matches_operands(call, map, expression_source_type) {
+        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::TransformPrefix(
+            map,
+        )) => {
+            if !runtime_transform_prefix_matches_operands(call, map, expression_source_type) {
                 return Err(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition {
                     expression,
                 });
             }
         }
-        RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::StandardMap(map)) => {
-            if !runtime_standard_map_matches_operands(call, map, expression_source_type) {
+        RuntimeResolvedCallDispatch::Static(
+            RuntimeResolvedStaticCallTarget::StandardTransform(map),
+        ) => {
+            if !runtime_transform_matches_operands(call, map, expression_source_type) {
                 return Err(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition {
                     expression,
                 });
@@ -13608,14 +11598,10 @@ fn validate_call(
         .copied()
         .ok_or(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition { expression })?;
     let count = hir_call.arguments().len();
-    let mut origins = BTreeSet::new();
     let expected_receiver = module
         .resolve_call_value_receiver(hir_call)
         .map_err(|_| RuntimeSemanticFactsError::InvalidRuntimeCallDisposition { expression })?;
     for operand in call.operands() {
-        if !origins.insert(operand.origin().clone()) {
-            return Err(RuntimeSemanticFactsError::DuplicateCallArgument);
-        }
         if !runtime_call_projection_matches_type(operand) {
             return Err(RuntimeSemanticFactsError::InvalidRuntimeCallDisposition { expression });
         }
@@ -13904,257 +11890,6 @@ fn validate_call(
         _ => {}
     }
     Ok(())
-}
-
-fn runtime_standard_map_matches_operands(
-    call: &RuntimeResolvedCall,
-    map: &RuntimeStandardMapCall,
-    result: Option<&RuntimeNormalizedType>,
-) -> bool {
-    if call.result() != RuntimeCallResultShape::Value {
-        return false;
-    }
-    let mut mappings = call
-        .operands()
-        .iter()
-        .filter(|operand| operand.parameter() == Some(RuntimeCallParameterCoordinate::new(0, 0)));
-    let Some(mapping) = mappings.next() else {
-        return false;
-    };
-    if mappings.next().is_some()
-        || mapping.source() != RuntimeResolvedCallOperandSource::Expression(map.mapping())
-        || !matches!(
-            mapping.projection(),
-            RuntimeResolvedCallOperandProjection::Scalar
-        )
-    {
-        return false;
-    }
-    let mut receivers = call.operands().iter().filter(|operand| {
-        matches!(operand.origin(), RuntimeResolvedCallOperandOrigin::Receiver)
-            || operand.parameter() == Some(RuntimeCallParameterCoordinate::new(1, 0))
-    });
-    let Some(receiver) = receivers.next() else {
-        return false;
-    };
-    if receivers.next().is_some()
-        || receiver.source() != RuntimeResolvedCallOperandSource::Expression(map.receiver())
-        || !matches!(
-            receiver.projection(),
-            RuntimeResolvedCallOperandProjection::Scalar
-        )
-    {
-        return false;
-    }
-    match map.order() {
-        RuntimeStandardMapOperandOrder::ReceiverThenMapping
-            if !matches!(
-                receiver.origin(),
-                RuntimeResolvedCallOperandOrigin::Receiver
-            ) =>
-        {
-            return false;
-        }
-        RuntimeStandardMapOperandOrder::MappingThenReceiver
-            if matches!(
-                receiver.origin(),
-                RuntimeResolvedCallOperandOrigin::Receiver
-            ) =>
-        {
-            return false;
-        }
-        RuntimeStandardMapOperandOrder::MappingThenReceiver
-        | RuntimeStandardMapOperandOrder::ReceiverThenMapping => {}
-    }
-    let Some(result) = result else {
-        return false;
-    };
-    runtime_standard_map_types_match(
-        map.family(),
-        map.collection(),
-        mapping.ty(),
-        receiver.ty(),
-        result,
-    )
-}
-
-fn runtime_standard_map_prefix_matches_operands(
-    call: &RuntimeResolvedCall,
-    map: &RuntimeStandardMapPrefix,
-    function: Option<&RuntimeNormalizedType>,
-) -> bool {
-    if call.result() != RuntimeCallResultShape::PartialFunction {
-        return false;
-    }
-    let [mapping] = call.operands() else {
-        return false;
-    };
-    if mapping.parameter() != Some(RuntimeCallParameterCoordinate::new(0, 0))
-        || mapping.source() != RuntimeResolvedCallOperandSource::Expression(map.mapping())
-        || !matches!(
-            mapping.projection(),
-            RuntimeResolvedCallOperandProjection::Scalar
-        )
-    {
-        return false;
-    }
-    let Some(RuntimeTypeShape::Function {
-        parameters, result, ..
-    }) = function.map(RuntimeNormalizedType::shape)
-    else {
-        return false;
-    };
-    let [receiver] = parameters.as_ref() else {
-        return false;
-    };
-    runtime_standard_map_types_match(
-        map.family(),
-        map.collection(),
-        mapping.ty(),
-        receiver,
-        result,
-    )
-}
-
-fn runtime_standard_map_types_match(
-    family: RuntimeStandardMapFamily,
-    collection: Option<&RuntimeStandardMapCollection>,
-    mapping: &RuntimeNormalizedType,
-    receiver: &RuntimeNormalizedType,
-    result: &RuntimeNormalizedType,
-) -> bool {
-    let RuntimeTypeShape::Function {
-        parameters,
-        result: mapping_result,
-        ..
-    } = mapping.shape()
-    else {
-        return false;
-    };
-    let [mapping_input] = parameters.as_ref() else {
-        return false;
-    };
-    let Some((receiver_input, result_output)) = family.item_types(receiver, result) else {
-        return false;
-    };
-    let iteration_matches = match family {
-        RuntimeStandardMapFamily::Vec
-        | RuntimeStandardMapFamily::Seq
-        | RuntimeStandardMapFamily::Slice
-        | RuntimeStandardMapFamily::Array => collection.is_some_and(|collection| {
-            let iteration = collection.iteration();
-            let accumulator_matches = match family {
-                RuntimeStandardMapFamily::Array => matches!(collection.accumulator().shape(),
-                    RuntimeTypeShape::Sequence { kind: RuntimeSequenceKind::Vec, item }
-                        if item.as_ref() == result_output),
-                _ => collection.accumulator() == result,
-            };
-            accumulator_matches
-                && iteration.item() == receiver_input
-                && matches!(
-                    (family, iteration.family()),
-                    (
-                        RuntimeStandardMapFamily::Vec,
-                        arcweft_core::plan::RuntimeBuiltinIteratorFamily::Vec
-                    ) | (
-                        RuntimeStandardMapFamily::Seq,
-                        arcweft_core::plan::RuntimeBuiltinIteratorFamily::Seq
-                    ) | (
-                        RuntimeStandardMapFamily::Slice,
-                        arcweft_core::plan::RuntimeBuiltinIteratorFamily::Slice
-                    ) | (
-                        RuntimeStandardMapFamily::Array,
-                        arcweft_core::plan::RuntimeBuiltinIteratorFamily::Array
-                    )
-                )
-        }),
-        RuntimeStandardMapFamily::Option | RuntimeStandardMapFamily::Result => collection.is_none(),
-    };
-    mapping_input == receiver_input && mapping_result.as_ref() == result_output && iteration_matches
-}
-
-impl RuntimeStandardMapCall {
-    pub(crate) fn item_types<'a>(
-        &self,
-        receiver: &'a RuntimeNormalizedType,
-        result: &'a RuntimeNormalizedType,
-    ) -> Option<(&'a RuntimeNormalizedType, &'a RuntimeNormalizedType)> {
-        self.family().item_types(receiver, result)
-    }
-}
-
-impl RuntimeStandardMapFamily {
-    pub(crate) fn item_types<'a>(
-        self,
-        receiver: &'a RuntimeNormalizedType,
-        result: &'a RuntimeNormalizedType,
-    ) -> Option<(&'a RuntimeNormalizedType, &'a RuntimeNormalizedType)> {
-        match (self, receiver.shape(), result.shape()) {
-            (
-                RuntimeStandardMapFamily::Vec,
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Vec,
-                    item: input,
-                },
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Vec,
-                    item: output,
-                },
-            )
-            | (
-                RuntimeStandardMapFamily::Seq,
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Seq,
-                    item: input,
-                },
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Seq,
-                    item: output,
-                },
-            )
-            | (
-                RuntimeStandardMapFamily::Slice,
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Slice,
-                    item: input,
-                },
-                RuntimeTypeShape::Sequence {
-                    kind: RuntimeSequenceKind::Vec,
-                    item: output,
-                },
-            )
-            | (
-                RuntimeStandardMapFamily::Option,
-                RuntimeTypeShape::Option { item: input, .. },
-                RuntimeTypeShape::Option { item: output, .. },
-            ) => Some((input, output)),
-            (
-                RuntimeStandardMapFamily::Array,
-                RuntimeTypeShape::Array {
-                    item: input,
-                    length: input_length,
-                },
-                RuntimeTypeShape::Array {
-                    item: output,
-                    length: output_length,
-                },
-            ) if input_length == output_length => Some((input, output)),
-            (
-                RuntimeStandardMapFamily::Result,
-                RuntimeTypeShape::Result {
-                    value: input,
-                    error: input_error,
-                    ..
-                },
-                RuntimeTypeShape::Result {
-                    value: output,
-                    error: output_error,
-                    ..
-                },
-            ) if input_error == output_error => Some((input, output)),
-            _ => None,
-        }
-    }
 }
 
 fn runtime_line_callable_matches_operands(
@@ -14551,8 +12286,8 @@ fn validate_project_function_instance(
                 | RuntimeResolvedStaticCallTarget::Variant(_)
                 | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
                 | RuntimeResolvedStaticCallTarget::Reduction(_)
-                | RuntimeResolvedStaticCallTarget::StandardMap(_)
-                | RuntimeResolvedStaticCallTarget::StandardMapPrefix(_)
+                | RuntimeResolvedStaticCallTarget::StandardTransform(_)
+                | RuntimeResolvedStaticCallTarget::TransformPrefix(_)
                 | RuntimeResolvedStaticCallTarget::Traverse
                 | RuntimeResolvedStaticCallTarget::ProgramNeed(_)
                 | RuntimeResolvedStaticCallTarget::CharacterDialogue(_)
@@ -14806,6 +12541,7 @@ fn validate_project_function_semantic_catalog(
         validate_normalized_type(modules, capture.ty())?;
     }
 
+    let mut continuations = lexical_scope::ContinuationChecks::default();
     for row in semantics.expressions() {
         let owner = row.owner();
         let hir = resolve_expr(modules, owner)?;
@@ -14829,7 +12565,7 @@ fn validate_project_function_semantic_catalog(
                 semantics.implicit_callable(owner),
                 semantics.expression_type(owner),
             )?;
-            lexical_scope::validate_continuation(
+            continuations.register(
                 modules,
                 scope_owner,
                 identity,
@@ -14841,15 +12577,6 @@ fn validate_project_function_semantic_catalog(
                             .map(RuntimeImplicitCallableFact::result)
                     })
                     .or_else(|| semantics.expression_type(owner)),
-                semantics
-                    .expressions()
-                    .iter()
-                    .filter_map(|row| match row.payload() {
-                        RuntimeProjectFunctionExpressionPayload::Try(tried) => {
-                            Some((row.owner(), tried))
-                        }
-                        _ => None,
-                    }),
             )?;
         } else if hir.value_block_scope().is_some() {
             return Err(RuntimeSemanticFactsError::InvalidExpressionScope { expression: owner });
@@ -14865,12 +12592,8 @@ fn validate_project_function_semantic_catalog(
             }
             RuntimeProjectFunctionExpressionPayload::Structural
             | RuntimeProjectFunctionExpressionPayload::Consumed => {}
-            RuntimeProjectFunctionExpressionPayload::Literal(_) => {
-                if !matches!(
-                    hir,
-                    HirExprKind::Literal(_) | HirExprKind::NumericBracketSequence(_)
-                ) || !expression_types.contains_key(&owner)
-                {
+            RuntimeProjectFunctionExpressionPayload::Literal(value) => {
+                if !owns_literal(modules, hir, value) || !expression_types.contains_key(&owner) {
                     return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
                 }
             }
@@ -15046,15 +12769,7 @@ fn validate_project_function_semantic_catalog(
                 )?;
             }
             RuntimeProjectFunctionExpressionPayload::Choice(fact) => {
-                let HirExprKind::Choice(choice) = hir else {
-                    return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-                };
-                if fact.option_ids().len() != choice.body().items().len() {
-                    return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
-                }
-                for goto in fact.gotos() {
-                    validate_project_item(modules, goto.target())?;
-                }
+                validate_choice(modules, owner, fact, hir)?;
             }
             RuntimeProjectFunctionExpressionPayload::Try(fact) => {
                 let HirExprKind::Try(tried) = hir else {
@@ -15270,20 +12985,11 @@ fn validate_project_function_semantic_catalog(
                     row.owner(),
                     identity.identity(),
                 )?;
-                lexical_scope::validate_continuation(
+                continuations.register(
                     modules,
                     RuntimeScopeOwner::Statement(row.owner()),
                     identity,
                     None,
-                    semantics
-                        .expressions()
-                        .iter()
-                        .filter_map(|row| match row.payload() {
-                            RuntimeProjectFunctionExpressionPayload::Try(tried) => {
-                                Some((row.owner(), tried))
-                            }
-                            _ => None,
-                        }),
                 )?;
             }
             RuntimeProjectFunctionStatementPayload::Assignment(fact) => {
@@ -15392,6 +13098,16 @@ fn validate_project_function_semantic_catalog(
             | RuntimeProjectFunctionStatementPayload::Yield => {}
         }
     }
+    continuations.finish(
+        modules,
+        semantics
+            .expressions()
+            .iter()
+            .filter_map(|row| match row.payload() {
+                RuntimeProjectFunctionExpressionPayload::Try(tried) => Some((row.owner(), tried)),
+                _ => None,
+            }),
+    )?;
     if outer.is_some_and(|outer| {
         semantics
             .captures()
@@ -16012,9 +13728,36 @@ fn validate_project_function_instance_reference(
     let RuntimeTypeShape::Function { result, .. } = function_type.shape() else {
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
     };
-    let result = match plan.outcome() {
-        RuntimeProjectFunctionCallOutcome::Partial { result, .. } => result,
-        _ => result.as_ref(),
+    let result = if let Some((receiver_arrow, receiver_type)) = plan.receiver_application() {
+        let RuntimeTypeShape::Function {
+            result: terminal, ..
+        } = receiver_arrow.shape()
+        else {
+            return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+        };
+        let mut parameters = fact
+            .parameters()
+            .iter()
+            .filter(|p| p.group() == instance.group());
+        let Some(receiver) = parameters.next() else {
+            return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+        };
+        if parameters.next().is_some()
+            || receiver.kind() != RuntimeProjectParameterKind::Receiver
+            || receiver.parameter() != 0
+            || receiver.abi_ty() != receiver_type
+            || receiver.binding_ty() != receiver_type
+            || receiver_arrow != fact.function_type()
+            || result.as_ref() != receiver_arrow
+        {
+            return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
+        }
+        terminal.as_ref()
+    } else {
+        match plan.outcome() {
+            RuntimeProjectFunctionCallOutcome::Partial { result, .. } => result,
+            _ => result.as_ref(),
+        }
     };
     if expression_type != Some(result) {
         return Err(RuntimeSemanticFactsError::InvalidProjectFunctionInstance);
@@ -16388,25 +14131,22 @@ fn validate_trait_method(
     modules: &BTreeMap<HirModuleId, &HirModule>,
     method: &RuntimeTraitMethodFact,
 ) -> Result<(), RuntimeSemanticFactsError> {
-    let item = resolve_item(modules, method.implementation())?;
-    let HirItemKind::Impl(implementation) = item.kind() else {
+    let owner = method.implementation();
+    let module = module_for(modules, owner.module())?;
+    let item = module
+        .resolve_item(owner)
+        .map_err(|_| RuntimeSemanticFactsError::UnresolvedItem { item: owner })?;
+    if !matches!(item.kind(), HirItemKind::Impl(_)) {
         return Err(RuntimeSemanticFactsError::WrongItemFamily {
-            item: method.implementation(),
+            item: owner,
             actual: item.kind().family(),
         });
-    };
-    let Some(HirImplMember::Function(function)) =
-        implementation.members().get(usize::from(method.member()))
-    else {
-        return Err(RuntimeSemanticFactsError::InvalidTraitMethodIdentity);
-    };
-    let name = function
-        .name()
-        .resolved()
-        .ok_or(RuntimeSemanticFactsError::InvalidTraitMethodIdentity)?;
-    if method.declaration().method().as_str() != name.as_str() || function.body().is_none() {
-        return Err(RuntimeSemanticFactsError::InvalidTraitMethodIdentity);
     }
+    let function = method
+        .declaration()
+        .resolve_at(module, owner, method.member())
+        .filter(|function| function.body().is_some())
+        .ok_or(RuntimeSemanticFactsError::InvalidTraitMethodIdentity)?;
     if let Some(semantics) = method.closed_semantics() {
         let receiver = function
             .parameter_groups()
@@ -16433,7 +14173,8 @@ fn validate_trait_method(
             }
         }
         RuntimeTraitIdentity::StandardIterator | RuntimeTraitIdentity::StandardIntoIterator => {}
-        RuntimeTraitIdentity::StandardDisplayText if name.as_str() == "display_text" => {}
+        RuntimeTraitIdentity::StandardDisplayText
+            if method.declaration().method().as_str() == "display_text" => {}
         RuntimeTraitIdentity::StandardDisplayText => {
             return Err(RuntimeSemanticFactsError::InvalidTraitMethodIdentity);
         }

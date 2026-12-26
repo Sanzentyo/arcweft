@@ -1,34 +1,11 @@
-use arcweft_agent_repl::command::{
-    ReplCommandDiagnostic, ReplCommandDiagnosticSeverity, ReplCommandStatus,
-};
 use serde_json::Value;
 
-use super::protocol::{CliReplCommandJsonOptions, cli_repl_command_result_json};
+use super::super::repl_command_format::human_diagnostic;
 use super::types::{CliReplCommandEvidence, CliReplCommandResult};
 
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::app::agent::native) struct CliReplCommandFormattedOutput {
-    pub(in crate::app::agent::native) text: String,
-    pub(in crate::app::agent::native) json: Value,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(in crate::app::agent::native) struct CliReplLocalCommandFormatter;
-
-impl CliReplLocalCommandFormatter {
-    #[must_use]
-    pub(in crate::app::agent::native) fn format_result(
-        result: &CliReplCommandResult,
-    ) -> CliReplCommandFormattedOutput {
-        let json = cli_repl_command_result_json(result, CliReplCommandJsonOptions::default());
-        let text = human_result(result);
-        CliReplCommandFormattedOutput { text, json }
-    }
-}
-
-fn human_result(result: &CliReplCommandResult) -> String {
+pub(in crate::app::agent::native) fn human_cli_command(result: &CliReplCommandResult) -> String {
     let mut lines = vec![human_evidence(
-        status_label(result.status),
+        result.status.as_str(),
         result.command_name,
         &result.evidence,
     )];
@@ -63,8 +40,7 @@ fn human_evidence(
             format!("{status}: {} source_bytes={}", kind.name(), source.len())
         }
         CliReplCommandEvidence::Capture { target, value } => format!(
-            "{status}: {command_name} target={} frame={} images={}",
-            target.label(),
+            "{status}: {command_name} target={target} frame={} images={}",
             json_string(value, "frame_id").unwrap_or("<none>"),
             value
                 .get("images")
@@ -128,38 +104,6 @@ fn human_evidence(
     }
 }
 
-fn human_diagnostic(value: &ReplCommandDiagnostic) -> String {
-    let field = value
-        .field
-        .as_deref()
-        .map_or(String::new(), |field| format!(" field={field}"));
-    format!(
-        "diagnostic[{}:{}]{}: {}",
-        diagnostic_severity_label(value.severity),
-        value.code.as_str(),
-        field,
-        value.message,
-    )
-}
-
-fn status_label(value: ReplCommandStatus) -> &'static str {
-    match value {
-        ReplCommandStatus::Ok => "ok",
-        ReplCommandStatus::Queued => "queued",
-        ReplCommandStatus::Rejected => "rejected",
-        ReplCommandStatus::Error => "error",
-        ReplCommandStatus::ExitRequested => "exit_requested",
-    }
-}
-
-fn diagnostic_severity_label(value: ReplCommandDiagnosticSeverity) -> &'static str {
-    match value {
-        ReplCommandDiagnosticSeverity::Info => "info",
-        ReplCommandDiagnosticSeverity::Warning => "warning",
-        ReplCommandDiagnosticSeverity::Error => "error",
-    }
-}
-
 fn json_bool(value: &Value, field: &str) -> bool {
     value.get(field).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -174,54 +118,4 @@ fn json_usize(value: &Value, field: &str) -> usize {
 
 fn json_string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(Value::as_str)
-}
-
-#[cfg(test)]
-mod tests {
-    use arcweft_agent_repl::command::{
-        ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplCommandId,
-    };
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn repl_cli_inspection_cli_formatter_preserves_trace_json_without_formatted_text() {
-        let result = CliReplCommandResult::ok(
-            ReplCommandId::new(7),
-            ":trace",
-            CliReplCommandEvidence::Trace {
-                value: json!({
-                    "loaded": true,
-                    "path": "trace.arcwx",
-                    "record_count": 3,
-                    "resource_count": 1,
-                    "read_only": true,
-                }),
-            },
-        );
-        let output = CliReplLocalCommandFormatter::format_result(&result);
-        assert!(output.text.contains(":trace"));
-        assert_eq!(output.json["command"], ":trace");
-        assert_eq!(output.json["evidence"]["kind"], "trace");
-        assert!(output.json.get("formatted_text").is_none());
-    }
-
-    #[test]
-    fn repl_cli_inspection_cli_formatter_reports_read_only_rejection() {
-        let result = CliReplCommandResult::rejected(
-            ReplCommandId::new(8),
-            ":save",
-            CliReplCommandEvidence::Empty,
-            ReplCommandDiagnostic::error(
-                ReplCommandDiagnosticCode::ReadOnlyTraceRejected,
-                "read-only trace mode rejects mutating CLI command `:save`",
-            )
-            .with_field(":save"),
-        );
-        let output = CliReplLocalCommandFormatter::format_result(&result);
-        assert!(output.text.contains("read_only_trace_rejected"));
-        assert_eq!(output.json["status"], "rejected");
-        assert_eq!(output.json["diagnostics"][0]["field"], ":save");
-    }
 }

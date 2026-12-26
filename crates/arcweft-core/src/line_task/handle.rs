@@ -32,7 +32,6 @@ use crate::value::{
 use arcweft_character::id::CharacterId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 use thiserror::Error;
 
 mod journal_rows;
@@ -700,13 +699,6 @@ impl RuntimeDialogueOutcomeStage {
         &mut self.after.ledger
     }
 
-    pub(crate) fn issued_command(
-        &self,
-        command: &crate::presentation::RuntimeLineCommandId,
-    ) -> Option<&crate::presentation::RuntimeLineHostCommand> {
-        self.after.issued_commands.get(command)
-    }
-
     pub(crate) fn consume_issued_command(
         &mut self,
         command: &crate::presentation::RuntimeLineCommandId,
@@ -783,16 +775,6 @@ impl RuntimeScheduledPacketTransition {
         match self {
             Self::Unstarted { token, .. } | Self::Work { token, .. } => token,
         }
-    }
-}
-
-impl RuntimeScheduledCompletionStage {
-    pub(crate) const fn ledger(&self) -> &RuntimeLineHandleLedger {
-        &self.ledger
-    }
-
-    pub(crate) fn ledger_mut(&mut self) -> &mut RuntimeLineHandleLedger {
-        &mut self.ledger
     }
 }
 
@@ -1128,6 +1110,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         RuntimeLineDeferredRegistration::new(id, site, outcome_filter, captures)
     }
 
+    #[cfg(test)]
     /// Allocates a distinct registration for an activation-local lexical scope.
     /// Its owner retains the returned packet until that scope exits; the line
     /// root stack remains reserved for registrations that survive reveal.
@@ -1163,6 +1146,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         }
     }
 
+    #[cfg(test)]
     /// Selects exactly one LIFO registration. Skipped bodies release their
     /// affine packet; runnable bodies transfer custody to one typed child tag.
     pub(crate) fn prepare_next_deferred(
@@ -1178,6 +1162,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         Ok(self.commit_next_deferred_prepared(prepared))
     }
 
+    #[cfg(test)]
     /// Preflights the fixed unwind reason, top capture packet, lease moves,
     /// and command journal before any deferred owner is popped.
     pub(crate) fn inspect_next_deferred(
@@ -1292,44 +1277,6 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         Some(step)
     }
 
-    /// Atomically transfers or drops one registration owned by an activation
-    /// lexical scope. The caller retains its scope stack and fixed exit reason.
-    pub(crate) fn prepare_scoped_deferred(
-        &mut self,
-        activation: &DialogueActivationId,
-        registration: &RuntimeLineDeferredRegistration,
-        exit: ScopeExit,
-    ) -> Result<RuntimeScopedDeferDecision, LineRuntimeError> {
-        let prepared = self.inspect_scoped_defer_unwind(
-            activation,
-            registration.id(),
-            registration.outcome_filter(),
-            registration.captures(),
-            exit,
-        )?;
-        let decision = prepared.decision();
-        self.commit_scoped_defer_unwind(prepared);
-        Ok(decision)
-    }
-
-    pub(crate) fn inspect_scoped_defer_unwind(
-        &mut self,
-        activation: &DialogueActivationId,
-        id: RuntimeDeferRegistrationId,
-        outcome_filter: RuntimeDeferOutcomeFilter,
-        captures: &[RuntimeValue],
-        exit: ScopeExit,
-    ) -> Result<RuntimePreparedScopedDeferUnwind, LineRuntimeError> {
-        self.inspect_scoped_defer_unwind_with(
-            activation,
-            id,
-            outcome_filter,
-            captures,
-            exit,
-            |_, _, _| Err(LineRuntimeError::WrongActivation),
-        )
-    }
-
     pub(crate) fn inspect_scoped_defer_unwind_with(
         &mut self,
         activation: &DialogueActivationId,
@@ -1420,8 +1367,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         }
         let mut ledger = self.ledger.clone();
         let (commands, decision) = if outcome_filter.matches(exit) {
-            let tag =
-                LineTaskWorkTag::activation(activation.clone(), super::LineTaskWork::Defer(id));
+            let tag = LineTaskWorkTag::activation(*activation, super::LineTaskWork::Defer(id));
             for token in &local_tokens {
                 ledger.transfer(
                     token,
@@ -1431,7 +1377,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
             }
             (None, RuntimeScopedDeferDecision::Run)
         } else {
-            let mut queue = RuntimeCommandQueue::new(activation.clone(), self.command_sequence);
+            let mut queue = RuntimeCommandQueue::new(*activation, self.command_sequence);
             for token in &local_tokens {
                 ledger.drop_owned(token, &owner, &mut queue)?;
             }
@@ -1460,7 +1406,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         {
             return Err(LineRuntimeError::InvalidDeferredTransition);
         }
-        let tag = LineTaskWorkTag::activation(activation.clone(), super::LineTaskWork::Defer(id));
+        let tag = LineTaskWorkTag::activation(*activation, super::LineTaskWork::Defer(id));
         self.finish_child_scope(
             &tag,
             live,
@@ -1480,7 +1426,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         id: RuntimeDeferRegistrationId,
         live: &std::collections::BTreeSet<RuntimeLineHandleToken>,
     ) -> Result<(), LineRuntimeError> {
-        let tag = LineTaskWorkTag::activation(activation.clone(), super::LineTaskWork::Defer(id));
+        let tag = LineTaskWorkTag::activation(*activation, super::LineTaskWork::Defer(id));
         self.finish_child_scope(
             &tag,
             live,
@@ -1668,7 +1614,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         assert_eq!(
             bindings
                 .iter()
-                .map(|binding| binding.local())
+                .map(RuntimeLocalSlot::local)
                 .collect::<Vec<_>>(),
             proof.locals,
             "scheduled child bindings must match their borrowed admission proof"
@@ -1690,25 +1636,6 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
             .find(|scheduled| scheduled.token() == token)
             .ok_or(LineRuntimeError::MissingScheduledWork)?;
         Ok(packet.child_fiber_locals()?.to_vec().into_boxed_slice())
-    }
-
-    pub(crate) fn terminalize_unstarted_scheduled_packet(
-        &mut self,
-        token: &RuntimeLineHandleToken,
-        terminal: RuntimeScheduledState,
-    ) -> Result<(), LineRuntimeError> {
-        let packet = exact_scheduled_packet_mut(&mut self.scheduled, token)?;
-        packet.move_packet_to_line_scope(terminal)
-    }
-
-    pub(crate) fn complete_unstarted_scheduled(
-        &mut self,
-        completion: &LineTaskScheduledCompletion,
-    ) -> Result<(), LineRuntimeError> {
-        let mut stage = self.begin_scheduled_completion_stage();
-        self.stage_unstarted_scheduled_completion(&mut stage, completion)?;
-        self.commit_scheduled_completion_stage(stage);
-        Ok(())
     }
 
     #[must_use]
@@ -1795,6 +1722,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn stage_scheduled_child_work_completion(
         &self,
         stage: &mut RuntimeScheduledCompletionStage,
@@ -1908,15 +1836,6 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         RuntimeDialogueCommitReceipt {
             commands: std::mem::take(&mut self.prepared_commands),
         }
-    }
-
-    pub(crate) fn replace_transaction_parts(
-        &mut self,
-        ledger: RuntimeLineHandleLedger,
-        scheduled: Vec<RuntimeScheduledLineTask>,
-    ) {
-        self.ledger = ledger;
-        self.scheduled = scheduled;
     }
 
     pub(crate) fn commit_ledger(&mut self, ledger: RuntimeLineHandleLedger) {
@@ -2282,8 +2201,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         }
         let owner = RuntimeHandleOwnerSlot::ChildScope(tag.clone());
         let mut ledger = self.ledger.clone();
-        let mut queue =
-            RuntimeCommandQueue::new(tag.activation_id().clone(), self.command_sequence);
+        let mut queue = RuntimeCommandQueue::new(*tag.activation_id(), self.command_sequence);
         for token in before {
             if token.activation() != tag.activation_id() {
                 return Err(LineRuntimeError::WrongActivation);
@@ -2315,8 +2233,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         policy: RuntimeDropPolicy,
     ) -> Result<(), LineRuntimeError> {
         let mut ledger = self.ledger.clone();
-        let mut queue =
-            RuntimeCommandQueue::new(tag.activation_id().clone(), self.command_sequence);
+        let mut queue = RuntimeCommandQueue::new(*tag.activation_id(), self.command_sequence);
         stage_child_scope_finish(&mut ledger, &mut queue, tag, live, returned, policy)?;
         self.record_commands(tag.activation_id(), queue)?;
         self.ledger = ledger;
@@ -2443,6 +2360,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
         self.resolved_commands.contains(command)
     }
 
+    #[cfg(test)]
     /// Reduces one non-activation host outcome against the sole command and
     /// lease journal. Pending Acquire/SetLook acceptance/voice-start tickets
     /// remain the executor frame's responsibility; completion, cancellation,
@@ -2766,8 +2684,7 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
             _ => return Err(LineRuntimeError::InvalidResultTransition),
         };
         let mut ledger = self.ledger.clone();
-        let mut commands =
-            RuntimeCommandQueue::new(tag.activation_id().clone(), self.command_sequence);
+        let mut commands = RuntimeCommandQueue::new(*tag.activation_id(), self.command_sequence);
         let mut old_tokens = std::collections::BTreeSet::new();
         if let Some(pending_value) = pending_value {
             for handle in pending_value
@@ -2933,10 +2850,8 @@ impl<T: Clone> RuntimeDialogueActivationState<T> {
                 RuntimeScheduledState::Cancelled,
             )?;
         }
-        let mut commands = crate::presentation::RuntimeCommandQueue::new(
-            activation.clone(),
-            self.command_sequence,
-        );
+        let mut commands =
+            crate::presentation::RuntimeCommandQueue::new(*activation, self.command_sequence);
         let mut leases = ledger.leases().values().cloned().collect::<Vec<_>>();
         leases.reverse();
         for lease in leases {
@@ -3878,7 +3793,7 @@ impl RuntimePublishedDialogueHandles {
             return Err(LineRuntimeError::UnexpectedParentHandleOccurrence);
         }
         let mut candidate = self.clone();
-        let mut queue = RuntimeCommandQueue::new(activation.clone(), candidate.command_sequence);
+        let mut queue = RuntimeCommandQueue::new(*activation, candidate.command_sequence);
         for (token, source) in before {
             if token.activation() != activation {
                 return Err(LineRuntimeError::WrongActivation);
@@ -4372,7 +4287,7 @@ impl RuntimeLineHandleLedger {
         let next = issuance
             .checked_add(1)
             .ok_or(LineRuntimeError::HandleIssuanceOverflow)?;
-        let token = RuntimeLineHandleToken::new(activation.clone(), site, issuance);
+        let token = RuntimeLineHandleToken::new(*activation, site, issuance);
         if self.leases.contains_key(&token) {
             return Err(LineRuntimeError::DuplicateHandleToken);
         }
@@ -5229,26 +5144,6 @@ impl RuntimeScheduledLineTask {
             Err(LineRuntimeError::InvalidScheduledCaptureTransition)
         }
     }
-
-    pub(crate) fn transition(
-        &mut self,
-        expected: RuntimeScheduledState,
-        state: RuntimeScheduledState,
-    ) -> Result<(), LineRuntimeError> {
-        if self.state != expected || !scheduled_transition_is_legal(expected, state) {
-            return Err(LineRuntimeError::InvalidScheduledTransition {
-                expected,
-                actual: self.state,
-            });
-        }
-        if self.validate_custody().is_err()
-            || !scheduled_custody_is_admissible(state, &self.custody)
-        {
-            return Err(LineRuntimeError::InvalidScheduledCaptureTransition);
-        }
-        self.state = state;
-        Ok(())
-    }
 }
 
 fn scheduled_custody_is_admissible<V>(
@@ -5468,13 +5363,6 @@ pub enum LineRuntimeError {
     SupersededCommandOutcome,
     #[error("host outcome repeats a command outcome already resolved by this activation")]
     DuplicateCommandOutcome,
-    #[error(
-        "dialogue content event belongs to a stale activation: expected {expected:?}, got {actual:?}"
-    )]
-    StaleContentEvent {
-        expected: crate::runtime_id::DialogueActivationId,
-        actual: crate::runtime_id::DialogueActivationId,
-    },
     #[error(
         "dialogue content event coordinate is absent from the accepted content plan: {event:?}"
     )]
@@ -7275,7 +7163,7 @@ mod tests {
         let deadline = LogicalDuration::from_nanos(7);
         let mut state = RuntimeDialogueActivationState::<AwbcTypeId>::new();
         for issuance in 0..2 {
-            let token = RuntimeLineHandleToken::new(activation.clone(), site, issuance);
+            let token = RuntimeLineHandleToken::new(activation, site, issuance);
             let work = LineTaskWorkTag::scheduled(token.clone(), action);
             state.ledger.leases.insert(
                 token.clone(),

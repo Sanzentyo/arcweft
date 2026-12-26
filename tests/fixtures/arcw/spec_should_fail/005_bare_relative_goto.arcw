@@ -1,3 +1,5 @@
 flow main {
     goto @.next
 }
+
+flow next() {}

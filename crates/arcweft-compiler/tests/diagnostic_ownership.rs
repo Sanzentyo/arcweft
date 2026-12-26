@@ -1,10 +1,11 @@
 use arcweft_lang_syntax::{
     incremental::{ParsedSource, SyntaxDatabase},
-    lint::{SyntaxLint, SyntaxLintCode, SyntaxLintSeverity, lint_id_policy},
+    lint::{SyntaxLint, SyntaxLintCode, lint_id_policy},
     parser::ParseOptions,
 };
 use arcweft_source::{
-    SourceDocument, SourceDocumentId, SourceName, SourceRange, identity::SourceSnapshotId,
+    DiagnosticSeverity, SourceDocument, SourceDocumentId, SourceName, SourceRange,
+    identity::SourceSnapshotId,
 };
 use std::sync::Arc;
 
@@ -39,7 +40,10 @@ fn syntax_parser_preserves_statement_error_owner() {
 
     assert_eq!(error.code(), "syntax.assert.unknown_mode");
     assert_eq!(error.primary().range(), SourceRange::new(23, 29));
-    assert_eq!(error.message(), "unknown assertion mode");
+    assert_eq!(
+        &document.text()[error.primary().range().as_range()],
+        "assume"
+    );
 }
 
 #[test]
@@ -64,5 +68,5 @@ fn compiler_lint_facade_preserves_independent_lint_owner() {
 
     assert_eq!(lint.code().stable_code(), "AWF0103");
     assert_eq!(lint.code().domain_name(), "style::explicit_decl_id");
-    assert_eq!(lint.severity(), SyntaxLintSeverity::Hint);
+    assert_eq!(lint.severity(), DiagnosticSeverity::Hint);
 }

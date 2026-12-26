@@ -5,8 +5,8 @@ use arcweft_compiler::{
     agent_project::agent_project_binding,
     incremental::{BuildSnapshotRequest, runtime_plan_artifact_key, snapshot_compiled_project},
     project::{
-        ProjectCompilationContext, ProjectCompilationSession, ProjectCompileError,
-        ProjectCompileStage, ProjectEntrySelection, ProjectEntrySelectionKind, compile_project,
+        ProjectCompilationContext, ProjectCompilationSession, ProjectEntrySelection,
+        ProjectEntrySelectionKind, compile_project,
     },
     types::CompiledAgentBundle,
 };
@@ -19,7 +19,7 @@ use arcweft_project::sources::{ProjectSourceFile, ProjectSources};
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 
 use crate::{
-    binding::{ReplBindingProjection, committed_bindings},
+    binding::{ReplCellProjection, project_cell},
     error::{ReplTransactionError, ReplTransactionPhase},
     session::ReplBaseSnapshot,
     source::ParsedReplCell,
@@ -27,15 +27,40 @@ use crate::{
 
 const REPL_PACKAGE_NAME: &str = "org.arcweft.tool.agent-repl";
 
-pub(crate) struct CompiledReplCell {
+/// A compiled cell without host effects, publication, or a session mutation.
+pub struct ReplCellInspection {
+    pub(crate) kind: crate::ReplCellKind,
     pub(crate) artifact: CompiledAgentBundle,
-    pub(crate) bindings: ReplBindingProjection,
+    pub(crate) projection: ReplCellProjection,
+}
+
+impl ReplCellInspection {
+    #[must_use]
+    pub const fn kind(&self) -> crate::ReplCellKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn artifact(&self) -> &CompiledAgentBundle {
+        &self.artifact
+    }
+
+    /// The type of the submitted expression, when it has a value.
+    #[must_use]
+    pub fn expression_type(&self) -> Option<&arcweft_lang_sema::types::TypeKind> {
+        let owner = self.projection.expression?;
+        self.artifact
+            .analysis
+            .final_analysis()
+            .expression(owner)?
+            .value_type()
+    }
 }
 
 pub(crate) fn compile_repl_cell(
     parsed: &ParsedReplCell,
     base: &ReplBaseSnapshot,
-) -> Result<CompiledReplCell, ReplTransactionError> {
+) -> Result<ReplCellInspection, ReplTransactionError> {
     let selected_entry = PublicId::try_new(&parsed.synthetic_entry_id).map_err(|error| {
         ReplTransactionError::Compile {
             phase: ReplTransactionPhase::ClassifyParse,
@@ -71,14 +96,11 @@ pub(crate) fn compile_repl_cell(
         &parsed_sources,
         &context,
     )
-    .map_err(|error| map_project_compile_error(&error))?;
-    let bindings = committed_bindings(
-        parsed.id,
+    .map_err(|error| parsed.rejected_project(error))?;
+    let projection = project_cell(
+        parsed,
         compiled.analysis_lease().hir_project(),
         compiled.analysis_lease().final_analysis(),
-        &document,
-        &parsed.synthetic_controller_name,
-        parsed.cell_source_range,
     )
     .map_err(|message| ReplTransactionError::Compile {
         phase: ReplTransactionPhase::SemanticEffectChecks,
@@ -93,7 +115,6 @@ pub(crate) fn compile_repl_cell(
             target_triple: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             target_features: Vec::new(),
             profile: "agent-repl".to_owned(),
-            selected_entries: vec![selected_entry.as_str().to_owned()],
         },
     );
     let runtime_plan_artifact_key = runtime_plan_artifact_key(&snapshot, &compiled);
@@ -113,7 +134,11 @@ pub(crate) fn compile_repl_cell(
         phase: ReplTransactionPhase::SemanticEffectChecks,
         message: error.to_string(),
     })?;
-    Ok(CompiledReplCell { artifact, bindings })
+    Ok(ReplCellInspection {
+        kind: parsed.kind,
+        artifact,
+        projection,
+    })
 }
 
 fn repl_project(
@@ -192,50 +217,19 @@ fn repl_registration_facts(
         Vec::new(),
         Vec::new(),
     )
-    .map_err(|error| ReplTransactionError::Compile {
-        phase: ReplTransactionPhase::SemanticEffectChecks,
-        message: error
-            .diagnostics()
-            .iter()
-            .map(|diagnostic| diagnostic.diagnostic().message().to_owned())
-            .collect::<Vec<_>>()
-            .join("; "),
-    })
+    .map_err(|report| parsed.rejected_project(report.into()))
 }
 
-fn map_project_compile_error(error: &ProjectCompileError) -> ReplTransactionError {
-    let parse_diagnostics = error
-        .diagnostics()
-        .iter()
-        .filter_map(|diagnostic| diagnostic.syntax_diagnostic().cloned())
-        .collect::<Vec<_>>();
-    if !parse_diagnostics.is_empty() {
-        return ReplTransactionError::AttachedParse {
-            diagnostics: parse_diagnostics,
-            coordinate_space: crate::error::ReplParseCoordinateSpace::SyntheticSourceUtf8Bytes,
-        };
+impl ParsedReplCell {
+    fn rejected_project(
+        &self,
+        error: arcweft_compiler::project::ProjectCompileError,
+    ) -> ReplTransactionError {
+        ReplTransactionError::Project {
+            error: Box::new(error),
+            mapping: Box::new(self.source_map.clone()),
+        }
     }
-
-    let phase = match error
-        .diagnostics()
-        .first()
-        .map(arcweft_compiler::project::ProjectCompileDiagnostic::stage)
-    {
-        Some(ProjectCompileStage::Parse | ProjectCompileStage::Lint) => {
-            ReplTransactionPhase::ClassifyParse
-        }
-        Some(ProjectCompileStage::HirLower | ProjectCompileStage::HirProject) => {
-            ReplTransactionPhase::HirLowering
-        }
-        _ => ReplTransactionPhase::SemanticEffectChecks,
-    };
-    let message = error
-        .diagnostics()
-        .iter()
-        .map(|diagnostic| diagnostic.diagnostic().message().to_owned())
-        .collect::<Vec<_>>()
-        .join("; ");
-    ReplTransactionError::Compile { phase, message }
 }
 
 #[cfg(test)]
@@ -275,7 +269,7 @@ mod tests {
                 .any(|(_, module)| module.provenance().source_identity()
                     == parsed.parsed_source.document().identity())
         );
-        assert_eq!(compiled.bindings.snapshots.len(), 1);
-        assert_eq!(compiled.bindings.snapshots[0].name, "answer");
+        assert_eq!(compiled.projection.snapshots.len(), 1);
+        assert_eq!(compiled.projection.snapshots[0].name, "answer");
     }
 }

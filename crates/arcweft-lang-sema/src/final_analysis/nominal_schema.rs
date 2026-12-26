@@ -554,7 +554,7 @@ impl RuntimeNominalProjectionRequestInventory {
     /// Collects every request reachable from the complete unpublished draft.
     /// Each prepared algebra is matched directly; nested types delegate to the
     /// exhaustive `TypeKind` owner visitor.
-    pub(crate) fn from_prepared(
+    fn from_prepared(
         draft: &FinalSemanticAnalysisDraft,
         symbols: &ProjectSymbolTable,
         type_roots: &HirExpressionTypeRootProjection,
@@ -631,7 +631,7 @@ impl RuntimeNominalProjectionRequestInventory {
     /// Recomputes the exact nominal request inventory after Entry sealing and
     /// before the affine statement/effect seal. The post-Entry draft retains
     /// no executable-ingress fallback authority.
-    pub(crate) fn from_post_entry(
+    fn from_post_entry(
         draft: &FinalSemanticAnalysisPostEntryDraft,
         symbols: &ProjectSymbolTable,
         type_roots: &HirExpressionTypeRootProjection,
@@ -1674,6 +1674,8 @@ pub(super) fn seal_nominal_draft(
     }
     let prepared_expressions = std::mem::take(&mut draft.expressions);
     draft.expressions = super::execution_plan::seal(
+        project,
+        control,
         prepared_expressions,
         &draft.calls,
         &draft.statements,

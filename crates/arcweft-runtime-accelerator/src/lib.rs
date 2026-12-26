@@ -6,6 +6,7 @@
 mod accelerator_api;
 mod call_backend;
 mod compile;
+mod data_codec;
 mod external;
 pub mod inference;
 pub mod math;
@@ -17,18 +18,17 @@ use arcweft_core::{
     plan::{RuntimePlan, RuntimePureHelperOrigin, RuntimePureInputType, RuntimePureOutputType},
     pure::{
         AotPureFunctionBackend, AotPureI64Plan, AotPureScalarPlan, PureFunctionRequest,
-        PureFunctionStats, RuntimeExternalCallBackend, RuntimeExternalCallContext,
-        RuntimeFixedArgs, RuntimeFloat32Args, RuntimeFloat64Args, RuntimeI32Args, RuntimeI64Args,
-        RuntimeMathCallBackend, RuntimePureCallBackend, RuntimePureFunctionId,
-        RuntimePureFunctionRef, RuntimePureRepeatedI64Batch, RuntimePureScalar,
-        RuntimePureScalarInteger, VmPureFunctionScratch,
+        PureFunctionStats, RuntimeExternalCallBackend, RuntimeExternalCallContext, RuntimeI32Args,
+        RuntimeI64Args, RuntimeMathCallBackend, RuntimePureCallBackend, RuntimePureFloat,
+        RuntimePureFunctionId, RuntimePureFunctionRef, RuntimePureRepeatedI64Batch,
+        RuntimePureScalar, RuntimePureScalarInteger, VmPureFunctionScratch,
     },
     runtime_id::RuntimeLocalDeclarationId,
     step::RuntimePureCallStats,
     value::{
-        DenseSeq, RuntimeCallTarget, RuntimeEvalError, RuntimeExactInteger,
-        RuntimeExactIntegerSlice, RuntimeExactIntegerSliceMut, RuntimeExpr, RuntimeExprKind,
-        RuntimeIntrinsic, RuntimeSeq, RuntimeValue, runtime_sequence_dense_usize,
+        RuntimeCallTarget, RuntimeEvalError, RuntimeExactInteger, RuntimeExactIntegerSlice,
+        RuntimeExactIntegerSliceMut, RuntimeExpr, RuntimeExprKind, RuntimeSeq, RuntimeValue,
+        runtime_sequence_dense_usize,
     },
 };
 #[cfg(all(feature = "native-jit", not(target_arch = "wasm32")))]
@@ -672,8 +672,8 @@ impl RuntimePureNativeKind {
             Self::U64 => RuntimePureInputType::U64,
             Self::U128 => RuntimePureInputType::U128,
             Self::USize => RuntimePureInputType::USize,
-            Self::F32 => RuntimePureInputType::F32,
-            Self::F64 => RuntimePureInputType::F64,
+            Self::F32 => RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+            Self::F64 => RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64),
         }
     }
 
@@ -732,9 +732,17 @@ fn helper_native_kind(helper: RuntimePureFunctionRef<'_>) -> Option<RuntimePureN
         RuntimePureOutputType::U64 => RuntimePureNativeKind::U64,
         RuntimePureOutputType::U128 => RuntimePureNativeKind::U128,
         RuntimePureOutputType::USize => RuntimePureNativeKind::USize,
-        RuntimePureOutputType::F32 => RuntimePureNativeKind::F32,
-        RuntimePureOutputType::F64 => RuntimePureNativeKind::F64,
-        RuntimePureOutputType::Bool | RuntimePureOutputType::Value => return None,
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32) => {
+            RuntimePureNativeKind::F32
+        }
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64) => {
+            RuntimePureNativeKind::F64
+        }
+        RuntimePureOutputType::Float(_)
+        | RuntimePureOutputType::Bool
+        | RuntimePureOutputType::Value => {
+            return None;
+        }
     };
     (helper
         .inputs
@@ -1184,30 +1192,16 @@ impl RuntimePureAotPlan {
         }
     }
 
-    fn call_f32_with_inputs_scratch(
+    fn call_float_with_inputs_scratch<T: RuntimePureFloat>(
         &self,
-        inputs: &[f32],
+        inputs: &[T],
         slots: &mut Vec<RuntimePureScalar>,
-    ) -> Result<(f32, PureFunctionStats), RuntimeEvalError> {
+    ) -> Result<(T, PureFunctionStats), RuntimeEvalError> {
         match self {
-            Self::Scalar(plan) => plan.call_f32_with_inputs_scratch(inputs, slots),
+            Self::Scalar(plan) => plan.call_float_with_inputs_scratch(inputs, slots),
             Self::I64(plan) => Err(RuntimeEvalError::UnsupportedPure {
                 name: plan.name().to_owned(),
-                reason: "AOT i64 plan is not an f32 scalar plan".to_owned(),
-            }),
-        }
-    }
-
-    fn call_f64_with_inputs_scratch(
-        &self,
-        inputs: &[f64],
-        slots: &mut Vec<RuntimePureScalar>,
-    ) -> Result<(f64, PureFunctionStats), RuntimeEvalError> {
-        match self {
-            Self::Scalar(plan) => plan.call_f64_with_inputs_scratch(inputs, slots),
-            Self::I64(plan) => Err(RuntimeEvalError::UnsupportedPure {
-                name: plan.name().to_owned(),
-                reason: "AOT i64 plan is not an f64 scalar plan".to_owned(),
+                reason: "expected a floating-point AOT plan".to_owned(),
             }),
         }
     }

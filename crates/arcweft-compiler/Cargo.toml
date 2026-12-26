@@ -36,6 +36,7 @@ arcweft-view = { workspace = true }
 
 blake3.workspace = true
 num-traits.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lib]

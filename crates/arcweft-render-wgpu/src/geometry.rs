@@ -180,12 +180,7 @@ pub struct PreparedViewMaskResource {
     pub channel: ViewMaskChannel,
 }
 
-/// Portable choice data supplied by a player/runtime adapter.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RenderChoiceItem {
-    pub id: Option<String>,
-    pub label: String,
-}
+pub use arcweft_interaction_model::choice::PresentedChoiceOption as RenderChoiceItem;
 
 /// One colored rectangle in logical viewport coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -530,8 +525,7 @@ struct PlannedFrame {
 /// Choice geometry and stable semantic target.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RenderChoice {
-    pub option_id: Option<String>,
-    pub label: String,
+    pub option: RenderChoiceItem,
     pub target: InteractionTarget,
 }
 
@@ -1325,8 +1319,7 @@ impl SharedFramePlanContext {
     /// Panics if internal layer parent ids are inconsistent. That indicates a
     /// planner bug rather than invalid caller input.
     pub fn prepare(&mut self, scene: &RenderScene) -> Result<PreparedFrame, FramePlanError> {
-        let planned = Self::plan(scene)?;
-        self.finish(planned)
+        self.prepare_recording_profile(scene, None, None)
     }
 
     /// Plans in design coordinates, maps the exact geometry, then shapes text
@@ -1337,15 +1330,32 @@ impl SharedFramePlanContext {
         viewport: RenderViewport,
         content: ContentRect,
     ) -> Result<PreparedFrame, FramePlanError> {
-        let mut planned = Self::plan(scene)?;
-        let mapping = PreparedFrameViewportMapping::new(viewport, content);
-        planned.frame.map_to_viewport(mapping);
-        planned.text = planned
-            .text
-            .into_iter()
-            .map(|text| text.mapped(mapping))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.finish(planned)
+        self.prepare_recording_profile(scene, Some((viewport, content)), None)
+    }
+
+    /// Measures geometry planning separately from the final text shaping pass.
+    /// The caller supplies the monotonic clock and owns the measurements.
+    pub fn prepare_recording_profile(
+        &mut self,
+        scene: &RenderScene,
+        mapping: Option<(RenderViewport, ContentRect)>,
+        mut profile: Option<&mut arcweft_profile::Recorder<'_>>,
+    ) -> Result<PreparedFrame, FramePlanError> {
+        use arcweft_profile::{Phase, measure};
+        let planned = measure(profile.as_deref_mut(), Phase::SceneGeometry, || {
+            let mut planned = Self::plan(scene)?;
+            if let Some((viewport, content)) = mapping {
+                let mapping = PreparedFrameViewportMapping::new(viewport, content);
+                planned.frame.map_to_viewport(mapping);
+                planned.text = planned
+                    .text
+                    .into_iter()
+                    .map(|text| text.mapped(mapping))
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            Ok::<_, FramePlanError>(planned)
+        })?;
+        measure(profile, Phase::ControlText, || self.finish(planned))
     }
 
     fn plan(scene: &RenderScene) -> Result<PlannedFrame, FramePlanError> {
@@ -1801,8 +1811,14 @@ impl PreparedFrame {
             .find(|region| region.contains(center))
     }
 
+    fn selectable_choices(&self) -> impl DoubleEndedIterator<Item = &RenderChoice> {
+        self.choices.iter().filter(|choice| choice.option.enabled)
+    }
+
     pub fn first_choice_target(&self) -> Option<InteractionTarget> {
-        self.choices.first().map(|choice| choice.target.clone())
+        self.selectable_choices()
+            .next()
+            .map(|choice| choice.target.clone())
     }
 
     pub fn text_input_targets(&self) -> impl Iterator<Item = InteractionTarget> + '_ {
@@ -1823,7 +1839,10 @@ impl PreparedFrame {
     pub fn keyboard_focus_targets(&self) -> Vec<InteractionTarget> {
         self.text_input_targets()
             .chain(self.action_button_targets())
-            .chain(self.choices.iter().map(|choice| choice.target.clone()))
+            .chain(
+                self.selectable_choices()
+                    .map(|choice| choice.target.clone()),
+            )
             .collect()
     }
 
@@ -1936,7 +1955,9 @@ impl PreparedFrame {
     }
 
     pub fn last_choice_target(&self) -> Option<InteractionTarget> {
-        self.choices.last().map(|choice| choice.target.clone())
+        self.selectable_choices()
+            .next_back()
+            .map(|choice| choice.target.clone())
     }
 
     pub fn adjacent_choice_target(
@@ -1944,20 +1965,27 @@ impl PreparedFrame {
         current: Option<&InteractionTarget>,
         delta: isize,
     ) -> Option<InteractionTarget> {
-        if self.choices.is_empty() {
+        let len = isize::try_from(self.selectable_choices().count()).ok()?;
+        if len == 0 {
             return None;
         }
-        let current = current
-            .and_then(|target| {
-                self.choices
-                    .iter()
-                    .position(|choice| &choice.target == target)
-            })
-            .unwrap_or(0);
-        let len = isize::try_from(self.choices.len()).ok()?;
-        let next = (isize::try_from(current).ok()? + delta).rem_euclid(len);
-        self.choices
-            .get(usize::try_from(next).ok()?)
+        let position = current.and_then(|target| {
+            self.selectable_choices()
+                .position(|choice| &choice.target == target)
+        });
+        let Some(position) = position else {
+            return if delta < 0 {
+                self.last_choice_target()
+            } else {
+                self.first_choice_target()
+            };
+        };
+        let next = isize::try_from(position)
+            .ok()?
+            .checked_add(delta)?
+            .rem_euclid(len);
+        self.selectable_choices()
+            .nth(usize::try_from(next).ok()?)
             .map(|choice| choice.target.clone())
     }
 }
@@ -2006,19 +2034,22 @@ fn build_choices(
         .iter()
         .enumerate()
         .map(|(index, choice)| {
-            let target = InteractionTarget::new(ChoiceTargetId(index).public_id()?);
+            let target = InteractionTarget::new(choice_target_id(choice)?);
+            let enabled = choice.enabled;
             let bounds = HitRect::new(
                 left,
                 top + saturating_usize_as_f32(index) * (item_height + gap),
                 width,
                 item_height,
             );
-            let is_focused = scene.interaction.focused.as_ref() == Some(&target);
-            let is_hovered = scene.interaction.hovered.as_ref() == Some(&target);
-            let is_pressed = scene.interaction.pressed.as_ref() == Some(&target);
+            let is_focused = enabled && scene.interaction.focused.as_ref() == Some(&target);
+            let is_hovered = enabled && scene.interaction.hovered.as_ref() == Some(&target);
+            let is_pressed = enabled && scene.interaction.pressed.as_ref() == Some(&target);
             rectangles.push(PaintRect::new(
                 bounds,
-                if is_pressed {
+                if !enabled {
+                    palette.choice_disabled
+                } else if is_pressed {
                     palette.choice_pressed
                 } else if is_focused || is_hovered {
                     palette.choice_active
@@ -2063,11 +2094,11 @@ fn build_choices(
             semantics.push(
                 SemanticNode::new(layer.clone(), target.clone(), SemanticRole::Button, bounds)
                     .with_label(choice.label.clone())
+                    .with_enabled(enabled)
                     .with_action(action.clone()),
             );
             Ok(RenderChoice {
-                option_id: choice.id.clone(),
-                label: choice.label.clone(),
+                option: choice.clone(),
                 target,
             })
         })
@@ -2177,14 +2208,10 @@ impl FrameStaticId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ChoiceTargetId(usize);
-
-impl ChoiceTargetId {
-    fn public_id(self) -> Result<PublicId, FramePlanError> {
-        let value = format!("target.choice.{}", self.0);
-        PublicId::try_new(&value).map_err(|_| FramePlanError::InvalidId { value })
-    }
+fn choice_target_id(choice: &RenderChoiceItem) -> Result<PublicId, FramePlanError> {
+    let instance = choice.instance.get();
+    let value = format!("target.choice.{instance}.option.{}", choice.id.as_str());
+    PublicId::try_new(&value).map_err(|_| FramePlanError::InvalidId { value })
 }
 
 struct FrameIds {
@@ -2214,6 +2241,7 @@ impl FrameIds {
 struct Palette {
     background: [f32; 4],
     choice_idle: [f32; 4],
+    choice_disabled: [f32; 4],
     choice_active: [f32; 4],
     choice_pressed: [f32; 4],
     focus_ring: [f32; 4],
@@ -2228,6 +2256,7 @@ impl Palette {
             Self {
                 background: [0.0, 0.0, 0.0, 1.0],
                 choice_idle: [0.08, 0.08, 0.08, 1.0],
+                choice_disabled: [0.03, 0.03, 0.03, 1.0],
                 choice_active: [0.2, 0.2, 0.2, 1.0],
                 choice_pressed: [0.32, 0.32, 0.32, 1.0],
                 focus_ring: [1.0, 1.0, 0.0, 1.0],
@@ -2239,6 +2268,7 @@ impl Palette {
             Self {
                 background: [0.019, 0.027, 0.024, 1.0],
                 choice_idle: [0.125, 0.124, 0.099, 0.98],
+                choice_disabled: [0.065, 0.065, 0.065, 0.85],
                 choice_active: [0.119, 0.235, 0.153, 1.0],
                 choice_pressed: [0.207, 0.3, 0.164, 1.0],
                 focus_ring: [0.886, 0.914, 0.384, 1.0],

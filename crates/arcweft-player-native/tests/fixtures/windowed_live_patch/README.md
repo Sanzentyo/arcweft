@@ -5,6 +5,13 @@ Rust generator constructs equivalent typed runtime plans from these sources,
 embeds the source text in real AWFB bundles, then emits patch AWFB artifacts and
 JSON smoke reports in one deterministic pass.
 
+The smoke reports store data, not the wording printed by the window. For a
+rejected patch, `preflight_rejection` records the typed, read-only loader result
+on the same session and bytes. The separate frame-boundary outcome must also
+reject the patch without changing the active artifact, generations, or image
+probe. Line IDs and missing image references retain their structured values.
+Changing a translated error message or summary alone must not alter a fixture.
+
 Generated binary files live under `generated/` and are refreshed by:
 
 ```bash

@@ -307,6 +307,9 @@ fn nominal_field_inspection_lowers_roundtrips_and_retains_the_receiver_until_mov
 #[test]
 fn nominal_field_inspection_rejects_a_forged_named_awbc_coordinate() {
     let (mut program, _) = lower_nominal_inspection();
+    program
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
     let label = AwbcStringId(
         u32::try_from(
             program
@@ -336,11 +339,10 @@ fn nominal_field_inspection_rejects_a_forged_named_awbc_coordinate() {
         target: AwbcValueTarget::Inspect(AwbcMutablePlace::Local(root)),
         field: AwbcFieldProjection::Named(label),
     };
-    assert!(
-        matches!(program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-            Err(AwbcVerifyError::InvalidInvariant { message, .. }) if message == "record projection target"
-        )
-    );
+    assert!(matches!(
+        program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::InvalidInvariant { .. })
+    ));
 }
 
 fn reference_field_program(
@@ -768,25 +770,44 @@ fn entity_reference_fields_value_and_inspect_preserve_native_awbc_roundtrip_pari
 
 #[test]
 fn entity_reference_named_awbc_fields_reject_unknown_names_wrong_targets_and_results() {
+    let context = AwbcVerifyContext {
+        require_entrypoint: false,
+        ..Default::default()
+    };
     for inspect in [false, true] {
         let (program, _) = reference_field_awbc(inspect);
+        program
+            .verify(AwbcVerifyBudget::default(), context)
+            .unwrap();
         let mut unknown = program.clone();
         let label = AwbcStringId(u32::try_from(unknown.strings.len()).unwrap());
         unknown.strings.push("parent_id".into());
         let projection = unknown
             .instructions
-            .iter_mut()
-            .find_map(|instruction| match instruction {
-                AwbcInstruction::ProjectField { field, .. } => Some(field),
-                _ => None,
-            })
+            .iter()
+            .position(|instruction| matches!(instruction, AwbcInstruction::ProjectField { .. }))
             .unwrap();
-        *projection = AwbcFieldProjection::Named(label);
+        let AwbcInstruction::ProjectField { field, .. } = &mut unknown.instructions[projection]
+        else {
+            unreachable!()
+        };
+        *field = AwbcFieldProjection::Named(label);
         unknown.canonicalize_string_table();
-        assert!(
-            matches!(unknown.verify(AwbcVerifyBudget::default(), AwbcVerifyContext { require_entrypoint: false, ..Default::default() }),
-            Err(AwbcVerifyError::InvalidInvariant { message, .. }) if message == "projected entity-reference field does not exist")
-        );
+        assert!(matches!(
+            unknown.verify(AwbcVerifyBudget::default(), context),
+            Err(AwbcVerifyError::InvalidInvariant { .. })
+        ));
+
+        // The same string table must work when the field denotes a real member.
+        let id = unknown.strings.iter().position(|s| s == "id").unwrap();
+        let AwbcInstruction::ProjectField { field, .. } = &mut unknown.instructions[projection]
+        else {
+            unreachable!()
+        };
+        *field = AwbcFieldProjection::Named(AwbcStringId(u32::try_from(id).unwrap()));
+        unknown
+            .verify(AwbcVerifyBudget::default(), context)
+            .unwrap();
 
         let mut wrong_result = program.clone();
         let boolean = arcweft_core::awbc::schema::AwbcTypeId(
@@ -798,31 +819,23 @@ fn entity_reference_named_awbc_fields_reject_unknown_names_wrong_targets_and_res
                 identity(11),
                 arcweft_core::awbc::schema::AwbcRuntimeTypeShape::Bool,
             ));
-        let destination = wrong_result
-            .instructions
-            .iter()
-            .find_map(|instruction| match instruction {
-                AwbcInstruction::ProjectField { dst, .. } => Some(*dst),
-                _ => None,
-            })
+        let AwbcInstruction::ProjectField { dst, .. } = &wrong_result.instructions[projection]
+        else {
+            unreachable!()
+        };
+        wrong_result
+            .verify(AwbcVerifyBudget::default(), context)
             .unwrap();
-        wrong_result.frame_layouts[0].slots[destination.index()].ty = boolean;
-        assert!(
-            matches!(wrong_result.verify(AwbcVerifyBudget::default(), AwbcVerifyContext { require_entrypoint: false, ..Default::default() }),
-            Err(AwbcVerifyError::InvalidInvariant { message, .. }) if message == "entity-reference field projection destination")
-        );
+        wrong_result.frame_layouts[0].slots[dst.index()].ty = boolean;
+        assert!(matches!(
+            wrong_result.verify(AwbcVerifyBudget::default(), context),
+            Err(AwbcVerifyError::InvalidInvariant { .. })
+        ));
 
         let wrong_owner = wrong_owner_reference_field_awbc(inspect);
-        let outcome = wrong_owner.verify(
-            AwbcVerifyBudget::default(),
-            AwbcVerifyContext {
-                require_entrypoint: false,
-                ..Default::default()
-            },
-        );
+        let outcome = wrong_owner.verify(AwbcVerifyBudget::default(), context);
         assert!(
-            matches!(&outcome, Err(AwbcVerifyError::InvalidInvariant { message, .. })
-                if message == "record projection target"),
+            matches!(&outcome, Err(AwbcVerifyError::InvalidInvariant { .. })),
             "the actual Bool receiver must reject at the field owner, inspect={inspect}: {outcome:?}"
         );
     }

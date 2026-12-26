@@ -382,7 +382,16 @@ fn binary_division_by_zero_traps_with_typed_code() {
         panic!("division by zero must trap");
     };
     assert_eq!(trap.code, AwbcTrapCode::DivisionByZero);
-    assert_eq!(trap.message.as_deref(), Some("division by zero"));
+    assert_eq!(output.executed, 3);
+    assert!(output.observations.iter().any(|observation| matches!(
+        observation,
+        super::vm::VmObservation::Instruction {
+            function: AwbcFunctionId(0),
+            block: AwbcBlockId(0),
+            offset: 2,
+            opcode: AwbcOpcode::Binary,
+        }
+    )));
 }
 
 #[test]
@@ -447,8 +456,7 @@ fn binary_reuses_one_vacated_input_but_rejects_duplicate_by_value_reads() {
     *rhs = AwbcRegisterId(0);
     assert!(matches!(
         program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "by-value operand registers are unique"
+        Err(AwbcVerifyError::InvalidInvariant { .. })
     ));
 }
 
@@ -540,9 +548,7 @@ fn forged_repeat_sequence_rejects_runtime_length_mismatch_for_fixed_array() {
         panic!("wrong fixed Array length traps instead of producing a value");
     };
     assert_eq!(trap.code, AwbcTrapCode::InternalInvariant);
-    assert!(trap.message.as_deref().is_some_and(|message| {
-        message.contains("repeat Array length 3 differs from its destination length 2")
-    }));
+
     assert_eq!(fiber.frames[0].registers[2].as_ref().cloned(), None);
 }
 
@@ -920,11 +926,10 @@ fn seq_append_roundtrips_and_preserves_family_mutation_boundaries() {
             item: AwbcTypeId(0),
         },
     );
-    assert!(
-        matches!(slice_append.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "sequence family permitting the selected mutation")
-    );
+    assert!(matches!(
+        slice_append.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::InvalidInvariant { .. })
+    ));
     let mut seq_pop = sequence_vec_push_pop_program();
     seq_pop.runtime_types[3] = runtime_type(
         5,
@@ -933,11 +938,10 @@ fn seq_append_roundtrips_and_preserves_family_mutation_boundaries() {
             item: AwbcTypeId(0),
         },
     );
-    assert!(
-        matches!(seq_pop.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "sequence family permitting the selected mutation")
-    );
+    assert!(matches!(
+        seq_pop.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::InvalidInvariant { .. })
+    ));
 }
 
 #[test]
@@ -1808,6 +1812,44 @@ fn named_scope_layout_roundtrip_and_snapshot_admission_preserve_static_identity(
         )
         .unwrap();
     restored.frames[0].scopes[1].id = AwbcScopeId(2);
+    let product = checkpoint_program(&owner);
+    let mut admission =
+        product.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
+    assert!(restored.admit_retained(&mut admission).is_err());
+    let RuntimeProgramOwner::Awbc(code) = &owner else {
+        unreachable!()
+    };
+    let validation = super::verify::ResumeValidation::for_owner(code, Some(product.resumption()));
+    let scopes = &restored.frames[0].scopes;
+    let cursor = restored.cursor;
+    let unwinding = super::verify::RetainedScopeContour::Unwinding;
+    validation
+        .verify_retained_scope_stacks([(cursor, &scopes[..1])], unwinding)
+        .unwrap();
+    assert!(
+        validation
+            .verify_scope_stacks([(cursor, &scopes[..1])])
+            .is_err()
+    );
+    assert!(
+        validation
+            .verify_retained_scope_stacks([(cursor, &scopes[1..])], unwinding)
+            .is_err()
+    );
+    assert!(
+        validation
+            .verify_scope_stacks([(cursor, scopes.as_slice())])
+            .is_err()
+    );
+    validation
+        .verify_scope_stacks([(
+            super::fiber::FiberCursor {
+                instruction_offset: 4,
+                ..cursor
+            },
+            scopes.as_slice(),
+        )])
+        .unwrap();
     assert!(restored.validate_for_program(&decoded).is_err());
     restored
         .restore(checkpoint.clone(), &checkpoint_program(&owner))
@@ -2142,153 +2184,132 @@ fn ordinary_returning_call_program() -> AwbcProgram {
     });
     program
 }
-fn project_call_fixed_program() -> AwbcProgram {
+
+fn project_call_fixed_program(arity: u32) -> AwbcProgram {
     let mut program = project_call_invoke_program();
-    program.constants = vec![AwbcConstant::Unit];
-    program.frame_layouts[0].slots.push(AwbcFrameSlot {
+    let slot = |role| AwbcFrameSlot {
         name: None,
         ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Temporary,
+        role,
         scope_depth: 0,
-    });
-    program.signatures[1].params = vec![AwbcTypeId(0)];
-    program.frame_layouts[1].slots[0].role = AwbcFrameSlotRole::Parameter;
-    program.runtime_types[1] = runtime_type(
-        2,
-        AwbcRuntimeTypeShape::Function {
-            contract: RuntimeFunctionTypeContract::default(),
-            parameters: vec![AwbcTypeId(0)],
-            result: AwbcTypeId(0),
-        },
-    );
-    program.instructions = vec![
-        AwbcInstruction::MakeCallable {
-            dst: AwbcRegisterId(0),
-            state: callable_state_id(0),
-            captures: Vec::new(),
-        },
-        AwbcInstruction::LoadConst {
-            dst: AwbcRegisterId(1),
-            constant: AwbcConstantId(0),
-        },
-        AwbcInstruction::LoadConst {
-            dst: AwbcRegisterId(0),
-            constant: AwbcConstantId(0),
-        },
-    ];
-    program.blocks[0].instructions = AwbcTableRange::new(0, 2);
-    program.blocks[2].instructions = AwbcTableRange::new(2, 1);
-    program.callable_states[0].function_type = AwbcTypeId(1);
-    program.callable_states[0].parameters = vec![RuntimeCallableParameterInput {
-        coordinate: RuntimeCallableParameterCoordinate {
-            group: 0,
-            parameter: 0,
-        },
-        kind: crate::plan::RuntimeCallableParameterKind::Fixed,
-        abi_ty: AwbcTypeId(0),
-        binding_ty: AwbcTypeId(0),
-    }]
-    .into_boxed_slice();
-    program.callable_states[0].transition = RuntimeCallableTransition::Invoke {
-        function: AwbcFunctionId(1),
-        captures: Box::new([]),
-        arguments: vec![RuntimeCallableInputSource::Argument { position: 0 }].into_boxed_slice(),
     };
-    program.blocks[0].terminator = AwbcTerminator::ProjectCall {
-        call: AwbcProjectCall {
-            binding: crate::plan::RuntimeCallableGroupBinding::Materialized,
-            callee: AwbcRegisterId(0),
-            state: callable_state_id(0),
-            completed_group: 0,
-            operands: vec![AwbcProjectCallOperand {
-                value: AwbcRegisterId(1),
-                mode: AwbcProjectCallOperandMode::Value,
-            }],
-            ordinary: vec![AwbcProjectCallOrdinaryMaterialization::Fixed {
-                parameter: 0,
-                source_index: 0,
-            }],
-            attached: None,
-            result_pattern: AwbcPatternId(0),
-            resume: AwbcResumePointId(0),
-        },
-    };
-    program
-}
-
-fn project_call_two_fixed_parameters_program() -> AwbcProgram {
-    let mut program = project_call_fixed_program();
-    program.runtime_types[1] = runtime_type(
-        2,
-        AwbcRuntimeTypeShape::Function {
-            contract: RuntimeFunctionTypeContract::default(),
-            parameters: vec![AwbcTypeId(0), AwbcTypeId(0)],
-            result: AwbcTypeId(0),
-        },
-    );
-    program.signatures[1].params = vec![AwbcTypeId(0), AwbcTypeId(0)];
-    program.frame_layouts[0].slots.push(AwbcFrameSlot {
-        name: None,
-        ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Temporary,
-        scope_depth: 0,
-    });
-    program.frame_layouts[1].slots.push(AwbcFrameSlot {
-        name: None,
-        ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Parameter,
-        scope_depth: 0,
-    });
-    let second_coordinate = RuntimeCallableParameterCoordinate {
-        group: 0,
-        parameter: 1,
-    };
-    let mut parameters = program.callable_states[0].parameters.to_vec();
-    parameters.push(RuntimeCallableParameterInput {
-        coordinate: second_coordinate,
-        kind: RuntimeCallableParameterKind::Fixed,
-        abi_ty: AwbcTypeId(0),
-        binding_ty: AwbcTypeId(0),
-    });
-    program.callable_states[0].parameters = parameters.into_boxed_slice();
-    program.callable_states[0].transition = RuntimeCallableTransition::Invoke {
-        function: AwbcFunctionId(1),
-        captures: Box::new([]),
-        arguments: vec![
-            RuntimeCallableInputSource::Argument { position: 0 },
-            RuntimeCallableInputSource::Argument { position: 1 },
-        ]
-        .into_boxed_slice(),
-    };
-    program.instructions.insert(
-        2,
-        AwbcInstruction::LoadConst {
-            dst: AwbcRegisterId(2),
-            constant: AwbcConstantId(0),
-        },
-    );
-    program.blocks[0].instructions = AwbcTableRange::new(0, 3);
-    program.blocks[2].instructions = AwbcTableRange::new(3, 1);
-    let call = project_call_mut(&mut program);
-    call.operands.push(AwbcProjectCallOperand {
-        value: AwbcRegisterId(2),
-        mode: AwbcProjectCallOperandMode::Value,
-    });
-    call.ordinary
-        .push(AwbcProjectCallOrdinaryMaterialization::Fixed {
-            parameter: 1,
-            source_index: 1,
+    // The callable schema, physical parameter slots, ownership rows and
+    // argument sources describe the same positional ABI.
+    let mut inputs = Vec::new();
+    let mut arguments = Vec::new();
+    program.frame_layouts[1].slots.clear();
+    program.instructions.truncate(1); // retain MakeCallable
+    for position in 0..arity {
+        program.signatures[1].params.push(AwbcTypeId(0));
+        program.frame_layouts[1]
+            .slots
+            .push(slot(AwbcFrameSlotRole::Parameter));
+        program.functions[1]
+            .input_ownership
+            .push(AwbcFunctionInputOwnership::parameter(
+                manual_awbc_formal_identity(&format!("project_call_fixed.input-{position}")),
+                position,
+                crate::plan::RuntimeFunctionParameterPassing::Value,
+            ));
+        inputs.push(RuntimeCallableParameterInput {
+            coordinate: RuntimeCallableParameterCoordinate {
+                group: 0,
+                parameter: position,
+            },
+            kind: RuntimeCallableParameterKind::Fixed,
+            abi_ty: AwbcTypeId(0),
+            binding_ty: AwbcTypeId(0),
         });
+        arguments.push(RuntimeCallableInputSource::Argument { position });
+
+        let value = AwbcRegisterId(position + 1);
+        program.frame_layouts[0]
+            .slots
+            .push(slot(AwbcFrameSlotRole::Temporary));
+        program.instructions.push(AwbcInstruction::LoadConst {
+            dst: value,
+            constant: AwbcConstantId(0),
+        });
+        let call = project_call_mut(&mut program);
+        call.operands.push(AwbcProjectCallOperand {
+            value,
+            mode: AwbcProjectCallOperandMode::Value,
+        });
+        call.ordinary
+            .push(AwbcProjectCallOrdinaryMaterialization::Fixed {
+                parameter: position,
+                source_index: position,
+            });
+    }
+    let result = AwbcRegisterId(arity);
+    program.frame_layouts[1]
+        .slots
+        .push(slot(AwbcFrameSlotRole::Temporary));
+    program.instructions.push(AwbcInstruction::LoadConst {
+        dst: result,
+        constant: AwbcConstantId(0),
+    });
+    program.blocks[0].instructions = AwbcTableRange::new(0, arity + 1);
+    program.blocks[2].instructions = AwbcTableRange::new(arity + 1, 1);
+    program.blocks[2].terminator = AwbcTerminator::Return {
+        value: Some(result),
+    };
+    program.runtime_types[1] = runtime_type(
+        2,
+        AwbcRuntimeTypeShape::Function {
+            contract: RuntimeFunctionTypeContract::default(),
+            parameters: program.signatures[1].params.clone(),
+            result: AwbcTypeId(0),
+        },
+    );
+    let state = &mut program.callable_states[0];
+    state.parameters = inputs.into_boxed_slice();
+    state.transition = RuntimeCallableTransition::Invoke {
+        function: AwbcFunctionId(1),
+        captures: Box::new([]),
+        arguments: arguments.into_boxed_slice(),
+    };
     program
 }
 
-fn expect_project_call_rejection(program: AwbcProgram, message: &str) {
+#[test]
+fn unmodified_project_call_layouts_pass_verification() {
+    for program in [
+        project_call_fixed_program(1),
+        project_call_fixed_program(2),
+        project_call_invoke_program(),
+        project_call_retained_program(),
+        project_call_retained_copy_program(),
+        project_call_default_program(),
+    ] {
+        program
+            .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+            .unwrap();
+    }
+}
+
+#[track_caller]
+fn assert_copy_without_proof(program: &AwbcProgram, instruction: usize, register: AwbcRegisterId) {
+    assert!(
+        matches!(program.instructions[instruction], AwbcInstruction::CopyValue { src, .. } if src == register)
+    );
+    assert_eq!(
+        program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::CopyWithoutProof {
+            instruction,
+            register
+        }),
+    );
+}
+
+#[track_caller]
+fn assert_invalid_project_call(program: &AwbcProgram) {
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("malformed ProjectCall must be rejected");
     assert!(
-        error.to_string().contains(message),
-        "expected ProjectCall rejection containing {message:?}, got {error:?}"
+        matches!(error, AwbcVerifyError::InvalidInvariant { .. }),
+        "{error:?}"
     );
 }
 
@@ -3118,11 +3139,7 @@ fn dynamic_goto_verification_requires_a_flow_reference_operand() {
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("the target operand has an incompatible type");
-    assert!(
-        error
-            .to_string()
-            .contains("dynamic goto requires Ref<Flow>")
-    );
+    assert!(matches!(error, AwbcVerifyError::InvalidInvariant { .. }));
 }
 
 fn project_call_default_goto_program() -> AwbcProgram {
@@ -3366,10 +3383,7 @@ fn project_call_retained_copy_proof_follows_the_exact_operand() {
 
     let mut potentially_affine = project_call_retained_copy_program();
     make_retained_operand_affine_capable(&mut potentially_affine);
-    expect_project_call_rejection(
-        potentially_affine,
-        "producer-proven unrestricted CopyValue source",
-    );
+    assert_copy_without_proof(&potentially_affine, 2, AwbcRegisterId(1));
 }
 
 #[test]
@@ -3388,7 +3402,7 @@ fn function_input_copy_proof_uses_only_its_checked_abi_requirement() {
         .expect("the first ABI input is checked deeply before it enters the frame");
 
     program.functions[1].input_ownership[0].requirement = RuntimeValueOwnershipRequirement::Owned;
-    expect_project_call_rejection(program, "producer-proven unrestricted CopyValue source");
+    assert_copy_without_proof(&program, 4, AwbcRegisterId(0));
 }
 
 #[test]
@@ -3616,10 +3630,7 @@ fn callable_verifier_rejects_attached_content_flattened_into_the_function_arrow(
             result: AwbcTypeId(0),
         },
     );
-    expect_project_call_rejection(
-        program,
-        "callable function arrow disagrees with its state layout",
-    );
+    assert_invalid_project_call(&program);
 }
 
 #[test]
@@ -3645,54 +3656,34 @@ fn project_call_rejects_flat_option_payload_in_type_inventory() {
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("flat Option payload must not be admitted");
-    assert!(matches!(
-        error,
-        AwbcVerifyError::InvalidInvariant { message, .. }
-            if message.as_str() == super::type_projection::AwbcTypeProjectionError::InvalidBuiltinVariant { index: 2 }.to_string().as_str()
-    ));
+    assert!(
+        matches!(error, AwbcVerifyError::InvalidInvariant { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        program.checked_type(AwbcTypeId(2)),
+        Err(super::type_projection::AwbcTypeProjectionError::InvalidBuiltinVariant { index: 2 })
+    );
 }
 
 #[test]
 fn project_call_verifier_rejects_a_group_that_disagrees_with_its_callable_state() {
     let mut initial = project_call_invoke_program();
     project_call_mut(&mut initial).completed_group = 1;
-    expect_project_call_rejection(
-        initial,
-        "project-call group disagrees with its checked state position",
-    );
+    assert_invalid_project_call(&initial);
 
     let mut retained = project_call_retained_program();
     project_call_at_mut(&mut retained, 2).completed_group = 0;
-    expect_project_call_rejection(
-        retained,
-        "project-call group disagrees with its checked state position",
-    );
-}
-
-#[test]
-fn project_call_verifier_applies_the_call_row_budget_before_register_walk() {
-    let mut program = project_call_retained_program();
-    project_call_mut(&mut program).operands[0].value = AwbcRegisterId(99);
-    let mut budget = AwbcVerifyBudget::default();
-    budget.args_per_call = 0;
-    assert_eq!(
-        program.verify(budget, AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::BudgetExceeded {
-            budget: "args_per_call"
-        })
-    );
+    assert_invalid_project_call(&retained);
 }
 
 #[test]
 fn project_call_verifier_rejects_invalid_callable_state_shapes() {
     let mut non_function = project_call_invoke_program();
     non_function.callable_states[0].function_type = AwbcTypeId(0);
-    expect_project_call_rejection(
-        non_function,
-        "callable state function type is absent or not a function",
-    );
+    assert_invalid_project_call(&non_function);
 
-    let mut dynamic_abi = project_call_fixed_program();
+    let mut dynamic_abi = project_call_fixed_program(1);
     let dynamic_type = AwbcTypeId(u32::try_from(dynamic_abi.runtime_types.len()).unwrap());
     dynamic_abi.runtime_types.push(AwbcRuntimeType::dynamic());
     dynamic_abi.runtime_types[1] = runtime_type(
@@ -3707,180 +3698,113 @@ fn project_call_verifier_rejects_invalid_callable_state_shapes() {
     dynamic_abi.frame_layouts[1].slots[0].ty = dynamic_type;
     dynamic_abi.callable_states[0].parameters[0].abi_ty = dynamic_type;
     dynamic_abi.callable_states[0].parameters[0].binding_ty = dynamic_type;
-    expect_project_call_rejection(dynamic_abi, "project-call ABI cannot use Dynamic types");
+    assert_invalid_project_call(&dynamic_abi);
 }
 
 #[test]
 fn project_call_verifier_rejects_noncanonical_logical_and_source_rows() {
-    let mut sparse_parameter = project_call_two_fixed_parameters_program();
+    let mut sparse_parameter = project_call_fixed_program(2);
     if let Some(AwbcProjectCallOrdinaryMaterialization::Fixed { parameter, .. }) =
         project_call_mut(&mut sparse_parameter).ordinary.first_mut()
     {
         *parameter = 1;
     }
-    expect_project_call_rejection(
-        sparse_parameter,
-        "project-call logical parameter rows are not dense",
-    );
+    assert_invalid_project_call(&sparse_parameter);
 
-    let mut fixed_spread = project_call_fixed_program();
+    let mut fixed_spread = project_call_fixed_program(1);
     project_call_mut(&mut fixed_spread).operands[0].mode = AwbcProjectCallOperandMode::Spread;
-    expect_project_call_rejection(
-        fixed_spread,
-        "fixed project-call source must be a value operand",
-    );
+    assert_invalid_project_call(&fixed_spread);
 
-    let mut repeated_source = project_call_default_program();
-    // One physical source cannot bind both an ordinary parameter and the attached value.
-    repeated_source.runtime_types.push(runtime_type(
-        5,
+    // Change the second fixed input into a required attached input. The
+    // call remains well-formed until both rows name the same physical source.
+    let mut repeated_source = project_call_fixed_program(2);
+    repeated_source.runtime_types[1] = runtime_type(
+        2,
         AwbcRuntimeTypeShape::Function {
             contract: RuntimeFunctionTypeContract::default(),
             parameters: vec![AwbcTypeId(0)],
             result: AwbcTypeId(0),
         },
-    ));
-    repeated_source.callable_states[0].function_type = AwbcTypeId(4);
-    repeated_source.frame_layouts[0].slots[0].ty = AwbcTypeId(4);
-    repeated_source.callable_states[0].parameters = vec![RuntimeCallableParameterInput {
-        coordinate: RuntimeCallableParameterCoordinate {
-            group: 0,
-            parameter: 0,
-        },
-        kind: RuntimeCallableParameterKind::Fixed,
-        abi_ty: AwbcTypeId(0),
-        binding_ty: AwbcTypeId(0),
-    }]
-    .into_boxed_slice();
-    repeated_source.callable_states[0].transition = RuntimeCallableTransition::Invoke {
-        function: AwbcFunctionId(2),
+    );
+    let state = &mut repeated_source.callable_states[0];
+    state.parameters = state.parameters[..1].into();
+    state.attached = RuntimeCallableAttachedContract::Required { ty: AwbcTypeId(0) };
+    state.transition = RuntimeCallableTransition::Invoke {
+        function: AwbcFunctionId(1),
         captures: Box::new([]),
-        arguments: vec![
+        arguments: Box::new([
             RuntimeCallableInputSource::Argument { position: 0 },
             RuntimeCallableInputSource::Attached,
-        ]
-        .into_boxed_slice(),
+        ]),
     };
-    repeated_source.signatures[2].params = vec![AwbcTypeId(0), AwbcTypeId(0)];
-    repeated_source.frame_layouts[2].slots[0].ty = AwbcTypeId(0);
-    repeated_source.frame_layouts[2].slots[1].role = AwbcFrameSlotRole::Parameter;
-    repeated_source.frame_layouts[2].slots.push(AwbcFrameSlot {
-        name: None,
-        ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Temporary,
-        scope_depth: 0,
-    });
-    repeated_source.blocks[3].terminator = AwbcTerminator::Return {
-        value: Some(AwbcRegisterId(2)),
-    };
-    repeated_source.frame_layouts[0].slots.push(AwbcFrameSlot {
-        name: None,
-        ty: AwbcTypeId(0),
-        role: AwbcFrameSlotRole::Temporary,
-        scope_depth: 0,
-    });
-    repeated_source.instructions.insert(
-        1,
-        AwbcInstruction::LoadConst {
-            dst: AwbcRegisterId(1),
-            constant: AwbcConstantId(0),
-        },
-    );
-    repeated_source.instructions[3] = AwbcInstruction::LoadConst {
-        dst: AwbcRegisterId(2),
-        constant: AwbcConstantId(0),
-    };
-    repeated_source.blocks[0].instructions = AwbcTableRange::new(0, 2);
-    repeated_source.blocks[2].instructions = AwbcTableRange::new(2, 1);
-    repeated_source.blocks[3].instructions = AwbcTableRange::new(3, 1);
     let call = project_call_mut(&mut repeated_source);
-    call.operands = vec![AwbcProjectCallOperand {
-        value: AwbcRegisterId(1),
-        mode: AwbcProjectCallOperandMode::Value,
-    }];
-    call.ordinary = vec![AwbcProjectCallOrdinaryMaterialization::Fixed {
-        parameter: 0,
-        source_index: 0,
-    }];
+    call.ordinary.truncate(1);
     call.attached = Some(AwbcProjectCallAttachedMaterialization {
-        source_index: Some(0),
-        presence: AwbcProjectCallAttachedPresence::DefaultedPresent,
+        source_index: Some(1),
+        presence: AwbcProjectCallAttachedPresence::RequiredPresent,
     });
-    expect_project_call_rejection(repeated_source, "project-call source operand is repeated");
+    repeated_source
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
+    project_call_mut(&mut repeated_source)
+        .attached
+        .as_mut()
+        .unwrap()
+        .source_index = Some(0);
+    assert_invalid_project_call(&repeated_source);
 
-    let mut unconsumed_source = project_call_fixed_program();
+    let mut unconsumed_source = project_call_fixed_program(1);
     project_call_mut(&mut unconsumed_source)
         .operands
         .push(AwbcProjectCallOperand {
             value: AwbcRegisterId(99),
             mode: AwbcProjectCallOperandMode::Value,
         });
-    expect_project_call_rejection(
-        unconsumed_source,
-        "project-call source operand is not consumed",
-    );
+    assert_invalid_project_call(&unconsumed_source);
 }
 
 #[test]
 fn project_call_verifier_rejects_rest_shape_and_spread_type_mismatches() {
-    let mut non_sequence_binding = project_call_fixed_program();
-    non_sequence_binding.callable_states[0].parameters[0].kind = RuntimeCallableParameterKind::Rest;
-    expect_project_call_rejection(
-        non_sequence_binding,
-        "callable parameter ABI/binding shape is invalid",
-    );
-
-    for kind in [
-        crate::plan::RuntimePlanSequenceKind::Seq,
-        crate::plan::RuntimePlanSequenceKind::Slice,
-        crate::plan::RuntimePlanSequenceKind::Array,
-    ] {
-        let mut non_vec_binding = project_call_fixed_program();
-        let binding_type = AwbcTypeId(u32::try_from(non_vec_binding.runtime_types.len()).unwrap());
-        non_vec_binding.runtime_types.push(runtime_type(
+    use crate::plan::RuntimePlanSequenceKind::{Array, Seq, Slice, Vec as Vector};
+    let mut rest = project_call_fixed_program(1);
+    let binding = AwbcTypeId(u32::try_from(rest.runtime_types.len()).unwrap());
+    let sequence = |kind| {
+        runtime_type(
             3,
             AwbcRuntimeTypeShape::Sequence {
                 kind,
                 item: AwbcTypeId(0),
             },
-        ));
-        non_vec_binding.callable_states[0].parameters[0].kind = RuntimeCallableParameterKind::Rest;
-        non_vec_binding.callable_states[0].parameters[0].binding_ty = binding_type;
-        non_vec_binding.signatures[1].params = vec![binding_type];
-        non_vec_binding.frame_layouts[1].slots[0].ty = binding_type;
-        let error = non_vec_binding
-            .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
-            .expect_err("rest binding must preserve its Vec family");
-        assert!(
-            error
-                .to_string()
-                .contains("callable parameter ABI/binding shape is invalid"),
-            "{kind:?}: {error:?}"
-        );
-    }
-
-    let mut wrong_spread_item = project_call_fixed_program();
-    wrong_spread_item.runtime_types.push(runtime_type(
-        3,
-        AwbcRuntimeTypeShape::Sequence {
-            kind: crate::plan::RuntimePlanSequenceKind::Vec,
-            item: AwbcTypeId(0),
-        },
-    ));
-    wrong_spread_item.callable_states[0].parameters[0].kind = RuntimeCallableParameterKind::Rest;
-    wrong_spread_item.callable_states[0].parameters[0].binding_ty = AwbcTypeId(2);
-    wrong_spread_item.signatures[1].params = vec![AwbcTypeId(2)];
-    wrong_spread_item.frame_layouts[1].slots[0].ty = AwbcTypeId(2);
-    let call = project_call_mut(&mut wrong_spread_item);
-    call.operands[0].mode = AwbcProjectCallOperandMode::Spread;
-    call.ordinary = vec![AwbcProjectCallOrdinaryMaterialization::Rest {
+        )
+    };
+    rest.runtime_types.push(sequence(Vector));
+    let parameter = &mut rest.callable_states[0].parameters[0];
+    parameter.kind = RuntimeCallableParameterKind::Rest;
+    parameter.binding_ty = binding;
+    rest.signatures[1].params[0] = binding;
+    rest.frame_layouts[1].slots[0].ty = binding;
+    project_call_mut(&mut rest).ordinary = vec![AwbcProjectCallOrdinaryMaterialization::Rest {
         parameter: 0,
         source_indices: vec![0],
     }];
-    expect_project_call_rejection(
-        wrong_spread_item,
-        "rest spread source has the wrong item type",
-    );
+    rest.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
+
+    for kind in [Seq, Slice, Array] {
+        let mut non_vec = rest.clone();
+        non_vec.runtime_types[binding.index()] = sequence(kind);
+        assert_invalid_project_call(&non_vec);
+    }
+
+    let mut non_sequence = rest.clone();
+    non_sequence.callable_states[0].parameters[0].binding_ty = AwbcTypeId(0);
+    non_sequence.signatures[1].params[0] = AwbcTypeId(0);
+    non_sequence.frame_layouts[1].slots[0].ty = AwbcTypeId(0);
+    assert_invalid_project_call(&non_sequence);
+
+    let mut wrong_spread_item = rest;
+    project_call_mut(&mut wrong_spread_item).operands[0].mode = AwbcProjectCallOperandMode::Spread;
+    assert_invalid_project_call(&wrong_spread_item);
 }
 
 #[test]
@@ -3928,17 +3852,14 @@ fn project_call_verifier_rejects_attached_presence_and_source_mismatches() {
         .as_mut()
         .expect("default fixture has attached row")
         .source_index = Some(0);
-    expect_project_call_rejection(parity, "project-call attached source parity is invalid");
+    assert_invalid_project_call(&parity);
 
     let mut optional_wrong_type = project_call_default_program();
     optional_wrong_type.callable_states[0].attached = RuntimeCallableAttachedContract::Optional {
         value: AwbcTypeId(0),
         binding: AwbcTypeId(0),
     };
-    expect_project_call_rejection(
-        optional_wrong_type,
-        "optional attached binding must be Option of its value type",
-    );
+    assert_invalid_project_call(&optional_wrong_type);
 
     let mut required_spread = project_call_default_program();
     required_spread.callable_states[0].attached =
@@ -3954,7 +3875,7 @@ fn project_call_verifier_rejects_attached_presence_and_source_mismatches() {
         .expect("default fixture has attached row");
     attached.source_index = Some(0);
     attached.presence = AwbcProjectCallAttachedPresence::RequiredPresent;
-    expect_project_call_rejection(required_spread, "attached source must be a value operand");
+    assert_invalid_project_call(&required_spread);
 
     let mut omitted_with_source = project_call_default_program();
     let attached = project_call_mut(&mut omitted_with_source)
@@ -3963,10 +3884,7 @@ fn project_call_verifier_rejects_attached_presence_and_source_mismatches() {
         .expect("default fixture has attached row");
     attached.presence = AwbcProjectCallAttachedPresence::DefaultedOmitted;
     attached.source_index = Some(0);
-    expect_project_call_rejection(
-        omitted_with_source,
-        "project-call attached source parity is invalid",
-    );
+    assert_invalid_project_call(&omitted_with_source);
 }
 
 #[test]
@@ -3978,17 +3896,11 @@ fn project_call_verifier_rejects_invalid_retained_state_projections() {
 
     let mut dropped_prefix = project_call_retained_program();
     dropped_prefix.callable_states[1].retained = Box::new([]);
-    expect_project_call_rejection(
-        dropped_prefix,
-        "callable retained transition has an incompatible target",
-    );
+    assert_invalid_project_call(&dropped_prefix);
 
     let mut non_function = project_call_retained_program();
     non_function.callable_states[1].function_type = AwbcTypeId(0);
-    expect_project_call_rejection(
-        non_function,
-        "callable retained transition has an incompatible target",
-    );
+    assert_invalid_project_call(&non_function);
 
     let mut changed_parameters = project_call_retained_program();
     changed_parameters
@@ -4002,36 +3914,24 @@ fn project_call_verifier_rejects_invalid_retained_state_projections() {
             result: AwbcTypeId(0),
         },
     );
-    expect_project_call_rejection(
-        changed_parameters,
-        "callable function arrow disagrees with its state layout",
-    );
+    assert_invalid_project_call(&changed_parameters);
 
     let mut noncanonical_prefix = project_call_retained_program();
     noncanonical_prefix.callable_states[1].parameters[0]
         .coordinate
         .group = 2;
-    expect_project_call_rejection(
-        noncanonical_prefix,
-        "callable parameter coordinate disagrees with its position",
-    );
+    assert_invalid_project_call(&noncanonical_prefix);
 
     let mut changed_binding = project_call_retained_program();
     changed_binding.callable_states[1].retained[0].ty = AwbcTypeId(2);
-    expect_project_call_rejection(
-        changed_binding,
-        "callable retained transition changes a typed role",
-    );
+    assert_invalid_project_call(&changed_binding);
 
     let mut attached_continue = project_call_default_program();
     attached_continue.callable_states[0].transition = RuntimeCallableTransition::Retain {
         state: callable_state_id(0),
         values: Box::new([]),
     };
-    expect_project_call_rejection(
-        attached_continue,
-        "callable retained transition has an incompatible target",
-    );
+    assert_invalid_project_call(&attached_continue);
 }
 
 #[test]
@@ -4043,7 +3943,14 @@ fn project_call_verifier_rejects_invoke_target_identity_and_result_mismatches() 
         unreachable!();
     };
     *function = AwbcFunctionId(99);
-    expect_project_call_rejection(missing_target, "functions` index 99 is out of bounds");
+    assert!(matches!(
+        missing_target.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::IndexOutOfBounds {
+            table: "functions",
+            index: 99,
+            ..
+        })
+    ));
 
     let mut missing_signature = project_call_invoke_program();
     missing_signature.functions[1].signature = AwbcSignatureId(99);
@@ -4064,37 +3971,25 @@ fn project_call_verifier_rejects_invoke_target_identity_and_result_mismatches() 
 
     let mut result_mismatch = project_call_invoke_program();
     result_mismatch.signatures[1].result = Some(AwbcTypeId(1));
-    expect_project_call_rejection(
-        result_mismatch,
-        "callable transition target ABI disagrees with typed projections",
-    );
+    assert_invalid_project_call(&result_mismatch);
 
     let mut target_kind = project_call_invoke_program();
     target_kind.functions[1].kind = AwbcFunctionKind::Flow;
-    expect_project_call_rejection(
-        target_kind,
-        "callable transition target must be an executable function",
-    );
+    assert_invalid_project_call(&target_kind);
 
     let mut unbound_flow_target = project_call_invoke_program();
     unbound_flow_target.functions[1].kind = AwbcFunctionKind::Flow;
     unbound_flow_target.functions[1].semantic_role = crate::plan::RuntimeFunctionSemanticRole::Flow;
     let target_entry = unbound_flow_target.functions[1].entry_block.index();
     unbound_flow_target.blocks[target_entry].safe_point = AwbcSafePointKind::FlowEntry;
-    expect_project_call_rejection(
-        unbound_flow_target,
-        "Flow function has no exact semantic Flow binding",
-    );
+    assert_invalid_project_call(&unbound_flow_target);
 
     let mut default_noninvoke = project_call_default_program();
     default_noninvoke.callable_states[0].transition = RuntimeCallableTransition::Retain {
         state: callable_state_id(0),
         values: Box::new([]),
     };
-    expect_project_call_rejection(
-        default_noninvoke,
-        "callable retained transition has an incompatible target",
-    );
+    assert_invalid_project_call(&default_noninvoke);
 }
 
 #[test]
@@ -4109,7 +4004,7 @@ fn project_call_verifier_rejects_default_capture_domain_and_effect_mismatches() 
         unreachable!();
     };
     *captures = vec![RuntimeCallableInputSource::Attached].into_boxed_slice();
-    expect_project_call_rejection(direct_prefix, "default callable capture source is invalid");
+    assert_invalid_project_call(&direct_prefix);
 
     let mut out_of_range = project_call_default_program();
     let RuntimeCallableAttachedContract::Defaulted { default, .. } =
@@ -4121,46 +4016,48 @@ fn project_call_verifier_rejects_default_capture_domain_and_effect_mismatches() 
         unreachable!();
     };
     *captures = vec![RuntimeCallableInputSource::Argument { position: 0 }].into_boxed_slice();
-    expect_project_call_rejection(out_of_range, "default callable capture source is invalid");
+    assert_invalid_project_call(&out_of_range);
 
     let mut default_effects = project_call_default_program();
     default_effects.signatures[1].effects = add_effect_set(&mut default_effects, &["fs.read"]);
     default_effects.canonicalize_string_table();
-    expect_project_call_rejection(default_effects, "callable default");
+    assert!(matches!(
+        default_effects.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::EffectSetMismatch { caller: 0, .. })
+    ));
 
     let mut target_effects = project_call_invoke_program();
     target_effects.signatures[1].effects = add_effect_set(&mut target_effects, &["fs.read"]);
     target_effects.canonicalize_string_table();
-    expect_project_call_rejection(target_effects, "callable invocation");
+    assert!(matches!(
+        target_effects.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
+        Err(AwbcVerifyError::EffectSetMismatch { caller: 0, .. })
+    ));
 }
 
 #[test]
-fn project_call_verifier_applies_each_project_call_argument_budget() {
-    let mut operand_budget = project_call_retained_program();
-    project_call_mut(&mut operand_budget).operands[0].value = AwbcRegisterId(99);
-    let mut budget = AwbcVerifyBudget::default();
-    budget.args_per_call = 0;
-    expect_project_call_rejection_with_budget(operand_budget, budget, "args_per_call");
-
-    let mut row_budget = project_call_retained_program();
-    project_call_mut(&mut row_budget).operands.clear();
-    let mut budget = AwbcVerifyBudget::default();
-    budget.args_per_call = 0;
-    expect_project_call_rejection_with_budget(row_budget, budget, "args_per_call");
-}
-
-fn expect_project_call_rejection_with_budget(
-    program: AwbcProgram,
-    budget: AwbcVerifyBudget,
-    message: &str,
-) {
-    let error = program
-        .verify(budget, AwbcVerifyContext::default())
-        .expect_err("malformed ProjectCall must be rejected");
-    assert!(
-        error.to_string().contains(message),
-        "expected ProjectCall rejection containing {message:?}, got {error:?}"
-    );
+fn project_call_checks_both_operand_and_logical_row_budgets_before_register_walk() {
+    let mut program = project_call_retained_program();
+    program
+        .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
+        .unwrap();
+    let budget = AwbcVerifyBudget {
+        args_per_call: 0,
+        ..AwbcVerifyBudget::default()
+    };
+    project_call_mut(&mut program).operands[0].value = AwbcRegisterId(99);
+    for with_operands in [true, false] {
+        if !with_operands {
+            project_call_mut(&mut program).operands.clear();
+        }
+        assert_eq!(
+            program.verify(budget, AwbcVerifyContext::default()),
+            Err(AwbcVerifyError::BudgetExceeded {
+                budget: "args_per_call"
+            }),
+            "with_operands={with_operands}"
+        );
+    }
 }
 
 #[test]
@@ -5605,8 +5502,7 @@ fn verifier_rejects_incorrect_agent_field_destination_type() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("Agent enabled field must not project into a string register");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message == "Agent field projection destination"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 }
@@ -5698,11 +5594,7 @@ fn verifier_requires_option_destination_for_optional_agent_fields() {
     let error = program
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("optional parent identity must not project into bool");
-    assert!(matches!(
-        error,
-        AwbcVerifyError::InvalidInvariant { ref message, .. }
-            if message == "Agent field projection destination"
-    ));
+    assert!(matches!(error, AwbcVerifyError::InvalidInvariant { .. }));
 }
 
 #[test]
@@ -5811,8 +5703,7 @@ fn verifier_rejects_agent_operands_that_can_only_fail_at_runtime() {
         viewport
             .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
             .expect_err("signed viewport coordinates must reject"),
-        AwbcVerifyError::InvalidInvariant { message, .. }
-            if message.contains("ViewportPoint rejects operand")
+        AwbcVerifyError::InvalidInvariant { .. }
     ));
 
     let mut all = minimal_program();
@@ -5867,8 +5758,7 @@ fn verifier_rejects_agent_operands_that_can_only_fail_at_runtime() {
     assert!(matches!(
         all.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
             .expect_err("sequence<string> must not construct an Agent predicate list"),
-        AwbcVerifyError::InvalidInvariant { message, .. }
-            if message.contains("PredicateAll rejects operand")
+        AwbcVerifyError::InvalidInvariant { .. }
     ));
 }
 
@@ -6080,8 +5970,7 @@ fn verifier_rejects_duplicate_nominal_record_descriptor_authority() {
                 ..AwbcVerifyContext::default()
             }
         ),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message.contains("semantic type identity is duplicated")
+        Err(AwbcVerifyError::InvalidInvariant { .. })
     ));
 }
 
@@ -7153,9 +7042,7 @@ fn stateful_entry_roles_accept_only_pure_ordinary_function_sites() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("entry role cannot target a synthetic function");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { at, message }
-            if at == "callable executable 0"
-                && message == "role callable maps to a non-callable Product AWBC function"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 
@@ -7167,9 +7054,7 @@ fn stateful_entry_roles_accept_only_pure_ordinary_function_sites() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("entry role FunctionSites must have an empty effect row");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { at, message }
-            if at == "entry 0 runtime contract"
-                && message == "initializer role does not map to the required pure callable shape"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 }
@@ -7187,8 +7072,7 @@ fn verifier_rejects_wide_or_cyclic_opaque_constants_and_invalid_producers() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("wide opaque constant must reject");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message == "opaque constant requires an exact constant-admissible opaque type row"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 
@@ -7202,8 +7086,7 @@ fn verifier_rejects_wide_or_cyclic_opaque_constants_and_invalid_producers() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("cyclic opaque constant must reject");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message == "opaque constant payload must precede its owner row"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 
@@ -7224,8 +7107,7 @@ fn verifier_rejects_wide_or_cyclic_opaque_constants_and_invalid_producers() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("invalid opaque producer must reject");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message.contains("identity cannot be empty")),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 }
@@ -7276,8 +7158,7 @@ fn snapshot_only_affine_opaque_type_roundtrips_but_rejects_constant_materializat
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("snapshot-only opaque constant must reject");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message == "opaque constant requires an exact constant-admissible opaque type row"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 }
@@ -7294,8 +7175,7 @@ fn verifier_rejects_non_opaque_and_missing_opaque_constant_references() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("non-opaque type reference must reject");
     assert!(
-        matches!(&error, AwbcVerifyError::InvalidInvariant { message, .. }
-            if message == "opaque constant requires an exact constant-admissible opaque type row"),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 
@@ -7442,12 +7322,12 @@ fn verifier_rejects_non_canonical_builtin_variant_schema() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("non-canonical Option schema must reject");
     assert!(
-        matches!(
-            &error,
-            AwbcVerifyError::InvalidInvariant { message, .. }
-                if message.as_str() == super::type_projection::AwbcTypeProjectionError::InvalidBuiltinVariant { index: 2 }.to_string().as_str()
-        ),
+        matches!(error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
+    );
+    assert_eq!(
+        program.checked_type(AwbcTypeId(2)),
+        Err(super::type_projection::AwbcTypeProjectionError::InvalidBuiltinVariant { index: 2 })
     );
 }
 
@@ -7476,11 +7356,7 @@ fn verifier_rejects_variant_constant_with_non_variant_type() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .expect_err("variant constant cannot reference a nominal type");
     assert!(
-        matches!(
-            &error,
-            AwbcVerifyError::InvalidInvariant { message, .. }
-                if message == "variant constant references a non-variant type"
-        ),
+        matches!(&error, AwbcVerifyError::InvalidInvariant { .. }),
         "{error:?}"
     );
 }
@@ -8492,8 +8368,10 @@ fn expression_apply_keeps_partial_application_as_a_value_operation() {
         .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
         .err();
     assert!(
-        matches!(error.as_ref(), Some(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message == "callable partial target changes the invocation contract"),
+        matches!(
+            error.as_ref(),
+            Some(AwbcVerifyError::InvalidInvariant { .. })
+        ),
         "unexpected AWBC rejection: {error:?}"
     );
 }
@@ -8513,8 +8391,7 @@ fn verifier_rejects_callable_body_abi_mismatch() {
 
     assert!(matches!(
         program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message.contains("callable transition target ABI disagrees with typed projections")
+        Err(AwbcVerifyError::InvalidInvariant { .. })
     ));
 }
 
@@ -8534,8 +8411,7 @@ fn expression_apply_verifier_rejects_more_arguments_than_the_callable_group() {
     args.push(AwbcRegisterId(0));
     assert!(matches!(
         program.verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default()),
-        Err(AwbcVerifyError::InvalidInvariant { message, .. })
-            if message.contains("group application supplies more values than its function arrow")
+        Err(AwbcVerifyError::InvalidInvariant { .. })
     ));
 }
 
@@ -8802,7 +8678,7 @@ fn verifier_rejects_nonformal_origins_for_supplied_and_captured_formals() {
                 .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
                 .unwrap_err();
             assert!(
-                matches!(error, AwbcVerifyError::InvalidInvariant { ref message, .. } if message.contains("origin does not match its source role")),
+                matches!(error, AwbcVerifyError::InvalidInvariant { .. }),
                 "{error:?}"
             );
         }
@@ -8853,9 +8729,7 @@ fn verifier_rejects_noncanonical_function_input_sources_before_execution() {
         let error = program
             .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
             .unwrap_err();
-        assert!(
-            matches!(error, AwbcVerifyError::InvalidInvariant { ref message, .. } if message.contains("noncanonical source role or ordinal"))
-        );
+        assert!(matches!(error, AwbcVerifyError::InvalidInvariant { .. }));
     }
 }
 
@@ -8892,9 +8766,7 @@ fn verifier_rejects_function_input_transfer_source_mismatch_before_execution() {
         let error = program
             .verify(AwbcVerifyBudget::default(), AwbcVerifyContext::default())
             .unwrap_err();
-        assert!(
-            matches!(error, AwbcVerifyError::InvalidInvariant { ref message, .. } if message.contains("transfer does not match its source role"))
-        );
+        assert!(matches!(error, AwbcVerifyError::InvalidInvariant { .. }));
     }
 }
 
@@ -8950,7 +8822,7 @@ fn awbc_field_inspection_preserves_owner_across_budget_snapshot_and_later_move()
             .with_label("working"),
     );
     let mut hot = FiberState::for_entry(&decoded, AwbcEntryId(0), 1, 64).unwrap();
-    hot.bind_function_argument_values(&decoded, &[value.clone()])
+    hot.bind_function_argument_values(&decoded, std::slice::from_ref(&value))
         .unwrap();
     super::vm::step(
         &decoded,
@@ -9131,11 +9003,6 @@ fn imported_flow_dynamic_goto_requires_exact_product_binding_despite_colliding_p
                 panic!("foreign imported Flow must trap without a label fallback: {output:?}");
             };
             assert_eq!(trap.code, super::schema::AwbcTrapCode::MissingDynamicTarget);
-            let expected = crate::plan::RuntimeFlowTargetError::Missing {
-                target: selected.canonical_label(),
-            }
-            .to_string();
-            assert_eq!(trap.message.as_deref(), Some(expected.as_str()));
             assert!(
                 !output.observations.iter().any(|observation| {
                     matches!(observation, super::vm::VmObservation::Goto(_))

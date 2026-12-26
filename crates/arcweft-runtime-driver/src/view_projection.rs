@@ -522,6 +522,7 @@ mod tests {
 
     fn dialogue_state() -> crate::dialogue::DialogueViewState {
         crate::dialogue::DialogueViewState {
+            read: false,
             occurrence: DialogueViewOccurrence {
                 presentation: DialoguePresentationId::new(1),
                 entry: DialogueEntryId::new(2),

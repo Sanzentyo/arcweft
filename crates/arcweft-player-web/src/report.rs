@@ -1,3 +1,5 @@
+use arcweft_core::step::{RuntimeHostCallId, RuntimeHostCallRequest};
+use arcweft_core::task::{TaskDelivery, TaskRequestReport};
 use arcweft_glyphon::{PreparedTextItem, TextGlyphPaint};
 use arcweft_presentation::fx::FxDiagnostic;
 use arcweft_render_text::{ResolvedTextStyle, TextFontFamily, TextSlant, TextWeight};
@@ -20,10 +22,10 @@ pub struct WebObservationReport {
     pub step_index: usize,
     pub logical_tick: u64,
     pub logical_dt_millis: u64,
-    pub stop_reason: String,
+    pub stop_reason: arcweft_core::step::RuntimeStepStopReason,
     pub status: String,
     pub finished: bool,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<WebStepDiagnostic>,
     pub fx_diagnostics: Vec<FxDiagnostic>,
     pub presentation_revision: u64,
     pub dialogue: Option<WebDialogueObservation>,
@@ -32,8 +34,57 @@ pub struct WebObservationReport {
     pub image_count: usize,
     pub flow_event_count: usize,
     pub audio_commands: usize,
-    pub requested_tasks: usize,
+    /// Public requests emitted in this step, without arguments or handles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_requests: Vec<TaskRequestReport>,
+    /// Publications accepted by the runtime, in delivery order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_deliveries: Vec<TaskDelivery>,
+    /// Direct host calls have an issuance identity separate from task delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_calls: Vec<WebHostCall>,
+    /// Events awaiting admission on a later step.
     pub queued_task_events: usize,
+}
+
+/// A direct call's issuance ID and public operation. Arguments stay private.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebHostCall {
+    pub id: RuntimeHostCallId,
+    pub operation: String,
+}
+
+impl From<&RuntimeHostCallRequest> for WebHostCall {
+    fn from(request: &RuntimeHostCallRequest) -> Self {
+        Self {
+            id: request.id.clone(),
+            operation: request.public_id(),
+        }
+    }
+}
+
+/// A step failure with its stable code. File paths never enter this projection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WebStepDiagnostic {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<arcweft_core::step::RuntimeDiagnosticReason>,
+}
+
+impl From<&arcweft_runtime_driver::session::BundleStepDiagnostic> for WebStepDiagnostic {
+    fn from(value: &arcweft_runtime_driver::session::BundleStepDiagnostic) -> Self {
+        use arcweft_runtime_driver::session::BundleStepDiagnostic;
+        Self {
+            code: value.code().to_owned(),
+            message: value.to_string(),
+            reason: match value {
+                BundleStepDiagnostic::Runtime(diagnostic) => diagnostic.reason,
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Input-gated dialogue state exposed for browser integration tests and hosts.
@@ -58,10 +109,14 @@ impl WebObservationReport {
             step_index: step.index,
             logical_tick: step.clock.tick().0,
             logical_dt_millis: step.clock.dt_millis(),
-            stop_reason: step.stop_reason_label.clone(),
-            status: step.status_label.clone(),
+            stop_reason: step.stop_reason,
+            status: step.status_label(),
             finished: step.finished,
-            diagnostics: step.diagnostics.clone(),
+            diagnostics: step
+                .diagnostics
+                .iter()
+                .map(WebStepDiagnostic::from)
+                .collect(),
             fx_diagnostics: step.presentation.fx_diagnostics.clone(),
             presentation_revision: step.presentation.revision,
             dialogue: step
@@ -96,7 +151,17 @@ impl WebObservationReport {
             image_count: step.presentation.images.len(),
             flow_event_count: step.flow_events.len(),
             audio_commands: step.audio_commands.len(),
-            requested_tasks: step.requested_tasks.len(),
+            task_requests: step
+                .requested_tasks
+                .iter()
+                .map(|dispatch| TaskRequestReport::from(&dispatch.task))
+                .collect(),
+            task_deliveries: step.task_deliveries.clone(),
+            host_calls: step
+                .requested_host_calls
+                .iter()
+                .map(WebHostCall::from)
+                .collect(),
             queued_task_events,
         }
     }
@@ -254,7 +319,10 @@ pub struct WebFrameTextStyle {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WebFrameChoice {
-    pub option_id: Option<String>,
+    pub instance: arcweft_interaction_model::choice::ChoiceInstanceId,
+    pub enabled: bool,
+    #[serde(with = "arcweft_id::authored_public_id")]
+    pub option_id: arcweft_id::PublicId,
     pub label: String,
     pub target: String,
     pub bounds: WebFrameBounds,
@@ -309,8 +377,10 @@ impl WebFrameObservationReport {
                         .semantics
                         .find(&choice.target)
                         .map(|node| WebFrameChoice {
-                            option_id: choice.option_id.clone(),
-                            label: choice.label.clone(),
+                            instance: choice.option.instance,
+                            enabled: choice.option.enabled,
+                            option_id: choice.option.id.clone(),
+                            label: choice.option.label.clone(),
                             target: choice.target.id().as_str().to_owned(),
                             bounds: WebFrameBounds::from_hit_rect(node.bounds()),
                         })

@@ -457,18 +457,14 @@ fn original_program_fanout_executes_owned_workers_and_roundtrips_every_public_sa
                         }
                         let snapshot = executor.snapshot_product_for_save().unwrap();
                         for child in &snapshot.child_fibers {
-                            if let Some(suspension) = &child.fiber.suspension {
-                                if let FiberSuspensionReason::ProgramFanout(state) =
+                            if let Some(suspension) = &child.fiber.suspension
+                                && let FiberSuspensionReason::ProgramFanout(state) =
                                     &suspension.reason
-                                {
-                                    max_flights = max_flights.max(state.in_flight.len());
-                                    assert!(state.in_flight.len() <= limit as usize);
-                                    for (index, value) in state.items.iter().enumerate() {
-                                        assert_eq!(
-                                            value.is_some(),
-                                            index >= state.next_index as usize
-                                        );
-                                    }
+                            {
+                                max_flights = max_flights.max(state.in_flight.len());
+                                assert!(state.in_flight.len() <= limit as usize);
+                                for (index, value) in state.items.iter().enumerate() {
+                                    assert_eq!(value.is_some(), index >= state.next_index as usize);
                                 }
                             }
                         }

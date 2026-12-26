@@ -1,4 +1,8 @@
 use crate::output::RuntimeStepRunSummary;
+use crate::output::script_diagnostic::{ScriptDiagnostic, ScriptIssue};
+use arcweft_core::plan::{
+    EntryRuntimeId, FlowRuntimeId, RuntimeEntryKind, RuntimeEntryTarget, RuntimePlan,
+};
 use arcweft_runtime_host::{NativeFileRoots, NativeTaskBridge};
 use arcweft_test::{ScriptCommand, ScriptExpectation, ScriptTest};
 
@@ -33,17 +37,74 @@ pub(in crate::app) fn script_commands(commands: &[ScriptCommand]) -> Vec<&Script
     all
 }
 
-pub(in crate::app) fn script_command_diagnostics(commands: &[ScriptCommand]) -> Vec<String> {
+#[derive(Clone, Copy)]
+pub(in crate::app) enum ScriptContext {
+    Scenario,
+    Bench,
+}
+
+impl ScriptContext {
+    pub(in crate::app) fn resolve<'a>(
+        self,
+        plan: &'a RuntimePlan,
+        target: &str,
+    ) -> Result<(FlowRuntimeId, &'a EntryRuntimeId), ScriptDiagnostic> {
+        let kind = match self {
+            Self::Scenario => RuntimeEntryKind::Test,
+            Self::Bench => RuntimeEntryKind::Bench,
+        };
+        let flow = plan.resolve_flow_target_value(target).map_err(|error| {
+            ScriptIssue::UnresolvedFlow {
+                target: target.to_owned(),
+            }
+            .report(format!(
+                "`goto` target `{target}` cannot be resolved: {error}"
+            ))
+        })?;
+        let mut entries = plan.entries().iter().filter(|entry| {
+            entry.kind == kind
+                && matches!(
+                    &entry.target,
+                    RuntimeEntryTarget::Flow(candidate) | RuntimeEntryTarget::Controller(candidate)
+                        if candidate == &flow
+                )
+        });
+        let (Some(entry), None) = (entries.next(), entries.next()) else {
+            return Err(ScriptIssue::EntryBinding {
+                target: flow.public_label().to_string(),
+            }
+            .report(format!(
+                "target `{}` must be bound by exactly one `entry {}` declaration",
+                flow.public_label(),
+                kind.as_str()
+            )));
+        };
+        Ok((flow, &entry.id))
+    }
+}
+
+pub(in crate::app) fn script_command_diagnostics(
+    commands: &[ScriptCommand],
+    context: ScriptContext,
+) -> Vec<ScriptDiagnostic> {
     script_commands(commands)
         .into_iter()
         .filter_map(|command| match command {
-            ScriptCommand::Other { name } => Some(format!("unsupported script command `{name}`")),
+            ScriptCommand::Other { name } => Some(
+                ScriptIssue::UnsupportedCommand { name: name.clone() }
+                    .report(format!("unsupported script command `{name}`")),
+            ),
             ScriptCommand::Expectation {
                 expectation: ScriptExpectation::Unsupported { method },
-            } => Some(format!(
-                "unsupported runtime expectation `{}`",
-                method.as_deref().unwrap_or("<invalid-call>")
-            )),
+            } => Some(unsupported_expectation(method.as_deref())),
+            ScriptCommand::Pure { helper } if matches!(context, ScriptContext::Scenario) => Some(
+                ScriptIssue::ScenarioPureHelper {
+                    helper: helper.clone(),
+                }
+                .report(format!(
+                    "scenario pure helper `{helper}` has no runtime execution"
+                )),
+            ),
             ScriptCommand::Goto { .. }
             | ScriptCommand::Expectation { .. }
             | ScriptCommand::Pure { .. }
@@ -52,17 +113,26 @@ pub(in crate::app) fn script_command_diagnostics(commands: &[ScriptCommand]) -> 
         .collect()
 }
 
+fn unsupported_expectation(method: Option<&str>) -> ScriptDiagnostic {
+    ScriptIssue::UnsupportedExpectation {
+        method: method.map(str::to_owned),
+    }
+    .report(format!(
+        "unsupported runtime expectation `{}`",
+        method.unwrap_or("<invalid-call>")
+    ))
+}
+
 pub(in crate::app) fn test_expectation_failures(
     test: &ScriptTest,
-    frames: &[RuntimeStepRunSummary],
-) -> Vec<String> {
-    let observations = RuntimeExpectationView::new(frames);
+    observations: &RuntimeExpectationView<'_>,
+) -> Vec<ScriptDiagnostic> {
     test.steps
         .iter()
         .flat_map(|step| script_commands(std::slice::from_ref(&step.command)))
         .filter_map(|command| match command {
             ScriptCommand::Expectation { expectation } => {
-                evaluate_runtime_expectation(expectation, &observations).err()
+                evaluate_runtime_expectation(expectation, observations).err()
             }
             ScriptCommand::Goto { .. }
             | ScriptCommand::Pure { .. }
@@ -78,21 +148,11 @@ pub(in crate::app) struct RuntimeExpectationView<'a> {
 }
 
 impl<'a> RuntimeExpectationView<'a> {
-    pub(in crate::app) const fn new(frames: &'a [RuntimeStepRunSummary]) -> Self {
-        Self {
-            frames,
-            file_roots: None,
-        }
-    }
-
-    pub(in crate::app) const fn with_file_roots(
+    pub(in crate::app) const fn new(
         frames: &'a [RuntimeStepRunSummary],
-        file_roots: &'a NativeFileRoots,
+        file_roots: Option<&'a NativeFileRoots>,
     ) -> Self {
-        Self {
-            frames,
-            file_roots: Some(file_roots),
-        }
+        Self { frames, file_roots }
     }
 
     fn frames(&self) -> &[RuntimeStepRunSummary] {
@@ -130,58 +190,65 @@ impl<'a> RuntimeExpectationView<'a> {
 pub(in crate::app) fn evaluate_runtime_expectation(
     expectation: &ScriptExpectation,
     observations: &RuntimeExpectationView<'_>,
-) -> Result<(), String> {
+) -> Result<(), ScriptDiagnostic> {
+    let mismatch = |message: String| {
+        ScriptIssue::ExpectationMismatch {
+            expectation: Box::new(expectation.clone()),
+        }
+        .report(message)
+    };
     match expectation {
         ScriptExpectation::NoAssertionFailures => {
             if observations
                 .frames()
                 .iter()
-                .all(|frame| frame.assertion_failures.is_empty())
+                .any(|frame| !frame.assertion_failures.is_empty())
             {
-                Ok(())
-            } else {
-                Err("expected no runtime assertion failures".to_owned())
+                return Err(mismatch(
+                    "expected no runtime assertion failures".to_owned(),
+                ));
             }
         }
         ScriptExpectation::Signal { target, expected } => {
             let actual = observations.signal_value(target);
-            if actual == Some(expected.as_str()) {
-                Ok(())
-            } else {
-                Err(format!(
+            if actual != Some(expected.as_str()) {
+                return Err(mismatch(format!(
                     "expected signal @{target} == {expected}, found {}",
                     actual.unwrap_or("<missing>")
-                ))
+                )));
             }
         }
         ScriptExpectation::Log { level, contains } => {
-            if observations.has_log(level, contains) {
-                Ok(())
-            } else {
-                Err(format!("expected log.{level} containing `{contains}`"))
+            if !observations.has_log(level, contains) {
+                return Err(mismatch(format!(
+                    "expected log.{level} containing `{contains}`"
+                )));
             }
         }
         ScriptExpectation::File { path, equals } => {
             let virtual_path = path.runtime_label();
-            let actual = observations.file_text(&virtual_path)?;
-            if actual == *equals {
-                Ok(())
-            } else {
-                Err(format!(
+            let actual = observations.file_text(&virtual_path).map_err(|error| {
+                ScriptIssue::FileRead {
+                    path: virtual_path.clone(),
+                }
+                .report(error)
+            })?;
+            if actual != *equals {
+                return Err(mismatch(format!(
                     "expected file {virtual_path} == `{equals}`, found `{actual}`"
-                ))
+                )));
             }
         }
-        ScriptExpectation::Unsupported { method } => Err(format!(
-            "unsupported runtime expectation `{}`",
-            method.as_deref().unwrap_or("<invalid-call>")
-        )),
+        ScriptExpectation::Unsupported { method } => {
+            return Err(unsupported_expectation(method.as_deref()));
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{script_command_diagnostics, script_command_goto};
+    use super::{ScriptContext, ScriptIssue, script_command_diagnostics, script_command_goto};
     use arcweft_test::{ScriptCommand, ScriptExpectation};
 
     #[test]
@@ -206,11 +273,19 @@ mod tests {
             script_command_goto(&commands).as_deref(),
             Some("flow.start")
         );
+        let issues = script_command_diagnostics(&commands, ScriptContext::Bench)
+            .into_iter()
+            .map(|diagnostic| diagnostic.issue)
+            .collect::<Vec<_>>();
         assert_eq!(
-            script_command_diagnostics(&commands),
+            issues,
             [
-                "unsupported script command `unknown.action`",
-                "unsupported runtime expectation `unknown`",
+                ScriptIssue::UnsupportedCommand {
+                    name: "unknown.action".into()
+                },
+                ScriptIssue::UnsupportedExpectation {
+                    method: Some("unknown".into())
+                },
             ]
         );
     }

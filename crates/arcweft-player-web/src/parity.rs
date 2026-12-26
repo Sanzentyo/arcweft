@@ -213,10 +213,12 @@ pub fn prepare_awfb_parity_frame(
         });
     }
 
-    let (mut session, artifact) =
-        BundleSession::from_awfb_bytes_with_bundle(bundle_bytes, BundleSessionOptions::default())?;
+    let (mut session, artifact) = BundleSession::from_awfb_bytes_with_bundle(
+        bundle_bytes,
+        BundleSessionOptions::for_player(),
+    )?;
     let images = BundleImageCatalog::from_bundle(artifact.bundle())?;
-    let mut input = InputController::default();
+    let mut input = InputController::for_player();
     let mut planner = PlayerFramePlannerState::new();
     fonts.register_with_planner(&mut planner)?;
 

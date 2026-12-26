@@ -72,17 +72,8 @@ impl<'a> RuntimeLiteralContext<'a> {
         if let TypeKind::CompileTimeScalar(scalar) = ty
             && scalar.kind().runtime_quantity_kind().is_some()
         {
-            use arcweft_lang_sema::checked_compile_time::{
-                CheckedCompileTimeScalarKind, reduce_scalar_literal,
-            };
-            use arcweft_lang_sema::types::CompileTimeScalarKind;
-            let kind = match scalar.kind() {
-                CompileTimeScalarKind::Milli => CheckedCompileTimeScalarKind::Milli,
-                CompileTimeScalarKind::Ratio => CheckedCompileTimeScalarKind::Ratio,
-                CompileTimeScalarKind::Length => CheckedCompileTimeScalarKind::Length,
-                CompileTimeScalarKind::Angle => CheckedCompileTimeScalarKind::Angle,
-                _ => return Err("scalar has no quantity representation".to_owned()),
-            };
+            use arcweft_lang_sema::checked_compile_time::reduce_scalar_literal;
+            let kind = scalar.kind().into();
             let value = reduce_scalar_literal(literal, &kind)
                 .map_err(|error| error.to_string())?
                 .runtime_quantity()
@@ -112,7 +103,10 @@ impl<'a> RuntimeLiteralContext<'a> {
             }
             HirLiteral::Boolean(value) => Ok(RuntimeValue::Bool(*value)),
             HirLiteral::Duration(HirDurationLiteral::Value(value)) => {
-                let nanos = big_uint_to_u128(value.semantic_value().nanoseconds())
+                let nanos = value
+                    .semantic_value()
+                    .nanoseconds()
+                    .to_u128()
                     .and_then(|value| u64::try_from(value).ok())
                     .ok_or_else(|| {
                         "Duration literal exceeds the runtime u64 nanosecond domain".to_owned()

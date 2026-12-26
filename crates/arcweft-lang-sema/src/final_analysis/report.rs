@@ -65,6 +65,8 @@ use super::semantic_shapes::AcceptedSemanticShapeCatalog;
 #[derive(Clone, Debug)]
 pub struct FinalSemanticAnalysis {
     authority: FinalSemanticAnalysisAuthority,
+    const_blocks: Box<[super::CheckedConstBlock]>,
+    contracts: Arc<super::CheckedContractCatalog>,
     checked_callables: Arc<CheckedCallableCatalog>,
     accepted_roots: Arc<AcceptedSemanticRootCatalog>,
     checked_entries: CheckedEntryCatalog,
@@ -270,11 +272,11 @@ pub enum FinalAnalysisExecutionProjectionError {
     InvalidStatementCoordinate { owner: StmtId },
     #[error("program source {owner:?} belongs to another callable authority")]
     ForeignProgramCallableAuthority {
-        owner: super::CheckedExecutionSource,
+        owner: Box<super::CheckedExecutionSource>,
     },
     #[error("program source {owner:?} belongs to another HIR authority")]
     ForeignProgramHirAuthority {
-        owner: super::CheckedExecutionSource,
+        owner: Box<super::CheckedExecutionSource>,
     },
     #[error("checked expression {owner:?} is absent from the final analysis")]
     MissingExpression { owner: ExprId },
@@ -599,12 +601,12 @@ impl FinalAnalysisExecutionProjection<'_> {
         let abi = program.input_abi();
         abi.validate_analysis(self.analysis).map_err(|_| {
             FinalAnalysisExecutionProjectionError::ForeignProgramCallableAuthority {
-                owner: abi.source().clone(),
+                owner: Box::new(abi.source().clone()),
             }
         })?;
         abi.validate_project(reachability.project()).map_err(|_| {
             FinalAnalysisExecutionProjectionError::ForeignProgramHirAuthority {
-                owner: abi.source().clone(),
+                owner: Box::new(abi.source().clone()),
             }
         })?;
         let mut partition =
@@ -836,8 +838,15 @@ impl FinalAnalysisExecutionProjection<'_> {
             let plan = self.plan(owner)?;
             let semantic_value =
                 semantic_values.contains_key(&HirValueTypeOwner::Expression(owner));
-            let family = if semantic_value || plan.is_registry_drop_address() {
+            let family = if semantic_value
+                || plan.is_registry_drop_address()
+                || matches!(
+                    plan.structural_reason(),
+                    Some(super::CheckedStructuralExecutionReason::IntegerMagnitude)
+                ) {
                 CheckedExecutableRuntimeExpressionFactFamily::Consumed
+            } else if plan.integer().is_some() {
+                CheckedExecutableRuntimeExpressionFactFamily::Literal
             } else if expression.evaluated_effect().is_some() {
                 if !plan.is_evaluated_effect_carrier() {
                     return Err(FinalAnalysisExecutionProjectionError::WrongExpressionKind {
@@ -880,7 +889,13 @@ impl FinalAnalysisExecutionProjection<'_> {
                         CheckedExecutableRuntimeExpressionFactFamily::Literal
                     }
                     CheckedExpressionResolution::CompileTimeScalar(scalar)
-                        if scalar.value().runtime_quantity().is_some() =>
+                        if scalar.value().runtime_quantity().is_some()
+                            || matches!(
+                                scalar.value(),
+                                super::CheckedCompileTimeScalar::Color(
+                                    crate::checked_rich_text::CheckedColor::Rgba8(_)
+                                ) | super::CheckedCompileTimeScalar::FontFamily(_)
+                            ) =>
                     {
                         CheckedExecutableRuntimeExpressionFactFamily::Literal
                     }
@@ -893,6 +908,7 @@ impl FinalAnalysisExecutionProjection<'_> {
                                 | super::CheckedValueResolution::CatalogAsset(_)
                                 | super::CheckedValueResolution::DialogueVoiceReference(_)
                                 | super::CheckedValueResolution::Registered(_)
+                                | super::CheckedValueResolution::StandardFloat(_)
                                 | super::CheckedValueResolution::Constant(_)
                         ) || (matches!(
                             value,
@@ -1829,6 +1845,8 @@ impl FinalSemanticAnalysisPostEntryDraft {
         let selected_call_inventories = selected_expressions.into_selected_call_inventories();
         let mut analysis = FinalSemanticAnalysis {
             authority,
+            const_blocks: Box::new([]),
+            contracts: Arc::default(),
             checked_callables,
             accepted_roots,
             checked_entries,
@@ -1862,6 +1880,10 @@ impl FinalSemanticAnalysisPostEntryDraft {
         };
         seal_checked_callable_interfaces(&mut analysis, project, symbols, control)?;
         analysis.local_uses = Arc::new(super::CheckedLocalUseCatalog::seal(&analysis, project)?);
+        analysis.const_blocks = super::const_blocks::seal(project, &analysis, control)?;
+        analysis.contracts = Arc::new(super::CheckedContractCatalog::seal(
+            project, &analysis, control,
+        )?);
         Ok(analysis)
     }
 }
@@ -2088,6 +2110,15 @@ fn validate_checked_entry_references(
 }
 
 impl FinalSemanticAnalysis {
+    /// Closed const roots in dependency order, including unused declarations.
+    pub fn const_blocks(&self) -> &[super::CheckedConstBlock] {
+        &self.const_blocks
+    }
+
+    pub const fn contracts(&self) -> &Arc<super::CheckedContractCatalog> {
+        &self.contracts
+    }
+
     /// Emission role of the invoked callable body, distinct from evaluating
     /// the expression that creates its value. Issued by the shared execution DAG.
     pub fn callable_body_control(
@@ -2769,10 +2800,8 @@ impl FinalSemanticAnalysis {
     /// This follows checked fields, including environment records, without
     /// granting Copy or a mutable runtime place to the receiver.
     pub fn local_inspection_root(&self, owner: ExprId) -> Option<LocalId> {
-        self.expression(owner)?.inspection_root(|child| {
-            self.expression(child)
-                .and_then(CheckedExpression::local_place_source)
-        })
+        self.expression(owner)?
+            .inspection_root(|child| self.expression(child))
     }
 
     pub fn expression_origin(

@@ -169,25 +169,16 @@ impl<'a> SnapshotStorageAdmission<'a> {
                 self.resources.work(),
                 limits,
             );
-            source
-                .admit_original_value_types(
-                    [
-                        resource.layout().resource_type(),
-                        resource.layout().body_type(),
-                    ],
-                    limits,
-                    &mut meter,
-                )
-                .map_err(|error| AwbcRuntimeValueSnapshotError::Message {
-                    message: error.to_string(),
-                })?;
+            source.admit_original_value_types(
+                [
+                    resource.layout().resource_type(),
+                    resource.layout().body_type(),
+                ],
+                limits,
+                &mut meter,
+            )?;
         }
-        resource
-            .layout()
-            .validate_body_type(owner.types())
-            .map_err(|error| AwbcRuntimeValueSnapshotError::Message {
-                message: error.to_string(),
-            })?;
+        resource.layout().validate_body_type(owner.types())?;
         owner
             .types()
             .value_type(resource.layout().body_type())?
@@ -206,15 +197,10 @@ impl<'a> SnapshotStorageAdmission<'a> {
             .owner()
             .is_some_and(|actual| !actual.same_program(owner))
         {
-            return Err(AwbcRuntimeValueSnapshotError::Message {
-                message: "callable rollback image belongs to another program".into(),
-            });
+            return Err(crate::value::RuntimeCallableValueError::ForeignProgram.into());
         }
-        let missing = || AwbcRuntimeValueSnapshotError::Message {
-            message: format!(
-                "callable state {} is absent from the selected program",
-                callable.state()
-            ),
+        let missing = || crate::value::RuntimeCallableValueError::MissingState {
+            state: callable.state(),
         };
         let ty = match owner.types() {
             RuntimeProgramTypes::Plan(program) => RuntimeProgramValueType::Plan {
@@ -236,8 +222,7 @@ impl<'a> SnapshotStorageAdmission<'a> {
         };
         callable
             .retained_order()
-            .validate_arity(callable.retained().len())
-            .map_err(|error| AwbcRuntimeValueSnapshotError::new(error.to_string()))?;
+            .validate_arity(callable.retained().len())?;
         let mut work = self.resources.work();
         work.collection(callable.retained_order().slots().len())?;
         work.charge(0)?;

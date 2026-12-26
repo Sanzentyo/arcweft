@@ -8,7 +8,7 @@ use arcweft_agent_protocol::resource::AgentResource;
 use arcweft_agent_runner::config::{AgentControllerRunConfig, AgentRunnerConfig};
 use arcweft_agent_runner::policy::{RuntimeAgentCapability, RuntimeAgentPolicy};
 use arcweft_agent_runner::runner::AgentRunner;
-use arcweft_agent_runner::session::{AgentSession, RagService};
+use arcweft_agent_runner::session::{AgentObservationSource, AgentSession, RagService};
 use arcweft_debug_model::event::{DebugEvent, DebugEventKind};
 use arcweft_debug_model::rag::RagContextPack;
 use arcweft_debug_model::sink::DebugEventSink;
@@ -52,7 +52,8 @@ struct BorrowedRagService<'a, R: RagService> {
 
 struct ReplDebugTeeSink<'a, D: DebugEventSink> {
     inner: &'a mut D,
-    events: Vec<DebugEvent>,
+    counts: BTreeMap<DebugEventKind, usize>,
+    events_emitted: u64,
 }
 
 impl ReplCapabilitySet {
@@ -157,10 +158,24 @@ where
     );
     match runner.run_controller_bundle(&cell.bundle, runtime.run_config) {
         Ok(report) => {
-            ReplExecutionRecord::from_report(report, runner.debug_mut().effect_evidence())
+            ReplExecutionRecord::from_report(report, runner.debug_mut().effect_evidence(), cell)
         }
         Err(error) => {
-            ReplExecutionRecord::from_error(error.to_string(), runner.debug_mut().effect_evidence())
+            use crate::ReplExecutionError;
+            use arcweft_agent_runner::error::AgentRunError;
+            let error = match error {
+                AgentRunError::ControllerFailed(diagnostic) => {
+                    ReplExecutionError::Controller(diagnostic)
+                }
+                AgentRunError::ControllerBudgetExceeded { max_steps } => {
+                    ReplExecutionError::StepBudget { max_steps }
+                }
+                AgentRunError::AssertionFailed { kind, message } => {
+                    ReplExecutionError::AgentAssertion { kind, message }
+                }
+                error => ReplExecutionError::Runner(error.to_string()),
+            };
+            ReplExecutionRecord::from_error(error, runner.debug_mut().effect_evidence())
         }
     }
 }
@@ -170,6 +185,10 @@ where
     S: AgentSession,
 {
     type Error = S::Error;
+
+    fn observation_source(&self) -> AgentObservationSource {
+        self.inner.observation_source()
+    }
 
     fn info(&mut self) -> Result<AgentSessionInfo, Self::Error> {
         self.inner.info()
@@ -214,25 +233,21 @@ where
     fn new(inner: &mut D) -> ReplDebugTeeSink<'_, D> {
         ReplDebugTeeSink {
             inner,
-            events: Vec::new(),
+            counts: BTreeMap::new(),
+            events_emitted: 0,
         }
     }
 
     fn effect_evidence(&self) -> ReplHostEffectEvidence {
-        let mut counts = BTreeMap::new();
-        for event in &self.events {
-            if repl_effectful_debug_event(event.kind) {
-                *counts.entry(event.kind).or_insert(0) += 1;
-            }
-        }
-        let event_kinds = counts
-            .into_iter()
-            .map(|(kind, count)| ReplDebugEventCount { kind, count })
+        let event_kinds = self
+            .counts
+            .iter()
+            .map(|(&kind, &count)| ReplDebugEventCount { kind, count })
             .collect::<Vec<_>>();
         let host_calls = event_kinds.iter().map(|item| item.count).sum();
         ReplHostEffectEvidence {
             host_calls,
-            events_emitted: self.events.last().map_or(0, |event| event.sequence),
+            events_emitted: self.events_emitted,
             partially_effectful: host_calls > 0,
             event_kinds,
         }
@@ -246,7 +261,11 @@ where
     type Error = D::Error;
 
     fn append(&mut self, event: &DebugEvent) -> Result<(), Self::Error> {
-        self.events.push(event.clone());
+        // Record already-observed effects even if the downstream sink fails.
+        self.events_emitted = event.sequence;
+        if repl_effectful_debug_event(event.kind) {
+            *self.counts.entry(event.kind).or_default() += 1;
+        }
         self.inner.append(event)
     }
 

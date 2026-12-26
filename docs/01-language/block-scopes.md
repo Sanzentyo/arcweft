@@ -9,7 +9,7 @@ An explicit `;` always ends the statement and prevents this continuation.
 
 ## Lexical scope
 
-```arcw
+```arcw fragment flow
 let x = {
     let a = 1
     let b = 2
@@ -35,6 +35,12 @@ call does not resume. The selected target and its evaluated inputs stay fixed
 while cleanup waits or execution is saved and restored. A cleanup failure
 drains the remaining affected scopes and prevents the target from starting.
 
+The exit outcome selects the matching callbacks once per scope. If a callback
+fails, the remaining callbacks selected for that scope still run in reverse
+registration order. The first failure in execution order determines the final
+cause. A later callback cannot replace it, including after a save and restore.
+Enclosing scopes see the failure when they start their own cleanup.
+
 ## Local ownership and replacement
 
 Each binding introduces a distinct local declaration and generation. Shadowing
@@ -48,7 +54,7 @@ as in Rust. A subsequent read requires initialization on every reachable
 incoming path. Consuming a value with drop has the same availability effect as
 other moves; it does not destroy the declaration's assignable place.
 
-```arcw
+```arcw fragment flow
 let mut items = Vec<Content>::with_capacity(0usize)
 let moved = items
 items = Vec<Content>::with_capacity(0usize) // initializes the existing place
@@ -56,7 +62,7 @@ items = Vec<Content>::with_capacity(0usize) // initializes the existing place
 
 Shadowing remains a distinct operation:
 
-```arcw
+```arcw fragment flow
 let items = Vec<Content>::with_capacity(0usize)
 let moved = items
 let items = Vec<Content>::with_capacity(0usize) // new declaration
@@ -137,7 +143,7 @@ Assignment and lifetime-registry writes remain statements at the end of a
 value block, including a cleanup callback body. They do not require a trailing
 semicolon. A block with no final expression has type `Unit`.
 
-```arcw
+```arcw fragment flow
 let x = {
     let a = 1
     a + 1
@@ -146,7 +152,7 @@ let x = {
 
 Type: `i32`.
 
-```arcw
+```arcw fragment compute
 let unit = {
     compute();
 }
@@ -156,7 +162,7 @@ Type: `Unit`.
 
 The same rule applies to richer control-flow expressions inside the block:
 
-```arcw
+```arcw design
 let label = {
     let affection = state.affection[@character.alice]
     if affection >= 3 {
@@ -175,7 +181,7 @@ second sugar layer for that unnamed `scope { ... }` form. Its locals do not
 escape, it does not add a segment to generated relative IDs, and any final
 non-`Unit` value must be explicitly discarded.
 
-```arcw
+```arcw fragment route
 {
     let tmp = route_title(state.route)
     log.debug("route={tmp}", tmp = tmp);
@@ -197,7 +203,7 @@ for body
 
 They do not export a value via final expression. Use explicit transfer:
 
-```arcw
+```arcw design
 return expr
 out expr
 break expr
@@ -205,7 +211,7 @@ break expr
 
 Line plans and choice plans therefore use `out` for their own result values:
 
-```arcw
+```arcw design
 let voice = alice(id=@.greeting)[
     おはよう。[p]
 ]
@@ -267,7 +273,7 @@ The canonical statement form is `scope name { ... }`. The bare scope form
 `scope name { ... }` when a lexical block should also name an ID namespace,
 diagnostic frame, trace frame, or LSP/debug region.
 
-```arcw
+```arcw fragment narration
 scope rain {
     地の文(id=@.sound):
         扉の向こうから、雨の音がした。[p]
@@ -278,23 +284,26 @@ scope rain {
 ```
 
 The block is still lexical: locals introduced inside the scope do not escape.
-The name is also added to relative dialogue, choice, option, and text-key ID
-generation inside the block.
+The scope name contributes to relative line and choice IDs and their derived
+keys. Here the enclosing Flow is `@flow.opening`. Changing the speaker leaves
+the [line ID and derived text key](ids-and-references.md) unchanged.
 
 ```text
 地の文(id=@.sound)
-  -> @say.opening.narrator.rain.sound
-  -> @text.opening.narrator.rain.sound
+  -> @say.flow.opening.rain.sound
+  -> @text.flow.opening.rain.sound
 
 alice(id=@.comment)
-  -> @say.opening.alice.rain.comment
-  -> @text.opening.alice.rain.comment
+  -> @say.flow.opening.rain.comment
+  -> @text.flow.opening.rain.comment
 ```
 
-If a line ID is omitted, the generated stable slot still includes the current
-named-scope path:
+An omitted line ID produces a provisional ordinal in its named scope.
+The following example is the first line in the scope. Assign an explicit
+ID before translating it or recording voice, since inserting another line
+can change the ordinal.
 
-```arcw
+```arcw fragment narration
 scope rain {
     地の文:
         扉の向こうから、雨の音がした。[p]
@@ -302,13 +311,13 @@ scope rain {
 ```
 
 ```text
-@say.opening.narrator.rain.001
-@text.opening.narrator.rain.001
+@say.flow.opening.rain.001
+@text.flow.opening.rain.001
 ```
 
 Named scopes can nest, and the scope path is appended in order:
 
-```arcw
+```arcw fragment narration
 scope rain {
     scope window {
         地の文(id=@.rattle):
@@ -318,14 +327,14 @@ scope rain {
 ```
 
 ```text
-@say.opening.narrator.rain.window.rattle
-@text.opening.narrator.rain.window.rattle
+@say.flow.opening.rain.window.rattle
+@text.flow.opening.rain.window.rattle
 ```
 
 `scope` can be used in expression position too. In that case, the final
 expression is the value just like an ordinary `{ ... }` block.
 
-```arcw
+```arcw design
 let can_enter = scope alice_route_check {
     let affection_ok = state.affection[@character.alice] >= 3
     let has_key = state.inventory.contains(@item.alice_key)
@@ -337,7 +346,7 @@ The name may be omitted. `scope { ... }` is the bare scope expression: it has
 the same lexical and value-producing behavior as `scope name { ... }`, but it
 does not contribute an ID namespace segment.
 
-```arcw
+```arcw design
 let can_enter = scope {
     let affection_ok = state.affection[@character.alice] >= 3
     affection_ok
@@ -351,7 +360,7 @@ expression.
 For choices, the same scope path is applied to the choice ID first, and
 relative option IDs are then resolved under that normalized choice ID.
 
-```arcw
+```arcw fragment routes
 scope dream {
     choice @.first {
         @.listen "聞いてみる" -> @flow.alice_intro
@@ -368,7 +377,7 @@ When there is no named scope, the scope segment is omitted rather than emitted
 as an empty path component:
 
 ```text
-alice(id=@.greeting) -> @say.opening.alice.greeting
+alice(id=@.greeting) -> @say.flow.opening.greeting
 choice @.first       -> @choice.opening.first
 ```
 
@@ -376,7 +385,7 @@ choice @.first       -> @choice.opening.first
 
 Values borrowed inside a block cannot escape if their lifetime is shorter than the destination scope.
 
-```arcw
+```arcw design
 let slice = {
     let pixels: &'frame [u8] = &frame.bytes
     pixels
@@ -388,7 +397,7 @@ The same rule applies to any region exit. Borrowed values cannot be returned,
 exported with `out`, used as a block final value, or written into an upper
 lifetime registry such as `'flow.*`:
 
-```arcw
+```arcw design
 let escaped = {
     let pixels: &'asset [Rgba8] = bg.pixels()
     pixels
@@ -405,7 +414,7 @@ bodies are not enough unless every possible path proves the borrow has ended.
 This is a semantic lifetime end for the local borrow; using the dropped binding
 after this point is a checker error in later ownership passes.
 
-```arcw
+```arcw design
 let pixels: &'asset [Rgba8] = bg.pixels()
 drop(pixels)
 
@@ -416,7 +425,7 @@ try await load_avatar() with:
 
 Use owned values or handles:
 
-```arcw
+```arcw design
 let owned = {
     let pixels: &'frame [u8] = &frame.bytes
     pixels.to_owned()
@@ -427,7 +436,7 @@ let owned = {
 
 Dialogue cue blocks create scopes too.
 
-```arcw
+```arcw design
 alice()[おはよう。[p]]
 with:
     let voice = line.voice_handle()

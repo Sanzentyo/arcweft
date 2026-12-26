@@ -131,38 +131,32 @@ fn native_scope_snapshot_rejects_missing_duplicate_and_foreign_close_tokens() {
     let engine = at_control_frame();
     let owner = crate::task::RuntimeProgramOwner::Plan(engine.program_plan());
     let image = engine.inert_rollback_image().unwrap();
+    use crate::engine::NativeSnapshotError;
     let mut missing = image.clone();
-    missing
-        .fiber
-        .frame
-        .pending_ops
-        .retain(|work| !matches!(work.kind, Work::Resume(Resume::ExitScheduledScope { .. })));
-    assert_eq!(
-        Engine::from_rollback_image(missing, &owner).unwrap_err(),
-        "native scope frames and queued exact close markers are not bijective"
-    );
-    let mut duplicate = image.clone();
-    let close = duplicate
+    let index = missing
         .fiber
         .frame
         .pending_ops
         .iter()
-        .find(|work| matches!(work.kind, Work::Resume(Resume::ExitScheduledScope { .. })))
-        .unwrap()
-        .clone();
+        .position(|work| matches!(work.kind, Work::Resume(Resume::ExitScheduledScope { .. })))
+        .unwrap();
+    let close = missing.fiber.frame.pending_ops.remove(index).unwrap();
+    let Work::Resume(Resume::ExitScheduledScope { token }) = &close.kind else {
+        unreachable!()
+    };
+    let token = *token;
+    assert_eq!(
+        Engine::from_rollback_image(missing, &owner).unwrap_err(),
+        NativeSnapshotError::MissingClose { token }.into()
+    );
+    let mut duplicate = image.clone();
     duplicate.fiber.frame.pending_ops.push_back(close);
     assert_eq!(
         Engine::from_rollback_image(duplicate, &owner).unwrap_err(),
-        "native pending scope close has a foreign, repeated, or unallocated token"
+        NativeSnapshotError::DuplicateClose { token }.into()
     );
     let mut foreign = image;
-    let close = foreign
-        .fiber
-        .frame
-        .pending_ops
-        .iter_mut()
-        .find(|work| matches!(work.kind, Work::Resume(Resume::ExitScheduledScope { .. })))
-        .unwrap();
+    let close = &mut foreign.fiber.frame.pending_ops[index];
     let Work::Resume(Resume::ExitScheduledScope { token }) = &mut close.kind else {
         unreachable!()
     };
@@ -174,8 +168,9 @@ fn native_scope_snapshot_rejects_missing_duplicate_and_foreign_close_tokens() {
         token.ordinal(),
         token.kind(),
     );
+    let expected = NativeSnapshotError::ForeignScope { token: *token };
     assert_eq!(
         Engine::from_rollback_image(foreign, &owner).unwrap_err(),
-        "native pending scope close has a foreign, repeated, or unallocated token"
+        expected.into()
     );
 }

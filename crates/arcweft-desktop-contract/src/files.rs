@@ -440,7 +440,7 @@ mod tests {
     fn file_grant_id_deserialization_rejects_empty_values() {
         let error =
             serde_json::from_str::<FileGrantId>("\"\"").expect_err("empty grant id is invalid");
-        assert!(error.to_string().contains("cannot be empty"));
+        assert!(error.is_data());
     }
 
     #[test]

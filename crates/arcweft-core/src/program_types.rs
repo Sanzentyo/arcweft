@@ -25,12 +25,13 @@ mod construction;
 pub(crate) use construction::ProgramVariantCase;
 mod function_contract;
 pub(crate) use function_contract::effect_instantiation_lease;
+pub(crate) use function_contract::{
+    CallableValueRelation, RuntimeValueTypeContext, callable_operand_accepts,
+    callable_partial_preserves_contract,
+};
 pub use function_contract::{
     RuntimeFunctionEffectInstantiation, RuntimeFunctionEffectInstantiationError,
     RuntimeParameterValueAdmissionError,
-};
-pub(crate) use function_contract::{
-    RuntimeValueTypeContext, callable_operand_accepts, callable_partial_preserves_contract,
 };
 mod data_shapes;
 mod entry;
@@ -165,7 +166,7 @@ pub enum RuntimeProgramTypeError {
         "nominal role {semantic_type:?} expects layout {expected:?}, program declares {actual:?}"
     )]
     NominalLayout {
-        semantic_type: RuntimeSemanticTypeId,
+        semantic_type: Box<RuntimeSemanticTypeId>,
         expected: TypeLayoutHash,
         actual: TypeLayoutHash,
     },
@@ -203,6 +204,21 @@ impl From<crate::entry::RuntimeSchemaError> for RuntimeProgramTypeError {
 }
 
 impl RuntimeProgramTypeError {
+    pub(crate) fn schema_error(&self) -> Option<&crate::entry::RuntimeSchemaError> {
+        match self {
+            Self::Resource(error) => Some(error),
+            Self::PlanValue(error) => match error.as_ref() {
+                RuntimePlanValueAdmissionError::Value { source, .. } => Some(source),
+                _ => None,
+            },
+            Self::AwbcValue(error) => match error.as_ref() {
+                AwbcValueAdmissionError::Value { source, .. } => Some(source),
+                AwbcValueAdmissionError::UnknownType { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn within_value_path(mut self, parent: &str) -> Self {
         let source = match &mut self {
             Self::Resource(source) => Some(source.as_mut()),
@@ -217,7 +233,7 @@ impl RuntimeProgramTypeError {
             _ => None,
         };
         if let Some(source) = source {
-            *source = source.clone().within_value_path(parent);
+            source.prepend_value_path(parent);
         }
         self
     }
@@ -450,7 +466,7 @@ impl RuntimeProgramTypes<'_> {
         }
         if layout != expected_layout {
             return Err(RuntimeProgramTypeError::NominalLayout {
-                semantic_type,
+                semantic_type: Box::new(semantic_type),
                 expected: expected_layout,
                 actual: layout,
             });

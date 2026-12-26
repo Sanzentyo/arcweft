@@ -1,5 +1,5 @@
 use crate::documents::DocumentSnapshot;
-use crate::features::dialogue_view_metadata::{DialogueViewTypeMetadata, dialogue_view_types};
+use crate::features::dialogue_view_metadata::dialogue_view_types;
 use crate::profiles::LspProfile;
 use arcweft_character::manifest::{CharacterManifest, CharacterPart, CharacterVariant};
 use arcweft_lang_sema::types::TypeKind;
@@ -29,15 +29,11 @@ pub fn completions(
         .into_iter()
         .filter(|item| seen_accepted_nominal_labels.insert(item.label.clone()))
         .collect::<Vec<_>>();
-    let accepted_nominal_labels = accepted_nominals
-        .iter()
-        .map(|item| item.label.clone())
-        .collect::<BTreeSet<_>>();
     let mut items = accepted_nominals;
     items.extend(
         profile_completions(&profile.context())
             .into_iter()
-            .filter(|item| !accepted_nominal_labels.contains(item.label.as_str())),
+            .filter(|item| !seen_accepted_nominal_labels.contains(item.label.as_str())),
     );
     items.extend(crate::features::entry_roles::callable_completions(profile));
     items.extend(character_metadata_completions(profile));
@@ -65,11 +61,51 @@ pub fn completions_at(
     if !style.is_empty() {
         return style;
     }
+    if let Some(interpolation) = dialogue_interpolation_completion(document, offset) {
+        return vec![interpolation];
+    }
     let mut items = completions(profile, Some(document));
     items.extend(crate::features::nominal_types::contextual_completions(
         profile, document, offset,
     ));
     dedup_completion_items(items)
+}
+
+/// A lone hash in a dialogue text node starts a new interpolation. Restrict
+/// replacement to that token in the open revision, including after non-BMP text.
+fn dialogue_interpolation_completion(
+    document: &DocumentSnapshot,
+    offset: usize,
+) -> Option<CompletionItem> {
+    let start = offset.checked_sub('#'.len_utf8())?;
+    if document.text().get(start..offset)? != "#" {
+        return None;
+    }
+    let parsed = document.parsed_source();
+    let parent = parsed
+        .root_syntax()
+        .rowan()
+        .token_at_offset(u32::try_from(start).ok()?.into())
+        .right_biased()?
+        .parent()?;
+    let owner = parsed.bind_rowan(&parent).ok()?;
+    if owner.kind() != arcweft_lang_syntax::grammar::SyntaxKind::DialogueText {
+        return None;
+    }
+    let insertion = "#[名前]";
+    Some(CompletionItem {
+        label: insertion.to_owned(),
+        kind: Some(CompletionItemKind::TEXT),
+        detail: Some("Dialogue interpolation · #[名前]さん".to_owned()),
+        text_edit: Some(
+            TextEdit::new(
+                document.line_index().range_from_byte_span(start, offset),
+                insertion.to_owned(),
+            )
+            .into(),
+        ),
+        ..CompletionItem::default()
+    })
 }
 
 fn style_transition_completions(document: &DocumentSnapshot, offset: usize) -> Vec<CompletionItem> {
@@ -202,34 +238,30 @@ fn dialogue_view_completions(
                 ..CompletionItem::default()
             }];
             items.extend(
-                DialogueViewTypeMetadata::fields().map(|(field, ty)| CompletionItem {
-                    label: field.to_owned(),
-                    kind: Some(CompletionItemKind::FIELD),
-                    detail: Some(format!(
-                        "{}.{}: {}",
-                        model.name,
-                        field,
-                        type_kind_label(&ty)
-                    )),
-                    documentation: Some(Documentation::String(format!(
-                        "Runtime-supplied `{}` field of dialogue View model `{}`.",
-                        field, model.name
-                    ))),
-                    ..CompletionItem::default()
+                arcweft_lang_sema::dialogue_view::dialogue_view_fields().map(|(field, ty)| {
+                    CompletionItem {
+                        label: field.to_owned(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        detail: Some(format!("{}.{}: {}", model.name, field, ty.source_label())),
+                        documentation: Some(Documentation::String(format!(
+                            "Runtime-supplied `{}` field of dialogue View model `{}`.",
+                            field, model.name
+                        ))),
+                        ..CompletionItem::default()
+                    }
                 }),
             );
             items.extend(
-                DialogueViewTypeMetadata::character_fields().map(|(field, ty)| CompletionItem {
-                    label: field.to_owned(),
-                    kind: Some(CompletionItemKind::FIELD),
-                    detail: Some(format!(
-                        "DialogueCharacter.{field}: {}",
-                        type_kind_label(&ty)
-                    )),
-                    documentation: Some(Documentation::String(format!(
-                        "Runtime-supplied `{field}` field of the nested dialogue Character."
-                    ))),
-                    ..CompletionItem::default()
+                arcweft_lang_sema::dialogue_view::dialogue_character_fields().map(|(field, ty)| {
+                    CompletionItem {
+                        label: field.to_owned(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        detail: Some(format!("DialogueCharacter.{field}: {}", ty.source_label())),
+                        documentation: Some(Documentation::String(format!(
+                            "Runtime-supplied `{field}` field of the nested dialogue Character."
+                        ))),
+                        ..CompletionItem::default()
+                    }
                 }),
             );
             items
@@ -385,7 +417,7 @@ fn enum_variant_completions(profile: &LspProfile) -> Vec<CompletionItem> {
         .enum_variant_sets()
         .into_iter()
         .flat_map(|(ty, variants)| {
-            let ty_label = type_kind_label(&ty);
+            let ty_label = ty.source_label();
             variants.into_iter().map(move |variant| {
                 let label = format!(".{variant}");
                 let qualified = format!("{ty_label}.{variant}");
@@ -413,20 +445,67 @@ fn dedup_completion_items(items: Vec<CompletionItem>) -> Vec<CompletionItem> {
         .collect()
 }
 
-fn type_kind_label(ty: &TypeKind) -> String {
-    ty.source_label()
-}
-
 #[cfg(test)]
 mod tests {
     use crate::documents::DocumentStore;
     use crate::positions::PositionEncoding;
-    use arcweft_runtime_host::RuntimeHostRunnerKind;
+    use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
     use arcweft_verify_lsp::LspPositionMapper;
     use arcweft_view::style::ViewPropertyKind;
     use lsp_types::{CompletionTextEdit, DidOpenTextDocumentParams, TextDocumentItem};
 
     use super::{LspProfile, completions_at, enum_variant_completions};
+
+    #[test]
+    fn bracketed_name_completion_replaces_only_the_hash_in_dialogue_text() {
+        let profile = LspProfile::default_for_runner(RuntimeHostRunnerKind::Native);
+        for (line, should_offer) in [
+            ("alice: 🌅 #", true),
+            ("alice()[🌅 # ]", true),
+            ("alice: #strong()[🌅 # ]", true),
+            ("alice: #raw()[🌅 # ]", false),
+            (r#"let s = "🌅 #""#, false),
+        ] {
+            let text = format!("flow main() {{\n    {line}\n}}\n");
+            let start = text.rfind('#').unwrap();
+            let offset = start + 1;
+            let utf16 = text[..start]
+                .rsplit_once('\n')
+                .unwrap()
+                .1
+                .encode_utf16()
+                .count();
+            let document = DocumentStore::default()
+                .open(
+                    DidOpenTextDocumentParams {
+                        text_document: TextDocumentItem {
+                            uri: "file:///interpolation.arcw".parse().unwrap(),
+                            language_id: "arcweft".to_owned(),
+                            version: 1,
+                            text,
+                        },
+                    },
+                    PositionEncoding::Utf16,
+                )
+                .unwrap();
+            let items = completions_at(
+                &profile,
+                Some(&document),
+                document.line_index().position_from_byte_offset(offset),
+            );
+            let item = items.iter().find(|item| item.label == "#[名前]");
+            assert_eq!(item.is_some(), should_offer, "{line}");
+            if let Some(item) = item {
+                let Some(CompletionTextEdit::Edit(edit)) = &item.text_edit else {
+                    panic!("missing text edit for {line}");
+                };
+                let column = u32::try_from(utf16).unwrap();
+                assert_eq!(edit.range.start, lsp_types::Position::new(1, column));
+                assert_eq!(edit.range.end, lsp_types::Position::new(1, column + 1));
+                assert_eq!(edit.new_text, "#[名前]");
+            }
+        }
+    }
 
     #[test]
     fn style_transition_completes_typed_positional_and_named_operands() {

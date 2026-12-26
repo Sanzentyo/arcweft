@@ -4,6 +4,7 @@
 //! consumes already checked identities and facts; it never reparses source,
 //! reruns name/type resolution, or falls back to the retired detached HIR.
 
+use crate::final_analysis::CheckedProjectItem;
 use std::sync::Arc;
 
 use arcweft_id::PublicId;
@@ -141,13 +142,13 @@ fn choice_entities(
                 );
             }
         }
-        let mut gotos = choice.gotos().iter().peekable();
-        for (ordinal, id) in choice.option_ids().iter().enumerate() {
+        for (ordinal, row) in choice.routes().options().iter().enumerate() {
+            let id = row.id();
             let arm = u32::try_from(ordinal)
                 .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?;
             let identity = ProjectEntityId::public(id.clone());
-            let goto = gotos.next_if(|goto| goto.arm() == arm);
-            let extra = goto.map(|goto| goto.target().semantic_id());
+            let goto = row.target();
+            let extra = goto.map(CheckedProjectItem::semantic_id);
             let kind = EntityKind::ChoiceOption;
             let hash = entity_semantic_hash(
                 id,
@@ -159,9 +160,9 @@ fn choice_entities(
             let source = choice_source(
                 module,
                 owner,
-                HirExprSourceRole::ChoiceCompactArm {
+                HirExprSourceRole::ChoiceOption {
                     arm,
-                    part: arcweft_lang_hir::source_index::HirChoiceCompactArmSourcePart::Whole,
+                    part: arcweft_lang_hir::source_index::HirChoiceOptionSourcePart::Whole,
                 },
                 id,
             )?;
@@ -185,8 +186,7 @@ fn choice_entities(
                 );
             }
             if let Some(goto) = goto {
-                let Some((CallableDeclarationKey::Flow(flow), _)) = goto.target().flow_owner()
-                else {
+                let Some((CallableDeclarationKey::Flow(flow), _)) = goto.flow_owner() else {
                     return Err(FinalSemanticAnalysisError::WrongPayloadFamily.into());
                 };
                 push_relation(

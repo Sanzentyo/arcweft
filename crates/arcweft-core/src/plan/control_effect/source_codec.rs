@@ -10,7 +10,7 @@ use super::{
 };
 use crate::plan::RuntimePlanTypeTable;
 use crate::runtime_id::RuntimePlanTypeId;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter, TaskSourceFrame};
 use std::num::NonZeroU32;
 
 const DOMAIN: &[u8] = b"arcweft.runtime.control-effect-sources.v1\0";
@@ -127,6 +127,7 @@ impl PreparedRuntimeControlSources<'_> {
         self.elements
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn materialize(
         self,
         types: &RuntimePlanTypeTable,
@@ -193,6 +194,7 @@ impl RuntimeControlEffectContractTable {
         result
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn encode_sources(
         &self,
         limits: RuntimeControlSourceLimits,
@@ -212,7 +214,7 @@ impl RuntimeControlEffectContractTable {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut reader = Reader::new(bytes, limits);
             reader.table(false)?;
             Ok(PreparedRuntimeControlSources {
@@ -270,7 +272,7 @@ impl Counts {
 
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     counts: Counts,
     length: usize,
 }
@@ -283,7 +285,7 @@ impl<'a> Writer<'a> {
     ) -> Self {
         Self {
             output,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(3)),
             counts: Counts::new(limits),
             length: 0,
         }
@@ -299,7 +301,7 @@ impl<'a> Writer<'a> {
             self.counts.limits.encoded_bytes,
         )?;
         if let Some(meter) = &mut self.meter {
-            charge(meter, bytes.len())?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);
@@ -586,15 +588,6 @@ fn limit(
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, bytes: usize) -> Result<(), RuntimeControlSourceError> {
-    meter.charge_work(
-        u64::try_from(bytes)
-            .ok()
-            .and_then(|n| n.checked_mul(3))
-            .ok_or(RuntimeControlSourceError::Arithmetic)?,
-    )?;
     Ok(())
 }
 

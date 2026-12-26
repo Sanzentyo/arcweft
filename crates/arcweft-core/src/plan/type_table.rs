@@ -241,8 +241,7 @@ impl RuntimePlanTypeTable {
             | RuntimePlanTypeProjection::Bool
             | RuntimePlanTypeProjection::Signed(_)
             | RuntimePlanTypeProjection::Unsigned(_)
-            | RuntimePlanTypeProjection::F32
-            | RuntimePlanTypeProjection::F64
+            | RuntimePlanTypeProjection::Float(_)
             | RuntimePlanTypeProjection::String
             | RuntimePlanTypeProjection::Color
             | RuntimePlanTypeProjection::Char
@@ -394,7 +393,7 @@ pub enum RuntimePlanTypeTableError {
     #[error("semantic type {semantic_identity:?} has invalid codec-use metadata: {source}")]
     CodecUse {
         semantic_identity: RuntimeSemanticTypeId,
-        source: crate::entry::schema::RuntimeCodecUseError,
+        source: Box<crate::entry::schema::RuntimeCodecUseError>,
     },
     #[error("semantic type {semantic_identity:?} has conflicting projections")]
     ConflictingProjection {
@@ -890,7 +889,7 @@ fn validate_codec_uses(
         };
         let map_error = |source| RuntimePlanTypeTableError::CodecUse {
             semantic_identity: declaration.semantic_identity,
-            source,
+            source: Box::new(source),
         };
         codec
             .validate_limits(crate::entry::RuntimeSchemaLimits::engine_default())
@@ -912,8 +911,7 @@ fn validate_codec_uses(
                     | RuntimePlanTypeProjection::Bool
                     | RuntimePlanTypeProjection::Signed(_)
                     | RuntimePlanTypeProjection::Unsigned(_)
-                    | RuntimePlanTypeProjection::F32
-                    | RuntimePlanTypeProjection::F64
+                    | RuntimePlanTypeProjection::Float(_)
                     | RuntimePlanTypeProjection::String
                     | RuntimePlanTypeProjection::Char
                     | RuntimePlanTypeProjection::Duration

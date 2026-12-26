@@ -16,16 +16,30 @@ pub enum IntRadix {
 }
 
 impl IntRadix {
-    /// Detects the radix from a numeric body such as `0xff` or `42`.
+    /// A radix digit takes precedence over suffix matching. If there is
+    /// no such digit, a complete decimal suffix can still follow zero.
     pub fn from_number_source(source: &str) -> Self {
-        if source.starts_with("0x") || source.starts_with("0X") {
-            Self::Hexadecimal
-        } else if source.starts_with("0b") || source.starts_with("0B") {
-            Self::Binary
-        } else if source.starts_with("0o") || source.starts_with("0O") {
-            Self::Octal
-        } else {
-            Self::Decimal
+        let radix = match source.as_bytes() {
+            [b'0', b'x' | b'X', ..] => Self::Hexadecimal,
+            [b'0', b'b' | b'B', ..] => Self::Binary,
+            [b'0', b'o' | b'O', ..] => Self::Octal,
+            _ => return Self::Decimal,
+        };
+        if !source
+            .as_bytes()
+            .get(2)
+            .is_some_and(|&byte| char::from(byte).is_digit(radix.base()))
+            && NumericSuffix::starts_decimal_suffix(&source[1..])
+        {
+            return Self::Decimal;
+        }
+        radix
+    }
+
+    pub(crate) const fn prefix_len(self) -> usize {
+        match self {
+            Self::Decimal => 0,
+            Self::Binary | Self::Octal | Self::Hexadecimal => 2,
         }
     }
 
@@ -96,35 +110,7 @@ impl IntSuffix {
     }
 }
 
-/// Floating-point literal width suffix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FloatSuffix {
-    F32,
-    F64,
-}
-
-impl FloatSuffix {
-    pub fn parse(source: &str) -> Option<Self> {
-        match source {
-            "f32" => Some(Self::F32),
-            "f64" => Some(Self::F64),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::F32 => "f32",
-            Self::F64 => "f64",
-        }
-    }
-}
-
-impl fmt::Display for FloatSuffix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+pub use arcweft_primitives::float::FloatFormat as FloatSuffix;
 
 /// Numeric literal suffix that carries presentation or geometry units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,6 +190,18 @@ pub enum DurationUnit {
 }
 
 impl DurationUnit {
+    fn parse(source: &str) -> Option<Self> {
+        Some(match source {
+            "ns" => Self::Nanos,
+            "us" => Self::Micros,
+            "ms" => Self::Millis,
+            "s" => Self::Seconds,
+            "min" => Self::Minutes,
+            "h" => Self::Hours,
+            _ => return None,
+        })
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Nanos => "ns",
@@ -213,6 +211,63 @@ impl DurationUnit {
             Self::Minutes => "min",
             Self::Hours => "h",
         }
+    }
+}
+
+/// The lexer and the semantic projection must agree on a complete suffix.
+/// Keep unknown text intact so the responsible literal family can diagnose it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NumericSuffix<'a> {
+    Absent,
+    Integer(IntSuffix),
+    Float(FloatSuffix),
+    Unit(UnitNumberSuffix),
+    Duration(DurationUnit),
+    Unknown(&'a str),
+}
+
+impl<'a> NumericSuffix<'a> {
+    pub(crate) fn spelling(source: &'a str) -> &'a str {
+        let bytes = source.as_bytes();
+        let end = bytes
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        &source[..end + usize::from(bytes.get(end) == Some(&b'%'))]
+    }
+
+    pub(crate) fn parse(suffix: &'a str) -> Self {
+        if suffix.is_empty() {
+            Self::Absent
+        } else if let Some(integer) = IntSuffix::parse(suffix) {
+            Self::Integer(integer)
+        } else if let Some(float) = FloatSuffix::parse(suffix) {
+            Self::Float(float)
+        } else if let Some(unit) = UnitNumberSuffix::parse(suffix) {
+            Self::Unit(unit)
+        } else if let Some(duration) = DurationUnit::parse(suffix) {
+            Self::Duration(duration)
+        } else {
+            Self::Unknown(suffix)
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'a str {
+        match self {
+            Self::Absent => "",
+            Self::Integer(kind) => kind.as_str(),
+            Self::Float(format) => format.as_str(),
+            Self::Unit(unit) => unit.as_str(),
+            Self::Duration(unit) => unit.as_str(),
+            Self::Unknown(text) => text,
+        }
+    }
+
+    pub(crate) fn starts_decimal_suffix(source: &'a str) -> bool {
+        matches!(
+            Self::parse(Self::spelling(source)),
+            Self::Float(_) | Self::Unit(_) | Self::Duration(_)
+        )
     }
 }
 

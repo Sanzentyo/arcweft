@@ -22,7 +22,7 @@ Related:
 
 The preferred detailed shape is:
 
-```arcw
+```arcw design
 character(args)[dialogue]
 with {
     line plan
@@ -31,7 +31,7 @@ with {
 
 For script-like sections, `with:` is indentation sugar for the same block:
 
-```arcw
+```arcw design
 character(args)[dialogue]
 with:
     line plan
@@ -39,7 +39,7 @@ with:
 
 For ordinary lines, the speaker itself can receive the content block:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -50,7 +50,7 @@ with:
 
 This is equivalent to the canonical detailed form:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -61,17 +61,18 @@ with:
 
 The colon form is the shortest speaker-call sugar:
 
-```arcw
+```arcw fragment portrait
 alice:
     おはよう。[p]
 with:
+    let actor = alice.stage.acquire(scope=line)
     at(0.42s):
-        alice.stage.look(smile)
+        actor.look(.smile)
 ```
 
 This is equivalent to the same canonical detailed form:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -94,19 +95,33 @@ It is realistic and useful because `alice()[...]` is only interpreted as a
 dialogue content call when `alice` has type `CharacterDialogue` or
 `Ref<Character>` and appears in flow-item position.
 
-```arcw
+```arcw fragment dialogue
 alice()[おはよう。[p]]
 ```
 
 is a dialogue call.
 
-```arcw
+```arcw design
 items[index]
 ```
 
 is normal indexing, because `items` is not a speaker.
 
-If a parser cannot decide during lossless parsing, it retains both interpretations under a `PostfixBracket` CST node. HIR preserves their typed structure and exact recovery ownership. Semantic analysis selects the unique valid interpretation using the target type and expected result; a rejected alternative does not make the selected program invalid. Required recovery in the selected interpretation or shared target still prevents compilation.
+If lossless parsing cannot decide, it retains both interpretations under a
+`PostfixBracket` CST node. HIR preserves the syntax and recovery information
+for each. Semantic analysis uses the target type and expected result to
+select the unique valid interpretation.
+
+A type annotation belongs to the interpretation that introduces it. For
+example, the text in `alice()[|value: MissingType| value]` can be a valid
+line even when the same characters cannot form a well-typed index expression.
+Tooling can still inspect the discarded annotation. Its type and resolution
+do not enter the selected program.
+
+A failure in the shared target still prevents compilation, as does recovery
+required by the selected interpretation. Cancellation and a resolver reaching
+a processing limit stop analysis. Neither establishes that the other
+interpretation is valid.
 
 ```text
 CharacterDialogue + [DialogueText] in flow item context
@@ -124,18 +139,19 @@ The formatter may expand ambiguous cases to `alice()[...]`.
 
 Both block forms are supported. `with { ... }` is canonical; `with:` is syntax sugar for an indented source block.
 
-```arcw
+```arcw design
 alice()[おはよう。[p]]
 with {
     at(0.42s) { alice.stage.look(smile) }
 }
 ```
 
-```arcw
+```arcw fragment portrait
 alice()[おはよう。[p]]
 with:
+    let actor = alice.stage.acquire(scope=line)
     at(0.42s):
-        alice.stage.look(smile)
+        actor.look(.smile)
 ```
 
 The two forms are equivalent after parsing. Project formatting controls the printed source style.
@@ -149,7 +165,7 @@ line_plan_style = "indent"   # "indent" | "brace" | "preserve"
 
 A bare block after dialogue content is not a line plan:
 
-```arcw
+```arcw design
 alice()[おはよう。[p]] {
     debug_log()
 }
@@ -163,7 +179,7 @@ The `{ ... }` above is a separate lexical scope. Use `with { ... }` when the blo
 
 The following is a concise complex line. The `alice:` head is syntax sugar for a character dialogue call, and `with:` is syntax sugar for `with { ... }`.
 
-```arcw
+```arcw design
 alice(voice=auto, look=.smile):
     今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 with:
@@ -178,7 +194,7 @@ with:
 
 It is equivalent to:
 
-```arcw
+```arcw design
 alice(voice=auto, look=.smile)[
     今日は少しだけ、|[変な夢](へんなゆめ)を見たんだ。[p]
 ]
@@ -198,7 +214,7 @@ with:
 
 A line plan may export a value with `out`. Without an explicit `out`, the line result is `()`.
 
-```arcw
+```arcw design
 let handles = alice(voice=auto)[
     聞いて。[p]
 ]
@@ -242,7 +258,7 @@ cancelled children and the applicable scoped cleanup have finished.
 
 Example with explicit cancel result:
 
-```arcw
+```arcw design
 let result = alice(voice=auto)[
     聞いて。[p]
 ]
@@ -264,7 +280,7 @@ For most visual-novel lines, cancel handlers use `continue`, `goto`, or `return 
 
 Line results can be destructured.
 
-```arcw
+```arcw design
 let (line_alice, (face0, face1, voice)) = alice(
     id=@say.opening.dream_hint,
     voice=auto,
@@ -284,7 +300,7 @@ with:
 
 `_` explicitly discards a returned value.
 
-```arcw
+```arcw design
 let (_, (face0, _, voice)) = alice(voice=auto)[
     聞いて。[p]
 ]
@@ -308,7 +324,7 @@ continuation resumes after that acknowledgement arrives.
 
 Line plans can create handles for voice, BGM, animation, stage leases, subscriptions, and scheduled cues.
 
-```arcw
+```arcw module
 pub trait ScopedHandle {
     fn drop_policy(self) -> DropPolicy
 }
@@ -348,7 +364,7 @@ An unbound stage look keeps its cue through the transition, including when
 the invocation runs in a scheduled child. A bound cue follows the receiving
 scope's normal cleanup rules.
 
-```arcw
+```arcw design
 let _ = bgm.play(@bgm.tension, scope=line, drop=fade(300ms))
 // BGM is started and then immediately dropped, so it is faded/stopped immediately.
 // LSP warns because this is probably a mistake.
@@ -356,7 +372,7 @@ let _ = bgm.play(@bgm.tension, scope=line, drop=fade(300ms))
 
 To persist BGM beyond the line, detach it or use a global scope explicitly.
 
-```arcw
+```arcw design
 let bgm_handle = alice()[始まるよ。[p]]
 with:
     let bgm = bgm.play(@bgm.tension, scope=line, drop=fade(300ms))
@@ -369,7 +385,7 @@ with:
 
 `with:` creates a lexical scope.
 
-```arcw
+```arcw design
 alice:
     聞いて。[p]
 with:
@@ -421,7 +437,7 @@ published from a partial batch.
 Characters expose object-like stage APIs. These APIs return scoped handles and
 support explicit preloading.
 
-```arcw
+```arcw design
 preload next @flow.alice_intro:
     alice.stage.prefetch(pose=normal, faces=[smile, worried], view=@view.MainDialogue)
     alice.voice_for(@say.alice_intro.001).preload()
@@ -430,7 +446,7 @@ preload next @flow.alice_intro:
 
 Within a line:
 
-```arcw
+```arcw design
 let actor = alice.stage.acquire(scope=line)
 let pose = actor.pose(normal)
 let face = actor.look(smile)
@@ -443,7 +459,7 @@ The stage subsystem owns reuse of loaded sprite atlases, expression meshes, and
 text-layout assets. Authors select the handle lifetime; they do not construct a
 generic memo cache in source.
 
-```arcw
+```arcw design
 let actor = alice.stage.acquire(scope=scene)
 ```
 
@@ -455,7 +471,7 @@ Preload declarations are hints, not hidden blocking operations. If an asset is n
 
 A line result binding may technically shadow a speaker alias:
 
-```arcw
+```arcw fragment dialogue
 let (alice, _) = alice()[おはよう。[p]] with:
     let actor = alice.stage.acquire(scope=line)
     out (actor, ())
@@ -463,7 +479,7 @@ let (alice, _) = alice()[おはよう。[p]] with:
 
 This is allowed but discouraged, because after the binding `alice` refers to the stage handle, not the speaker alias. The LSP warns by default. Prefer a distinct name:
 
-```arcw
+```arcw fragment dialogue
 let (alice_actor, _) = alice()[おはよう。[p]] with:
     let actor = alice.stage.acquire(scope=line)
     out (actor, ())
@@ -473,7 +489,7 @@ let (alice_actor, _) = alice()[おはよう。[p]] with:
 
 ## Desugaring summary
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -483,7 +499,7 @@ with:
 
 becomes conceptually:
 
-```arcw
+```arcw design
 alice()[
     おはよう。[p]
 ]
@@ -491,16 +507,17 @@ with:
     at(0.42s): alice.stage.look(smile)
 ```
 
-```arcw
+```arcw fragment portrait
 alice:
     おはよう。[p]
 with:
-    at(0.42s): alice.stage.look(smile)
+    let actor = alice.stage.acquire(scope=line)
+    at(0.42s): actor.look(.smile)
 ```
 
 also becomes the same call.
 
-```arcw
+```arcw design
 let (_, cue) = alice()[おはよう。[p]] with:
     let cue = at(0.42s): alice.stage.look(smile)
     out (line.voice_handle(), cue)

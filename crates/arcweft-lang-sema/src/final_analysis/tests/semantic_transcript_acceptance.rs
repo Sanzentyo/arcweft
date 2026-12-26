@@ -18,27 +18,16 @@ fn input_abi(
         .checked_execution_input_abi(source)
 }
 
-#[path = "semantic_transcript_acceptance/body_roots.rs"]
 mod body_roots;
-#[path = "semantic_transcript_acceptance/expression_corpus.rs"]
 mod expression_corpus;
-#[path = "semantic_transcript_acceptance/expression_inputs.rs"]
 mod expression_inputs;
-#[path = "semantic_transcript_acceptance/expression_shapes.rs"]
 mod expression_shapes;
-#[path = "semantic_transcript_acceptance/generation_invariance.rs"]
 mod generation_invariance;
-#[path = "semantic_transcript_acceptance/patterns.rs"]
 mod patterns;
-#[path = "semantic_transcript_acceptance/return_boundaries.rs"]
 mod return_boundaries;
-#[path = "semantic_transcript_acceptance/statements.rs"]
 mod statements;
-#[path = "semantic_transcript_acceptance/view_calls.rs"]
 mod view_calls;
-#[path = "semantic_transcript_acceptance/view_defaults.rs"]
 mod view_defaults;
-#[path = "semantic_transcript_acceptance/view_roots.rs"]
 mod view_roots;
 
 #[derive(Clone, Copy)]

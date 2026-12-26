@@ -3,9 +3,13 @@
 mod callable_specialization;
 mod code;
 mod program_task;
+mod resumption;
 mod structure;
 
 pub(in crate::awbc) use code::CopyProof;
+pub(in crate::awbc) use resumption::RegisterChecks;
+pub(crate) use resumption::{ResumeValidation, VerifiedResumption};
+
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::awbc) enum RetainedScopeContour {
     Executing,
@@ -13,7 +17,10 @@ pub(in crate::awbc) enum RetainedScopeContour {
 }
 pub(crate) use structure::types_compatible;
 
-use super::schema::{AWBC_ABI_VERSION, AwbcDigest, AwbcFunctionRoleError, AwbcProgram, AwbcTypeId};
+use super::schema::{
+    AWBC_ABI_VERSION, AwbcDigest, AwbcFunctionId, AwbcFunctionRoleError, AwbcProgram,
+    AwbcSignatureId, AwbcTypeId,
+};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
@@ -29,6 +36,8 @@ pub struct AwbcVerifyBudget {
     pub specialization_validation_work: u64,
     pub pattern_depth: usize,
     pub dataflow_steps: usize,
+    /// Aggregate changes to lexical scopes and retained Copy proofs, including nested nodes.
+    pub resume_proof_nodes: usize,
     pub source_span_bytes: u32,
 }
 
@@ -44,6 +53,7 @@ impl Default for AwbcVerifyBudget {
             specialization_validation_work: 16_000_000,
             pattern_depth: 64,
             dataflow_steps: 32_000_000,
+            resume_proof_nodes: 4_194_304,
             source_span_bytes: 64 * 1024 * 1024,
         }
     }
@@ -73,9 +83,59 @@ impl Default for AwbcVerifyContext<'_> {
     }
 }
 
+/// Contract violation in an Option/Result context intrinsic or its lazy callback.
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum AwbcContextIntrinsicError {
+    #[error("missing result destination")]
+    MissingDestination,
+    #[error("missing signature")]
+    MissingSignature,
+    #[error("expected receiver and message, found {actual} inputs")]
+    Arguments { actual: usize },
+    #[error("the intrinsic must be effect-free")]
+    Effects,
+    #[error("expected a context message or pure zero-argument callback, found {ty:?}")]
+    Message { ty: AwbcTypeId },
+    #[error("callback body {function:?} does not exist")]
+    MissingBody { function: AwbcFunctionId },
+    #[error("callback body {function:?} must be effect-free")]
+    BodyEffects { function: AwbcFunctionId },
+    #[error("callback body {function:?} may suspend")]
+    BodyMaySuspend { function: AwbcFunctionId },
+    #[error("expected an Option or Result receiver, found {ty:?}")]
+    Receiver { ty: AwbcTypeId },
+    #[error("expected a Result with the receiver item and an ArcError cause, found {ty:?}")]
+    Result { ty: Option<AwbcTypeId> },
+}
+
 /// Stable semantic verification diagnostics.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum AwbcVerifyError {
+    #[error(
+        "instruction {instruction} cannot copy register {register:?} without proof that its value is unrestricted"
+    )]
+    CopyWithoutProof {
+        instruction: usize,
+        register: crate::awbc::schema::AwbcRegisterId,
+    },
+    #[error(
+        "external intrinsic {intrinsic} expands to {width:?} operands, but signature {signature:?} expects {expected}"
+    )]
+    ExternalOperandLayout {
+        intrinsic: usize,
+        signature: AwbcSignatureId,
+        expected: usize,
+        width: Option<usize>,
+    },
+    #[error(
+        "invalid AWBC context intrinsic at instruction {instruction}, signature {signature:?}: {source}"
+    )]
+    ContextIntrinsic {
+        instruction: usize,
+        signature: AwbcSignatureId,
+        #[source]
+        source: AwbcContextIntrinsicError,
+    },
     #[error("unsupported AWBC ABI version {actual}; expected {expected}")]
     UnsupportedAbi { actual: u32, expected: u32 },
     #[error("AWBC requires runtime ABI {required}, but runtime provides {actual}")]
@@ -243,7 +303,7 @@ impl AwbcProgram {
         budget: AwbcVerifyBudget,
         context: AwbcVerifyContext<'_>,
     ) -> Result<(), AwbcVerifyError> {
-        structure::verify_program(self, budget, context)
+        structure::verify_program(self, budget, context, None)
     }
 
     /// Reports whether every value admitted by an AWBC runtime type can be copied.
@@ -254,124 +314,5 @@ impl AwbcProgram {
     #[must_use]
     pub fn runtime_type_permits_copy(&self, ty: AwbcTypeId) -> bool {
         code::runtime_type_permits_copy(self, ty, 0)
-    }
-
-    /// Validates saved scope stacks at their exact resume coordinates through
-    /// the same control-flow transfer rules used to admit the executable.
-    pub(crate) fn verify_scope_stacks<'a, V: 'a, G: 'a>(
-        &self,
-        stacks: impl IntoIterator<
-            Item = (
-                super::fiber::FiberCursor,
-                &'a [super::fiber::FiberScope<V, G>],
-            ),
-        >,
-    ) -> Result<(), AwbcVerifyError> {
-        self.verify_retained_scope_stacks(stacks, RetainedScopeContour::Executing)
-    }
-
-    pub(in crate::awbc) fn verify_retained_scope_stacks<'a, V: 'a, G: 'a>(
-        &self,
-        stacks: impl IntoIterator<
-            Item = (
-                super::fiber::FiberCursor,
-                &'a [super::fiber::FiberScope<V, G>],
-            ),
-        >,
-        contour: RetainedScopeContour,
-    ) -> Result<(), AwbcVerifyError> {
-        let stacks = stacks
-            .into_iter()
-            .filter(|(cursor, scopes)| {
-                !scopes.is_empty()
-                    || self
-                        .functions
-                        .get(cursor.function.index())
-                        .and_then(|function| self.frame_layouts.get(function.frame_layout.index()))
-                        .is_none_or(|layout| !layout.scopes.is_empty())
-            })
-            .collect::<Vec<_>>();
-        // A frame with no declared scopes has one possible scope stack: empty.
-        // Its ordinary cursor and frame admission are checked by the caller.
-        if stacks.is_empty() {
-            return Ok(());
-        }
-        let verifier = structure::prepare_verifier(
-            self,
-            AwbcVerifyBudget::default(),
-            AwbcVerifyContext {
-                require_entrypoint: false,
-                supported_feature_bits: self.header.feature_bits,
-                ..AwbcVerifyContext::default()
-            },
-        )?;
-        for (cursor, scopes) in stacks {
-            let expected = code::resume_requirements_at(
-                &verifier,
-                cursor.function.index(),
-                cursor.block.index(),
-                cursor.instruction_offset,
-            )?;
-            let matches = expected
-                .scopes
-                .iter()
-                .copied()
-                .take(if contour == RetainedScopeContour::Unwinding {
-                    scopes.len()
-                } else {
-                    usize::MAX
-                })
-                .eq(scopes.iter().map(|scope| scope.id));
-            if !matches {
-                return Err(AwbcVerifyError::InvalidInvariant {
-                    at: "saved scope stack".to_owned(),
-                    message: "saved lexical scopes do not match the selected resume coordinate"
-                        .to_owned(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Replays the original verifier lattice at the exact stopped coordinate.
-    /// Only value-dependent carrier proofs need an additional retained check.
-    pub(in crate::awbc) fn copy_proofs_at(
-        &self,
-        cursor: super::fiber::FiberCursor,
-    ) -> Result<Vec<(super::schema::AwbcRegisterId, CopyProof)>, AwbcVerifyError> {
-        let layout = self
-            .functions
-            .get(cursor.function.index())
-            .and_then(|function| self.frame_layouts.get(function.frame_layout.index()))
-            .ok_or_else(|| AwbcVerifyError::InvalidInvariant {
-                at: "frame ownership admission".to_owned(),
-                message: "original function or frame layout is absent".to_owned(),
-            })?;
-        // The caller has authenticated the cursor and frame header. Static
-        // Copy slots already receive their complete guarantee from original
-        // type admission; only value-dependent carriers require dataflow.
-        if layout
-            .slots
-            .iter()
-            .all(|slot| self.runtime_type_permits_copy(slot.ty))
-        {
-            return Ok(Vec::new());
-        }
-        let verifier = structure::prepare_verifier(
-            self,
-            AwbcVerifyBudget::default(),
-            AwbcVerifyContext {
-                require_entrypoint: false,
-                supported_feature_bits: self.header.feature_bits,
-                ..AwbcVerifyContext::default()
-            },
-        )?;
-        Ok(code::resume_requirements_at(
-            &verifier,
-            cursor.function.index(),
-            cursor.block.index(),
-            cursor.instruction_offset,
-        )?
-        .copy_proofs)
     }
 }

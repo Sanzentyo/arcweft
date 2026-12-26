@@ -2,7 +2,7 @@ use super::*;
 use crate::callable::{CallableName, CallableParameterPresence, CallablePath};
 use crate::types::{
     CompileTimeScalarKind, EntityKind, GenericParameterOwnerId, GenericTypeParameterId,
-    LanguageIntrinsicGenericOwner, StandardMapFamily, TypeKind,
+    LanguageIntrinsicGenericOwner, StandardTransform, TypeKind,
 };
 use arcweft_data::DataFormat;
 use std::collections::BTreeSet;
@@ -359,53 +359,45 @@ fn data_standard_callables_publish_only_the_typed_contracts() {
 }
 
 #[test]
-fn standard_map_publishes_only_eager_families_from_one_typed_inventory() {
+fn standard_transforms_publish_only_eager_families_with_distinct_receiver_slots() {
+    use crate::types::TransformOperation;
     let environment = TypeCheckEnv::standard();
-    let map = CallablePath::try_new(vec![CallableName::try_new("map").unwrap()]).unwrap();
-    let rows = environment
-        .standard_functions()
-        .iter()
-        .filter(|function| function.path == map)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rows.len(), StandardMapFamily::PUBLISHED.len());
-    assert_eq!(
-        rows.iter()
-            .map(|row| match row.schema.validator() {
-                crate::callable::CallableValidator::StandardMap(family) => *family,
-                validator => panic!("map row has a foreign validator: {validator:?}"),
-            })
-            .collect::<Vec<_>>(),
-        StandardMapFamily::PUBLISHED
-    );
-    assert!(rows.iter().all(|row| {
-        let crate::callable::CallableValidator::StandardMap(family) = row.schema.validator() else {
-            return false;
-        };
-        row.overload == family.overload()
-            && row.schema.extension_receiver()
-                == Some(crate::callable::CallableExtensionReceiver::new(
-                    crate::callable::CallableGroupIndex::try_from_usize(1).expect("second group"),
-                    crate::callable::CallableParameterIndex::try_from_usize(0)
-                        .expect("first parameter"),
-                ))
-    }));
-    assert!(
-        rows.iter().all(|row| !matches!(
-            row.schema.validator(),
-            crate::callable::CallableValidator::StandardMap(
-                StandardMapFamily::Need | StandardMapFamily::Parser | StandardMapFamily::Stream
-            )
-        )),
-        "producer/parser map families must stay unpublished until their runtime owners exist"
-    );
-    assert!(
-        environment
-            .standard_methods()
+    for op in [TransformOperation::Map, TransformOperation::Filter] {
+        let path = CallablePath::try_new(vec![CallableName::try_new(op.name()).unwrap()]).unwrap();
+        let families = environment
+            .standard_functions()
             .iter()
-            .all(|method| method.member.as_str() != "map"),
-        "dot map lookup is derived from the explicit receiver row, not a shadow method"
-    );
+            .filter(|row| row.path == path)
+            .map(|row| {
+                let crate::callable::CallableValidator::StandardTransform(family) =
+                    row.schema.validator()
+                else {
+                    panic!("unexpected {op:?} validator");
+                };
+                assert_eq!(row.overload, family.overload());
+                assert_eq!(
+                    row.schema.extension_receiver(),
+                    Some(crate::callable::CallableExtensionReceiver::new(
+                        crate::callable::CallableGroupIndex::try_from_usize(1).unwrap(),
+                        crate::callable::CallableParameterIndex::try_from_usize(0).unwrap(),
+                    ))
+                );
+                *family
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            families.len(),
+            match op {
+                TransformOperation::Map => 6,
+                TransformOperation::Filter => 4,
+            }
+        );
+        assert!(
+            families
+                .into_iter()
+                .eq(StandardTransform::published().filter(|f| f.operation() == op))
+        );
+    }
 }
 
 #[test]
@@ -496,27 +488,33 @@ fn data_value_and_error_enums_keep_the_complete_ordered_payload_algebra() {
             .map(|variant| variant.name())
             .collect::<Vec<_>>(),
         [
-            "Unit", "Bool", "I128", "U128", "F32", "F64", "String", "Char", "Bytes", "Option",
-            "Seq", "Tuple", "Map", "Record", "Enum",
+            "Unit", "Bool", "I128", "U128", "F16", "BF16", "F128", "F32", "F64", "String", "Char",
+            "Bytes", "Option", "Seq", "Tuple", "Map", "Record", "Enum",
         ]
     );
-    assert_eq!(
-        data_value.variants()[0].payload(),
-        &EnumVariantPayload::Unit
-    );
-    assert_eq!(
-        data_value.variants()[1].payload(),
-        &EnumVariantPayload::Tuple(vec![TypeKind::Bool])
-    );
-    assert_eq!(
-        data_value.variants()[2].payload(),
-        &EnumVariantPayload::Tuple(vec![TypeKind::I128])
-    );
-    assert_eq!(
-        data_value.variants()[3].payload(),
-        &EnumVariantPayload::Tuple(vec![TypeKind::U128])
-    );
-    let EnumVariantPayload::Record(map_fields) = data_value.variants()[12].payload() else {
+    let payload = |name: &str| {
+        data_value
+            .variants()
+            .iter()
+            .find(|variant| variant.name() == name)
+            .unwrap()
+            .payload()
+    };
+    assert_eq!(payload("Unit"), &EnumVariantPayload::Unit);
+    for (name, ty) in [
+        ("Bool", TypeKind::Bool),
+        ("I128", TypeKind::I128),
+        ("U128", TypeKind::U128),
+    ] {
+        assert_eq!(payload(name), &EnumVariantPayload::Tuple(vec![ty]));
+    }
+    for format in arcweft_primitives::float::FloatFormat::ALL {
+        assert_eq!(
+            payload(&format.as_str().to_ascii_uppercase()),
+            &EnumVariantPayload::Tuple(vec![TypeKind::Float(format)])
+        );
+    }
+    let EnumVariantPayload::Record(map_fields) = payload("Map") else {
         panic!("DataValue::Map preserves its map kind and typed entries");
     };
     assert_eq!(map_fields[0].name(), "kind");

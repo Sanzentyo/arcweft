@@ -57,7 +57,8 @@ pub struct ReplBindingRecord {
 }
 
 #[derive(Default)]
-pub(crate) struct ReplBindingProjection {
+pub(crate) struct ReplCellProjection {
+    pub(crate) expression: Option<arcweft_lang_hir::identity::ExprId>,
     pub(crate) snapshots: Vec<ReplBindingRecord>,
     pub(crate) unsupported: Vec<String>,
 }
@@ -87,14 +88,15 @@ impl ReplBindingRecord {
     }
 }
 
-pub(crate) fn committed_bindings(
-    cell_id: ReplCellId,
+pub(crate) fn project_cell(
+    cell: &crate::source::ParsedReplCell,
     project: &HirProject,
     analysis: &FinalSemanticAnalysis,
-    document: &SourceDocument,
-    controller_name: &str,
-    cell_source: SourceRange,
-) -> Result<ReplBindingProjection, String> {
+) -> Result<ReplCellProjection, String> {
+    let cell_id = cell.id;
+    let document = cell.parsed_source.document();
+    let controller_name = cell.synthetic_controller_name.as_str();
+    let cell_source = cell.source_map.range();
     let module = project
         .view()
         .modules()
@@ -119,10 +121,44 @@ pub(crate) fn committed_bindings(
         })
         .ok_or_else(|| "compiled REPL project omitted its synthetic controller".to_owned())?;
     let HirFunctionBody::Block { statements, .. } = function.body() else {
-        return Ok(ReplBindingProjection::default());
+        return Ok(ReplCellProjection::default());
     };
 
-    let mut bindings = ReplBindingProjection::default();
+    let mut bindings = ReplCellProjection::default();
+    if cell.kind == crate::ReplCellKind::Expression {
+        // The expression cell contributes one direct wildcard let after
+        // the live prelude. Its initializer is the entire user expression.
+        let last = statements
+            .last()
+            .ok_or("expression cell omitted its binding")?;
+        let statement = module
+            .resolve_stmt(*last)
+            .map_err(|error| error.to_string())?;
+        let HirStmtKind::Let {
+            initializer,
+            locals,
+            ..
+        } = statement.kind()
+        else {
+            return Err("expression cell did not produce an initializer".to_owned());
+        };
+        let range = source_span(
+            module,
+            document,
+            HirSourceQuery::Expr {
+                owner: *initializer,
+                role: HirExprSourceRole::Whole,
+            },
+        )?;
+        if !locals.is_empty()
+            || range.start() < cell_source.start()
+            || range.end() > cell_source.end()
+        {
+            return Err("expression cell escaped its input".to_owned());
+        }
+        bindings.expression = Some(*initializer);
+        return Ok(bindings);
+    }
     for &statement_id in statements {
         let statement_span = source_span(
             module,

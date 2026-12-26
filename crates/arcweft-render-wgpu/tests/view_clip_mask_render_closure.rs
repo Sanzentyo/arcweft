@@ -195,17 +195,15 @@ fn mask_sampling_resolves_size_position_repeat_and_channel() {
     let plan = ViewMaskChainPlan::from_masks(&masks, ViewMaskChannel::Luminance);
     let sampling = plan.passes()[0]
         .sampling_plan(
-            ViewTextureExtent::new(200, 100),
-            ViewTextureExtent::new(16, 16),
+            HitRect::new(13.25, 18.75, 200.0, 100.0),
+            Some(ViewTextureExtent::new(16, 16)),
         )
         .expect("mask sampling resolves");
 
     assert_near_pair(sampling.tile_size_px, [100.0, 20.0]);
-    assert_near_pair(sampling.tile_origin_px, [100.0, 40.0]);
+    assert_near_pair(sampling.tile_origin_px, [113.25, 58.75]);
     assert_eq!(sampling.repeat_mode_x, ViewMaskAxisRepeat::Repeat);
     assert_eq!(sampling.repeat_mode_y, ViewMaskAxisRepeat::NoRepeat);
-    assert!(sampling.repeat_x);
-    assert!(!sampling.repeat_y);
     assert_eq!(plan.passes()[0].channel, ViewMaskChannel::Luminance);
 }
 
@@ -223,8 +221,8 @@ fn mask_repeat_space_and_round_resolve_tile_distribution() {
     let plan = ViewMaskChainPlan::from_masks(&[space], ViewMaskChannel::Alpha);
     let sampling = plan.passes()[0]
         .sampling_plan(
-            ViewTextureExtent::new(100, 60),
-            ViewTextureExtent::new(10, 10),
+            HitRect::new(0.0, 0.0, 100.0, 60.0),
+            Some(ViewTextureExtent::new(10, 10)),
         )
         .expect("space repeat resolves");
     assert_eq!(sampling.repeat_mode_x, ViewMaskAxisRepeat::Space);
@@ -243,8 +241,8 @@ fn mask_repeat_space_and_round_resolve_tile_distribution() {
     let plan = ViewMaskChainPlan::from_masks(&[round], ViewMaskChannel::Alpha);
     let sampling = plan.passes()[0]
         .sampling_plan(
-            ViewTextureExtent::new(100, 60),
-            ViewTextureExtent::new(10, 10),
+            HitRect::new(0.0, 0.0, 100.0, 60.0),
+            Some(ViewTextureExtent::new(10, 10)),
         )
         .expect("round repeat resolves");
     assert_eq!(sampling.repeat_mode_x, ViewMaskAxisRepeat::Round);
@@ -285,10 +283,7 @@ fn element_mask_is_structured_capture_diagnostic() {
     assert_eq!(plan.unsupported_count(), 1);
     assert_eq!(
         plan.passes()[0]
-            .sampling_plan(
-                ViewTextureExtent::new(64, 64),
-                ViewTextureExtent::new(64, 64)
-            )
+            .sampling_plan(HitRect::new(0.0, 0.0, 64.0, 64.0), None)
             .expect_err("element mask needs capture resource"),
         ViewMaskPlanError::ElementMaskCaptureUnavailable {
             element_id: "speaker-portrait".into(),

@@ -221,7 +221,14 @@ impl<'a> Cursor<'a> {
         let tag = self.byte()?;
         let start = self.offset;
         let children = match tag {
-            1..=18 | 31..=33 | 35 | 38 => 0,
+            1..=14 | 17..=18 | 31..=33 | 35 | 38 => 0,
+            15 => {
+                self.tag(
+                    "float format",
+                    arcweft_primitives::float::FloatFormat::from_semantic_tag,
+                )?;
+                0
+            }
             34 => {
                 let tag = self.byte()?;
                 if tag == crate::value::RuntimeEntityReferenceType::<()>::CHARACTER_LOOK_TAG {
@@ -384,8 +391,10 @@ impl Node<'_> {
             12 => S::U64,
             13 => S::U128,
             14 => S::USize,
-            15 => S::F32,
-            16 => S::F64,
+            15 => S::Float(reader.tag(
+                "float format",
+                arcweft_primitives::float::FloatFormat::from_semantic_tag,
+            )?),
             17 => S::String,
             18 => S::Char,
             19 => S::Bytes {

@@ -38,29 +38,7 @@ impl<'a> RuntimeSequenceView<'a> {
                 return "record_columns";
             }
         };
-        match dense {
-            Kind::Units => "units",
-            Kind::I8 => "i8",
-            Kind::I16 => "i16",
-            Kind::I32 => "i32",
-            Kind::I64 => "i64",
-            Kind::I128 => "i128",
-            Kind::ISize => "isize",
-            Kind::U8 => "u8",
-            Kind::U16 => "u16",
-            Kind::U32 => "u32",
-            Kind::U64 => "u64",
-            Kind::U128 => "u128",
-            Kind::USize => "usize",
-            Kind::F32 => "f32",
-            Kind::F64 => "f64",
-            Kind::Bool => "bool",
-            Kind::Bytes => "bytes",
-            Kind::Chars => "chars",
-            Kind::Durations => "durations",
-            Kind::Strings => "strings",
-            Kind::EntityRefs => "entity_refs",
-        }
+        dense.label()
     }
     pub(crate) fn all(self, mut predicate: impl FnMut(RuntimeValueView<'a>) -> bool) -> bool {
         self.len().is_ok_and(|length| {

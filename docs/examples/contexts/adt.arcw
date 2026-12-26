@@ -1,0 +1,14 @@
+pub enum Route {
+    Opening,
+    AliceIntro { from_choice: Ref<ChoiceOption> },
+    BadEnd(BadEndReason),
+}
+
+pub enum BadEndReason {
+    SilentTooLong,
+    FailedTruckGame { score: i32 },
+}
+
+fn bad_end_title(reason: BadEndReason) -> String { "Bad End" }
+
+// @example

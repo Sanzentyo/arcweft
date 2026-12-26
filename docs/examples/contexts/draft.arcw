@@ -1,0 +1,9 @@
+pub character alice { display = "Alice" }
+fn mark_important() -> Unit { () }
+flow opening() {
+    let player_name = "光"
+    let smile = "smile"
+    let worried = "worried"
+    let blink = "blink"
+    // @example
+}

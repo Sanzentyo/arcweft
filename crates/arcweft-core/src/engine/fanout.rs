@@ -1,9 +1,12 @@
 //! Bounded Program fanout executes the worker owned by its original Source.
 
+use super::thread::ProgramTaskPreparationError;
 use super::{AwaitManyInFlight, Engine, FlowFiberStatus, WaitingManyStatus};
 use crate::engine::code_cursor::NativeSourceOperation;
 use crate::plan::{FlowOp, RuntimeFlowBodyRole, RuntimeProgramTaskBody};
-use crate::task::{NeedProducerInstance, RuntimeNeedProducerState, RuntimeTaskTemplateArguments};
+use crate::task::{
+    RuntimeNeedProducerState, RuntimeTaskProducerSourceError, RuntimeTaskTemplateArguments,
+};
 use crate::value::{
     AwbcRuntimeValueSnapshotError, RuntimePayload, RuntimeRetainedValueAdmission,
     RuntimeStoredValue, RuntimeValue,
@@ -63,10 +66,9 @@ impl ProgramFanoutState {
     pub(super) fn snapshot_with_admitted_values(
         &self,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<ProgramFanoutRollbackImage, String> {
+    ) -> Result<ProgramFanoutRollbackImage, AwbcRuntimeValueSnapshotError> {
         let value = |value: &RuntimeValue| {
             crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value, owner)
-                .map_err(|error| error.to_string())
         };
         Ok(ProgramFanoutRollbackImage {
             source: self.source.clone(),
@@ -74,8 +76,7 @@ impl ProgramFanoutState {
             base: crate::task::RuntimeNeedHandleSaveSnapshot::from_live_admitted(
                 &self.base,
                 Some(owner),
-            )
-            .map_err(|error| error.to_string())?,
+            )?,
             limit: self.limit,
             next_index: self.next_index,
             items: self
@@ -93,11 +94,10 @@ impl ProgramFanoutState {
                         handle: crate::task::RuntimeNeedHandleSaveSnapshot::from_live_admitted(
                             &flight.handle,
                             Some(owner),
-                        )
-                        .map_err(|error| error.to_string())?,
+                        )?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             results: self
                 .results
                 .iter()
@@ -114,19 +114,14 @@ impl ProgramFanoutState {
     pub(super) fn from_image_with_admitted_values(
         image: ProgramFanoutRollbackImage,
         owner: &crate::task::RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let value = |value: crate::value::AwbcRuntimeValueSnapshot| {
-            value
-                .into_admitted_runtime_value(owner)
-                .map_err(|error| error.to_string())
+            value.into_admitted_runtime_value(owner)
         };
         Ok(Self {
             source: image.source,
             context: image.context,
-            base: image
-                .base
-                .into_live_admitted(owner)
-                .map_err(|error| error.to_string())?,
+            base: image.base.into_live_admitted(owner)?,
             limit: image.limit,
             next_index: image.next_index,
             items: image
@@ -141,13 +136,10 @@ impl ProgramFanoutState {
                     Ok(AwaitManyInFlight {
                         index: flight.index,
                         observed_through: flight.observed_through,
-                        handle: flight
-                            .handle
-                            .into_live_admitted(owner)
-                            .map_err(|error| error.to_string())?,
+                        handle: flight.handle.into_live_admitted(owner)?,
                     })
                 })
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, AwbcRuntimeValueSnapshotError>>()?,
             results: image
                 .results
                 .into_iter()
@@ -183,13 +175,13 @@ fn original_fanout<'a>(
         &'a crate::task::NeedProducerDefinition,
         &'a crate::plan::RuntimeProgramFanout,
     ),
-    String,
+    ProgramTaskPreparationError,
 > {
     let Some(FlowOp::ProgramTask { template, .. }) = source.operation(plan) else {
-        return Err("Program fanout lost its original ProgramTask operation".into());
+        return Err(ProgramTaskPreparationError::FanoutSource);
     };
     let RuntimeProgramTaskBody::Fanout(fanout) = &template.body else {
-        return Err("Program fanout requires its original Fanout kernel".into());
+        return Err(ProgramTaskPreparationError::FanoutSource);
     };
     Ok((&template.producer, fanout))
 }
@@ -204,65 +196,58 @@ impl Engine {
         let prepare = (|| {
             let (producer, fanout) = original_fanout(&source, &self.plan)?;
             let super::FlowFiberLaunch::Program { task, .. } = &self.fiber.launch else {
-                return Err("Program fanout requires an accepted Program launch".into());
+                return Err(ProgramTaskPreparationError::FanoutLaunch);
             };
             let launch = self
                 .program_task_launch(*task)
-                .ok_or("Program fanout has no executing launch")?;
+                .ok_or(ProgramTaskPreparationError::FanoutLaunch)?;
             if self.plan.task_plan(&producer.plan).map(|row| row.key())
                 != Some(launch.source().task_plan().key())
             {
-                return Err("Program fanout belongs to a different accepted launch".into());
+                return Err(ProgramTaskPreparationError::FanoutLaunch);
             }
             let limit = match self.fiber.frame.env.get(fanout.limit) {
                 Some(RuntimeValue::UInt(crate::value::RuntimeUInt::U32(limit))) if *limit != 0 => {
                     *limit
                 }
-                _ => return Err("Program fanout limit must be a positive u32".into()),
+                _ => return Err(RuntimeTaskProducerSourceError::FanoutLimit.into()),
             };
             let Some(RuntimeValue::Seq(items)) = self.fiber.frame.env.get(fanout.source) else {
-                return Err("Program fanout source must be its owned collection".into());
+                return Err(ProgramTaskPreparationError::FanoutSequence);
             };
             let count = items.len();
-            u32::try_from(count).map_err(|_| "Program fanout source exceeds u32 positions")?;
+            u32::try_from(count)
+                .map_err(|_| RuntimeTaskProducerSourceError::SourceCount { actual: count })?;
             let mut admission = RuntimeRetainedValueAdmission::for_program(
                 launch.source().program_owner(),
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             );
-            admission
-                .validate_metadata_collection(count)
-                .map_err(|error| error.to_string())?;
-            admission
-                .validate_metadata_collection(count)
-                .map_err(|error| error.to_string())?;
-            admission
-                .validate_metadata_collection((limit as usize).min(count))
-                .map_err(|error| error.to_string())?;
+            // Items and results are separate retained collections.
+            admission.validate_metadata_collection(count)?;
+            admission.validate_metadata_collection(count)?;
+            admission.validate_metadata_collection((limit as usize).min(count))?;
             for capture in &fanout.worker.captures {
                 if capture.local == fanout.item {
                     continue;
                 }
-                let value = self.fiber.frame.env.get(capture.local).ok_or_else(|| {
-                    format!("Program fanout capture {} is uninitialized", capture.local)
-                })?;
+                let value = self
+                    .fiber
+                    .frame
+                    .env
+                    .get(capture.local)
+                    .ok_or(ProgramTaskPreparationError::UnknownCapture(capture.local))?;
                 if count > 1 {
-                    admission
-                        .validate_borrowed(value.borrowed_value())
-                        .map_err(|error| error.to_string())?;
+                    admission.validate_borrowed(value.borrowed_value())?;
                     if !value.ownership().permits_copy() {
-                        return Err(format!(
-                            "Program fanout repeats an affine capture {}",
-                            capture.local
-                        ));
+                        return Err(AwbcRuntimeValueSnapshotError::AffineValue.into());
                     }
                 }
             }
             let base = crate::task::RuntimeNeedHandle::try_from_accepted_launch(
                 launch.spec().clone(),
                 launch.handle(),
-            )
-            .map_err(|error| error.to_string())?;
-            Ok::<_, String>((fanout.source, limit, count, base))
+            )?;
+            Ok::<_, ProgramTaskPreparationError>((fanout.source, limit, count, base))
         })();
         let (local, limit, count, base) = match prepare {
             Ok(prepared) => prepared,
@@ -392,30 +377,25 @@ impl Engine {
         &mut self,
         state: &mut ProgramFanoutState,
         output: &mut crate::step::RuntimeStepOutput,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProgramTaskPreparationError> {
         let plan = Arc::clone(&self.plan);
         let (_, fanout) = original_fanout(&state.source, &plan)?;
         let producer = &fanout.worker.producer;
         let index = state.next_index;
         let item = state.items[index]
             .as_ref()
-            .ok_or("Program fanout item was already moved")?;
+            .ok_or(ProgramTaskPreparationError::MovedItem { index })?;
         let program = crate::plan::task_source::RuntimeTaskSourceProgram::native(plan.clone());
         let mut admission = RuntimeRetainedValueAdmission::for_program(
             program.program_owner(),
             crate::entry::RuntimeSchemaLimits::engine_default(),
         );
         let limits = crate::plan::RuntimeTaskPlanSealLimits::default();
-        let mut meter = admission
-            .task_source_meter(limits)
-            .map_err(|error| error.to_string())?;
+        let mut meter = admission.task_source_meter(limits)?;
         let source = program
             .original()
-            .task_source(&producer.plan, limits, &mut meter)
-            .map_err(|error| error.to_string())?;
-        admission
-            .validate_metadata_collection(fanout.worker.captures.len())
-            .map_err(|error| error.to_string())?;
+            .task_source(&producer.plan, limits, &mut meter)?;
+        admission.validate_metadata_collection(fanout.worker.captures.len())?;
         let values = fanout
             .worker
             .captures
@@ -428,48 +408,23 @@ impl Engine {
                         .frame
                         .env
                         .get(capture.local)
-                        .ok_or("Program fanout capture is uninitialized")
+                        .ok_or(ProgramTaskPreparationError::UnknownCapture(capture.local))
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let checked = source
-            .template_producer_spec(
-                &program,
-                RuntimeTaskTemplateArguments::FanoutProgramWorker {
-                    captures: &values,
-                    index: index as u32,
-                },
-                state.context.instantiation(),
-                &mut admission,
-            )
-            .map_err(|error| error.to_string())?;
-        admission
-            .validate_metadata_string(&producer.debug_label)
-            .map_err(|error| error.to_string())?;
-        admission
-            .validate_metadata(&checked.source().assertion())
-            .map_err(|error| error.to_string())?;
-        let spec = crate::task::TaskSpec {
-            generation: self.generation,
-            producer: NeedProducerInstance::try_from(&checked)
-                .map_err(|error| error.to_string())?,
-            class: producer.class.clone(),
-            priority: producer.priority,
-            cancel_scope: producer.cancel_scope.clone(),
-            policy: producer.policy,
-            outcome: producer.outcome(),
-            request: crate::task::TaskRequest::Program(checked.source().clone()),
-            debug_label: producer.debug_label.clone(),
-        };
-        let body = self
-            .original_body_range(&state.source, RuntimeFlowBodyRole::Body)
-            .map_err(|error| error.to_string())?;
-        let pending = self
-            .prepare_task_root_work(body, false)
-            .map_err(|error| error.to_string())?;
-        let (mut child, next_id) = self
-            .prepare_child_fiber(pending, &[])
-            .map_err(|error| error.to_string())?;
+        let spec = source.program_task_spec(
+            &program,
+            self.generation,
+            RuntimeTaskTemplateArguments::FanoutProgramWorker {
+                captures: &values,
+                index: index as u32,
+            },
+            state.context.instantiation(),
+            &mut admission,
+        )?;
+        let body = self.original_body_range(&state.source, RuntimeFlowBodyRole::Body)?;
+        let pending = self.prepare_task_root_work(body, false)?;
+        let (mut child, next_id) = self.prepare_child_fiber(pending, &[])?;
         let last = index + 1 == state.items.len();
         let transfers: Vec<_> = fanout
             .worker
@@ -485,27 +440,21 @@ impl Engine {
                 },
             })
             .collect();
-        self.child_fibers
-            .try_reserve(1)
-            .map_err(|error| error.to_string())?;
-        let captured = self
-            .fiber
-            .frame
-            .env
-            .prepare_local_captures(
-                transfers
-                    .iter()
-                    .map(|capture| (capture.local, capture.mode)),
-            )
-            .map_err(|error| error.to_string())?;
-        let (receipt, launch, handle) = self
-            .need_producers
-            .ensure_program_task_with_binding(spec, |receipt| {
-                Ok::<_, super::thread::ProgramTaskPreparationError>(
-                    crate::task::RuntimeNeedHandle::try_from(receipt.clone())?,
-                )
-            })
-            .map_err(|error| error.to_string())?;
+        self.child_fibers.try_reserve(1)?;
+        state.in_flight.try_reserve(1)?;
+        output.requests.tasks.try_reserve(1)?;
+        let captured = self.fiber.frame.env.prepare_local_captures(
+            transfers
+                .iter()
+                .map(|capture| (capture.local, capture.mode)),
+        )?;
+        let (receipt, launch, handle) =
+            self.need_producers
+                .ensure_program_task_with_binding(spec, |receipt| {
+                    Ok::<_, ProgramTaskPreparationError>(crate::task::RuntimeNeedHandle::try_from(
+                        receipt.clone(),
+                    )?)
+                })?;
         child.frame.env = captured.commit();
         child
             .frame

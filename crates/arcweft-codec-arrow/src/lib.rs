@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use arcweft_data::{
     Bytes, Codec, DataError, DataErrorKind, DecodeBudget, DecodeOptions, EncodeOptions, FieldShape,
-    FormatId, Number, RecordPolicy, Result, ShapeAccess, ShapeRef, TypeShape, Value,
+    FloatFormat, FormatId, Number, RecordPolicy, Result, ShapeAccess, ShapeRef, TypeShape, Value,
 };
 use arrow::array::{
-    Array, ArrayRef, BinaryArray, BooleanArray, Float32Array, Float64Array, Int64Array, NullArray,
-    StringArray, UInt64Array,
+    Array, ArrayRef, BinaryArray, BooleanArray, FixedSizeBinaryArray, FixedSizeBinaryBuilder,
+    Float16Array, Float32Array, Float64Array, Int64Array, NullArray, StringArray, UInt64Array,
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -29,11 +29,11 @@ pub struct ParquetCodec;
 
 impl Codec for ArrowIpcCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("arrow-ipc")
+        FormatId::new(arcweft_data::DataFormat::ArrowIpc.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/vnd.apache.arrow.file", "application/x-arrow"]
+        arcweft_data::DataFormat::ArrowIpc.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -86,11 +86,11 @@ impl Codec for ArrowIpcCodec {
 
 impl Codec for ParquetCodec {
     fn id(&self) -> FormatId {
-        FormatId::new("parquet")
+        FormatId::new(arcweft_data::DataFormat::Parquet.id())
     }
 
     fn media_types(&self) -> &'static [&'static str] {
-        &["application/vnd.apache.parquet", "application/x-parquet"]
+        arcweft_data::DataFormat::Parquet.media_types()
     }
 
     fn file_extensions(&self) -> &'static [&'static str] {
@@ -268,7 +268,14 @@ fn value_to_batch(
             arrow_data_type(&shape)
                 .map_err(|error| error.at_field(field.wire_name.clone()))
                 .map(|data_type| {
-                    Field::new(&field.wire_name, data_type, is_nullable_arrow_shape(&shape))
+                    let field =
+                        Field::new(&field.wire_name, data_type, is_nullable_arrow_shape(&shape));
+                    match fixed_float_format(&shape) {
+                        Some(format) => field.with_metadata(
+                            [(FLOAT_METADATA.to_owned(), format.to_string())].into(),
+                        ),
+                        None => field,
+                    }
                 })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -281,6 +288,17 @@ fn value_to_batch(
     let schema = Arc::new(Schema::new(fields));
     let arrays = arrays.into_iter().collect::<Result<Vec<_>>>()?;
     RecordBatch::try_new(schema, arrays).map_err(arrow_error)
+}
+
+// Arrow has native binary16/32/64 arrays. For the other formats a
+// physical size alone is ambiguous, so carry the element type in the field.
+const FLOAT_METADATA: &str = "arcweft.float";
+
+fn fixed_float_format(shape: &TypeShape) -> Option<FloatFormat> {
+    match option_inner(shape) {
+        TypeShape::Float(format @ (FloatFormat::BF16 | FloatFormat::F128)) => Some(*format),
+        _ => None,
+    }
 }
 
 fn arrow_data_type(shape: &TypeShape) -> Result<DataType> {
@@ -301,8 +319,14 @@ fn arrow_data_type(shape: &TypeShape) -> Result<DataType> {
         TypeShape::U8 | TypeShape::U16 | TypeShape::U32 | TypeShape::U64 | TypeShape::Usize => {
             Ok(DataType::UInt64)
         }
-        TypeShape::F32 => Ok(DataType::Float32),
-        TypeShape::F64 => Ok(DataType::Float64),
+        TypeShape::Float(format @ (FloatFormat::BF16 | FloatFormat::F128)) => {
+            Ok(DataType::FixedSizeBinary(
+                i32::try_from(format.bytes()).expect("float width fits Arrow byte width"),
+            ))
+        }
+        TypeShape::Float(FloatFormat::F16) => Ok(DataType::Float16),
+        TypeShape::Float(FloatFormat::F32) => Ok(DataType::Float32),
+        TypeShape::Float(FloatFormat::F64) => Ok(DataType::Float64),
         TypeShape::String | TypeShape::Char => Ok(DataType::Utf8),
         TypeShape::Bytes { .. } => Ok(DataType::Binary),
         TypeShape::I128
@@ -349,6 +373,39 @@ fn build_array(
             rows.iter()
                 .enumerate()
                 .map(|(index, row)| u64_cell(row, field, fields, &shape, policy, index))
+                .collect::<Result<Vec<_>>>()?,
+        )) as ArrayRef),
+        DataType::FixedSizeBinary(width) => {
+            let format = fixed_float_format(&shape).expect("checked Arrow float");
+            let mut builder = FixedSizeBinaryBuilder::with_capacity(rows.len(), width);
+            for (index, row) in rows.iter().enumerate() {
+                let Some(value) = cell_value(row, field, fields, &shape, policy, index)? else {
+                    builder.append_null();
+                    continue;
+                };
+                let bits = match value {
+                    Value::Number(n) => n.float_bits().filter(|bits| bits.format() == format),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    DataError::invalid_type(format.as_str(), value.type_name())
+                        .at_field(field.wire_name.clone())
+                        .at_index(index)
+                })?;
+                if !bits.is_finite() {
+                    return Err(non_finite_error()
+                        .at_field(field.wire_name.clone())
+                        .at_index(index));
+                }
+                bits.with_le_bytes(|buffer| builder.append_value(buffer))
+                    .map_err(arrow_error)?;
+            }
+            Ok(Arc::new(builder.finish()))
+        }
+        DataType::Float16 => Ok(Arc::new(Float16Array::from(
+            rows.iter()
+                .enumerate()
+                .map(|(index, row)| f16_cell(row, field, fields, &shape, policy, index))
                 .collect::<Result<Vec<_>>>()?,
         )) as ArrayRef),
         DataType::Float32 => Ok(Arc::new(Float32Array::from(
@@ -509,9 +566,7 @@ fn i64_cell(
                 .map_err(|_| range_error(shape))
         }
         Number::I(_) | Number::U(_) => Err(range_error(shape)),
-        Number::F32(_) | Number::F64(_) => {
-            Err(DataError::invalid_type("integer", number.type_name()))
-        }
+        _ => Err(DataError::invalid_type("integer", number.type_name())),
     }
     .map_err(|error| error.at_field(field.wire_name.clone()).at_index(row_index))
 }
@@ -553,9 +608,27 @@ fn u64_cell(
                 .map_err(|_| range_error(shape))
         }
         Number::I(_) | Number::U(_) => Err(range_error(shape)),
-        Number::F32(_) | Number::F64(_) => {
-            Err(DataError::invalid_type("integer", number.type_name()))
-        }
+        _ => Err(DataError::invalid_type("integer", number.type_name())),
+    }
+    .map_err(|error| error.at_field(field.wire_name.clone()).at_index(row_index))
+}
+
+fn f16_cell(
+    row: &Value,
+    field: &FieldShape,
+    fields: &[FieldShape],
+    shape: &TypeShape,
+    policy: RecordPolicy,
+    row_index: usize,
+) -> Result<Option<arcweft_data::F16>> {
+    let Some(value) = cell_value(row, field, fields, shape, policy, row_index)? else {
+        return Ok(None);
+    };
+    match value {
+        Value::Number(Number::F16(value)) if value.is_finite() => Ok(Some(*value)),
+        Value::Number(Number::F16(_)) => Err(non_finite_error()),
+        Value::Number(number) => Err(DataError::invalid_type("f16", number.type_name())),
+        other => Err(DataError::invalid_type("f16", other.type_name())),
     }
     .map_err(|error| error.at_field(field.wire_name.clone()).at_index(row_index))
 }
@@ -651,6 +724,24 @@ fn batch_to_rows(
     access: &dyn ShapeAccess,
 ) -> Result<Vec<Value>> {
     reject_unknown_columns(batch, row_shape)?;
+    let schema = batch.schema();
+    for field in row_shape.fields().iter().filter(|field| !field.skip) {
+        let Ok(column) = schema.field_with_name(&field.wire_name) else {
+            continue;
+        };
+        let shape = arrow_field_cell_shape(field, access)?;
+        let expected = fixed_float_format(&shape);
+        let stored = column.metadata().get(FLOAT_METADATA).map(String::as_str);
+        if stored != expected.map(FloatFormat::as_str)
+            || (expected.is_some() && column.data_type() != &arrow_data_type(&shape)?)
+        {
+            return Err(DataError::new(
+                DataErrorKind::InvalidType,
+                "Arrow extended float metadata or width mismatch",
+            )
+            .at_field(field.wire_name.clone()));
+        }
+    }
     (0..batch.num_rows())
         .map(|row| {
             budget.sequence_item(row_offset + row + 1)?;
@@ -663,7 +754,7 @@ fn batch_to_rows(
                     .enumerate()
                     .map(|(ordinal, field)| {
                         let col = (!field.skip)
-                            .then(|| batch.schema().index_of(&field.wire_name).ok())
+                            .then(|| schema.index_of(&field.wire_name).ok())
                             .flatten();
                         let Some(col) = col else {
                             return field
@@ -743,6 +834,30 @@ fn column_value(
             DataType::Boolean => decode_bool_column(array, row),
             DataType::Int64 => decode_i64_column(array, row, &shape),
             DataType::UInt64 => decode_u64_column(array, row, &shape),
+            DataType::FixedSizeBinary(_) => {
+                let bytes = array
+                    .as_any()
+                    .downcast_ref::<FixedSizeBinaryArray>()
+                    .ok_or_else(|| type_error(&data_type))?
+                    .value(row);
+                let number = match fixed_float_format(&shape) {
+                    Some(FloatFormat::BF16) => Number::BF16(arcweft_data::BF16::from_le_bytes(
+                        bytes.try_into().map_err(|_| type_error(&data_type))?,
+                    )),
+                    Some(FloatFormat::F128) => Number::F128(arcweft_data::F128::from_le_bytes(
+                        bytes.try_into().map_err(|_| type_error(&data_type))?,
+                    )),
+                    _ => return Err(type_error(&data_type)),
+                };
+                if !number
+                    .float_bits()
+                    .is_some_and(arcweft_data::FloatBits::is_finite)
+                {
+                    return Err(non_finite_error());
+                }
+                Ok(Value::Number(number))
+            }
+            DataType::Float16 => decode_f16_column(array, row),
             DataType::Float32 => decode_f32_column(array, row),
             DataType::Float64 => decode_f64_column(array, row),
             DataType::Binary => decode_binary_column(array, row, budget),
@@ -835,6 +950,19 @@ fn decode_u64_column(array: &dyn Array, row: usize, shape: &TypeShape) -> Result
         Ok(Value::Number(Number::U(value)))
     } else {
         Err(range_error(shape))
+    }
+}
+
+fn decode_f16_column(array: &dyn Array, row: usize) -> Result<Value> {
+    let value = array
+        .as_any()
+        .downcast_ref::<Float16Array>()
+        .ok_or_else(|| type_error(&DataType::Float16))?
+        .value(row);
+    if value.is_finite() {
+        Ok(Value::Number(Number::F16(value)))
+    } else {
+        Err(non_finite_error())
     }
 }
 

@@ -43,8 +43,8 @@ const EXPRESSION_RESOLUTION_LIVE_TAGS: [u16; 39] = [
     0x0226, 0x0227, 0x0228,
 ];
 const VALUE_RESOLUTION_TAG_BASE: u16 = 0x0300;
-const VALUE_RESOLUTION_TAG_END: u16 = 0x030d;
-const VALUE_RESOLUTION_TAG_COUNT: u16 = 14;
+const VALUE_RESOLUTION_TAG_END: u16 = 0x030e;
+const VALUE_RESOLUTION_TAG_COUNT: u16 = 15;
 const PATTERN_RESOLUTION_TAG_BASE: u16 = 0x0600;
 const PATTERN_RESOLUTION_TAG_END: u16 = 0x0607;
 const PATTERN_RESOLUTION_TAG_COUNT: u16 = 8;
@@ -443,7 +443,8 @@ impl CheckedValueResolution {
             Self::EnvironmentCallable(_) => VALUE_RESOLUTION_TAG_BASE + 10,
             Self::PresentationAddress(_) => VALUE_RESOLUTION_TAG_BASE + 11,
             Self::RegistryRead(_) => VALUE_RESOLUTION_TAG_BASE + 12,
-            Self::DialogueVoiceReference(_) => VALUE_RESOLUTION_TAG_END,
+            Self::DialogueVoiceReference(_) => VALUE_RESOLUTION_TAG_BASE + 13,
+            Self::StandardFloat(_) => VALUE_RESOLUTION_TAG_END,
         }
     }
 }
@@ -523,7 +524,7 @@ mod tests {
 
         let value = (VALUE_RESOLUTION_TAG_BASE..=VALUE_RESOLUTION_TAG_END).collect::<Vec<_>>();
         assert_eq!(value.len(), usize::from(VALUE_RESOLUTION_TAG_COUNT));
-        assert_eq!(value, (0x0300_u16..=0x030d_u16).collect::<Vec<_>>());
+        assert_eq!(value, (0x0300_u16..=0x030e_u16).collect::<Vec<_>>());
         assert_unique(&value);
         assert_eq!(
             VALUE_RESOLUTION_TAG_END,

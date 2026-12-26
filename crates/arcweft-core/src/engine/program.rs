@@ -382,9 +382,7 @@ impl Engine {
                     &before,
                     &Default::default(),
                 )?;
-            let image = self
-                .inert_rollback_image()
-                .map_err(|message| RuntimeProgramContinuationFailure::Snapshot { message })?;
+            let image = self.inert_rollback_image()?;
             let owner = crate::task::RuntimeProgramOwner::Plan(Arc::clone(&self.plan));
             let input_image = RuntimeProgramInputRollback::capture(&inputs, &owner)?;
             Ok::<_, RuntimeProgramContinuationFailure>((site, before, image, owner, input_image))

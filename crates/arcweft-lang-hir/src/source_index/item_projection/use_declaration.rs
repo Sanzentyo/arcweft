@@ -160,9 +160,8 @@ impl HirUseDeclaration {
         match role {
             HirUseSourceRole::Whole => Ok(()),
             HirUseSourceRole::Binding { ordinal, .. } => {
-                let in_bounds = usize::try_from(ordinal)
-                    .ok()
-                    .is_some_and(|ordinal| ordinal < self.bindings().len());
+                let in_bounds =
+                    usize::try_from(ordinal).is_ok_and(|ordinal| ordinal < self.bindings().len());
                 if in_bounds {
                     Ok(())
                 } else {
@@ -226,51 +225,20 @@ pub(super) fn exact_manifest(
     attached: &TypedItemNode,
     retained: &HirItemKind,
 ) -> bool {
-    let expected = match (attached, retained) {
+    let is_use = |role: &HirItemSourceRole| matches!(role, HirItemSourceRole::Use(_));
+    match (attached, retained) {
         (TypedItemNode::Use(attached), HirItemKind::Use(retained)) => {
-            use_manifest(parsed, owner, attached, retained).ok()
+            use_manifest(parsed, owner, attached, retained).is_ok_and(|expected| {
+                index.item_manifest_matches(
+                    owner,
+                    is_use,
+                    &expected.requirements,
+                    &expected.components,
+                )
+            })
         }
-        _ if matches!(attached, TypedItemNode::Use(_))
-            || matches!(retained, HirItemKind::Use(_)) =>
-        {
-            return false;
-        }
-        _ => None,
-    };
-    let is_use_query = |query: &&HirSourceQuery| {
-        matches!(
-            query,
-            HirSourceQuery::Item {
-                owner: actual,
-                role: HirItemSourceRole::Use(_),
-            } if *actual == owner
-        )
-    };
-    match expected {
-        Some(expected) => {
-            index
-                .requirements
-                .iter()
-                .filter(|(query, _)| is_use_query(query))
-                .eq(expected.requirements.iter())
-                && index
-                    .components
-                    .iter()
-                    .filter(|(query, _)| is_use_query(query))
-                    .eq(expected.components.iter())
-        }
-        None => {
-            index
-                .requirements
-                .keys()
-                .find(|query| is_use_query(query))
-                .is_none()
-                && index
-                    .components
-                    .keys()
-                    .find(|query| is_use_query(query))
-                    .is_none()
-        }
+        (TypedItemNode::Use(_), _) | (_, HirItemKind::Use(_)) => false,
+        _ => index.item_manifest_matches(owner, is_use, [], []),
     }
 }
 

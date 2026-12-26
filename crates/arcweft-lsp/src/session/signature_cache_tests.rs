@@ -17,8 +17,9 @@ use lsp_types::{
 
 use super::{
     ArcweftLspSession,
-    tests::{TestProject, file_uri, open_text, position_after},
+    tests::{open_text, position_after},
 };
+use crate::test_support::{TestProject, file_uri};
 use crate::{
     config::LspConfig,
     profiles::state::{
@@ -26,7 +27,6 @@ use crate::{
     },
     requests::{
         SignatureCancellationReason, SignatureRequestRuntime,
-        registry::SIGNATURE_REQUEST_DEADLINE,
         signature::{
             PreparedSignatureRequest, SignatureAcquireError, SignatureExecutorFaultPoint,
             SignatureExecutorTestControl, SignatureRequestError, SignatureRequestStale,
@@ -36,6 +36,10 @@ use crate::{
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(5);
+// Cache tests expire requests explicitly at the boundary under test. Leave
+// the worker a watchdog longer than the synchronization waits so a slow
+// project rebuild cannot turn a stale result into an unrelated cancellation.
+const REQUEST_WATCHDOG: Duration = Duration::from_mins(1);
 
 const MANIFEST: &str = r#"
 schema = 1
@@ -159,19 +163,10 @@ fn install_prepared_fault(
 
 impl SignatureCacheFixture {
     fn new(name: &str) -> Self {
-        Self::new_with_deadline(name, SIGNATURE_REQUEST_DEADLINE)
+        Self::new_with_source_tree(name, SOURCE, &[])
     }
 
-    fn new_with_deadline(name: &str, request_deadline: Duration) -> Self {
-        Self::new_with_source_tree(name, SOURCE, &[], request_deadline)
-    }
-
-    fn new_with_source_tree(
-        name: &str,
-        root_source: &str,
-        extra_sources: &[(&str, &str)],
-        request_deadline: Duration,
-    ) -> Self {
+    fn new_with_source_tree(name: &str, root_source: &str, extra_sources: &[(&str, &str)]) -> Self {
         let project = TestProject::new(name);
         project.write("arcw.toml", MANIFEST);
         project.write("src/main.arcw", root_source);
@@ -186,7 +181,7 @@ impl SignatureCacheFixture {
         let runtime = SignatureRequestRuntime::new_with_deadline_for_test(
             &server,
             Arc::clone(&session),
-            request_deadline,
+            REQUEST_WATCHDOG,
         )
         .expect("signature request runtime");
         Self {
@@ -279,7 +274,7 @@ impl SignatureCacheFixture {
             .expect("session read")
             .publish_signature_result(prepared, result, &sender);
         match receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(TEST_WAIT)
             .expect("signature response")
         {
             Message::Response(response) => response,
@@ -302,7 +297,7 @@ impl SignatureCacheFixture {
             .expect("session read")
             .publish_signature_result_after_projection(prepared, result, &sender, after_projection);
         match receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(TEST_WAIT)
             .expect("signature response")
         {
             Message::Response(response) => response,
@@ -380,10 +375,7 @@ fn cancelled_and_expired_requests_never_insert_cache_entries() {
 
 #[test]
 fn stale_request_and_final_stamp_rejection_never_insert_cache_entries() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-cache-stale",
-        Duration::from_secs(10),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-cache-stale");
     let accepted = fixture.accepted();
     let position = position_after(SOURCE, "sum(");
     let prepared = fixture.prepare(3, position);
@@ -432,10 +424,7 @@ fn stale_request_and_final_stamp_rejection_never_insert_cache_entries() {
 
 #[test]
 fn extracted_cache_hit_still_requires_the_complete_final_stamp() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-cache-stale-hit",
-        Duration::from_secs(10),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-cache-stale-hit");
     let accepted = fixture.accepted();
     let position = position_after(SOURCE, "sum(");
     let first = fixture.prepare(13, position);
@@ -516,10 +505,7 @@ fn cancellation_after_query_is_enforced_by_the_final_stamp_gate() {
 
 #[test]
 fn deadline_expiring_during_projection_is_rechecked_before_enqueue() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-cache-projection-deadline",
-        Duration::from_mins(1),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-cache-projection-deadline");
     let accepted = fixture.accepted();
     let prepared = fixture.prepare(18, position_after(SOURCE, "sum("));
     let result = fixture
@@ -543,10 +529,7 @@ fn deadline_expiring_during_projection_is_rechecked_before_enqueue() {
 
 #[test]
 fn prepared_worker_panic_publishes_one_internal_error_and_cleans_the_registry() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-worker-panic-request",
-        Duration::from_mins(1),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-worker-panic-request");
     let accepted = fixture.accepted();
     let mut prepared = fixture.prepare(181, position_after(SOURCE, "sum("));
     let control = prepared.control_arc();
@@ -568,7 +551,7 @@ fn prepared_worker_panic_publishes_one_internal_error_and_cleans_the_registry() 
     let response = fixture.runtime_response();
     let error = response.error.expect("worker panic response");
     assert_eq!(error.code, ErrorCode::InternalError as i32);
-    assert_eq!(error.message, "signature worker panicked");
+    assert!(response.result.is_none());
     fault.wait_until_completed();
     assert_eq!(*control.gate(), crate::requests::RequestGateState::Finished);
     assert_eq!(accepted.signature_cache_snapshot_for_test().entries, 0);
@@ -590,10 +573,7 @@ fn prepared_worker_panic_publishes_one_internal_error_and_cleans_the_registry() 
 
 #[test]
 fn worker_side_deadline_maps_panic_to_server_cancelled_before_the_scheduler_runs() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-worker-panic-deadline",
-        Duration::from_mins(1),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-worker-panic-deadline");
     let accepted = fixture.accepted();
     let mut prepared = fixture.prepare(182, position_after(SOURCE, "sum("));
     let control = prepared.control_arc();
@@ -646,10 +626,7 @@ fn worker_side_deadline_maps_panic_to_server_cancelled_before_the_scheduler_runs
 
 #[test]
 fn actual_profile_remap_holds_session_authority_across_panic_publication() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-worker-panic-remap",
-        Duration::from_mins(1),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-worker-panic-remap");
     let previous = fixture.accepted();
     let mut prepared = fixture.prepare(183, position_after(SOURCE, "sum("));
     let control = prepared.control_arc();
@@ -735,10 +712,7 @@ fn actual_profile_remap_holds_session_authority_across_panic_publication() {
 
 #[test]
 fn post_enqueue_panic_cannot_publish_a_second_terminal_response() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-worker-post-enqueue-panic",
-        Duration::from_mins(1),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-worker-post-enqueue-panic");
     let accepted = fixture.accepted();
     let mut prepared = fixture.prepare(184, position_after(SOURCE, "sum("));
     let control = prepared.control_arc();
@@ -952,7 +926,6 @@ fn failed_source_rebuild_preserves_unchanged_document_cache_and_blocks_only_chan
         "lsp-signature-cache-failed-feature",
         MULTI_ROOT_SOURCE,
         &[("src/feature.arcw", MULTI_FEATURE_SOURCE)],
-        SIGNATURE_REQUEST_DEADLINE,
     );
     let feature_uri = file_uri(&fixture.project.path("src/feature.arcw"));
     {

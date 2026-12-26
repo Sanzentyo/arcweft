@@ -16,10 +16,10 @@ pub(crate) use registry::{
     RuntimeRegistrySourceValidator, RuntimeRegistryWritePreparation,
 };
 pub use registry::{
-    RuntimeRegistryDropTarget, RuntimeRegistryReadKind, RuntimeRegistryStateUpdate,
+    RuntimeRegistryDropTarget, RuntimeRegistryError, RuntimeRegistryReadKind,
+    RuntimeRegistryStateUpdate,
 };
 pub(crate) use registry::{RuntimeRegistryOwner, RuntimeRegistryWriteSource, RuntimeScopeRegistry};
-pub(crate) use registry::{RuntimeRegistryUpdateJournal, RuntimeRegistryUpdateJournalError};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineEffectRequest {
@@ -51,7 +51,71 @@ pub enum LineEffectRequest {
     },
 }
 
+/// Control carried by one evaluated request. Both engines honor the same
+/// distinction between diagnostic assertions and mandatory contract guards.
+pub(crate) enum EffectControl {
+    Return(String),
+    Failed(String),
+}
+
 impl LineEffectRequest {
+    pub(crate) fn failure_message(&self) -> Option<&str> {
+        match self {
+            Self::Panic(message) | Self::Fail(message) | Self::Bail(message) => Some(message),
+            Self::Assert(assertion) if assertion.profile().terminates_on_failure() => {
+                Some(assertion.message())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn control(&self) -> Option<EffectControl> {
+        match self {
+            Self::Return(value) => Some(EffectControl::Return(value.clone())),
+            _ => self
+                .failure_message()
+                .map(|message| EffectControl::Failed(message.to_owned())),
+        }
+    }
+
+    /// A materialized assertion in the line effect stream denotes a failed
+    /// condition. Its profile decides separately whether execution terminates.
+    #[must_use]
+    pub fn assertion_failure(&self) -> Option<RuntimeAssertionFailure> {
+        match self {
+            Self::Assert(assertion) => Some(RuntimeAssertionFailure::new(assertion.clone())),
+            _ => None,
+        }
+    }
+
+    /// Compact display shared by source and bundle run reports. Values and
+    /// diagnostic identities travel separately through their typed fields.
+    #[must_use]
+    pub fn summary_label(&self) -> String {
+        match self {
+            Self::Wait(RuntimeWaitTarget::Duration(duration)) => {
+                format!("wait({}ns)", duration.as_nanos())
+            }
+            Self::Call(call) => format!("call {}", call.callee),
+            Self::Log(log) => format!("log.{}", log.level),
+            Self::SignalWrite(write) => format!("signal.set {}", write.target),
+            Self::MetricWrite(write) => format!("metric.set {}", write.target),
+            Self::EmitEvent(event) => format!("event.emit {}", event.event),
+            Self::Out(_) => "out".to_owned(),
+            Self::Return(_) => "return".to_owned(),
+            Self::Panic(_) => "panic".to_owned(),
+            Self::Fail(_) => "fail".to_owned(),
+            Self::Bail(_) => "bail".to_owned(),
+            Self::Ensure { .. } => "ensure".to_owned(),
+            Self::Assert(assertion) => assertion.profile().effect_label().to_owned(),
+            Self::Close(_) => "close".to_owned(),
+            Self::Select(_) => "select".to_owned(),
+            Self::Break { .. } => "break".to_owned(),
+            Self::Continue { .. } => "continue".to_owned(),
+            Self::Audio(command) => format!("audio.{}", command.operation_name()),
+        }
+    }
+
     pub const fn is_audio(&self) -> bool {
         matches!(self, Self::Audio(_))
     }
@@ -711,9 +775,57 @@ impl RuntimeAssertionFailure {
 
 /// Profile policy for runtime assertions.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[repr(u8)]
 pub enum RuntimeAssertionProfile {
-    Always,
-    DebugOnly,
+    Always = 0,
+    DebugOnly = 1,
+    Contract = 2,
+    DebugContract = 3,
+}
+
+impl RuntimeAssertionProfile {
+    pub const ALL: [Self; 4] = [
+        Self::Always,
+        Self::DebugOnly,
+        Self::Contract,
+        Self::DebugContract,
+    ];
+
+    pub const fn tag(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_tag(tag: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|profile| profile.tag() == tag)
+    }
+
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::DebugOnly => "debug_only",
+            Self::Contract => "contract",
+            Self::DebugContract => "debug_contract",
+        }
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|profile| profile.wire_name() == name)
+    }
+
+    pub const fn effect_label(self) -> &'static str {
+        match self {
+            Self::Always => "assert",
+            Self::DebugOnly => "debug_assert",
+            Self::Contract => "contract",
+            Self::DebugContract => "debug_contract",
+        }
+    }
+
+    pub const fn terminates_on_failure(self) -> bool {
+        matches!(self, Self::Contract | Self::DebugContract)
+    }
 }
 
 /// Access information used by static conflict checks for parallel regions.
@@ -923,10 +1035,7 @@ impl RuntimeEffectExpr {
             } => {
                 encoder.identity_128(guard.as_bytes());
                 encoder.string(message);
-                encoder.tag(match profile {
-                    RuntimeAssertionProfile::Always => 0,
-                    RuntimeAssertionProfile::DebugOnly => 1,
-                });
+                encoder.tag(profile.tag());
             }
             Self::Wait(_)
             | Self::EmitAction { .. }
@@ -1020,10 +1129,7 @@ impl LineEffectRequest {
                 encoder.identity_128(assertion.guard().as_bytes());
                 encoder.string(assertion.condition());
                 encoder.string(assertion.message());
-                encoder.tag(match assertion.profile() {
-                    RuntimeAssertionProfile::Always => 0,
-                    RuntimeAssertionProfile::DebugOnly => 1,
-                });
+                encoder.tag(assertion.profile().tag());
             }
             Self::Break { label, value } => {
                 encoder.tag(u8::from(label.is_some()));

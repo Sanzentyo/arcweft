@@ -14,22 +14,20 @@ use std::{
 use arcweft_lang_hir::{
     dialogue_application::{HirPostfixBracket, HirPostfixBracketCandidates},
     expr::{
-        HirAssociatedSeparator, HirAwaitBranchKind, HirBinaryOp, HirBorrowKind, HirCallArgument,
-        HirCallCallee, HirCallInvocation, HirCallValue, HirChoiceCompactAction, HirChoiceItem,
-        HirComputationBlockKind, HirExpr, HirExprKind, HirRecordField, HirSelectedMember,
-        HirUnaryOp,
+        HirAwaitBranchKind, HirBinaryOp, HirBorrowKind, HirCallArgument, HirCallCallee,
+        HirCallInvocation, HirCallValue, HirComputationBlockKind, HirExpr, HirExprKind,
+        HirRecordField, HirSelectedMember, HirUnaryOp,
     },
     identity::{
         ExprId, HirModuleId, ItemId, LocalId, PatternId, ScopeId, StmtId, SyntheticOwner, TypeId,
     },
     item::{
         HirFlowContractClause, HirFunctionBody, HirFunctionItem, HirGenericParameter,
-        HirImplMember, HirItem, HirItemKind, HirPredicateBody, HirProofBody, HirStyleBodyItem,
-        HirTraitMember,
+        HirImplMember, HirItem, HirItemKind, HirPredicateBody, HirProofBody, HirTraitMember,
     },
     leaf::{
-        HirFloatLiteral, HirFloatWidth, HirIdRef, HirIntegerLiteral, HirLiteral, HirName,
-        HirPathRoot, HirPathSegment,
+        HirFloatLiteral, HirIdRef, HirIntegerLiteral, HirLiteral, HirName, HirPathRoot,
+        HirPathSegment,
     },
     module::HirModule,
     pattern::{
@@ -76,11 +74,11 @@ use crate::{
     },
     effect_row::{EffectRow, EffectSubsetError, EffectSubstitution},
     effects::{EffectId, EffectSet},
-    env::{EnumVariantPayload, EnvironmentEnumSchema, TypeCheckEnv},
+    env::{EnumVariantPayload, RegisteredEnumSchema, RegisteredTypeCheckEnv},
     nominal::{
         BuiltinTypeConstructor, GenericTypeBinding, GenericTypeScope, NominalResolutionLimits,
-        ResolvedTypeRefOutcome, SelfTypeScope, TypeNameResolution, TypeResolutionFailure,
-        TypeResolutionInput, TypeResolutionReport, TypeSourceEvidence, resolve_type_ref,
+        ResolvedTypeRefOutcome, SelfTypeScope, TypeResolutionInput, TypeResolutionReport,
+        TypeSourceEvidence, resolve_type_ref,
     },
     registration::RegisteredSemanticWorld,
     semantic_coordinate::{AcceptedSemanticRootCatalog, SemanticCoordinateIndex},
@@ -96,24 +94,22 @@ use super::{
     CheckedAwaitPendingObserver, CheckedBinding, CheckedBindingRole,
     CheckedCharacterDialogueFactory, CheckedCharacterDialoguePatch,
     CheckedCharacterDialoguePatchField, CheckedCharacterDialogueReconfigure,
-    CheckedCharacterDialogueTarget, CheckedChoice, CheckedChoiceGoto, CheckedChoicePlan,
-    CheckedChoicePlanItem, CheckedChoicePlanKey, CheckedClosure, CheckedDialogueEffectSiteOrdinal,
-    CheckedDialogueEffectTrigger, CheckedExpression, CheckedExpressionResolution,
-    CheckedFunctionExecution, CheckedItem, CheckedItemRole, CheckedIteration,
-    CheckedIteratorFamily, CheckedPatchOperation, CheckedPattern, CheckedPatternResolution,
-    CheckedProjectCallable, CheckedProjectItem, CheckedSelectResolution, CheckedStageLook,
-    CheckedSuspensionRole, CheckedSuspensionStatement, CheckedTraitConformance,
+    CheckedCharacterDialogueTarget, CheckedChoice, CheckedChoicePlan, CheckedChoicePlanItem,
+    CheckedChoicePlanKey, CheckedClosure, CheckedDialogueEffectSiteOrdinal,
+    CheckedDialogueEffectTrigger, CheckedExpressionResolution, CheckedFunctionExecution,
+    CheckedItem, CheckedItemRole, CheckedIteration, CheckedPatchOperation,
+    CheckedPatternResolution, CheckedProjectCallable, CheckedProjectItem, CheckedSelectResolution,
+    CheckedStageLook, CheckedSuspensionRole, CheckedSuspensionStatement, CheckedTraitConformance,
     CheckedTraitIdentity, CheckedTrigger, CheckedTryCarrier, CheckedTypeSelection,
-    CheckedTypedBinding, CheckedValueResolution, CheckedViewCall, FinalSemanticAnalysis,
-    FinalSemanticAnalysisControl, FinalSemanticAnalysisError, FinalSemanticAnalysisInput,
-    PhysicalArgumentEvaluationKind, PhysicalCandidateArgumentEvaluation, PostfixBracketResolution,
-    PreparedAssignmentStatement, PreparedDialogueApplication, PreparedDialogueEffectPlan,
-    PreparedDialogueEffectSite, PreparedEntryExpression, PreparedEntryReference,
-    PreparedExpressionFact, PreparedExpressionShell, PreparedImplicitCallableBody,
-    PreparedOwnerBoundExpression, PreparedOwnerBoundResolution, PreparedPatternFact,
-    PreparedStatementPayload, PreparedTryBoundary, PreparedVariantCaseSeed,
-    PreparedVariantExpression, PreparedVariantOwnerSeed, PreparedVariantPattern,
-    ProjectHirSymbolLookupError, ProjectSymbolResolutionError, RecursiveCallableContractEdge,
+    CheckedValueResolution, CheckedViewCall, FinalSemanticAnalysis, FinalSemanticAnalysisControl,
+    FinalSemanticAnalysisError, FinalSemanticAnalysisInput, PhysicalArgumentEvaluationKind,
+    PhysicalCandidateArgumentEvaluation, PostfixBracketResolution, PreparedAssignmentStatement,
+    PreparedDialogueApplication, PreparedDialogueEffectPlan, PreparedDialogueEffectSite,
+    PreparedEntryExpression, PreparedEntryReference, PreparedExpressionFact,
+    PreparedExpressionShell, PreparedImplicitCallableBody, PreparedOwnerBoundExpression,
+    PreparedOwnerBoundResolution, PreparedPatternFact, PreparedStatementPayload,
+    PreparedTryBoundary, PreparedVariantCaseSeed, PreparedVariantExpression,
+    PreparedVariantOwnerSeed, PreparedVariantPattern, RecursiveCallableContractEdge,
     RegisteredSemanticValueId, SemanticFactFamily,
 };
 
@@ -155,6 +151,19 @@ impl<'a> FinalSemanticCatalogs<'a> {
 /// This is the sole public constructor.  Staging types remain crate-private so
 /// compiler, LSP, runtime, and tests cannot publish hand-assembled facts.
 pub fn analyze_final_project(
+    project: HirAnalysisProjectView<'_>,
+    symbols: &ProjectSymbolTable,
+    catalogs: FinalSemanticCatalogs<'_>,
+    control: FinalSemanticAnalysisControl<'_>,
+) -> Result<FinalSemanticAnalysis, super::FinalSemanticProjectError> {
+    let analysis = Analyzer::new(project, symbols, catalogs, control)?.analyze()?;
+    analysis.validate_source_matches(project, control)?;
+    Ok(analysis)
+}
+
+// Matrix-limit tests exercise pre-publication facts with their own budgets.
+#[cfg(test)]
+pub(super) fn stage_match_inputs_for_test(
     project: HirAnalysisProjectView<'_>,
     symbols: &ProjectSymbolTable,
     catalogs: FinalSemanticCatalogs<'_>,
@@ -309,7 +318,6 @@ struct Analyzer<'project, 'catalog, 'control> {
     fx_definition_body_obligations: Option<PreparedFxDefinitionBodyObligations>,
     call_frames: Rc<expression_error::CallFrameStack>,
     implicit_callable_stack: Vec<ImplicitCallableContext>,
-    pipe_stack: Vec<PipeContext>,
     function_site_stack: Vec<FunctionSiteContext>,
 }
 
@@ -318,13 +326,6 @@ struct ImplicitCallableContext {
     parameter: TypeKind<crate::types::PreparedEffects>,
     result: Option<TypeKind<crate::types::PreparedEffects>>,
     placeholders: Box<[ExprId]>,
-}
-
-struct PipeContext {
-    owner: ExprId,
-    left: ExprId,
-    right: ExprId,
-    value: TypeKind<crate::types::PreparedEffects>,
 }
 
 struct FunctionSiteContext {
@@ -539,12 +540,6 @@ struct AcceptedCandidateRank {
     authority: Option<CallableAuthorityRank>,
 }
 
-enum CandidateSelection {
-    Selected(usize),
-    Ambiguous { primary: usize, tied: Vec<usize> },
-    Rejected { primary: usize },
-}
-
 impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
     fn new(
         executable: HirAnalysisProjectView<'project>,
@@ -601,7 +596,6 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
             )
             .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?,
             implicit_callable_stack: Vec::new(),
-            pipe_stack: Vec::new(),
             function_site_stack: Vec::new(),
             record_invariants: super::record_invariants::CheckedRecordInvariants::default(),
         })
@@ -635,6 +629,7 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         &mut self,
         mut mutation: M,
     ) -> Result<FinalSemanticAnalysis, super::FinalSemanticProjectError> {
+        self.validate_character_ids()?;
         self.resolve_region_types(None)?;
         self.record_invariants = super::record_invariants::CheckedRecordInvariants::build(
             self.executable,
@@ -656,7 +651,7 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         let ingress_seal = self.complete_contextual_declarations(entry_roots)?;
         self.infer_residual_statement_bindings()?;
         self.analyze_residual_expressions()?;
-        self.residualize_runtime_rgb_colors()?;
+        self.materialize_runtime_colors()?;
         let selected_expressions = super::match_edges::CheckedSelectedExpressionGraph::seal(
             self.executable,
             Arc::clone(&self.topology),
@@ -712,6 +707,7 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
         self.analyze_statements(&mut input, &selected_expressions)?;
         mutation.apply_prepared_input(&mut input)?;
         self.analyze_items(&mut input)?;
+        self.validate_flow_completions()?;
         for (owner, fact) in self.facts.expressions() {
             if selected_expressions.contains_owner(SyntheticOwner::Expr(*owner)) {
                 input.push_prepared_expression(*owner, fact.clone());
@@ -1151,68 +1147,39 @@ impl<'project, 'catalog, 'control> Analyzer<'project, 'catalog, 'control> {
     }
 }
 
-#[path = "analyzer/call_seal.rs"]
 mod call_seal;
-#[path = "analyzer/callable_effect_graph.rs"]
 mod callable_effect_graph;
 pub(super) use callable_effect_graph::CallableEffectClosureWork;
-#[path = "analyzer/callable_values.rs"]
 mod callable_values;
-#[path = "analyzer/calls.rs"]
 mod calls;
-#[path = "analyzer/checked_value_program.rs"]
 mod checked_value_program;
-#[path = "analyzer/display.rs"]
 pub(super) mod display;
-#[path = "analyzer/pending_effects.rs"]
 mod pending_effects;
 pub(super) use calls::AnalyzerPreparedCallGraph;
 pub(crate) use calls::CallAnalysisFailure;
 pub(crate) use expression_error::CallFrameInvariant;
-#[path = "analyzer/entities.rs"]
 mod entities;
-#[path = "analyzer/evaluated_effects.rs"]
 mod evaluated_effects;
-#[path = "analyzer/executable_ingress.rs"]
 mod executable_ingress;
-#[path = "analyzer/expression_error.rs"]
 mod expression_error;
-#[path = "analyzer/expression_types.rs"]
 mod expression_types;
-#[path = "analyzer/expressions.rs"]
 mod expressions;
-#[path = "analyzer/function_value_use.rs"]
 mod function_value_use;
-#[path = "analyzer/fx_definition.rs"]
 mod fx_definition;
-#[path = "analyzer/preparation_work.rs"]
 mod preparation_work;
-#[path = "analyzer/style.rs"]
 mod style;
-#[path = "analyzer/view_fx.rs"]
 mod view_fx;
 pub(super) use fx_definition::PreparedFxDefinitionBodyObligations;
-#[path = "analyzer/function_body.rs"]
 mod function_body;
-#[path = "analyzer/items.rs"]
 mod items;
-#[path = "analyzer/lifetime_promotion.rs"]
 mod lifetime_promotion;
-#[path = "analyzer/patterns.rs"]
 mod patterns;
-#[path = "analyzer/preparation.rs"]
 mod preparation;
-#[path = "analyzer/state.rs"]
 mod state;
-#[path = "analyzer/statement_bindings.rs"]
 mod statement_bindings;
-#[path = "analyzer/statement_scrutinee.rs"]
 mod statement_scrutinee;
-#[path = "analyzer/statements.rs"]
 mod statements;
-#[path = "analyzer/target_effects.rs"]
 mod target_effects;
-#[path = "analyzer/text_proxy.rs"]
 mod text_proxy;
 
 pub(crate) use executable_ingress::{
@@ -1226,5 +1193,4 @@ pub(in crate::final_analysis) use expression_error::PhysicalCallAttemptId;
 use state::{CandidateSemanticProjection, SemanticFactState};
 
 #[cfg(test)]
-#[path = "analyzer/tests.rs"]
 mod semantic_fact_transaction_tests;

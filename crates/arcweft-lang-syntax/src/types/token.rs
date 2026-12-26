@@ -55,5 +55,5 @@ pub(crate) fn parse_tokens(tokens: &[TypeToken<'_>]) -> Result<AuthoredTypeRef, 
     if tokens.is_empty() {
         return Err(TypeParseError::new("expected type"));
     }
-    grammar::parse_authored(tokens, 0, tokens.len())
+    grammar::parse_authored(tokens)
 }

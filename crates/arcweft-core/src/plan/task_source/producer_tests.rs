@@ -149,10 +149,7 @@ fn source_bound_selected_specs_use_the_completed_key_and_canonical_request() {
         assert_eq!(
             spec.arguments(),
             crate::entry::schema::canonical_runtime_tuple_digest(
-                &values
-                    .iter()
-                    .map(|argument| &argument.value)
-                    .collect::<Vec<_>>(),
+                values.iter().map(|argument| &argument.value),
                 RuntimeSchemaLimits::engine_default().platform_encoded_bytes(),
             )
             .unwrap()

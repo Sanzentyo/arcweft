@@ -660,7 +660,7 @@ fn capacity_is_shared_across_banks_and_foreign_bank_does_not_allocate() {
 }
 
 #[test]
-fn inert_bank_rows_reject_duplicates_before_the_second_body_and_cannot_supply_policy() {
+fn inert_bank_rows_reject_duplicate_ledgers_and_cannot_supply_policy() {
     let (program, artifact, expected, _) = fixture();
     let mut banks = PresentationBanks::new(
         program.clone(),
@@ -703,17 +703,12 @@ fn inert_bank_rows_reject_duplicates_before_the_second_body_and_cannot_supply_po
     let decoded: PresentationBanksSaveSnapshot = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(decoded, wire);
     let mut duplicate = value.clone();
-    let bank = duplicate["ledgers"][0][0].clone();
-    duplicate["ledgers"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!([bank, {"unread_invalid_body": true}]));
-    let error = serde_json::from_value::<PresentationBanksSaveSnapshot>(duplicate).unwrap_err();
+    let rows = duplicate["ledgers"].as_array_mut().unwrap();
+    rows.insert(0, rows[0].clone());
     assert!(
-        error
-            .to_string()
-            .contains("duplicate presentation bank identity"),
-        "{error}"
+        serde_json::from_value::<PresentationBanksSaveSnapshot>(duplicate)
+            .unwrap_err()
+            .is_data()
     );
     let mut forged_policy = value;
     forged_policy["ledgers"][0][1]["limits"] =
@@ -721,8 +716,7 @@ fn inert_bank_rows_reject_duplicates_before_the_second_body_and_cannot_supply_po
     assert!(
         serde_json::from_value::<PresentationBanksSaveSnapshot>(forged_policy)
             .unwrap_err()
-            .to_string()
-            .contains("unknown field")
+            .is_data()
     );
     let restored = decoded.retain_program(
         &program,

@@ -150,9 +150,7 @@ fn parameter_scope_is_sorted_and_classified_without_callable_metadata() {
     ])
     .expect("unique lower scope");
 
-    let rows = scope
-        .iter()
-        .map(|(parameter, eligibility)| (parameter, eligibility));
+    let rows = scope.iter();
     assert_eq!(
         rows.count(),
         1,
@@ -209,7 +207,7 @@ fn const_scope_is_kind_separated_and_only_rigid_is_constructible() {
         )
         .is_ok()
     );
-    assert!(matches!(
+    assert!(
         TypeConstraintParameterScope::seal_call_scope(
             crate::types::GenericBinder::EMPTY,
             std::iter::empty(),
@@ -221,9 +219,9 @@ fn const_scope_is_kind_separated_and_only_rigid_is_constructible() {
                 .expect("empty effect scope"),
             std::iter::empty(),
             std::iter::empty(),
-        ),
-        Ok(_)
-    ));
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -821,8 +819,7 @@ fn parameter_scope_classifies_rigid_attempt_out_of_scope_and_terminal_unbound_ro
     );
     let failure = incomplete_transaction
         .finish()
-        .err()
-        .expect("terminal completion must reject the unbound parameter");
+        .expect_err("terminal completion must reject the unbound parameter");
     assert!(
         matches!(
             &failure,
@@ -2374,7 +2371,7 @@ fn inherited_rigid_atom_and_rigid_projection_self_accept() {
         .component
         .selected()
         .projections()
-        .into_iter()
+        .iter()
         .next()
         .expect("one rigid projection");
     assert_eq!(
@@ -3572,7 +3569,7 @@ fn source_rejection_is_typed_and_does_not_use_fatal_phase() {
         Err(TypeConstraintFailure::Rejected(TypeConstraintCandidateFailure::Source(error)))
             if error.phase() == SourcePhase::Probe
                 && error.source().local() == 1
-                && error.cause().as_ref() == &["probe rejected"]
+                && error.cause().as_ref() == ["probe rejected"]
     ));
 }
 
@@ -4321,7 +4318,7 @@ fn prepared_source_hints_and_checked_evidence_retain_one_selected_alternative() 
         .expect("prepared source solves");
     assert_eq!(solved.component.sources().all().len(), 1);
     let row = &solved.component.sources().all()[0];
-    assert_eq!(row.selection().alternative(), Some(0));
+    assert_eq!(row.alternative(), Some(0));
     assert_eq!(row.actual(), &TypeKind::I32);
     assert_eq!(row.final_expected(), Some(&TypeKind::I32));
 }
@@ -4510,12 +4507,7 @@ fn one_live_frontier_outranks_a_sibling_source_relation_rejection() {
         })
         .expect("one live sibling must keep the ordinary candidate viable");
     assert_eq!(solved.component.sources().all().len(), 1);
-    assert_eq!(
-        solved.component.sources().all()[0]
-            .selection()
-            .alternative(),
-        Some(1)
-    );
+    assert_eq!(solved.component.sources().all()[0].alternative(), Some(1));
 }
 
 #[test]
@@ -4682,7 +4674,7 @@ fn unchecked_source_retains_its_closed_physical_projection_and_actual_type() {
     let [row] = solved.component.sources().all() else {
         panic!("one unchecked closed source")
     };
-    assert!(row.selection().is_unchecked());
+    assert!(row.selection().is_none());
     assert_eq!(row.actual(), &TypeKind::I32);
     assert_eq!(
         row.source_projection(),

@@ -16,13 +16,12 @@ fn formatter_preserves_canonical_capability_members_without_synthesizing_policy(
 }
 ";
 
-    let first = format_fixture(source, FormatOptions::default()).expect("format succeeds");
+    let first = format_fixture(source, FormatOptions).expect("format succeeds");
     assert!(!first.changed);
     assert_eq!(first.output, source);
     assert!(first.diagnostics.is_empty());
 
-    let second =
-        format_fixture(&first.output, FormatOptions::default()).expect("second format succeeds");
+    let second = format_fixture(&first.output, FormatOptions).expect("second format succeeds");
     assert!(!second.changed);
     assert_eq!(second.output, source);
 }
@@ -37,7 +36,7 @@ fn formatter_preserves_unknown_capability_member_bytes() {
 }
 ";
 
-    let report = format_fixture(source, FormatOptions::default()).expect("format succeeds");
+    let report = format_fixture(source, FormatOptions).expect("format succeeds");
     assert!(!report.changed);
     assert_eq!(report.output, source);
 }

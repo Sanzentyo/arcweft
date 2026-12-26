@@ -35,7 +35,7 @@ impl PreparedRegisterTransfer {
 }
 
 pub(super) struct FrameValueContext<'a, V> {
-    pub(super) program: &'a AwbcProgram,
+    pub(super) code: crate::awbc::verify::ResumeValidation<'a>,
     pub(super) function: AwbcFunctionId,
     pub(super) layout: &'a crate::awbc::schema::AwbcFrameLayout,
     pub(super) binding: Option<&'a RuntimeFunctionEffectInstantiation>,
@@ -43,11 +43,15 @@ pub(super) struct FrameValueContext<'a, V> {
     pub(super) scope_count: usize,
 }
 
-impl<V> FrameValueContext<'_, V> {
+impl<'program, V> FrameValueContext<'program, V> {
+    pub(super) fn program(&self) -> &'program AwbcProgram {
+        self.code.program()
+    }
+
     /// Register types and bindings belong to this same original frame.
     pub(super) fn validate_registers(
         &self,
-        copy_proofs: &[(super::AwbcRegisterId, crate::awbc::verify::CopyProof)],
+        copy_proofs: &crate::awbc::verify::RegisterChecks<'_>,
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&V) -> RuntimeValueView<'_>,
         path: &str,
@@ -91,15 +95,12 @@ impl<V> FrameValueContext<'_, V> {
         index: usize,
         ty: super::AwbcTypeId,
         storage: &'storage RuntimePlaceStorage<V>,
-        copy_proofs: &[(super::AwbcRegisterId, crate::awbc::verify::CopyProof)],
+        copy_proofs: &crate::awbc::verify::RegisterChecks<'_>,
         resources: &mut ValueResourceAdmission,
         view: impl Fn(&'storage V) -> RuntimeValueView<'storage>,
     ) -> Result<(), crate::program_types::RuntimeProgramTypeError> {
-        let proof = copy_proofs
-            .binary_search_by_key(&index, |(register, _)| register.index())
-            .ok()
-            .map(|index| &copy_proofs[index].1);
-        self.program
+        let proof = copy_proofs.get(index);
+        self.program()
             .runtime_types
             .get(ty.index())
             .ok_or(crate::awbc::value_admission::AwbcValueAdmissionError::UnknownType { ty })?;
@@ -109,7 +110,7 @@ impl<V> FrameValueContext<'_, V> {
                 crate::awbc::verify::CopyProof::ownership_requirement,
             ),
             crate::program_types::RuntimeProgramValueType::Awbc {
-                program: self.program,
+                program: self.program(),
                 ty,
             },
             self.binding,
@@ -171,7 +172,7 @@ impl<V> FrameValueContext<'_, V> {
         }
         // A retained packet must belong to the lexical scope at its original
         // reached instruction, including after later scopes have been entered.
-        self.program
+        self.code
             .verify_scope_stacks(
                 root_cleanups
                     .iter()
@@ -240,10 +241,8 @@ impl super::PreparedFunctionInputBinding {
         let input_order =
             RuntimeInputOrder::for_arity(args.len()).map_err(FiberStateError::from)?;
         admission.validate_metadata(&input_order)?;
-        admission.admit_composite(ValueAdmissionOrigin::Live, |owner, resources| {
-            let Some(super::RuntimeProgramOwner::Awbc(program)) = owner else {
-                return Err(FiberStateError::CheckpointProgramOwner.into());
-            };
+        admission.admit_awbc_fiber(ValueAdmissionOrigin::Live, |_, code, resources| {
+            let program = code.program();
             let function = &program.functions[self.function.index()];
             let slot_count = program.frame_layouts[function.frame_layout.index()]
                 .slots
@@ -268,12 +267,11 @@ impl super::PreparedFunctionInputBinding {
                 instruction_offset: 0,
             };
             let no_scopes: &[FiberScope<&RuntimeValue, ()>] = &[];
-            program
-                .verify_scope_stacks([(cursor, no_scopes)])
+            code.verify_scope_stacks([(cursor, no_scopes)])
                 .map_err(|_| FiberStateError::InvalidFrame)?;
             work.charge(0)?; // The root frame's identity.
             let frame: FrameValueContext<'_, &RuntimeValue> = FrameValueContext {
-                program,
+                code,
                 function: self.function,
                 layout,
                 binding: self.type_instantiation.as_ref(),
@@ -289,7 +287,7 @@ impl super::PreparedFunctionInputBinding {
                 |value| value.view(),
                 None,
             )?;
-            let proofs = program
+            let proofs = code
                 .copy_proofs_at(cursor)
                 .map_err(|error| AwbcRuntimeValueSnapshotError::ResumeOwnership(Box::new(error)))?;
             let mut parameters = self.parameter_registers.iter().zip(args).peekable();
@@ -557,7 +555,7 @@ impl super::FiberFrame {
         let mut resources =
             ValueResourceAdmission::live(crate::entry::RuntimeSchemaLimits::engine_default());
         let context = FrameValueContext {
-            program,
+            code: program.resume_validation(),
             function: self.function,
             layout: super::validate_frame_layout(
                 program,
@@ -747,12 +745,12 @@ impl<V> FrameValueContext<'_, V> {
             return Err(FiberStateError::InvalidFrame);
         };
         let point = self
-            .program
+            .program()
             .resume_points
             .get(resume.index())
             .ok_or(FiberStateError::UnknownResumePoint(resume.0))?;
         let function = self
-            .program
+            .program()
             .functions
             .get(self.function.index())
             .ok_or(FiberStateError::InvalidFrame)?;
@@ -767,7 +765,7 @@ impl<V> FrameValueContext<'_, V> {
             .charge(0)
             .map_err(|error| FiberStateError::Snapshot(error.into()))?;
         let block = self
-            .program
+            .program()
             .blocks
             .get(cursor.block.index())
             .ok_or(FiberStateError::InvalidFrame)?;

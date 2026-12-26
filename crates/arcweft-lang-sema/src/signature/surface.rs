@@ -26,29 +26,37 @@ use super::{
     map_signature_accounting_error,
 };
 
-pub(super) struct SignatureSurfaceSelection {
-    pub(super) site: Option<FocusedCallSite>,
+pub(super) struct SignatureSurfaceSelection<'hir> {
+    pub(super) site: Option<FocusedCallSite<'hir>>,
     pub(super) unsupported_surface: bool,
 }
 
 /// One exact final-HIR Call selected by a cursor inside its argument list.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct FocusedCallSite {
+pub(crate) struct FocusedCallSite<'hir> {
     expression: ExprId,
     call: SourceSpan,
     callee: SourceSpan,
     arguments: SourceSpan,
-    active_argument: Option<usize>,
-    active_parameter: Option<CallableParameterCoordinate>,
-    surface: SemanticSignatureSurface,
+    pub(super) focus: SignatureFocus<'hir>,
     recovery_nodes: usize,
     missing_close_delimiter: bool,
     argument_content: SourceRange,
     open_paren_start: usize,
-    byte_offset: Option<usize>,
 }
 
-impl FocusedCallSite {
+/// The cursor points to a checked dialogue coordinate or an authored
+/// argument list from this exact HIR revision. No source text is reparsed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SignatureFocus<'hir> {
+    Dialogue(CallableParameterCoordinate),
+    Invocation {
+        arguments: &'hir [HirCallArgument],
+        active: Option<usize>,
+    },
+}
+
+impl FocusedCallSite<'_> {
     pub(crate) const fn expression(&self) -> ExprId {
         self.expression
     }
@@ -65,16 +73,11 @@ impl FocusedCallSite {
         &self.callee
     }
 
-    pub(crate) const fn active_argument(&self) -> Option<usize> {
-        self.active_argument
-    }
-
-    pub(crate) const fn active_parameter(&self) -> Option<CallableParameterCoordinate> {
-        self.active_parameter
-    }
-
     pub(crate) const fn surface(&self) -> SemanticSignatureSurface {
-        self.surface
+        match self.focus {
+            SignatureFocus::Dialogue(_) => SemanticSignatureSurface::DialogueContent,
+            SignatureFocus::Invocation { .. } => SemanticSignatureSurface::Parenthesized,
+        }
     }
 
     pub(crate) const fn recovery_nodes(&self) -> usize {
@@ -98,13 +101,13 @@ impl FocusedCallSite {
     }
 }
 
-pub(super) fn select_signature_surface(
-    module: &HirModule,
+pub(super) fn select_signature_surface<'hir>(
+    module: &'hir HirModule,
     document: &SourceDocument,
     byte_offset: usize,
     control: SignatureQueryControl<'_>,
     work: &mut SignatureQueryWorkMeter,
-) -> Result<SignatureSurfaceSelection, SignatureQueryError> {
+) -> Result<SignatureSurfaceSelection<'hir>, SignatureQueryError> {
     let mut scanner = SurfaceScanner {
         module,
         document,
@@ -121,17 +124,17 @@ pub(super) fn select_signature_surface(
     })
 }
 
-struct SurfaceScanner<'a> {
-    module: &'a HirModule,
+struct SurfaceScanner<'hir, 'a> {
+    module: &'hir HirModule,
     document: &'a SourceDocument,
     byte_offset: usize,
     control: SignatureQueryControl<'a>,
     work: &'a mut SignatureQueryWorkMeter,
-    selected: Option<FocusedCallSite>,
+    selected: Option<FocusedCallSite<'hir>>,
     unsupported_surface: bool,
 }
 
-impl SurfaceScanner<'_> {
+impl<'hir> SurfaceScanner<'hir, '_> {
     fn visit_node(&mut self) -> Result<(), SignatureQueryError> {
         self.control
             .check_signature_query_step(SignatureQueryStep::SurfaceTraversal)
@@ -187,7 +190,7 @@ impl SurfaceScanner<'_> {
     fn scan_call(
         &mut self,
         expression_id: ExprId,
-        call: &HirCallInvocation,
+        call: &'hir HirCallInvocation,
     ) -> Result<(), SignatureQueryError> {
         self.work
             .charge(SignatureWorkKind::CandidateCalls, 1)
@@ -242,7 +245,7 @@ impl SurfaceScanner<'_> {
     fn scan_attached_content_application(
         &mut self,
         expression_id: ExprId,
-        application: &arcweft_lang_hir::dialogue_application::HirAttachedContentApplication,
+        application: &'hir arcweft_lang_hir::dialogue_application::HirAttachedContentApplication,
     ) -> Result<(), SignatureQueryError> {
         if let HirAttachedContentApplicationFamily::ContentCall { invocation, .. } =
             application.family()
@@ -318,9 +321,7 @@ impl SurfaceScanner<'_> {
             call: whole,
             callee: target,
             arguments,
-            active_argument: None,
-            active_parameter: Some(active_parameter),
-            surface: SemanticSignatureSurface::DialogueContent,
+            focus: SignatureFocus::Dialogue(active_parameter),
             recovery_nodes,
             missing_close_delimiter,
             argument_content: if in_plan {
@@ -332,7 +333,6 @@ impl SurfaceScanner<'_> {
                 content_body.range()
             },
             open_paren_start: site_start(&open),
-            byte_offset: Some(self.byte_offset),
         };
         self.poll_operation()?;
         self.work
@@ -361,7 +361,7 @@ impl SurfaceScanner<'_> {
     fn scan_content_call(
         &mut self,
         expression_id: ExprId,
-        invocation: &HirCallInvocation,
+        invocation: &'hir HirCallInvocation,
     ) -> Result<(), SignatureQueryError> {
         if invocation.form() != HirCallInvocationForm::Parenthesized {
             self.mark_unsupported(expression_id)?;
@@ -421,8 +421,8 @@ impl SurfaceScanner<'_> {
     fn focused_content_call_site(
         &self,
         expression_id: ExprId,
-        invocation: &HirCallInvocation,
-    ) -> Result<Option<FocusedCallSite>, SignatureQueryError> {
+        invocation: &'hir HirCallInvocation,
+    ) -> Result<Option<FocusedCallSite<'hir>>, SignatureQueryError> {
         let open = self.required_span(expression_id, HirExprSourceRole::CallArgumentListOpen)?;
         let callee = self.callee_span(expression_id, invocation.callee())?;
         let (argument_content_end, argument_list_end) = match invocation.terminator() {
@@ -465,21 +465,21 @@ impl SurfaceScanner<'_> {
             call: whole,
             callee,
             arguments,
-            active_argument,
-            active_parameter: None,
-            surface: SemanticSignatureSurface::Parenthesized,
+            focus: SignatureFocus::Invocation {
+                arguments: invocation.arguments(),
+                active: active_argument,
+            },
             recovery_nodes: usize::from(missing_close_delimiter),
             missing_close_delimiter,
             argument_content,
             open_paren_start: open.range().start(),
-            byte_offset: Some(self.byte_offset),
         }))
     }
 
     fn content_call_active_argument(
         &self,
         expression_id: ExprId,
-        invocation: &HirCallInvocation,
+        invocation: &'hir HirCallInvocation,
         open: &SourceSpan,
         content_end: usize,
     ) -> Result<Option<usize>, SignatureQueryError> {
@@ -516,8 +516,8 @@ impl SurfaceScanner<'_> {
     fn focused_call_site(
         &self,
         expression_id: ExprId,
-        call: &HirCallInvocation,
-    ) -> Result<Option<FocusedCallSite>, SignatureQueryError> {
+        call: &'hir HirCallInvocation,
+    ) -> Result<Option<FocusedCallSite<'hir>>, SignatureQueryError> {
         let Some(active_argument) = self
             .module
             .call_active_argument_slot(self.document.identity(), expression_id, self.byte_offset)
@@ -555,9 +555,10 @@ impl SurfaceScanner<'_> {
             call: call_span,
             callee,
             arguments,
-            active_argument: Some(active_argument),
-            active_parameter: None,
-            surface: SemanticSignatureSurface::Parenthesized,
+            focus: SignatureFocus::Invocation {
+                arguments: call.arguments(),
+                active: Some(active_argument),
+            },
             recovery_nodes: call
                 .arguments()
                 .iter()
@@ -570,7 +571,6 @@ impl SurfaceScanner<'_> {
             ),
             argument_content: content,
             open_paren_start: open.range().start(),
-            byte_offset: Some(self.byte_offset),
         }))
     }
 

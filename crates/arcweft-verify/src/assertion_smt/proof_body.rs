@@ -17,7 +17,10 @@ use super::{
     ProjectedBinding, ProofExpr, ScalarProjection, SmtProblem, proof_expression_footprint,
 };
 
+mod contracts;
+pub(crate) use contracts::ContractCalls;
 mod call;
+mod returns;
 
 pub(super) struct ProofContext<'a> {
     pub(super) parameters: BTreeSet<LocalId>,
@@ -31,6 +34,48 @@ pub(super) struct ProofContext<'a> {
 pub(crate) struct ProofBodyQuery {
     pub problem: SmtProblem,
     pub entailed_by_premises: bool,
+    pub contradictory_premises: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProofSource<'a> {
+    pub module: &'a HirModule,
+    pub project: HirProjectView<'a>,
+    pub symbols: &'a ProjectSymbolTable,
+    pub semantics: &'a FinalSemanticAnalysis,
+    pub owner: ItemId,
+}
+
+impl<'a> ProofSource<'a> {
+    fn projection(self, scope: ScopeId) -> Option<ScalarProjection<'a>> {
+        let Self {
+            module,
+            project,
+            symbols,
+            semantics,
+            owner,
+        } = self;
+        let parameters = module.resolve_scope(scope).ok()?.locals();
+        if parameters.len() > MAX_NODES {
+            return None;
+        }
+        Some(ScalarProjection {
+            module,
+            semantics,
+            bindings: BTreeMap::new(),
+            symbols: Vec::new(),
+            proof: Some(ProofContext {
+                project,
+                symbols,
+                parameters: parameters.iter().copied().collect(),
+                active: BTreeSet::from([owner]),
+                requirements: Vec::new(),
+                root_has_claim: false,
+            }),
+            domains: Vec::new(),
+            remaining: MAX_NODES,
+        })
+    }
 }
 
 pub(crate) fn proof_body_counterexample(
@@ -42,29 +87,17 @@ pub(crate) fn proof_body_counterexample(
     owner: ItemId,
     proof: &HirProof,
 ) -> Option<ProofBodyQuery> {
-    let parameters = module.resolve_scope(proof.callable_scope()).ok()?.locals();
-    if parameters.len() > MAX_NODES {
-        return None;
-    }
-    let mut projection = ScalarProjection {
+    let source = ProofSource {
         module,
+        project,
+        symbols,
         semantics,
-        bindings: BTreeMap::new(),
-        symbols: Vec::new(),
-        proof: Some(ProofContext {
-            project,
-            symbols,
-            parameters: parameters.iter().copied().collect(),
-            active: BTreeSet::from([owner]),
-            requirements: Vec::new(),
-            root_has_claim: false,
-        }),
-        domains: Vec::new(),
-        remaining: MAX_NODES,
+        owner,
     };
-
+    let mut projection = source.projection(proof.callable_scope())?;
     let premises = projection.conditions(proof.requires(), MAX_DEPTH)?;
     let header_requirements = std::mem::take(projection.requirements()?);
+    let contradictory_premises = projection.contradicts(&premises, &header_requirements);
     let result = projection.proof_body(proof, MAX_DEPTH)?;
     if proof.ensures().is_empty() && !projection.proof.as_ref()?.root_has_claim {
         return None;
@@ -94,6 +127,7 @@ pub(crate) fn proof_body_counterexample(
     Some(ProofBodyQuery {
         problem,
         entailed_by_premises,
+        contradictory_premises,
     })
 }
 
@@ -235,8 +269,19 @@ impl ScalarProjection<'_> {
         depth: usize,
         inverted: bool,
     ) -> Option<ProofExpr> {
+        self.guarded(guard, inverted, |projection| {
+            projection.expression(expression, depth)
+        })
+    }
+
+    fn guarded(
+        &mut self,
+        guard: &ProofExpr,
+        inverted: bool,
+        evaluate: impl FnOnce(&mut Self) -> Option<ProofExpr>,
+    ) -> Option<ProofExpr> {
         let start = self.requirements()?.len();
-        let value = self.expression(expression, depth)?;
+        let value = evaluate(self)?;
         if self.requirements()?.len() != start {
             let requirements = self.requirements()?.split_off(start);
             let guard = self.copy_proof_expression(guard)?;

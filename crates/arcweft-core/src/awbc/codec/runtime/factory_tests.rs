@@ -64,7 +64,7 @@ fn factory_wire_uses_the_owned_metadata_policy_for_borrowed_keys() {
         };
         assert!(admit_owned(policy(high)).is_ok(), "{resource}");
         while low < high {
-            let middle = (low + high) / 2;
+            let middle = u64::midpoint(low, high);
             if admit_owned(policy(middle)).is_ok() {
                 high = middle;
             } else {
@@ -110,7 +110,12 @@ fn factory_wire_rejects_duplicate_borrowed_parameter_destinations() {
     let bytes = writer.into_bytes();
     let budget = super::super::AwbcDecodeBudget::default();
     let mut reader = Reader::new(&bytes, &budget);
-    assert!(
-        matches!(RuntimeCallTarget::read_wire(&mut reader), Err(AwbcCodecError::InvalidMetadata { message, .. }) if message.contains("duplicate presentation argument"))
-    );
+    assert!(matches!(
+        RuntimeCallTarget::read_wire(&mut reader),
+        Err(AwbcCodecError::InvalidMetadata {
+            kind: "presentation factory ABI",
+            offset: 1,
+            ..
+        })
+    ));
 }

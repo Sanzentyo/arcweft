@@ -69,11 +69,7 @@ impl<'a> RuntimeNeedView<'a> {
         match self {
             Self::Live(value) => value.spec().validate_admitted_storage(owner, resources),
             Self::Snapshot(value) => {
-                value.validate_admitted_identity().map_err(|error| {
-                    crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: error.to_string(),
-                    }
-                })?;
+                value.validate_admitted_identity()?;
                 value.spec().validate_admitted_storage(owner, resources)
             }
         }

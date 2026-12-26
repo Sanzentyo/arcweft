@@ -9,14 +9,14 @@ use super::expression::emit_expression;
 use super::lexer::LexToken;
 use super::pattern::emit_pattern;
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     emit_required_punctuation, find_matching_close, find_top_level_boundary, token_count,
     trimmed_end,
 };
 use super::type_ref::emit_type;
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -41,12 +41,16 @@ fn emit_action_signature(parser: &mut DocumentParser<'_, '_>) {
     if !parser.at("(") {
         let at = parser.current_offset();
         parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-        emit_missing_delimiter(parser, SyntaxKind::OpenParenNode, SyntaxRole::OpenDelimiter);
+        emit_missing_punctuation_node(
+            parser,
+            FixedPunctuation::OPEN_PAREN,
+            SyntaxRole::OpenDelimiter,
+        );
         parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
         parser.finish();
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::CloseParenNode,
+            FixedPunctuation::CLOSE_PAREN,
             SyntaxRole::CloseDelimiter,
         );
         parser.finish();
@@ -60,7 +64,7 @@ fn emit_action_signature(parser: &mut DocumentParser<'_, '_>) {
     }
 
     parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
     let mut ordinal = 0_u16;
     loop {
@@ -80,8 +84,7 @@ fn emit_action_signature(parser: &mut DocumentParser<'_, '_>) {
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseParenNode,
-        ")",
+        FixedPunctuation::CLOSE_PAREN,
         "syntax.action.missing_parameter_close",
     );
     parser.finish();
@@ -113,9 +116,8 @@ fn emit_action_parameter(parser: &mut DocumentParser<'_, '_>, end: usize, ordina
     let authored_colon = colon.is_some();
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.parameter.missing_type",
         "Action parameter requires `: Type`",
     );

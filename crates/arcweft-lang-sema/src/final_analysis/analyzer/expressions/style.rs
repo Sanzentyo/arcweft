@@ -17,10 +17,8 @@ use arcweft_view::style::{
     ViewSystemFontFamily,
 };
 
-#[path = "style/primitives.rs"]
 mod primitives;
 
-#[path = "style/composites.rs"]
 mod composites;
 
 impl Analyzer<'_, '_, '_> {

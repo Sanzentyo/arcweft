@@ -106,8 +106,12 @@ pub(super) fn payload_matches(
     };
     let Some(contract_recovery) = contracts_match(
         attached.contracts(),
-        proof.requires(),
-        proof.ensures(),
+        proof.requires().iter().copied().map(|expr| {
+            crate::item::HirContractCondition::new(crate::item::HirContractMode::Default, expr)
+        }),
+        proof.ensures().iter().copied().map(|expr| {
+            crate::item::HirContractCondition::new(crate::item::HirContractMode::Default, expr)
+        }),
         &[],
         proof.requires_scope(),
         proof.ensures_scope(),

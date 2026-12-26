@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arcweft_data::{
-    DataError, DataErrorKind, EmptyShapeAccess, FieldShape, MapKind, Number, RecordPolicy, Result,
+    DataError, DataErrorKind, EmptyShapeAccess, FieldShape, MapKind, RecordPolicy, Result,
     TypeShape, Value, encode_with_shape,
 };
 
@@ -350,21 +350,7 @@ fn validate_scalar(value: &Value, shape: &TypeShape) -> Result<()> {
             Value::Option(Some(value)) => validate_scalar(value, inner),
             other => Err(DataError::invalid_type("option", other.type_name())),
         },
-        TypeShape::F32 => finite_float(value, "f32"),
-        TypeShape::F64 => finite_float(value, "f64"),
         _ => encode_with_shape(value, shape).map(|_| ()),
-    }
-}
-
-fn finite_float(value: &Value, expected: &str) -> Result<()> {
-    match value {
-        Value::Number(Number::F32(value)) if expected == "f32" && value.is_finite() => Ok(()),
-        Value::Number(Number::F64(value)) if expected == "f64" && value.is_finite() => Ok(()),
-        Value::Number(Number::F32(_) | Number::F64(_)) => Err(DataError::new(
-            DataErrorKind::InvalidEncoding,
-            "config floats must be finite",
-        )),
-        other => Err(DataError::invalid_type(expected, other.type_name())),
     }
 }
 

@@ -18,9 +18,11 @@ use crate::entry::{
 use crate::pattern::{RuntimeOpaqueTypeAdmission, RuntimeOpaqueTypeOwner};
 use crate::program_types::RuntimeValueTypeContext;
 use crate::runtime_id::RuntimePlanTypeId;
+#[cfg(test)]
+use crate::value::RuntimeIterator;
 use crate::value::{
-    RuntimeIterator, RuntimeRange, RuntimeRangeIterator, RuntimeReductionProducer,
-    RuntimeScalarView as Scalar, RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView as View,
+    RuntimeRange, RuntimeRangeIterator, RuntimeReductionProducer, RuntimeScalarView as Scalar,
+    RuntimeUnsignedIntWidth, RuntimeValue, RuntimeValueView as View,
 };
 
 use super::{
@@ -55,15 +57,6 @@ impl RuntimePlan {
         limits: RuntimeSchemaLimits,
     ) -> Result<(), RuntimePlanValueAdmissionError> {
         self.inventory.validate_live_value(ty, value, limits)
-    }
-
-    pub(crate) fn validate_live_value_with_work(
-        &self,
-        ty: RuntimePlanTypeId,
-        value: &RuntimeValue,
-        work: &ValidationWork,
-    ) -> Result<(), RuntimePlanValueAdmissionError> {
-        self.validate_live_value_view_with_work(ty, value.view(), work)
     }
 
     pub(crate) fn validate_live_value_view_with_work(
@@ -707,8 +700,26 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<RuntimePlanTypeId>>
         match (declaration.projection(), value) {
             (Type::Unit, View::Scalar(Scalar::Unit))
             | (Type::Bool, View::Scalar(Scalar::Bool(_)))
-            | (Type::F32, View::Scalar(Scalar::F32(_)))
-            | (Type::F64, View::Scalar(Scalar::F64(_)))
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F16),
+                View::Scalar(Scalar::F16(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::BF16),
+                View::Scalar(Scalar::BF16(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F128),
+                View::Scalar(Scalar::F128(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F32),
+                View::Scalar(Scalar::F32(_)),
+            )
+            | (
+                Type::Float(arcweft_primitives::float::FloatFormat::F64),
+                View::Scalar(Scalar::F64(_)),
+            )
             | (Type::String, View::Scalar(Scalar::String(_)))
             | (Type::Color, View::Scalar(Scalar::Color(_)))
             | (Type::Char, View::Scalar(Scalar::Char(_)))
@@ -764,7 +775,7 @@ impl<'a, C: crate::program_types::RuntimeValueTypeContext<RuntimePlanTypeId>>
             (Type::AgentValue, value) if value.is_agent_value_node() => {
                 Ok(Children::Repeated(Expected::Type(ty)))
             }
-            (Type::Bytes { .. }, View::Sequence(_)) => Ok(Children::Repeated(Expected::Byte)),
+            (Type::Bytes, View::Sequence(_)) => Ok(Children::Repeated(Expected::Byte)),
             (Type::Sequence { item, .. }, View::Sequence(_)) => {
                 Ok(Children::Repeated(Expected::Type(*item)))
             }

@@ -1104,7 +1104,7 @@ impl<'a> BundleView<'a> {
             )
         };
 
-        for entry in index.chunks_exact(SECTION_INDEX_ENTRY_SIZE) {
+        for entry in index.as_chunks::<SECTION_INDEX_ENTRY_SIZE>().0 {
             match decode_descriptor(entry)? {
                 DecodedDescriptor::Descriptor(descriptor) => {
                     if !seen.insert(descriptor.id) {

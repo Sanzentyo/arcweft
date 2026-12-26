@@ -1,6 +1,6 @@
 use super::{
     Engine, FlowFiberStatus, RuntimeStepInput, RuntimeStepOptions, RuntimeStepOutput,
-    RuntimeStepResult, RuntimeStepStats,
+    RuntimeStepProgress, RuntimeStepResult,
 };
 use crate::aot::{AotLinearOp, AotProgram};
 use crate::pure::RuntimeCallBackend;
@@ -17,21 +17,20 @@ impl Engine {
     ) -> (RuntimeStepResult, usize) {
         let mut output = RuntimeStepOutput::default();
         self.task_request_quota_remaining = options.max_new_task_requests;
-        let mut executed_ops = 0;
+        let mut progress =
+            RuntimeStepProgress::begin(self.pending_ops_len(), 0, pure_backend.stats());
         let mut aot_fast_path_ops = 0;
-        let pure_stats_before = pure_backend.stats();
-        let pending_ops_before = self.pending_ops_len();
         let mut runtime_input = RuntimeStepInput::default();
 
-        while executed_ops < options.budget.max_ops && self.can_attempt_runtime_op() {
+        while progress.executed_ops < options.budget.max_ops && self.can_attempt_runtime_op() {
             if let Some(consumed) = self.try_step_numeric_map_span(
-                options.budget.max_ops - executed_ops,
+                options.budget.max_ops - progress.executed_ops,
                 options.mode,
                 &mut output,
                 pure_backend,
             ) {
-                executed_ops += consumed;
-                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                progress.executed_ops += consumed;
+                if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                     break;
                 }
                 continue;
@@ -48,21 +47,21 @@ impl Engine {
             {
                 let (_, control_ops) = self.with_scalar_operation_budget(
                     options.mode,
-                    options.budget.max_ops - executed_ops - 1,
+                    options.budget.max_ops - progress.executed_ops - 1,
                     |engine| {
                         engine.step_runtime_op(&mut runtime_input, &[], &mut output, pure_backend)
                     },
                 );
-                executed_ops += 1 + control_ops;
-                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                progress.executed_ops += 1 + control_ops;
+                if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                     break;
                 }
                 continue;
             }
             let Some(cursor) = self.fiber.frame.function_root_position() else {
                 self.finish(&mut output, pure_backend);
-                executed_ops += 1;
-                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                progress.executed_ops += 1;
+                if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                     break;
                 }
                 continue;
@@ -88,7 +87,7 @@ impl Engine {
                 } else {
                     let (_, control_ops) = self.with_scalar_operation_budget(
                         options.mode,
-                        options.budget.max_ops - executed_ops - 1,
+                        options.budget.max_ops - progress.executed_ops - 1,
                         |engine| {
                             engine.step_runtime_op(
                                 &mut runtime_input,
@@ -98,10 +97,10 @@ impl Engine {
                             )
                         },
                     );
-                    executed_ops += control_ops;
+                    progress.executed_ops += control_ops;
                 }
-                executed_ops += 1;
-                if self.should_return_to_host(options.mode, &output, executed_ops) {
+                progress.executed_ops += 1;
+                if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                     break;
                 }
                 continue;
@@ -118,53 +117,33 @@ impl Engine {
             });
             let (_, control_ops) = self.with_scalar_operation_budget(
                 options.mode,
-                options.budget.max_ops - executed_ops - 1,
+                options.budget.max_ops - progress.executed_ops - 1,
                 |engine| {
                     engine.step_aot_linear_op(op, source, next_op_index, &mut output, pure_backend)
                 },
             );
-            executed_ops += 1 + control_ops;
+            progress.executed_ops += 1 + control_ops;
             aot_fast_path_ops += 1;
-            if self.should_return_to_host(options.mode, &output, executed_ops) {
+            if self.should_return_to_host(options.mode, &output, progress.executed_ops) {
                 break;
             }
         }
 
         self.record_observations(&output.effects.line);
-        let stats = self.aot_linear_step_stats(
-            executed_ops,
-            pending_ops_before,
-            pure_backend.stats().saturating_delta(pure_stats_before),
-            &output,
-        );
-        (self.step_result(output, options, stats), aot_fast_path_ops)
-    }
-
-    fn aot_linear_step_stats(
-        &self,
-        executed_ops: usize,
-        pending_ops_before: usize,
-        pure: crate::step::RuntimePureCallStats,
-        output: &RuntimeStepOutput,
-    ) -> RuntimeStepStats {
-        RuntimeStepStats {
-            executed_ops,
-            pending_ops_before,
-            pending_ops_after: self.pending_ops_len(),
-            child_fibers: self.child_fiber_count(),
-            pure,
-            line_effects: output.effects.line.len(),
-            audio_commands: output.requests.audio.len(),
-            diagnostics: output.diagnostics.len(),
-            ..RuntimeStepStats::default()
-        }
+        (
+            self.step_result(output, options, progress, pure_backend.stats()),
+            aot_fast_path_ops,
+        )
     }
 
     fn fail_aot_linear_precondition(&mut self, message: &str, output: &mut RuntimeStepOutput) {
-        output
-            .diagnostics
-            .push(super::RuntimeDiagnostic::new(message.to_owned()));
-        self.fiber.frame.status = FlowFiberStatus::Failed(message.to_owned());
+        self.fail_immediately(
+            super::RuntimeDiagnostic::trapped(
+                crate::step::RuntimeTrapCode::InternalInvariant,
+                message,
+            ),
+            output,
+        );
     }
 
     pub(crate) fn can_start_aot_linear_step(

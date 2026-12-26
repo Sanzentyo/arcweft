@@ -194,7 +194,7 @@ fn admit_ops(name: &str, ops: &[FlowOp], depth: usize) -> Result<(), RuntimeEval
             // projection, including exits nested under generated branches.
             FlowOp::EnterScope { .. } | FlowOp::ExitScope => None,
             FlowOp::ReturnExpr(_) | FlowOp::Noop => None,
-            FlowOp::StandardMap(_) => Some("callable Map control"),
+            FlowOp::StandardTransform(_) => Some("callable Map control"),
             FlowOp::FormatOperandAttempt { .. } => Some("format attempt"),
             FlowOp::LetElse { .. } => Some("refutable binding"),
             FlowOp::Assign { .. } => Some("place assignment"),

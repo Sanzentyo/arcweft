@@ -1,5 +1,8 @@
 use super::*;
-use crate::presentation::RuntimePresentationFactoryCall;
+use crate::presentation::{
+    RuntimePresentationFactoryCall, RuntimePresentationFactoryCallError as FactoryError,
+    RuntimePresentationResourceLayoutError as LayoutError,
+};
 use crate::{
     awbc::{
         codec::AwbcDecodeBudget,
@@ -254,10 +257,10 @@ fn unmounted_view_rejects_changed_definition_destinations_and_resource_under_ori
                 .unwrap(),
             ));
             if mutation == 5 {
-                resource.body = Box::new(AwbcRuntimeValueSnapshot::Tuple(vec![
+                *resource.body = AwbcRuntimeValueSnapshot::Tuple(vec![
                     AwbcRuntimeValueSnapshot::Bool(false),
                     AwbcRuntimeValueSnapshot::Bool(true),
-                ]));
+                ]);
             }
             let mut admission = RuntimeRetainedValueAdmission::for_task_source(
                 &source,
@@ -397,9 +400,10 @@ fn presentation_resource_rejects_foreign_lease_and_forged_source_body_and_resour
             match mutation {
                 0 => resource.original_executable[0] ^= 1,
                 1 => {
-                    resource.body = Box::new(AwbcRuntimeValueSnapshot::Tuple(vec![
-                        AwbcRuntimeValueSnapshot::String("wrong type".into()),
-                    ]))
+                    *resource.body =
+                        AwbcRuntimeValueSnapshot::Tuple(vec![AwbcRuntimeValueSnapshot::String(
+                            "wrong type".into(),
+                        )]);
                 }
                 2 => {
                     resource.layout =
@@ -453,13 +457,22 @@ fn presentation_resource_rejects_foreign_lease_and_forged_source_body_and_resour
                     matches!(error, AwbcRuntimeValueSnapshotError::ProgramType(_)),
                     "{error}"
                 ),
-                2 => assert!(
-                    error.to_string().contains("requires resource type"),
-                    "{error}"
+                2 => assert_eq!(
+                    error,
+                    AwbcRuntimeValueSnapshotError::PresentationLayout(LayoutError::Factory(
+                        FactoryError::ResourceType {
+                            expected: PresentationResourceKind::Image,
+                            actual: None
+                        }
+                    ))
                 ),
                 3 => assert!(
-                    error.to_string().contains("disagrees with its layout"),
-                    "{error}"
+                    matches!(error,
+                        AwbcRuntimeValueSnapshotError::PresentationLayout(LayoutError::Factory(
+                            FactoryError::BodyIdentity { expected, actual }
+                        )) if expected == body_type() && expected != actual
+                    ),
+                    "{error:?}"
                 ),
                 _ => unreachable!(),
             }
@@ -528,7 +541,19 @@ fn presentation_resource_rejects_an_awbc_capture_type_that_disagrees_with_origin
         )]),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("Shape"), "{error}");
+    assert!(
+        matches!(
+            error,
+            AwbcRuntimeValueSnapshotError::OriginalType(
+                crate::plan::RuntimeAwbcSourceTypeError::Mismatch {
+                    executable: AwbcTypeId(0),
+                    field: crate::plan::RuntimeAwbcSourceTypeField::Shape,
+                    ..
+                }
+            )
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]

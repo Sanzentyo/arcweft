@@ -164,7 +164,7 @@ fn admit_ops(ops: &[FlowOp], depth: usize) -> Result<(), CraneliftCodegenError> 
             // projection, including exits nested under generated branches.
             FlowOp::EnterScope { .. } | FlowOp::ExitScope => None,
             FlowOp::ReturnExpr(_) | FlowOp::Noop => None,
-            FlowOp::StandardMap(_) => Some("callable Map control"),
+            FlowOp::StandardTransform(_) => Some("callable Map control"),
             FlowOp::FormatOperandAttempt { .. } => Some("format attempt"),
             FlowOp::LetElse { .. } => Some("refutable binding"),
             FlowOp::Assign { .. } => Some("place assignment"),
@@ -369,12 +369,12 @@ fn lower_ops<L: ScalarLowering>(
                             depth + 1,
                         )?;
                         if falls {
-                            if let Some(scope) = scope {
-                                if selected.contains_scope(scope) {
-                                    selected
-                                        .exit_scope(RuntimeScopeExitTarget::Frame(scope))
-                                        .map_err(projection_error)?;
-                                }
+                            if let Some(scope) = scope
+                                && selected.contains_scope(scope)
+                            {
+                                selected
+                                    .exit_scope(RuntimeScopeExitTarget::Frame(scope))
+                                    .map_err(projection_error)?;
                             }
                             builder.ins().jump(next, &[]);
                         }

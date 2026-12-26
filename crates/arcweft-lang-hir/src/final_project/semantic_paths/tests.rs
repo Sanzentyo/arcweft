@@ -321,26 +321,39 @@ fn loop_control_transfers_resolve_the_nearest_loop_expression() {
 
 #[test]
 fn break_value_rejects_statement_loop_targets() {
-    let module = lower_control_transfer_fixture(
-        "flow accepted() {\n    while true {\n        break 1\n    }\n}\n",
-    );
-    let statement = module
-        .statements()
-        .find_map(|(owner, value)| {
-            matches!(value.kind(), HirStmtKind::Break { value: Some(_), .. }).then_some(owner)
-        })
-        .expect("break value statement");
-    let kind = module
-        .resolve_stmt(statement)
-        .expect("break statement")
-        .kind();
-    let mut builder = HirProjectEvaluationTopologyBuilder::new_for_module(&module);
-    assert_eq!(
-        builder.record_control_transfer(statement, kind),
-        Err(HirSemanticPathError::ControlTransfer(
-            HirControlTransferResolutionError::BreakValueRequiresLoopExpression { statement },
-        ))
-    );
+    for header in [
+        "while true",
+        "while let item = source",
+        "for item in source",
+    ] {
+        let module = lower_control_transfer_fixture(&format!(
+            "flow main() {{ 'outer: loop {{ {header} {{ break 1 }} }} }}",
+        ));
+        let mut builder = HirProjectEvaluationTopologyBuilder::new_for_module(&module);
+        let (statement, branch) = module
+            .statements()
+            .find(|(_, node)| matches!(node.kind(), HirStmtKind::Break { value: Some(_), .. }))
+            .unwrap();
+        let (target, _) = module
+            .statements()
+            .find(|(_, node)| {
+                matches!(
+                    node.kind(),
+                    HirStmtKind::While(_) | HirStmtKind::WhileLet(_) | HirStmtKind::For(_)
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            builder.record_control_transfer(statement, branch.kind()),
+            Err(HirSemanticPathError::ControlTransfer(
+                HirControlTransferResolutionError::BreakValueRequiresLoopExpression {
+                    statement,
+                    target
+                },
+            )),
+            "{header}"
+        );
+    }
 }
 
 #[test]

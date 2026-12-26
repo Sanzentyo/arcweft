@@ -46,10 +46,9 @@ pub(in crate::plan) enum RuntimeProjectCallSourceError {
     },
     #[error("project-call source arithmetic overflow")]
     Arithmetic,
-    #[error("project-call source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("project-call source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("project-call source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error(
         "project-call source {kind} reference {actual} is outside its namespace of {maximum} rows"
     )]
@@ -64,8 +63,6 @@ pub(in crate::plan) enum RuntimeProjectCallSourceError {
     Pattern(#[from] RuntimePatternSourceError),
     #[error("project-call source construction failed: {0}")]
     Construction(#[from] RuntimePlanBuildError),
-    #[error("project-call source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeProjectCallSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -85,12 +82,7 @@ impl Error {
         error
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeProjectCallSourceLimits,
     footprint: Footprint,
@@ -225,21 +217,21 @@ impl<'a> PreparedRuntimeProjectCallSource<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = cursor::Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = cursor::Cursor::with_limits(bytes, limits);
             let row = cursor.row()?;
             cursor.finish()?;
             let mut counts = Counts::new(limits)?;
             counts.preflight_expression(row.callee, resources, meter)?;
             counts.operands(row.operand_count)?;
-            let mut operands = cursor::Cursor::new(row.operands, limits);
+            let mut operands = cursor::Cursor::with_limits(row.operands, limits);
             for _ in 0..row.operand_count {
                 let (_, expr) = operands.operand()?;
                 counts.preflight_expression(expr, resources, meter)?;
             }
             operands.finish()?;
             counts.ordinary(row.ordinary_count)?;
-            let mut ordinary = cursor::Cursor::new(row.ordinary, limits);
+            let mut ordinary = cursor::Cursor::with_limits(row.ordinary, limits);
             let mut previous = None;
             for index in 0..row.ordinary_count {
                 let parsed = ordinary.ordinary(index, row.operand_count, row.binding, previous)?;
@@ -248,7 +240,7 @@ impl<'a> PreparedRuntimeProjectCallSource<'a> {
                     | cursor::Ordinary::Rest { parameter, .. } => *parameter,
                 });
                 if let cursor::Ordinary::Rest { sources, .. } = parsed {
-                    counts.sources(sources.len() / 4)?;
+                    counts.sources(sources.len())?;
                 }
             }
             ordinary.finish()?;
@@ -299,14 +291,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, n: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(n)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

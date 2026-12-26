@@ -12,6 +12,18 @@ use arcweft_lang_sema::callable::{
 #[path = "support/execution.rs"]
 mod execution;
 
+#[track_caller]
+fn assert_instantiation_limit(error: &arcweft_compiler::project::ProjectCompileError, code: &str) {
+    let [diagnostic] = error.diagnostics() else {
+        panic!("expected one instantiation limit: {error:?}");
+    };
+    assert_eq!(
+        diagnostic.stage(),
+        arcweft_compiler::project::ProjectCompileStage::RuntimePlanLower
+    );
+    assert_eq!(diagnostic.diagnostic().code().unwrap().as_str(), code);
+}
+
 #[test]
 fn growing_instance_graph_stops_at_the_configured_inclusive_bound() {
     use arcweft_compiler::{
@@ -30,15 +42,9 @@ fn growing_instance_graph_stops_at_the_configured_inclusive_bound() {
         )),
     )
     .expect_err("growing specialization must stop before publishing a runtime plan");
-    assert_eq!(error.project().stage(), "runtime-plan-lower");
-    assert!(
-        error.project().diagnostics().iter().any(|diagnostic| {
-            diagnostic
-                .diagnostic()
-                .code()
-                .is_some_and(|code| code.as_str() == "compiler.project_instantiation.limit")
-        }),
-        "{error:?}"
+    assert_instantiation_limit(
+        error.project(),
+        "compiler.project_instantiation.limit.instances",
     );
 }
 
@@ -56,16 +62,9 @@ fn growing_types_stop_at_the_depth_bound_before_exhausting_instance_slots() {
         )),
     )
     .expect_err("unbounded type growth is rejected at the structural depth boundary");
-    assert_eq!(error.project().stage(), "runtime-plan-lower");
-    assert!(
-        error.project().diagnostics().iter().any(|diagnostic| {
-            diagnostic
-                .diagnostic()
-                .code()
-                .is_some_and(|code| code.as_str() == "compiler.project_instantiation.limit")
-                && diagnostic.diagnostic().message().contains("TypeDepth")
-        }),
-        "{error:?}"
+    assert_instantiation_limit(
+        error.project(),
+        "compiler.project_instantiation.limit.type_depth",
     );
 }
 
@@ -82,19 +81,9 @@ fn instance_closure_obeys_the_structural_node_budget() {
             .with_limits(ProjectInstantiationLimits::new(100, 100, 1, 128, 100_000)),
     )
     .expect_err("closing a substitution must consume the structural budget");
-    assert_eq!(error.project().stage(), "runtime-plan-lower");
-    assert!(
-        error.project().diagnostics().iter().any(|diagnostic| {
-            diagnostic
-                .diagnostic()
-                .code()
-                .is_some_and(|code| code.as_str() == "compiler.project_instantiation.limit")
-                && diagnostic
-                    .diagnostic()
-                    .message()
-                    .contains("StructuralNodes")
-        }),
-        "{error:?}"
+    assert_instantiation_limit(
+        error.project(),
+        "compiler.project_instantiation.limit.structural_nodes",
     );
 }
 
@@ -119,16 +108,9 @@ fn body_and_nested_closure_projection_obey_the_same_depth_budget() {
             )),
         )
         .expect_err("the shallow callable signature does not exempt its body from depth control");
-        assert_eq!(error.project().stage(), "runtime-plan-lower");
-        assert!(
-            error.project().diagnostics().iter().any(|diagnostic| {
-                diagnostic
-                    .diagnostic()
-                    .code()
-                    .is_some_and(|code| code.as_str() == "compiler.project_instantiation.limit")
-                    && diagnostic.diagnostic().message().contains("TypeDepth")
-            }),
-            "{error:?}"
+        assert_instantiation_limit(
+            error.project(),
+            "compiler.project_instantiation.limit.type_depth",
         );
     }
 }

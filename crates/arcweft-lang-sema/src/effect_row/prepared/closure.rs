@@ -20,10 +20,9 @@ mod imports;
 use imports::ImportedRelations;
 mod observation;
 mod reification;
-pub(crate) use observation::{
-    EffectPredicateObservation, EffectPredicateRegion, EffectRowObservation, EffectRowRegion,
-    GuardedEffectPredicate, GuardedEffectRow, ResidualEffectClosure,
-};
+pub(crate) use observation::ResidualEffectClosure;
+#[cfg(test)]
+pub(crate) use observation::{EffectPredicateRegion, EffectRowRegion};
 mod valuation;
 use valuation::FiniteRowValuation;
 mod reachable;
@@ -461,11 +460,11 @@ impl<'a> ClassLayout<'a> {
         self.label_classes().classes()
     }
 
-    fn at<'v, V: Clone + Ord>(
+    fn at<V: Clone + Ord>(
         self,
-        view: EffectMembershipView<'v, V>,
+        view: EffectMembershipView<'_, V>,
         class: usize,
-    ) -> &'v EffectDecision<V> {
+    ) -> &EffectDecision<V> {
         self.label_classes().at(view, class)
     }
 }
@@ -523,11 +522,11 @@ impl<'basis> LabelClasses<'basis> {
         Ok(Cow::Owned(labels))
     }
 
-    fn at<'a, V: Clone + Ord>(
+    fn at<V: Clone + Ord>(
         self,
-        view: EffectMembershipView<'a, V>,
+        view: EffectMembershipView<'_, V>,
         class: usize,
-    ) -> &'a EffectDecision<V> {
+    ) -> &EffectDecision<V> {
         if class == 0 {
             view.default_decision()
         } else {

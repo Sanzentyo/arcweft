@@ -1,46 +1,40 @@
 #[test]
-fn check_registry_write_preserves_lazy_rhs_branches() {
-    let path = temp_arcw(
-        "registry-write-branch-rhs",
+fn registry_writes_evaluate_only_the_selected_branch_and_pass_the_value_to_a_call() {
+    let source = temp_arcw(
+        "registry-write",
         r"
-flow registry effects { state.write('flow) } {
-    'flow.flags.seen <- if true { true } else { false }
+fn scale(value: i64) -> i64 {
+    return 3i64 * value
+}
+flow registry(divisor: i64) -> i64 effects { state.write('flow) } {
+    'flow.scores.base <- if divisor == 0i64 { 7i64 } else { 42i64 / divisor }
+    let base = 'flow.scores.base
+    'flow.scores.total <- scale(base)
+    return 'flow.scores.total
 }
 ",
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg(path)
-        .output()
-        .expect("check branch-valued registry write");
-    assert!(
-        output.status.success(),
-        "stdout: {}, stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-#[test]
-fn check_registry_write_accepts_an_ordinary_call_rhs() {
-    let path = temp_arcw(
-        "registry-write-call-rhs",
-        r"
-fn seen() -> bool { return true }
-flow registry effects { state.write('flow) } {
-    'flow.flags.seen <- seen()
-}
-",
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
-        .arg("check")
-        .arg(path)
-        .output()
-        .expect("check call-valued registry write");
-    assert!(
-        output.status.success(),
-        "stdout: {}, stderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    // A zero divisor would trap if the unselected branch ran eagerly.
+    for (divisor, expected) in [(0, "21"), (3, "42")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_arcw"))
+            .arg("run")
+            .arg(&source)
+            .args(["--flow", "flow.registry", "--value"])
+            .arg(format!("divisor={divisor}"))
+            .args([
+                "--steps",
+                "32",
+                "--mode",
+                "drain",
+                "--max-ops",
+                "128",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["outcome"], "completed");
+        assert_eq!(report["return_value"], expected);
+    }
 }

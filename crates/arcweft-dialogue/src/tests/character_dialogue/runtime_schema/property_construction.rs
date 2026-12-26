@@ -34,7 +34,7 @@ fn call_property_construction_keeps_original_result_type_and_resource_limits() {
                 role_semantic(Role::RichText),
                 RuntimeSchemaLimits::engine_default(),
             ),
-            &[property.clone()],
+            std::slice::from_ref(&property),
         )
         .unwrap();
     assert!(matches!(admitted, RuntimeValue::Opaque(_)));

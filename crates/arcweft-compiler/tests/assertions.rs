@@ -41,23 +41,15 @@ use arcweft_verify::{ProofDischarge, ProofObligationKind, verify_project_for_run
 
 #[test]
 fn compile_source_rejects_unresolved_prove_before_emitting_a_plan() {
-    let error = compile_source(
-        r"
-flow assertions(flag: bool) {
-    assert.prove(flag || !flag, false, flag)
-}
-",
-    )
-    .expect_err("undischarged prove assertion blocks code generation");
+    let source = "flow assertions(flag: bool) { assert.prove(flag || !flag, false, flag) }";
+    let error =
+        compile_source(source).expect_err("undischarged prove assertion blocks code generation");
 
     let project = error.project();
-    assert_eq!(
-        project.stage(),
-        ProjectCompileStage::RuntimePlanLower.as_str()
-    );
+    assert_eq!(project.stage(), ProjectCompileStage::RuntimePlanLower);
     let errors = project.diagnostics();
     assert_eq!(errors.len(), 2);
-    for error in errors {
+    for (error, condition) in errors.iter().zip(["false", "flag"]) {
         assert_eq!(
             error
                 .diagnostic()
@@ -66,9 +58,14 @@ flow assertions(flag: bool) {
                 .as_str(),
             "verify.proof.unresolved"
         );
+        let span = error.diagnostic().span().expect("exact failing condition");
+        let start = source.rfind(condition).unwrap();
+        assert_eq!(
+            span.range(),
+            SourceRange::new(start, start + condition.len())
+        );
+        assert_eq!(error.source().unwrap().document().identity(), span.source());
     }
-    assert!(errors[0].diagnostic().message().contains("condition 1"));
-    assert!(errors[1].diagnostic().message().contains("condition 2"));
 }
 
 #[test]
@@ -141,7 +138,7 @@ fn proof_and_predicate_assertion_context_errors_are_final_sema_diagnostics() {
         let error = compile_source(source)
             .expect_err("invalid assertion context must fail before verification and lowering");
         let project = error.project();
-        assert_eq!(project.stage(), ProjectCompileStage::TypeCheck.as_str());
+        assert_eq!(project.stage(), ProjectCompileStage::TypeCheck);
         let [diagnostic] = project.diagnostics() else {
             panic!(
                 "one exact assertion-context diagnostic: {:?}",
@@ -174,7 +171,7 @@ fn predicate_and_non_unit_proof_missing_tails_are_exact_semantic_diagnostics() {
         let error = compile_source(source)
             .expect_err("a required Predicate/Proof value tail blocks executable publication");
         let project = error.project();
-        assert_eq!(project.stage(), ProjectCompileStage::TypeCheck.as_str());
+        assert_eq!(project.stage(), ProjectCompileStage::TypeCheck);
         let [diagnostic] = project.diagnostics() else {
             panic!(
                 "one terminal missing-tail diagnostic without propagated-item duplication: {:?}",
@@ -248,10 +245,7 @@ fn proof_body_assertion_requires_formal_discharge_before_publication() {
     let error = compile_source(source)
         .expect_err("undischarged Proof-body Prove assertion blocks code generation");
     let project = error.project();
-    assert_eq!(
-        project.stage(),
-        ProjectCompileStage::RuntimePlanLower.as_str()
-    );
+    assert_eq!(project.stage(), ProjectCompileStage::RuntimePlanLower);
     let [diagnostic] = project.diagnostics() else {
         panic!(
             "one exact unresolved proof diagnostic: {:?}",
@@ -364,6 +358,120 @@ fn verifier_consumes_predicate_proof_arena_records() {
 }
 
 #[test]
+fn declaration_contracts_share_the_checked_profile_and_keep_source_order() {
+    use arcweft_lang_sema::final_analysis::ContractPhase;
+
+    let source = r"
+flow assertions()
+requires check true
+ensures debug false
+ensures document false
+ensures prove true
+{}
+";
+    for (profile, debug, count) in [
+        (
+            AssertionBuildProfile::Debug,
+            ProofDischarge::RuntimeCheck,
+            2,
+        ),
+        (
+            AssertionBuildProfile::Release,
+            ProofDischarge::DebugOmitted,
+            1,
+        ),
+    ] {
+        let project = compile_assertion_project(source, profile);
+        let clauses = &project.verification().obligations;
+        assert_eq!(clauses.len(), 4);
+        assert_eq!(clauses[0].contract.unwrap().phase, ContractPhase::Requires);
+        for clause in &clauses[1..] {
+            assert_eq!(clause.contract.unwrap().phase, ContractPhase::Ensures);
+        }
+        assert_eq!(clauses[0].discharge, ProofDischarge::RuntimeCheck);
+        assert_eq!(clauses[1].discharge, debug);
+        assert_eq!(clauses[2].discharge, ProofDischarge::Documentation);
+        assert_eq!(clauses[3].discharge, ProofDischarge::Automatic);
+        let spans = clauses
+            .iter()
+            .map(|clause| clause.source.as_ref().expect("contract span"))
+            .collect::<Vec<_>>();
+        assert!(spans.iter().all(|span| span.source() == spans[0].source()));
+        assert_eq!(
+            spans[0].source().revision(),
+            arcweft_source::SourceRevision::for_utf8(source)
+        );
+        assert!(spans.is_sorted_by(|left, right| left.range().end() <= right.range().start()));
+        assert!(
+            spans
+                .iter()
+                .map(|span| &source[span.range().as_range()])
+                .eq(["true", "false", "false", "true"])
+        );
+        assert_eq!(project.runtime_plan().assertion_site_count(), count);
+    }
+}
+
+#[test]
+fn proved_contracts_cover_early_returns_and_require_closed_call_arguments() {
+    let source = r"
+fn choose(x: i32) -> i32
+requires prove x > 0i32
+ensures prove result >= old(x)
+{
+    if x == 4i32 { return 4i32 }
+    x
+}
+flow main() -> i32 { return choose(4i32) }
+";
+    let project = compile_assertion_project(source, AssertionBuildProfile::Release);
+    assert_eq!(project.verification().obligations.len(), 2);
+    assert!(project.verification().obligations.iter().all(|c| c.kind
+        == ProofObligationKind::FunctionContract
+        && c.discharge.is_machine_proven()));
+    assert_eq!(project.runtime_plan().assertion_site_count(), 0);
+    for rejected in [
+        source.replace("choose(4i32)", "choose(0i32)"),
+        source.replace("return 4i32", "return 3i32"),
+        source.replace("x > 0i32", "false"),
+        source.replace("result >= old(x)", "result > old(x)"),
+    ] {
+        let error = compile_source(&rejected).expect_err("unproved mandatory clause");
+        assert!(
+            error.project().diagnostics().iter().any(|issue| {
+                issue
+                    .diagnostic()
+                    .code()
+                    .is_some_and(|code| code.as_str() == "verify.proof.unresolved")
+            }),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn vacuous_proof_keeps_a_separate_warning() {
+    let source = r"
+fn unreachable(x: i32) -> i32
+requires x > 1i32
+requires x <= 1i32
+ensures prove result != x
+{ x }
+flow main() {}
+";
+    let project = compile_assertion_project(source, AssertionBuildProfile::Release);
+    let report = project.verification();
+    assert!(!report.has_errors());
+    assert!(
+        report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.id == "verify.contract.contradictory_requirements"
+                && diagnostic.severity == arcweft_verify::Severity::Warning
+        }),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn project_assertion_profile_is_the_only_debug_runtime_admission_owner() {
     let source = r"
 flow assertions {
@@ -432,12 +540,12 @@ fn reloaded_artifact_uses_fresh_inventory_without_old_stmt_equality() {
         .assertions()
         .site(guard)
         .expect("old session assertion site")
-        .statement();
+        .source();
     let fresh_statement = fresh_context
         .assertions()
         .site(guard)
         .expect("fresh session assertion site")
-        .statement();
+        .source();
     assert_ne!(old_statement, fresh_statement);
 
     let fault = fresh_context
@@ -448,8 +556,8 @@ fn reloaded_artifact_uses_fresh_inventory_without_old_stmt_equality() {
             RuntimeAssertionProfile::Always,
         )))
         .expect("persisted failure joins only the fresh inventory");
-    assert_eq!(fault.identity().statement(), fresh_statement);
-    assert_ne!(fault.identity().statement(), old_statement);
+    assert_eq!(fault.identity().source(), fresh_statement);
+    assert_ne!(fault.identity().source(), old_statement);
 }
 
 fn assertion_dispositions(project: &CompiledProject) -> Vec<CheckedAssertionDisposition> {

@@ -711,7 +711,6 @@ impl ProjectSymbolTable {
                 item_ref.id(),
                 item_ref.item(),
                 hir,
-                source,
                 &mut diagnostics,
             );
         }
@@ -2022,21 +2021,8 @@ fn link_report(
 ) -> ProjectSymbolLinkReport {
     let mut diagnostics = coalesce_duplicate_declarations(diagnostics);
     diagnostics.sort_by(|left, right| {
-        left.source()
-            .map_or((None, None, None), |source| {
-                (
-                    Some(source.source().id()),
-                    Some(source.source().revision()),
-                    Some(source.range()),
-                )
-            })
-            .cmp(&right.source().map_or((None, None, None), |source| {
-                (
-                    Some(source.source().id()),
-                    Some(source.source().revision()),
-                    Some(source.range()),
-                )
-            }))
+        left.primary_source()
+            .cmp(&right.primary_source())
             .then_with(|| left.code().cmp(&right.code()))
             .then_with(|| left.cmp(right))
     });

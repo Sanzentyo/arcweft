@@ -1,8 +1,11 @@
 use std::{fmt::Write as _, sync::Arc};
 
 use arcweft_lang_syntax::{
-    incremental::{ParsedSource, SyntaxDatabase},
-    parser::{ParseCompletion, ParseOptions, parse_expression_fragment},
+    incremental::{ParseStatus, ParsedSource, SyntaxDatabase},
+    parser::{
+        FragmentKind, FunctionBodyShape, ParseCompletion, ParseOptions, UnboundFragment,
+        parse_expression_fragment, parse_function_body_fragment,
+    },
 };
 use arcweft_source::{
     SourceDocument, SourceDocumentId, SourceName, SourceRange, identity::SourceSnapshotId,
@@ -12,22 +15,63 @@ use crate::cell::{ReplCellId, ReplCellInput, ReplCellKind};
 use crate::error::{ReplParseCoordinateSpace, ReplTransactionError, ReplTransactionPhase};
 use crate::hash::stable_hash;
 
-pub(crate) struct ParsedReplCell {
+/// One cell parsed against the exact current live binding prelude. Parsing
+/// does not execute the body or advance the session's next cell ID.
+pub struct ParsedReplCell {
     pub(crate) id: ReplCellId,
     pub(crate) kind: ReplCellKind,
+    pub(crate) ends_in_return: bool,
     pub(crate) source: String,
     pub(crate) source_hash: String,
     pub(crate) synthetic_source_hash: String,
     pub(crate) synthetic_entry_id: String,
     pub(crate) synthetic_controller_name: String,
-    pub(crate) cell_source_range: SourceRange,
+    pub(crate) source_map: crate::diagnostics::ReplSourceMapping,
     pub(crate) parsed_source: ParsedSource,
 }
 
-struct ParsedCandidate {
-    kind: ReplCellKind,
-    synthetic: SyntheticCellSource,
-    parsed: ParsedSource,
+/// An attached node inside the submitted cell. Parent indices refer to
+/// the same preorder list, never to the generated controller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplSyntaxNode {
+    pub parent: Option<usize>,
+    pub kind: arcweft_lang_syntax::grammar::SyntaxKind,
+    pub span: arcweft_source::SourceSpan,
+}
+
+impl ParsedReplCell {
+    #[must_use]
+    pub const fn kind(&self) -> ReplCellKind {
+        self.kind
+    }
+
+    /// Omit the synthetic controller and live binding prelude. Each retained
+    /// node is validated against the exact input document.
+    pub fn syntax_nodes(&self) -> Result<Vec<ReplSyntaxNode>, crate::AgentSourceProjectionError> {
+        let mut ancestors = Vec::new();
+        let mut nodes = Vec::new();
+        let input = self.source_map.range();
+        for (depth, node) in self.parsed_source.syntax_outline() {
+            ancestors.truncate(depth);
+            let range = node.range();
+            let within = input.start() <= range.start()
+                && range.end() <= input.end()
+                && range.start() != range.end();
+            let parent = ancestors.last().copied().flatten();
+            let index = if within {
+                nodes.push(ReplSyntaxNode {
+                    parent,
+                    kind: node.kind(),
+                    span: self.source_map.input_span(&node.source_span())?,
+                });
+                Some(nodes.len() - 1)
+            } else {
+                parent
+            };
+            ancestors.push(index);
+        }
+        Ok(nodes)
+    }
 }
 
 struct SyntheticCellSource {
@@ -53,192 +97,162 @@ pub(crate) fn classify_repl_cell(
 
     let synthetic_entry_id = format!("entry.agent.repl.cell_{}", id.as_u64());
     let synthetic_controller_name = format!("repl_cell_{}", id.as_u64());
-    let candidate = match input.expected_kind() {
-        Some(ReplCellKind::Expression) => {
-            require_complete_expression(&source)?;
-            parse_candidate(
-                id,
-                ReplCellKind::Expression,
-                &source,
-                live_binding_prelude,
-                &synthetic_entry_id,
-                &synthetic_controller_name,
-            )?
-        }
-        Some(kind @ (ReplCellKind::Statement | ReplCellKind::Item)) => parse_candidate(
-            id,
-            kind,
-            &source,
-            live_binding_prelude,
-            &synthetic_entry_id,
-            &synthetic_controller_name,
-        )?,
-        None => classify_candidate(
-            id,
-            &source,
-            live_binding_prelude,
-            &synthetic_entry_id,
-            &synthetic_controller_name,
-        )?,
-    };
-    reject_recovered_candidate(&candidate)?;
-
-    let synthetic_source_hash = stable_hash(
-        "repl.cell.synthetic-source",
-        candidate.synthetic.text.as_bytes(),
+    // The generated entry and success tail must never supply missing user input.
+    let (kind, ends_in_return) = classify_input(id, input)?;
+    let synthetic = cell_source(
+        kind,
+        &synthetic_entry_id,
+        &synthetic_controller_name,
+        &source,
+        live_binding_prelude,
+        ends_in_return,
     );
+    let parsed = parse_document(id, kind.as_str(), &synthetic.text)?;
+    require_ready(&parsed, ReplParseCoordinateSpace::SyntheticSourceUtf8Bytes)?;
+
+    let synthetic_source_hash =
+        stable_hash("repl.cell.synthetic-source", synthetic.text.as_bytes());
+    let source_map = crate::diagnostics::ReplSourceMapping::new(
+        Arc::clone(parsed.document_lease()),
+        cell_document(id, "input", &source)?,
+        synthetic.cell_range,
+    )?;
     Ok(ParsedReplCell {
         id,
-        kind: candidate.kind,
+        kind,
+        ends_in_return,
         source_hash: stable_hash("repl.cell.source", source.as_bytes()),
         synthetic_source_hash,
         source,
         synthetic_entry_id,
         synthetic_controller_name,
-        cell_source_range: candidate.synthetic.cell_range,
-        parsed_source: candidate.parsed,
+        source_map,
+        parsed_source: parsed,
     })
 }
 
-fn classify_candidate(
+fn classify_input(
     id: ReplCellId,
-    source: &str,
-    live_binding_prelude: &str,
-    synthetic_entry_id: &str,
-    synthetic_controller_name: &str,
-) -> Result<ParsedCandidate, ReplTransactionError> {
-    let expression = parse_expression_fragment(source, ParseOptions::default());
-    match expression.completion() {
-        ParseCompletion::Complete => {
-            return parse_candidate(
-                id,
-                ReplCellKind::Expression,
-                source,
-                live_binding_prelude,
-                synthetic_entry_id,
-                synthetic_controller_name,
-            );
+    input: &ReplCellInput,
+) -> Result<(ReplCellKind, bool), ReplTransactionError> {
+    let source = input.source_text();
+    let options = ParseOptions::default();
+    match input.expected_kind() {
+        Some(ReplCellKind::Item) => {
+            require_items(id, source)?;
+            Ok((ReplCellKind::Item, false))
         }
-        ParseCompletion::Incomplete { expected } => {
-            return Err(ReplTransactionError::IncompleteOrInvalid {
-                message: format!(
-                    "expression is incomplete; expected {}",
-                    expected
-                        .iter()
-                        .map(arcweft_lang_syntax::parser::ExpectedToken::text)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            });
+        Some(ReplCellKind::Expression) => {
+            require_complete(id, &parse_expression_fragment(source, options))?;
+            Ok((ReplCellKind::Expression, false))
         }
-        ParseCompletion::Invalid => {}
-    }
-
-    let statement = parse_candidate(
-        id,
-        ReplCellKind::Statement,
-        source,
-        live_binding_prelude,
-        synthetic_entry_id,
-        synthetic_controller_name,
-    )?;
-    if statement.parsed.diagnostics().is_empty() {
-        return Ok(statement);
-    }
-    let item = parse_candidate(
-        id,
-        ReplCellKind::Item,
-        source,
-        live_binding_prelude,
-        synthetic_entry_id,
-        synthetic_controller_name,
-    )?;
-    if item.parsed.diagnostics().is_empty() {
-        return Ok(item);
-    }
-    if item.parsed.diagnostics().len() < statement.parsed.diagnostics().len() {
-        Ok(item)
-    } else {
-        Ok(statement)
+        expected => {
+            let body = parse_function_body_fragment(source, options);
+            if expected.is_none() && body.completion() != &ParseCompletion::Complete {
+                match require_items(id, source) {
+                    Ok(()) => return Ok((ReplCellKind::Item, false)),
+                    Err(
+                        ReplTransactionError::AttachedParse { .. }
+                        | ReplTransactionError::InvalidInput,
+                    ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            require_complete(id, &body)?;
+            let shape = body.shape().ok_or(ReplTransactionError::InvalidInput)?;
+            let kind = match (expected, shape) {
+                (None, FunctionBodyShape::Expression) => ReplCellKind::Expression,
+                _ => ReplCellKind::Statement,
+            };
+            Ok((kind, shape == FunctionBodyShape::EndsInReturn))
+        }
     }
 }
 
-fn require_complete_expression(source: &str) -> Result<(), ReplTransactionError> {
-    let fragment = parse_expression_fragment(source, ParseOptions::default());
-    match fragment.completion() {
-        ParseCompletion::Complete if fragment.diagnostics().is_empty() => Ok(()),
-        completion => Err(ReplTransactionError::IncompleteOrInvalid {
-            message: if fragment.diagnostics().is_empty() {
-                format!("expression fragment is {completion:?}")
-            } else {
-                fragment
-                    .diagnostics()
-                    .iter()
-                    .map(arcweft_lang_syntax::parser::FragmentDiagnostic::message)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            },
-        }),
+fn require_items(id: ReplCellId, source: &str) -> Result<(), ReplTransactionError> {
+    let input = parse_document(id, "input", source)?;
+    require_ready(&input, ReplParseCoordinateSpace::SourceUtf8Bytes)?;
+    if input
+        .items()
+        .map_err(|error| classify_error(&error))?
+        .is_empty()
+    {
+        return Err(ReplTransactionError::InvalidInput);
     }
+    Ok(())
 }
 
-fn parse_candidate(
+fn require_complete<K: FragmentKind>(
     id: ReplCellId,
-    kind: ReplCellKind,
-    source: &str,
-    live_binding_prelude: &str,
-    synthetic_entry_id: &str,
-    synthetic_controller_name: &str,
-) -> Result<ParsedCandidate, ReplTransactionError> {
-    let synthetic = cell_source(
-        kind,
-        synthetic_entry_id,
-        synthetic_controller_name,
-        source,
-        live_binding_prelude,
-    );
-    let kind_label = match kind {
-        ReplCellKind::Item => "item",
-        ReplCellKind::Statement => "statement",
-        ReplCellKind::Expression => "expression",
-    };
-    let source_hash = stable_hash("repl.synthetic.document", synthetic.text.as_bytes());
-    let source_name = SourceName::path(format!("repl/{kind_label}/cell-{}.arcw", id.as_u64()));
-    let document = Arc::new(
-        SourceDocument::try_new(
-            SourceDocumentId::try_new(format!(
-                "arcweft-repl://cell/{}/{kind_label}/{source_hash}",
-                id.as_u64()
-            ))
-            .map_err(|error| classify_error(&error))?,
-            source_name.clone(),
-            synthetic.text.clone(),
-        )
-        .map_err(|error| classify_error(&error))?,
-    );
-    let mut syntax = SyntaxDatabase::try_new().map_err(|error| classify_error(&error))?;
-    let parsed = syntax
-        .parse_initial(
-            SourceSnapshotId::initial(source_name),
-            Arc::clone(&document),
-            ParseOptions::default(),
-        )
-        .map_err(|error| classify_error(&error))?;
-    Ok(ParsedCandidate {
-        kind,
-        synthetic,
-        parsed,
-    })
-}
-
-fn reject_recovered_candidate(candidate: &ParsedCandidate) -> Result<(), ReplTransactionError> {
-    if candidate.parsed.diagnostics().is_empty() {
+    fragment: &UnboundFragment<K>,
+) -> Result<(), ReplTransactionError> {
+    if fragment.completion() == &ParseCompletion::Complete && fragment.diagnostics().is_empty() {
         return Ok(());
     }
+    let document = cell_document(id, "input", fragment.text())?;
+    let diagnostics = fragment
+        .diagnostics_for(&document)
+        .map_err(|error| classify_error(&error))?;
+    if let ParseCompletion::Incomplete { expected } = fragment.completion() {
+        return Err(ReplTransactionError::Incomplete {
+            expected: expected.clone(),
+            diagnostics,
+        });
+    }
+    if diagnostics.is_empty() {
+        return Err(ReplTransactionError::InvalidInput);
+    }
     Err(ReplTransactionError::AttachedParse {
-        diagnostics: candidate.parsed.diagnostics().to_vec(),
-        coordinate_space: ReplParseCoordinateSpace::SyntheticSourceUtf8Bytes,
+        diagnostics,
+        coordinate_space: ReplParseCoordinateSpace::SourceUtf8Bytes,
     })
+}
+
+pub(crate) fn cell_document(
+    id: ReplCellId,
+    kind: &str,
+    text: &str,
+) -> Result<SourceDocument, ReplTransactionError> {
+    let source_hash = stable_hash("repl.synthetic.document", text.as_bytes());
+    let name = SourceName::path(format!("repl/{kind}/cell-{}.arcw", id.as_u64()));
+    let document_id = SourceDocumentId::try_new(format!(
+        "arcweft-repl://cell/{}/{kind}/{source_hash}",
+        id.as_u64()
+    ))
+    .map_err(|error| classify_error(&error))?;
+    SourceDocument::try_new(document_id, name, text).map_err(|error| classify_error(&error))
+}
+
+fn parse_document(
+    id: ReplCellId,
+    name: &str,
+    text: &str,
+) -> Result<ParsedSource, ReplTransactionError> {
+    let document = Arc::new(cell_document(id, name, text)?);
+    let mut syntax = SyntaxDatabase::try_new().map_err(|error| classify_error(&error))?;
+    syntax
+        .parse_initial(
+            SourceSnapshotId::initial(document.display_name().clone()),
+            document,
+            ParseOptions::default(),
+        )
+        .map_err(|error| classify_error(&error))
+}
+
+fn require_ready(
+    parsed: &ParsedSource,
+    coordinate_space: ReplParseCoordinateSpace,
+) -> Result<(), ReplTransactionError> {
+    if !parsed.diagnostics().is_empty() {
+        return Err(ReplTransactionError::AttachedParse {
+            diagnostics: parsed.diagnostics().to_vec(),
+            coordinate_space,
+        });
+    }
+    if parsed.status() == ParseStatus::Recovered {
+        return Err(ReplTransactionError::InvalidInput);
+    }
+    Ok(())
 }
 
 fn classify_error(error: &impl ToString) -> ReplTransactionError {
@@ -254,55 +268,83 @@ fn cell_source(
     synthetic_controller_name: &str,
     input: &str,
     live_binding_prelude: &str,
+    ends_in_return: bool,
 ) -> SyntheticCellSource {
     let mut text = String::new();
-    let cell_range = if kind == ReplCellKind::Item {
-        let start = text.len();
+    if kind == ReplCellKind::Item {
         text.push_str(input);
-        let end = text.len();
         text.push_str("\n\n");
-        SourceRange::new(start, end)
-    } else {
-        SourceRange::new(0, 0)
-    };
-    write!(
-        text,
-        "fn {synthetic_controller_name}() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n"
-    )
-    .expect("writing to String cannot fail");
-    if !live_binding_prelude.trim().is_empty() {
-        text.push_str(&indent_body(live_binding_prelude));
+    }
+    start_controller(&mut text, synthetic_controller_name);
+    if !live_binding_prelude.is_empty() {
+        text.push_str(live_binding_prelude);
         text.push('\n');
     }
     let cell_range = if kind == ReplCellKind::Item {
-        text.push_str("    Ok(())");
-        cell_range
+        SourceRange::new(0, input.len())
     } else {
-        if kind == ReplCellKind::Expression {
-            text.push_str("    let _ = ");
-        }
-        let start = text.len();
-        text.push_str(&indent_body(input));
-        let end = text.len();
-        if !(input.starts_with("return ") || input.contains("\nreturn ")) {
-            text.push_str("\n    Ok(())");
-        }
-        SourceRange::new(start, end)
+        append_body_cell(&mut text, kind, input)
     };
-    write!(
-        text,
-        "\n}}\n\nentry agent @{synthetic_entry_id} {{\n    controller = {synthetic_controller_name}\n}}\n"
-    )
-    .expect("writing to String cannot fail");
+    finish_controller(
+        &mut text,
+        synthetic_controller_name,
+        synthetic_entry_id,
+        ends_in_return,
+    );
     SyntheticCellSource { text, cell_range }
 }
 
-fn indent_body(input: &str) -> String {
-    input
-        .lines()
-        .map(|line| format!("    {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+fn start_controller(text: &mut String, name: &str) {
+    write!(text,
+        "fn {name}() -> Result<Unit, AgentError>\neffects {{ agent.observe, agent.act.semantic, agent.act.physical, agent.wait, agent.capture, agent.resource.read, debug.read, debug.record, rag.query }}\n{{\n"
+    ).expect("writing to String cannot fail");
+}
+
+fn append_body_cell(text: &mut String, kind: ReplCellKind, input: &str) -> SourceRange {
+    if kind == ReplCellKind::Expression {
+        text.push_str("    let _ = ");
+    }
+    // Indenting or normalizing the input would change multiline literals
+    // and invalidate attached byte offsets.
+    let start = text.len();
+    text.push_str(input);
+    let range = SourceRange::new(start, text.len());
+    text.push('\n');
+    range
+}
+
+fn finish_controller(text: &mut String, name: &str, entry: &str, ends_in_return: bool) {
+    if !ends_in_return {
+        text.push_str("    Ok(())\n");
+    }
+    write!(
+        text,
+        "}}\n\nentry agent @{entry} {{\n    controller = {name}\n}}\n"
+    )
+    .expect("writing to String cannot fail");
+}
+
+pub(crate) fn saved_source(cells: &[crate::ReplCellRecord]) -> String {
+    let executed = cells
+        .iter()
+        .filter(|cell| cell.execution.status == crate::ReplCellExecutionStatus::Executed);
+    let mut text = String::new();
+    for item in executed
+        .clone()
+        .filter(|cell| cell.kind == ReplCellKind::Item)
+    {
+        text.push_str(&item.source);
+        text.push_str("\n\n");
+    }
+    let name = "repl_saved";
+    start_controller(&mut text, name);
+    let mut ends_in_return = false;
+    for cell in executed.filter(|cell| cell.kind != ReplCellKind::Item) {
+        append_body_cell(&mut text, cell.kind, &cell.source);
+        ends_in_return = cell.ends_in_return;
+    }
+    finish_controller(&mut text, name, "entry.agent.main", ends_in_return);
+    text
 }
 
 #[cfg(test)]
@@ -341,13 +383,39 @@ mod tests {
         .expect("ordinary item parses as a whole document");
         assert_eq!(cell.kind, ReplCellKind::Item);
         assert_eq!(
-            &cell.parsed_source.source()[cell.cell_source_range.as_range()],
+            &cell.parsed_source.source()[cell.source_map.range().as_range()],
             "fn helper(value: i64) -> i64 { value + 1 }"
         );
     }
 
     #[test]
-    fn typed_item_failure_keeps_synthetic_source_coordinates() {
+    fn rejected_expression_keeps_input_coordinates_and_a_working_edit() {
+        let source = "/* 前 */ 10%3";
+        let id = ReplCellId::new(7);
+        let Err(error) = classify_repl_cell(id, &ReplCellInput::expression(source), "") else {
+            panic!("a percentage unit adjacent to another number must be rejected");
+        };
+        let json = crate::command::repl_transaction_error_json(&error);
+        let issue = json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|issue| issue["code"] == "syntax.expression.percent_suffix")
+            .unwrap();
+        let edit = &issue["recovery"][0]["edits"][0];
+        assert_eq!(edit["range"], issue["range"]);
+        assert_eq!(edit["range"]["coordinate_space"], "source_utf8_bytes");
+        let mut fixed = source.to_owned();
+        let start = usize::try_from(edit["range"]["start"].as_u64().unwrap()).unwrap();
+        let end = usize::try_from(edit["range"]["end"].as_u64().unwrap()).unwrap();
+        fixed.replace_range(start..end, edit["replacement"].as_str().unwrap());
+        assert_eq!(fixed, "/* 前 */ 10 % 3");
+        let accepted = classify_repl_cell(id, &ReplCellInput::expression(fixed), "").unwrap();
+        assert_eq!(accepted.kind, ReplCellKind::Expression);
+    }
+
+    #[test]
+    fn rejected_item_is_diagnosed_before_the_controller_is_appended() {
         let source = "\n  pub view Card() {\n    export part タイトル heading\n    Panel()\n}\n  ";
         let Err(error) = classify_repl_cell(ReplCellId::new(1), &ReplCellInput::item(source), "")
         else {
@@ -360,10 +428,7 @@ mod tests {
         else {
             panic!("classification must retain attached parser diagnostics");
         };
-        assert_eq!(
-            coordinate_space,
-            ReplParseCoordinateSpace::SyntheticSourceUtf8Bytes
-        );
+        assert_eq!(coordinate_space, ReplParseCoordinateSpace::SourceUtf8Bytes);
         assert!(
             diagnostics
                 .iter()

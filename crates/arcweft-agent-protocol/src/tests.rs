@@ -4,12 +4,11 @@ use crate::geometry::{AgentBBox, AgentCoordinateSpace, AgentRgbaColor, AgentView
 use crate::hit_test::AgentHitTestHit;
 use crate::ids::AgentResourceUri;
 use crate::image::{
-    AgentCaptureSourceIdentity, AgentImageAlignment, AgentImageComposition, AgentImageContentBBox,
-    AgentImageCropOrigin, AgentImageFit, AgentImageKind, AgentImageMetadata, AgentImageObjectParam,
-    AgentImageObjectRef, AgentImageRenderer, AgentImageResource, AgentImageScope,
-    AgentImageTransform, AgentLayerCaptureRef, AgentLayerCaptureRefs, AgentObjectCaptureRef,
-    AgentObjectCaptureRefs, AgentSelectedCaptureMetadata, AgentViewCaptureRef,
-    AgentViewCaptureRefs,
+    AgentCaptureRef, AgentCaptureRefs, AgentCaptureSourceIdentity, AgentImageAlignment,
+    AgentImageComposition, AgentImageContentBBox, AgentImageCropOrigin, AgentImageFit,
+    AgentImageKind, AgentImageMetadata, AgentImageObjectParam, AgentImageObjectRef,
+    AgentImageRenderer, AgentImageResource, AgentImageScope, AgentImageTransform,
+    AgentObjectCaptureRefs, AgentSelectedCaptureMetadata,
 };
 use crate::object::{
     AgentObservedImageContent, AgentObservedLayer, AgentObservedObject, AgentObservedObjectContent,
@@ -198,7 +197,7 @@ fn test_capture_refs() -> AgentObjectCaptureRefs {
             blue: 140,
             alpha: 255,
         },
-        captures: vec![AgentObjectCaptureRef {
+        captures: vec![AgentCaptureRef {
             kind: AgentImageKind::Mask,
             uri: "arcweft://session/cli/frame/1/object.object.dialogue.0.0.mask.png".to_owned(),
             mime_type: "image/png".to_owned(),
@@ -211,9 +210,9 @@ fn test_capture_refs() -> AgentObjectCaptureRefs {
     }
 }
 
-fn test_layer_capture_refs() -> AgentLayerCaptureRefs {
-    AgentLayerCaptureRefs {
-        captures: vec![AgentLayerCaptureRef {
+fn test_layer_capture_refs() -> AgentCaptureRefs {
+    AgentCaptureRefs {
+        captures: vec![AgentCaptureRef {
             kind: AgentImageKind::Color,
             uri: "arcweft://session/cli/frame/1/layer.dialogue.png".to_owned(),
             mime_type: "image/png".to_owned(),
@@ -226,9 +225,9 @@ fn test_layer_capture_refs() -> AgentLayerCaptureRefs {
     }
 }
 
-fn test_view_capture_refs() -> AgentViewCaptureRefs {
-    AgentViewCaptureRefs {
-        captures: vec![AgentViewCaptureRef {
+fn test_view_capture_refs() -> AgentCaptureRefs {
+    AgentCaptureRefs {
+        captures: vec![AgentCaptureRef {
             kind: AgentImageKind::Color,
             uri: "arcweft://session/cli/frame/1/view.dialogue_box.png".to_owned(),
             mime_type: "image/png".to_owned(),
@@ -650,6 +649,7 @@ pub(super) fn test_serialization_observation_report() -> AgentObservationReport 
             severity: AgentDiagnosticSeverity::Info,
             source: None,
             code: None,
+            capture_scope: None,
             effect_id: None,
             message: "ready".to_owned(),
         }],
@@ -1268,6 +1268,7 @@ fn image_resource_metadata_preserves_capture_diagnostics() {
         severity: AgentDiagnosticSeverity::Warning,
         source: Some("native_rich_text".to_owned()),
         code: Some("missing_shader".to_owned()),
+        capture_scope: None,
         effect_id: Some("ghost_glow".to_owned()),
         message: "native rich-text missing_shader: ghost_glow".to_owned(),
     }];
@@ -1366,6 +1367,40 @@ fn capture_metadata_serializes_selected_object_image_resource() {
     assert_eq!(
         json["image"]["selected_capture"]["source"]["role"],
         "dialogue_view"
+    );
+}
+
+#[test]
+fn selected_capture_must_match_both_image_and_source_scope() {
+    use crate::image::AgentImageFormatError;
+    let mut image = test_raw_mask_image_resource();
+    let scope = image.scope.clone();
+    image.selected_capture = Some(AgentSelectedCaptureMetadata::from_layout(
+        test_layout_capture_metadata(scope.clone(), CaptureComposition::MaskAttachment),
+        AgentCaptureSourceIdentity::Object {
+            id: "object.dialogue.0.0".into(),
+            parent_id: None,
+            entity: None,
+            layer: "dialogue".into(),
+            role: "dialogue_view".into(),
+            object_layer: None,
+            object_depth: None,
+            rich_text: None,
+        },
+    ));
+    image.validate_format().unwrap();
+    image.scope = AgentImageScope::Layer {
+        id: "object.dialogue.0.0".into(),
+    };
+    assert_eq!(
+        image.validate_format(),
+        Err(AgentImageFormatError::CaptureScopeMismatch)
+    );
+    image.scope = scope;
+    image.selected_capture.as_mut().unwrap().source = AgentCaptureSourceIdentity::viewport(3, 4);
+    assert_eq!(
+        image.validate_format(),
+        Err(AgentImageFormatError::CaptureScopeMismatch)
     );
 }
 

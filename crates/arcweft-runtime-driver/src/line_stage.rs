@@ -330,9 +330,9 @@ impl BundleLineStageActor {
                 cue: cue.clone(),
             });
         }
-        if !catalog
+        if catalog
             .and_then(|catalog| catalog.visual_manifest(&self.character))
-            .is_some_and(|manifest| manifest.look(target).is_some())
+            .is_none_or(|manifest| manifest.look(target).is_none())
         {
             return Some(rejected(command, RuntimeStageRejectCode::InvalidLook));
         }

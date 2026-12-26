@@ -1,6 +1,8 @@
 use crate::effect::{LineEffectRequest, RuntimeCall, RuntimeEvent, RuntimeLog};
 use crate::task::RuntimeProgramOwner;
-use crate::value::{AwbcRuntimeValueSnapshot, RuntimePayload, RuntimeValue};
+use crate::value::{
+    AwbcRuntimeValueSnapshot, AwbcRuntimeValueSnapshotError, RuntimePayload, RuntimeValue,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -55,19 +57,12 @@ impl<P> RuntimeObservationState<P> {
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
         view: impl Fn(&P) -> crate::value::RuntimeBorrowedValue<'_>,
-        operation: &'static str,
-    ) -> Result<(), String> {
-        self.admit_metadata(admission)
-            .map_err(|error| error.to_string())?;
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.admit_metadata(admission)?;
         for (name, value) in self.signals.iter().chain(&self.metrics) {
             admission
                 .validate_borrowed(view(value))
-                .map_err(|error| match error {
-                    crate::value::AwbcRuntimeValueSnapshotError::AffineValue => {
-                        format!("observation '{name}' cannot retain an affine value")
-                    }
-                    error => format!("observation '{name}' cannot be {operation}: {error}"),
-                })?;
+                .map_err(|source| source.in_observation(name))?;
         }
         Ok(())
     }
@@ -110,8 +105,8 @@ impl RuntimeObservationState {
     pub(crate) fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), String> {
-        self.admit_values(admission, |value| value.value().into(), "saved")
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.admit_values(admission, |value| value.value().into())
     }
 
     #[must_use]
@@ -174,8 +169,8 @@ impl RuntimeObservationSaveSnapshot {
     pub fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), String> {
-        self.admit_values(admission, |value| value.into(), "restored")
+    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+        self.admit_values(admission, |value| value.into())
     }
     pub(crate) fn visit_saved_value_roots<E>(
         &self,
@@ -192,14 +187,7 @@ impl RuntimeObservationSaveSnapshot {
     pub fn from_live_for_program(
         state: &RuntimeObservationState,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        Self::capture(state, owner)
-    }
-
-    fn capture(
-        state: &RuntimeObservationState,
-        owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         state.admit_retained(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
@@ -212,18 +200,16 @@ impl RuntimeObservationSaveSnapshot {
     pub(crate) fn from_admitted_live_for_program(
         state: &RuntimeObservationState,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         let capture = |rows: &BTreeMap<String, RuntimePayload>| {
             rows.iter()
                 .map(|(name, value)| {
                     let saved =
                         AwbcRuntimeValueSnapshot::from_admitted_runtime_value(value.value(), owner)
-                            .map_err(|error| {
-                                format!("observation '{name}' cannot be saved: {error}")
-                            })?;
+                            .map_err(|source| source.in_observation(name))?;
                     Ok((name.clone(), saved))
                 })
-                .collect::<Result<BTreeMap<_, _>, String>>()
+                .collect::<Result<BTreeMap<_, _>, AwbcRuntimeValueSnapshotError>>()
         };
         Ok(Self {
             signals: capture(&state.signals)?,
@@ -237,7 +223,7 @@ impl RuntimeObservationSaveSnapshot {
     pub fn into_live_for_program(
         self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeObservationState, String> {
+    ) -> Result<RuntimeObservationState, AwbcRuntimeValueSnapshotError> {
         self.admit_retained(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
@@ -250,17 +236,17 @@ impl RuntimeObservationSaveSnapshot {
     pub(crate) fn into_admitted_live_for_program<'a>(
         self,
         owner: impl Into<crate::value::RuntimeValueRestoreContext<'a>>,
-    ) -> Result<RuntimeObservationState, String> {
+    ) -> Result<RuntimeObservationState, AwbcRuntimeValueSnapshotError> {
         let owner = owner.into();
         let restore = |rows: BTreeMap<String, AwbcRuntimeValueSnapshot>| {
             rows.into_iter()
                 .map(|(name, saved)| {
-                    let value = saved.into_admitted_runtime_value(owner).map_err(|error| {
-                        format!("observation '{name}' cannot be restored: {error}")
-                    })?;
+                    let value = saved
+                        .into_admitted_runtime_value(owner)
+                        .map_err(|source| source.in_observation(&name))?;
                     Ok((name, RuntimePayload::new(value)))
                 })
-                .collect::<Result<BTreeMap<_, _>, String>>()
+                .collect::<Result<BTreeMap<_, _>, AwbcRuntimeValueSnapshotError>>()
         };
         Ok(RuntimeObservationState {
             signals: restore(self.signals)?,
@@ -438,7 +424,15 @@ mod tests {
                 ..crate::entry::RuntimeSchemaLimits::engine_default()
             },
         );
-        assert!(saved.admit_retained(&mut too_small).is_err());
+        assert_eq!(
+            saved.admit_retained(&mut too_small),
+            Err(AwbcRuntimeValueSnapshotError::Observation {
+                name: "second".into(),
+                source: Box::new(AwbcRuntimeValueSnapshotError::Resource(
+                    crate::entry::RuntimeSchemaError::BudgetExceeded { budget: "nodes" }
+                )),
+            })
+        );
         assert_eq!(serde_json::to_vec(&saved).unwrap(), before);
         let mut metadata = crate::value::RuntimeRetainedValueAdmission::for_program(
             owner,
@@ -481,7 +475,10 @@ mod tests {
             RuntimeProgramOwner::Awbc(Arc::new(crate::awbc::schema::AwbcProgram::default()));
         assert_eq!(
             decoded.into_live_for_program(&owner),
-            Err("observation 'signal.current' cannot retain an affine value".to_owned()),
+            Err(AwbcRuntimeValueSnapshotError::Observation {
+                name: "signal.current".to_owned(),
+                source: Box::new(AwbcRuntimeValueSnapshotError::AffineValue)
+            }),
         );
         assert_eq!(serde_json::to_vec(&prior).unwrap(), prior_bytes);
     }

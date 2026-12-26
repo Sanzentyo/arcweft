@@ -1,7 +1,7 @@
 //! Complete checked variant owners and the case selections bound to them.
 
 use super::CheckedProjectNominal;
-use crate::env::EnvironmentEnumSchema;
+use crate::env::RegisteredEnumSchema;
 use crate::env::identity::EnvironmentBindingId;
 use crate::types::{
     AcceptedVariantCaseSemanticId, CanonicalEffects, CharacterNominalType, GenericScopeError,
@@ -309,7 +309,7 @@ impl CheckedVariantOwner {
 
     /// Seals the exact environment case order, payloads, and runtime owner.
     pub(crate) fn try_environment(
-        schema: &EnvironmentEnumSchema,
+        schema: &RegisteredEnumSchema<'_>,
         ty: &TypeKind,
     ) -> Result<Self, CheckedVariantOwnerError> {
         PreparedVariantOwnerSeed::try_environment(schema, ty)?.seal_intrinsic()

@@ -47,10 +47,9 @@ pub(in crate::plan) enum RuntimeContentPlanSourceError {
     },
     #[error("content-plan source arithmetic overflow")]
     Arithmetic,
-    #[error("content-plan source is truncated at byte {offset}")]
-    Truncated { offset: usize },
-    #[error("content-plan source has trailing bytes at {offset}")]
-    Trailing { offset: usize },
+    #[error("content-plan source {0}")]
+    Framing(#[from] super::SourceFramingError),
+
     #[error("content-plan source {kind} reference {actual} is outside 1..={maximum}")]
     Reference {
         kind: &'static str,
@@ -73,8 +72,6 @@ pub(in crate::plan) enum RuntimeContentPlanSourceError {
     Expression(#[from] RuntimeExpressionSourceError),
     #[error("content-plan source construction failed: {0}")]
     Construction(#[from] RuntimePlanBuildError),
-    #[error("content-plan source needs {required} output bytes, only {remaining} are reserved")]
-    OutputCapacity { required: usize, remaining: usize },
 }
 type Error = RuntimeContentPlanSourceError;
 impl From<TaskSemanticEncodingError> for Error {
@@ -94,12 +91,7 @@ impl Error {
         error
     }
 }
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-struct Footprint {
-    nodes: usize,
-    elements: usize,
-    storage: usize,
-}
+use super::SourceFootprint as Footprint;
 struct Counts {
     limits: RuntimeContentPlanSourceLimits,
     footprint: Footprint,
@@ -226,8 +218,8 @@ impl<'a> PreparedRuntimeContentPlanSources<'a> {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge(meter, bytes.len())?;
-            let mut cursor = cursor::Cursor::new(bytes, limits);
+            meter.charge_source_passes(bytes.len(), 3)?;
+            let mut cursor = cursor::Cursor::with_limits(bytes, limits);
             let mut counts = Counts::new(limits);
             let n = cursor.header()?;
             counts.rows(n)?;
@@ -271,14 +263,5 @@ fn reference(kind: &'static str, actual: u32, maximum: usize) -> Result<(), Erro
             maximum,
         });
     }
-    Ok(())
-}
-fn charge(meter: &mut TaskSemanticMeter, n: usize) -> Result<(), Error> {
-    meter.charge_work(
-        u64::try_from(n)
-            .map_err(|_| Error::Arithmetic)?
-            .checked_mul(3)
-            .ok_or(Error::Arithmetic)?,
-    )?;
     Ok(())
 }

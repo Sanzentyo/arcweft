@@ -41,3 +41,6 @@ pub mod registration;
 pub mod semantic_coordinate;
 pub mod signature;
 pub mod types;
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

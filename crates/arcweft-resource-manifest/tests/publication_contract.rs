@@ -4,7 +4,10 @@ use arcweft_resource_manifest::{
     ResourceManifestPublicationLimits, decode_resource_type_manifest,
     publish_resource_type_manifests_v1,
 };
-use arcweft_resource_model::registry::ResourceTypeRegistry;
+use arcweft_resource_model::registry::{
+    ResourceDefaultValidationError, ResourceRegistryIssue, ResourceTypeRegistry,
+};
+use arcweft_resource_model::value::ResourceValidationPathSegment;
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 use std::sync::Arc;
 
@@ -207,7 +210,12 @@ fn invalid_default_points_at_default_and_relates_its_typed_field_contract() {
         .iter()
         .find(|diagnostic| diagnostic.code() == ResourceManifestDiagnosticCode::RegistryValidation)
         .unwrap();
-    assert!(document.text()[diagnostic.primary().range().as_range()].contains("signed_integer"));
+    let selected: serde_json::Value =
+        serde_json::from_str(&document.text()[diagnostic.primary().range().as_range()]).unwrap();
+    assert_eq!(
+        selected,
+        serde_json::json!({"kind":"scalar","value":{"kind":"signed_integer","value":7}})
+    );
     assert_eq!(diagnostic.related().len(), 1);
     assert_eq!(
         &document.text()[diagnostic.related()[0].span().range().as_range()],
@@ -284,11 +292,29 @@ fn nested_record_default_uses_nested_value_and_nested_field_type_ranges() {
     let diagnostic = report
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.message().contains("field 19"))
-        .unwrap();
-    let primary = &document.text()[diagnostic.primary().range().as_range()];
-    assert!(primary.contains("signed_integer"));
-    assert_eq!(diagnostic.related().len(), 1);
-    let related = &document.text()[diagnostic.related()[0].span().range().as_range()];
-    assert!(related.contains("\"string\""));
+        .find(|diagnostic| matches!(diagnostic.registry_issue(),
+            Some(ResourceRegistryIssue::InvalidFieldDefault { field, source:
+                ResourceDefaultValidationError::Nested { segment: ResourceValidationPathSegment::RecordField(nested), .. }, .. })
+                if field.get() == 19 && nested.get() == 1))
+        .expect("the metadata record points at its invalid note field");
+    assert_eq!(
+        diagnostic.code(),
+        ResourceManifestDiagnosticCode::RegistryValidation
+    );
+    let select = |span: &arcweft_source::SourceSpan| {
+        span.validate_for(&document).unwrap();
+        serde_json::from_str::<serde_json::Value>(&document.text()[span.range().as_range()])
+            .unwrap()
+    };
+    assert_eq!(
+        select(diagnostic.primary()),
+        serde_json::json!({"kind":"scalar","value":{"kind":"signed_integer","value":7}})
+    );
+    let [related] = diagnostic.related() else {
+        panic!("{diagnostic:?}")
+    };
+    assert_eq!(
+        select(related.span()),
+        serde_json::json!({"kind":"scalar","value":"string"})
+    );
 }

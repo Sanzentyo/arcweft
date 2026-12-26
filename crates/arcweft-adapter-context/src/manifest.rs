@@ -8,6 +8,7 @@ use arcweft_rust_abi::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
+mod display;
 mod nominal;
 mod registry;
 
@@ -69,6 +70,13 @@ pub enum AdapterTypeKind {
     U128,
     /// Pointer-sized unsigned integer.
     USize,
+    /// 16-bit floating point value.
+    F16,
+    /// Brain floating-point value with eight exponent bits.
+    #[serde(rename = "bf16")]
+    BF16,
+    /// IEEE 754 binary128 value.
+    F128,
     /// 32-bit floating point value.
     F32,
     /// 64-bit floating point value.
@@ -237,38 +245,6 @@ impl AdapterId {
 impl std::fmt::Display for AdapterId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
-    }
-}
-
-impl AdapterTypeKind {
-    /// Returns a primitive adapter type for a canonical label.
-    pub fn primitive_name(name: &str) -> Option<Self> {
-        if let Some(ty) = arcweft_manifest_model::RuntimeDenseNumericType::from_source_label(name) {
-            return Some(Self::DenseNumeric { ty });
-        }
-        match name {
-            "Unit" => Some(Self::Unit),
-            "Never" => Some(Self::Never),
-            "bool" => Some(Self::Bool),
-            "i8" => Some(Self::I8),
-            "i16" => Some(Self::I16),
-            "i32" => Some(Self::I32),
-            "i64" => Some(Self::I64),
-            "i128" => Some(Self::I128),
-            "isize" => Some(Self::ISize),
-            "u8" => Some(Self::U8),
-            "u16" => Some(Self::U16),
-            "u32" => Some(Self::U32),
-            "u64" => Some(Self::U64),
-            "u128" => Some(Self::U128),
-            "usize" => Some(Self::USize),
-            "f32" => Some(Self::F32),
-            "f64" => Some(Self::F64),
-            "String" => Some(Self::String),
-            "char" => Some(Self::Char),
-            "Bytes" => Some(Self::Bytes),
-            _ => None,
-        }
     }
 }
 
@@ -908,6 +884,9 @@ fn rust_type_ref_to_adapter_type_kind(
         ArcweftRustTypeRef::U64 => AdapterTypeKind::U64,
         ArcweftRustTypeRef::U128 => AdapterTypeKind::U128,
         ArcweftRustTypeRef::USize => AdapterTypeKind::USize,
+        ArcweftRustTypeRef::F16 => AdapterTypeKind::F16,
+        ArcweftRustTypeRef::BF16 => AdapterTypeKind::BF16,
+        ArcweftRustTypeRef::F128 => AdapterTypeKind::F128,
         ArcweftRustTypeRef::F32 => AdapterTypeKind::F32,
         ArcweftRustTypeRef::F64 => AdapterTypeKind::F64,
         ArcweftRustTypeRef::String => AdapterTypeKind::String,
@@ -1041,6 +1020,9 @@ fn require_type_ref_mounts(
         | ArcweftRustTypeRef::U64
         | ArcweftRustTypeRef::U128
         | ArcweftRustTypeRef::USize
+        | ArcweftRustTypeRef::F16
+        | ArcweftRustTypeRef::BF16
+        | ArcweftRustTypeRef::F128
         | ArcweftRustTypeRef::F32
         | ArcweftRustTypeRef::F64
         | ArcweftRustTypeRef::String

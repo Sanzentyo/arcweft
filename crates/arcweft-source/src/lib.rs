@@ -7,7 +7,8 @@ pub mod product;
 
 pub use diagnostic::{
     Diagnostic, DiagnosticApplicability, DiagnosticBag, DiagnosticCode, DiagnosticCommand,
-    DiagnosticLabel, DiagnosticLabelStyle, DiagnosticSeverity, DiagnosticSuggestion, SourceEdit,
+    DiagnosticCommandKind, DiagnosticLabel, DiagnosticLabelStyle, DiagnosticSeverity,
+    DiagnosticSuggestion, SourceEdit,
 };
 pub use document::{
     MAX_REGISTRATION_SOURCE_BYTES, SourceCoordinate, SourceCoordinateError,

@@ -7,6 +7,7 @@
 pub mod model;
 pub mod repl_command;
 pub mod resources;
+pub mod rpc;
 pub mod tools;
 
 #[cfg(test)]

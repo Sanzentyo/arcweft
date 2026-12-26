@@ -700,16 +700,16 @@ fn scope_constraint_failure(
         TypeConstraintParameterScopeInvariant,
     };
     match error {
-        TypeConstraintError::Invariant(TypeConstraintInvariant::ParameterScope(
-            TypeConstraintParameterScopeInvariant::TypeParameterOutOfScope { .. }
-            | TypeConstraintParameterScopeInvariant::ConstParameterOutOfScope { .. },
-        ))
-        | TypeConstraintError::Invariant(TypeConstraintInvariant::Effect(
-            TypeConstraintEffectInvariant {
+        TypeConstraintError::Invariant(
+            TypeConstraintInvariant::ParameterScope(
+                TypeConstraintParameterScopeInvariant::TypeParameterOutOfScope { .. }
+                | TypeConstraintParameterScopeInvariant::ConstParameterOutOfScope { .. },
+            )
+            | TypeConstraintInvariant::Effect(TypeConstraintEffectInvariant {
                 kind: TypeConstraintEffectInvariantKind::ForeignVariable,
                 ..
-            },
-        )) => reject(
+            }),
+        ) => reject(
             check,
             TypeConstraintRejection::EscapingInstantiation { parameter }.into(),
         ),

@@ -14,7 +14,7 @@ Associated type defaults, associated type constructors such as `type Mapped<B>`,
 
 ## trait / impl / where
 
-```arcw
+```arcw design
 pub trait Format {
     fn format(self) -> String
 }
@@ -27,7 +27,7 @@ pub trait StableHash {}
 
 実装:
 
-```arcw
+```arcw design
 pub impl Format for Route {
     fn format(self) -> String {
         match self {
@@ -41,7 +41,7 @@ pub impl Format for Route {
 
 Generic function:
 
-```arcw
+```arcw design
 pub fn group_by<T, K>(key: T -> K)(xs: Vec<T>) -> OrderedMap<K, Vec<T>>
 where
     K: Eq + Hash
@@ -49,6 +49,15 @@ where
     ...
 }
 ```
+
+Within a source revision, a method belongs to a specific package, canonical
+module path and `impl` declaration. Number the module's authored `impl` blocks
+from zero in source order, counting both inherent and trait implementations.
+The method kind and name must agree with that declaration. When a call or an
+iterator witness also carries a member position, that position counts every
+member, including associated types, and must select the same function.
+Editing an earlier `impl` may change these ordinals. Resolve them again in
+the edited revision, independently of how the compiler reuses storage.
 
 ## Associated type and GAT-like constructors
 
@@ -66,7 +75,7 @@ The name remains `map`: names such as `map_with`, `map_last`, or `map_values` wo
 
 `try expr` handles the `Result` and `Option` residuals described in [Result / Option, `try`, and Context](result-option-context.md). This is an expression-level contract.
 
-```arcw
+```arcw design
 fn selected_route(state: GameState) -> Result<Ref<Flow>, GameError> {
     let route = try state.route_override.ok_or(.MissingRoute)
     Ok(route)
@@ -76,7 +85,7 @@ fn selected_route(state: GameState) -> Result<Ref<Flow>, GameError> {
 `Result` の error parameter は anonymous sum にできる。`try` は
 `FsError` や `ParseError` を期待される `FsError | ParseError` へ一意に注入する。
 
-```arcw
+```arcw design
 fn load_config(path: VirtualPath) -> Result<Config, FsError | ParseError> {
     let text = try read_text(path)
     try parse_config(text)
@@ -86,7 +95,7 @@ fn load_config(path: VirtualPath) -> Result<Config, FsError | ParseError> {
 `Need<Result<T, E>>` は `T` に暗黙変換できない。先に
 `await ... with { ... }`で時間層を外し、そのResultをmatch/tryする。
 
-```arcw
+```arcw design
 let bg =
     try await asset.image(@asset:.bg.room) with {
         pending p => scene.show(@scene.loading); progress.set(p.ratio)
@@ -97,7 +106,7 @@ let bg =
 
 Arcweft の `for` は typed iteration facts を使う。`Seq<T>` は pure lazy sequence を表す concrete type であり、built-in iterator families の1つである。
 
-```arcw
+```arcw design
 pub trait Iterator {
     type Item
 
@@ -116,7 +125,7 @@ Built-in iteration facts cover `Range<T>`, `Seq<T>`, `Stream<T, E>`, `Vec<T>`, `
 
 For other source types, the checker resolves an `IntoIterator` conformance and then an `Iterator` conformance for its associated `IntoIter` type. If no `IntoIterator` conformance exists, an `Iterator` conformance on the source itself serves as identity `IntoIterator`, with `IntoIter = Self`. Typed witness evidence is carried into lowering and runtime execution. See [trait-witness selection](../../crates/arcweft-lang-sema/src/final_analysis/analyzer/statements.rs#L87).
 
-```arcw
+```arcw design
 let labels =
     choices
         .into_iter()
@@ -125,7 +134,7 @@ let labels =
         .collect<Vec<String>>()
 ```
 
-```arcw
+```arcw design
 for c in choices {
     option c.id {
         label = c.label
@@ -138,7 +147,7 @@ for c in choices {
 Sequence length is semantic state and is available without forcing a dynamic
 element materialization boundary.
 
-```arcw
+```arcw module
 pub trait Len {
     fn len(self) -> usize
 }
@@ -157,7 +166,7 @@ Capacity is an allocation hint, not semantic state. Standard containers may
 reserve or shrink storage for performance, but programs must not branch on the
 current capacity and stable data formats must not serialize capacity.
 
-```arcw
+```arcw design
 pub trait WithCapacity {
     fn with_capacity(capacity: usize) -> Self
 }
@@ -192,7 +201,7 @@ TextCluster
 
 Examples:
 
-```arcw
+```arcw fragment flow
 let names = Vec<String>.with_capacity(8)
 names.reserve(4)
 names.shrink_to(2)
@@ -209,7 +218,7 @@ capacity is deliberately non-observable.
 
 Range 記法を標準で持つ。
 
-```arcw
+```arcw design
 0..10       // half-open: 0 <= x < 10
 0..=10      // inclusive: 0 <= x <= 10
 ..10        // end-bounded
@@ -219,7 +228,7 @@ Range 記法を標準で持つ。
 
 Integer ranges are built-in iteration sources and advance through non-materialized runtime iterator state.
 
-```arcw
+```arcw fragment flow
 for i in 0..10 {
     log.debug("i={i}", i = i)
 }
@@ -227,7 +236,7 @@ for i in 0..10 {
 
 浮動小数 range は interval として扱う。反復したい場合は sampling を明示する。
 
-```arcw
+```arcw design
 requires progress in 0.0..=1.0
 
 render_shader @shader.transition.dissolve {
@@ -239,7 +248,7 @@ render_shader @shader.transition.dissolve {
 
 ## Step and Contains
 
-```arcw
+```arcw design
 pub trait Step: Ord + Clone {
     fn next(self) -> Option<Self>
 }
@@ -251,7 +260,7 @@ pub trait Contains<T> {
 
 `Range<T>` と `RangeInclusive<T>` は `Contains<T>` を実装する。
 
-```arcw
+```arcw design
 invariant @inv.affection_bounds(state) {
     forall c in CharacterId {
         state.affection[c] in 0..=100
@@ -263,7 +272,7 @@ invariant @inv.affection_bounds(state) {
 
 `map` は pure transformation。`Need` を返す関数を collection に適用する場合は `traverse` を使う。
 
-```arcw
+```arcw design
 let images =
     try await image_ids.traverse(asset.image).parallel(limit = 4) with {
         pending p => scene.show(@scene.loading); progress.set(p.ratio)
@@ -286,7 +295,7 @@ child starts. Starting follows the producer's checked start policy; `await`
 removes only the temporal layer. The callback's effect row is preserved at the
 scheduled operation. The Need can be bound or passed before it is awaited:
 
-```arcw
+```arcw design
 let work = paths.traverse(fs.read_text).parallel(limit = limit)
 let texts = try await work
 ```
@@ -303,7 +312,7 @@ cancellation retain their separate runtime lifecycle rules.
 stream であり、`Seq<T>` とは分離する。外部入力は通常の capability
 operation として宣言し、Source 型や `source` declaration は持たない。
 
-```arcw
+```arcw design
 extern capability camera {
     fn frames() -> Stream<CameraFrame, CaptureError>
 }
@@ -313,7 +322,7 @@ extern capability camera {
 record/replay の方針は capability/host 境界が所有し、DSL は typed Stream
 events を消費する。
 
-```arcw
+```arcw design
 let frames = camera.frames()
 let captured = frames.take(60).collect<Vec<CameraFrame>>()
 ```
@@ -322,7 +331,7 @@ let captured = frames.take(60).collect<Vec<CameraFrame>>()
 
 Monad 的な処理は block で読みやすく書ける。
 
-```arcw
+```arcw design
 let route = result {
     let id = try parse_choice_id(raw)
     let route = try route_for_choice(id)
@@ -330,7 +339,7 @@ let route = result {
 }
 ```
 
-```arcw
+```arcw design
 let assets = task {
     let bg = try await asset.image(@asset:.bg.room)
     let voice = try await asset.audio(@asset:.voice.alice.001)
@@ -338,7 +347,7 @@ let assets = task {
 }
 ```
 
-```arcw
+```arcw design
 let visible_choices = seq {
     for c in opening_choices() {
         if c.enabled {

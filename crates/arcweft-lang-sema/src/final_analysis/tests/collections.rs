@@ -166,7 +166,9 @@ fn fixed(values: Array<i32, 3>) -> Array<i32, 3> effects {} {
         analyze(&fixture).expect("parent callback inference owns the nested call result");
     for expected in [
         TypeKind::Vec(Box::new(TypeKind::I32)),
-        TypeKind::Vec(Box::new(TypeKind::F64)),
+        TypeKind::Vec(Box::new(TypeKind::Float(
+            arcweft_primitives::float::FloatFormat::F64,
+        ))),
         array_type(TypeKind::I32, 3),
     ] {
         assert!(
@@ -605,8 +607,7 @@ fn empty_match_cannot_hide_an_inhabited_domain_or_unit_failure_branch() {
         "fn rejected(flag: bool) -> i64 { scope empty { match flag {} } }\n",
         None,
     );
-    let report =
-        analyze(&world).expect("source query retains the authored empty Match for coverage");
+    let report = super::rejected_match_inputs(&world);
     let project = world.project.analysis_view().unwrap();
     let module = project.module(&CanonicalModulePath::crate_root()).unwrap();
     let owner = module

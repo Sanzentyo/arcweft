@@ -1,44 +1,11 @@
 use crate::encoding::decode_f32_le;
 use arcweft_agent_protocol::ids::StableHash;
-use arcweft_debug_model::chunk::PrivacyClass;
-use arcweft_debug_model::rag::SearchHit;
 use rusqlite::{OptionalExtension, params};
 
 use super::DebugStore;
-use super::{
-    ChunkSearchResult, DebugStoreBlobRecord, DebugStoreError, DebugStoreForeignKeyViolation,
-};
+use super::{DebugStoreBlobRecord, DebugStoreError, DebugStoreForeignKeyViolation};
 
 impl DebugStore {
-    pub(crate) fn chunk_search_result_for_hit(
-        &self,
-        hit: SearchHit,
-    ) -> Result<ChunkSearchResult, DebugStoreError> {
-        let (title, body, source_kind, source_key, privacy) = self.connection.query_row(
-            "SELECT title, body, source_kind, source_key, privacy_class\n             FROM chunks\n             WHERE chunk_id = ?1",
-            [hit.chunk_id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            },
-        )?;
-        let privacy = PrivacyClass::parse(&privacy)
-            .ok_or_else(|| DebugStoreError::InvalidPrivacyClass(privacy.clone()))?;
-        Ok(ChunkSearchResult {
-            hit,
-            title,
-            body,
-            source_kind,
-            source_key,
-            privacy,
-        })
-    }
-
     pub(crate) fn program_id(&self, hash: &StableHash) -> Result<Option<i64>, DebugStoreError> {
         Ok(self
             .connection

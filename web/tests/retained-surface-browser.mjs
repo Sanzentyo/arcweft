@@ -1,9 +1,11 @@
+import assert from "node:assert/strict";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { advanceLogicalClockSteps } from "./manual-logical-clock.mjs";
 
 const web = fileURLToPath(new URL("../", import.meta.url));
 const mediaTypes = new Map([
@@ -49,4 +51,15 @@ if (process.platform === "win32") retainedSurfaceBrowserArgs.push("--use-angle=d
 
 export function launchRetainedSurfaceBrowser() {
   return chromium.launch({ channel: "chrome", headless: true, args: retainedSurfaceBrowserArgs });
+}
+
+// The first tick may exhaust its instruction budget before either image
+// appears. Use the same logical prelude for pixel checks and measurements.
+export async function primeRetainedSurface(page) {
+  await advanceLogicalClockSteps(page, 8);
+  const images = await page.evaluate(() =>
+    window.__arcweftLastFrameObservation?.images.map(image => image.authored_id) ?? []);
+  assert.equal(images.length, 2, "expected background and foreground images");
+  assert.notEqual(images[0], images[1], "foreground must have a distinct identity");
+  assert.ok(images.includes("image.background"), "fixture must have a visible background");
 }

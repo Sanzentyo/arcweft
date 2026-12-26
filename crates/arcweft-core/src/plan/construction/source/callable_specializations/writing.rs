@@ -4,6 +4,7 @@ use crate::pattern::RuntimeSemanticTypeId;
 use crate::plan::{
     RuntimeArrayLength, RuntimeBoundEffectReference, RuntimeCallableSpecializationState,
 };
+use crate::task::semantic::TaskSourceFrame;
 
 pub(in crate::plan) struct PreparedRuntimeSpecializationEncoding<'a> {
     plan: &'a RuntimePlan,
@@ -48,12 +49,6 @@ impl RuntimePlan {
             writer.table(self.callable_specializations())?;
             let encoded_bytes = writer.length;
             let footprint = writer.counts.footprint;
-            meter.charge_work(
-                u64::try_from(encoded_bytes)
-                    .ok()
-                    .and_then(|n| n.checked_mul(2))
-                    .ok_or(Error::Arithmetic)?,
-            )?;
             Ok(PreparedRuntimeSpecializationEncoding {
                 plan: self,
                 limits,
@@ -66,7 +61,7 @@ impl RuntimePlan {
 }
 struct Writer<'a, 'types> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     types: Types<'types>,
     length: usize,
     counts: Counts,
@@ -85,26 +80,26 @@ impl<'a, 'types> Writer<'a, 'types> {
         }
         Ok(Self {
             output,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(3)),
             types: Types::Program(plan.type_table()),
             length: 0,
             counts: Counts::new(limits, plan.callable_specializations().len())?,
         })
     }
-    fn account(&mut self, count: usize) -> Result<(), Error> {
+    fn extent(&mut self, count: usize) -> Result<(), Error> {
         self.length = self.length.checked_add(count).ok_or(Error::Arithmetic)?;
         limit(
             "encoded bytes",
             self.length,
             self.counts.limits.encoded_bytes,
         )?;
-        if let Some(meter) = &mut self.meter {
-            meter.charge_work(u64::try_from(count).map_err(|_| Error::Arithmetic)?)?;
-        }
         Ok(())
     }
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.account(bytes.len())?;
+        self.extent(bytes.len())?;
+        if let Some(meter) = &mut self.meter {
+            meter.advance(bytes.len())?;
+        }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);
         }
@@ -180,16 +175,16 @@ impl<'a, 'types> Writer<'a, 'types> {
                 .and_then(|n| n.checked_sub(4))
                 .ok_or(Error::Arithmetic)?;
             let child_limits = self.counts.effect_limits(available)?;
-            let prepared = match self.meter.as_deref_mut() {
-                Some(meter) => {
-                    target.prepare_argument_source_encoding(argument, scope, child_limits, meter)?
-                }
-                None => target.prepare_argument_source_in_frame(argument, scope, child_limits)?,
-            };
+            let prepared = target.prepare_argument_source_in_frame(
+                argument,
+                scope,
+                child_limits,
+                self.meter.as_mut(),
+            )?;
             self.counts
                 .child(prepared.elements(), prepared.storage_bytes())?;
             self.count(prepared.encoded_bytes())?;
-            self.account(prepared.encoded_bytes())?;
+            self.extent(prepared.encoded_bytes())?;
             if let Some(output) = &mut self.output {
                 prepared.append_to(output)?;
             }

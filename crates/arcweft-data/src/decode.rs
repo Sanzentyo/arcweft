@@ -80,42 +80,43 @@ impl Decode for bool {
     }
 }
 
-impl Decode for f32 {
-    fn decode(value: &Value) -> Result<Self> {
-        match value {
-            Value::Number(Number::F32(value)) => Ok(*value),
-            Value::Number(Number::F64(value)) => parse_float::<f32>(value),
-            Value::Number(Number::I(value)) => parse_float::<f32>(value),
-            Value::Number(Number::U(value)) => parse_float::<f32>(value),
-            other => Err(DataError::invalid_type("f32", other.type_name())),
+macro_rules! float_decode {
+    ($ty:ty, $kind:ident) => {
+        impl Decode for $ty {
+            fn decode(value: &Value) -> Result<Self> {
+                let format = crate::FloatFormat::$kind;
+                let bits = match value {
+                    Value::Number(Number::I(n)) => {
+                        format.round_integer(n.unsigned_abs(), n.is_negative())
+                    }
+                    Value::Number(Number::U(n)) => format.round_integer(*n, false),
+                    Value::Number(number) => number
+                        .float_bits()
+                        .ok_or_else(|| DataError::invalid_type(format.as_str(), value.type_name()))?
+                        .converted(format),
+                    other => {
+                        return Err(DataError::invalid_type(format.as_str(), other.type_name()));
+                    }
+                };
+                let crate::FloatBits::$kind(raw) = bits else {
+                    unreachable!("the requested format selects the output bits");
+                };
+                let decoded = Self::from_bits(raw);
+                decoded.is_finite().then_some(decoded).ok_or_else(|| {
+                    DataError::new(
+                        DataErrorKind::NumberOutOfRange,
+                        format!("number is out of range for {format}"),
+                    )
+                })
+            }
         }
-    }
+    };
 }
-
-impl Decode for f64 {
-    fn decode(value: &Value) -> Result<Self> {
-        match value {
-            Value::Number(Number::F32(value)) => Ok(f64::from(*value)),
-            Value::Number(Number::F64(value)) => Ok(*value),
-            Value::Number(Number::I(value)) => parse_float::<f64>(value),
-            Value::Number(Number::U(value)) => parse_float::<f64>(value),
-            other => Err(DataError::invalid_type("f64", other.type_name())),
-        }
-    }
-}
-
-fn parse_float<T>(value: &impl ToString) -> Result<T>
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    value.to_string().parse::<T>().map_err(|error| {
-        DataError::new(
-            DataErrorKind::NumberOutOfRange,
-            format!("cannot decode floating-point value: {error}"),
-        )
-    })
-}
+float_decode!(crate::F16, F16);
+float_decode!(crate::BF16, BF16);
+float_decode!(f32, F32);
+float_decode!(f64, F64);
+float_decode!(crate::F128, F128);
 
 impl Decode for String {
     fn decode(value: &Value) -> Result<Self> {

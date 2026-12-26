@@ -72,7 +72,8 @@ fn retained_copy_rejects_later_foreign_callable_and_affine_values_before_copying
     let limits = RuntimeSchemaLimits::engine_default();
     assert!(matches!(
         value.copy_unrestricted_for_program_with_limits(&owner, limits),
-        Err(AwbcRuntimeValueSnapshotError::Message { .. })
+        Err(AwbcRuntimeValueSnapshotError::Callable(source))
+            if matches!(*source, crate::value::RuntimeCallableValueError::ForeignProgram)
     ));
     let value = RuntimeValue::Tuple(vec![
         RuntimeValue::String("first".into()),

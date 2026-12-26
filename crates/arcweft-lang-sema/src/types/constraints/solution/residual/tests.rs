@@ -101,7 +101,7 @@ fn recursive_binding_to_the_same_declaration_is_free_and_issuer_independent() {
             let original = context
                 .fixture_original_context_with_rigid(
                     crate::types::constraints::OriginalRigidScope {
-                        types: &[caller.clone()],
+                        types: std::slice::from_ref(&caller),
                         consts: &[],
                         effects: &[],
                         imported: None,

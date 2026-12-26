@@ -12,6 +12,8 @@ use crate::checked_rich_text::CheckedDialogueToken;
 mod tests;
 
 pub(super) fn seal(
+    project: super::HirAnalysisProjectView<'_>,
+    control: super::FinalSemanticAnalysisControl<'_>,
     mut expressions: BTreeMap<ExprId, CheckedExpression>,
     calls: &BTreeMap<ExprId, crate::callable::CallTargetFacts>,
     statements: &BTreeMap<StmtId, super::PreparedStatementPayload<crate::types::CanonicalEffects>>,
@@ -120,6 +122,7 @@ pub(super) fn seal(
         }
     }
 
+    let mut numbers = numeric_sites(project, control, &expressions)?;
     let replacements = expressions
         .into_iter()
         .map(|(owner, checked)| {
@@ -129,7 +132,7 @@ pub(super) fn seal(
                 .into_iter()
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
-            let plan = execution_plan_for_expression_with_roles(
+            let mut plan = execution_plan_for_expression_with_roles(
                 owner,
                 &checked,
                 calls,
@@ -137,6 +140,18 @@ pub(super) fn seal(
                 &line_schedule_prefixes,
                 &effect_roles,
             )?;
+            if let Some(number) = numbers.remove(&owner) {
+                let Some(super::CheckedExpressionExecutionPlan::Structural {
+                    reason, value, ..
+                }) = &mut plan
+                else {
+                    return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
+                };
+                *reason = number;
+                if number == super::CheckedStructuralExecutionReason::IntegerMagnitude {
+                    *value = super::CheckedRuntimeValueDisposition::Omit;
+                }
+            }
             let plan = match plan {
                 Some(plan) => Some(plan.with_evaluated_effect_roles(effect_roles)),
                 None if effect_roles.is_empty() => None,
@@ -145,10 +160,111 @@ pub(super) fn seal(
             Ok((owner, checked.with_execution_plan(plan)))
         })
         .collect::<Result<BTreeMap<_, _>, FinalSemanticAnalysisError>>()?;
-    if !roles.is_empty() {
+    if !roles.is_empty() || !numbers.is_empty() {
         return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
     }
     Ok(replacements)
+}
+
+/// Check each numeric literal once after contextual inference has fixed its width.
+/// A syntactic minus immediately enclosing an integer owns the complete
+/// value. Its child remains addressable for source tools but is never a
+/// separately evaluated positive operand. All other negations stay unary.
+fn numeric_sites(
+    project: super::HirAnalysisProjectView<'_>,
+    control: super::FinalSemanticAnalysisControl<'_>,
+    expressions: &BTreeMap<ExprId, CheckedExpression>,
+) -> Result<BTreeMap<ExprId, super::CheckedStructuralExecutionReason>, FinalSemanticAnalysisError> {
+    use super::{
+        CheckedExpressionResolution, CheckedInteger, CheckedStructuralExecutionReason as Reason,
+    };
+    use arcweft_lang_hir::{
+        expr::{HirExprKind, HirUnaryOp},
+        leaf::{HirFloatLiteral, HirIntegerLiteral, HirLiteral},
+        source_index::{HirExprSourceRole, HirSourceQuery},
+    };
+    let mut sites = BTreeMap::new();
+    for (_, module) in project.modules() {
+        control.check()?;
+        let negations = module
+            .expressions()
+            .filter_map(|(owner, expression)| {
+                let HirExprKind::Unary(unary) = expression.kind() else {
+                    return None;
+                };
+                (unary.operator() == HirUnaryOp::Negate && expressions.contains_key(&owner))
+                    .then_some((unary.operand(), owner))
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (operand, expression) in module.expressions() {
+            if !matches!(
+                expression.kind(),
+                HirExprKind::Literal(HirLiteral::Integer(_) | HirLiteral::Float(_))
+            ) {
+                continue;
+            }
+            let Some(checked) = expressions.get(&operand) else {
+                continue;
+            };
+            let CheckedExpressionResolution::Literal(literal) = checked.resolution() else {
+                continue;
+            };
+            control.check()?;
+            let ty = checked
+                .value_type()
+                .ok_or(FinalSemanticAnalysisError::InvalidOwner)?;
+            let span = |owner| {
+                module
+                    .source_anchor(HirSourceQuery::Expr {
+                        owner,
+                        role: HirExprSourceRole::Whole,
+                    })
+                    .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?
+                    .ok_or(FinalSemanticAnalysisError::RecoveredOwner)
+            };
+            if let HirLiteral::Float(HirFloatLiteral::Value { decimal, .. }) = literal {
+                let Some(width) = ty.float_format() else {
+                    continue;
+                };
+                let Some(bits) = decimal.float_bits(width) else {
+                    return Err(FinalSemanticAnalysisError::FloatOutOfRange {
+                        source_span: span(operand)?,
+                        expected: width,
+                    });
+                };
+                sites.insert(operand, Reason::Float(bits));
+                continue;
+            }
+            let HirLiteral::Integer(HirIntegerLiteral::Value { magnitude, .. }) = literal else {
+                continue;
+            };
+            if !ty.is_integer() {
+                continue;
+            }
+            let negation = negations.get(&operand).copied();
+            let owner = negation.unwrap_or(operand);
+            if negation.is_some() {
+                if expressions
+                    .get(&owner)
+                    .and_then(CheckedExpression::value_type)
+                    != Some(ty)
+                {
+                    return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
+                }
+                sites.insert(operand, Reason::IntegerMagnitude);
+            }
+            let Some(integer) = CheckedInteger::from_magnitude(magnitude, ty, negation.is_some())
+            else {
+                let source_span = span(owner)?;
+                return Err(FinalSemanticAnalysisError::IntegerOutOfRange {
+                    source_span,
+                    expected: ty.source_label(),
+                });
+            };
+            sites.insert(owner, Reason::Integer(integer));
+        }
+    }
+    Ok(sites)
 }
 
 fn add_rich_text_effect_execution_roles(
@@ -189,10 +305,10 @@ fn add_rich_text_effect_execution_roles(
         }
     }
     for token in report.content().tokens() {
-        if let CheckedDialogueToken::ContentInsert(insertion) = token {
-            if let Some(child) = insertion.argument().checked_content() {
-                add_rich_text_effect_execution_roles(child, calls, roles)?;
-            }
+        if let CheckedDialogueToken::ContentInsert(insertion) = token
+            && let Some(child) = insertion.argument().checked_content()
+        {
+            add_rich_text_effect_execution_roles(child, calls, roles)?;
         }
     }
     Ok(())
@@ -331,15 +447,14 @@ fn add_effect_execution_roles(
         }
         _ => None,
     };
-    if let Some(super::CheckedDropInvocation::DropWithPolicy { source, .. }) = invocation {
-        if let crate::callable::CheckedCallArgumentSlotSource::Expression(owner) =
+    if let Some(super::CheckedDropInvocation::DropWithPolicy { source, .. }) = invocation
+        && let crate::callable::CheckedCallArgumentSlotSource::Expression(owner) =
             source.operand().source().raw()
-        {
-            roles
-                .entry(owner)
-                .or_default()
-                .insert(super::CheckedEvaluatedEffectRole::DropPolicy { application });
-        }
+    {
+        roles
+            .entry(owner)
+            .or_default()
+            .insert(super::CheckedEvaluatedEffectRole::DropPolicy { application });
     }
     Ok(())
 }
@@ -387,6 +502,7 @@ fn fused_line_schedule_prefixes(
     Ok(prefixes)
 }
 
+#[cfg(test)]
 fn execution_plan_for_expression(
     owner: ExprId,
     checked: &super::CheckedExpression,
@@ -621,9 +737,17 @@ fn execution_plan_for_expression_with_roles(
                 CheckedStructuralExecutionReason::CompileTimeOnly,
             ))
         }
-        CheckedExpressionResolution::PostfixBracket(_) => {
+        CheckedExpressionResolution::PostfixBracket(resolution) => {
+            // An index used as an argument owns the authored operand type.
+            // Dialogue lowering consumes the selected application directly.
+            let retention = match resolution {
+                super::PostfixBracketResolution::Index { .. } => value,
+                super::PostfixBracketResolution::Dialogue { .. } => {
+                    CheckedRuntimeValueDisposition::Omit
+                }
+            };
             Ok(super::CheckedExpressionExecutionPlan::structural(
-                CheckedRuntimeValueDisposition::Omit,
+                retention,
                 CheckedStructuralExecutionReason::PostfixBracket,
             ))
         }

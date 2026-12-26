@@ -518,7 +518,9 @@ fn audio_sources_reject_all_truncations_unknown_tags_flags_and_invalid_owned_met
                 &resources(),
                 &mut meter()
             ),
-            Err(Error::Trailing { .. })
+            Err(Error::Framing(
+                crate::plan::construction::source::SourceFramingError::Trailing { .. }
+            ))
         ));
     }
 }
@@ -632,7 +634,9 @@ fn audio_sources_keep_the_original_finite_work_bank_and_reserved_output_prefix()
     output.push(97);
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert_eq!(output, [97]);
     let encoded = command

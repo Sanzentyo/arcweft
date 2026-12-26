@@ -1383,7 +1383,7 @@ fn rejecting_a_probe_cannot_publish_any_of_its_retained_paths() {
             .is_none()
     );
     assert!(fixture.transaction.frontier.is_empty());
-    assert!(fixture.transaction.materialization.pending_len() == 0);
+    assert_eq!(fixture.transaction.materialization.pending_len(), 0);
     assert!(matches!(
         fixture.transaction.finish(
             &mut fixture.context,
@@ -1474,7 +1474,7 @@ fn an_outstanding_probe_cannot_be_skipped_by_advancing_or_closing() {
             TypeConstraintSourceProtocolInvariant::Outcome
         ))
     );
-    assert!(fixture.transaction.materialization.pending_len() == 0);
+    assert_eq!(fixture.transaction.materialization.pending_len(), 0);
     let contribution = fixture.observe();
     fixture
         .transaction
@@ -1969,7 +1969,7 @@ fn incomplete_alternatives_are_rejected_before_any_materialization() {
                 .expect("complete alternative remains viable");
         } else {
             assert!(ticket.is_none());
-            assert!(transaction.materialization.pending_len() == 0);
+            assert_eq!(transaction.materialization.pending_len(), 0);
             assert!(transaction.materialization.records_are_empty());
             assert!(
                 transaction

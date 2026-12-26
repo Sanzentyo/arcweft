@@ -75,7 +75,8 @@ impl ExecutionDiagnosticContext {
     }
 }
 
-fn runtime_artifact_fingerprint(
+/// Uses the canonical artifact key bytes for both cache receipts and runtime diagnostics.
+pub fn runtime_artifact_fingerprint(
     artifact_key: RuntimePlanArtifactKey,
 ) -> Result<RuntimeArtifactFingerprint, RuntimeIdentityDecodeError> {
     RuntimeArtifactFingerprint::try_from_bytes(artifact_key.digest().as_bytes())

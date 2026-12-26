@@ -787,6 +787,35 @@ fn final_hir_symbol_projection_preserves_the_resolved_family() {
 }
 
 #[test]
+fn duplicate_parameters_retain_the_two_binding_tokens() {
+    use crate::symbol::nominal::ProjectNominalDeclarationError;
+    let source = "struct Pair<T: First, T: Second> { value: T }\n";
+    let (document, project) = project(source);
+    let report = ProjectSymbolTable::link(
+        project.view(),
+        &declarations(&document, Vec::new(), "duplicate-type-parameters"),
+    )
+    .unwrap_err();
+    let [error @ ProjectSymbolLinkError::InvalidNominalDeclaration { reason }] =
+        report.diagnostics()
+    else {
+        panic!("expected a nominal declaration conflict");
+    };
+    assert!(matches!(reason.as_ref(),
+        ProjectNominalDeclarationError::DuplicateTypeParameter { name, .. } if name.as_str() == "T"));
+    let [first] = error.related_sources() else {
+        panic!("expected the earlier binding")
+    };
+    let duplicate = error.primary_source().unwrap();
+    assert_eq!(first.source(), document.identity());
+    assert_eq!(duplicate.source(), document.identity());
+    for (site, parameter) in [(first, "T: First"), (duplicate, "T: Second")] {
+        let start = source.find(parameter).unwrap();
+        assert_eq!(site.range().as_range(), start..start + "T".len());
+    }
+}
+
+#[test]
 fn nominal_records_publish_once_and_resolve_through_every_import_form() {
     let root_source = concat!(
         "use crate.models.Record\n",

@@ -59,7 +59,18 @@ fn native_factory_rejects_input_metadata_before_evaluating_the_capture() {
     let error = engine
         .evaluate_expr_with_backend(&expression, &mut backend)
         .unwrap_err();
-    assert!(error.to_string().contains("requires type"), "{error}");
+    assert_eq!(
+        error,
+        RuntimeEvalError::PresentationLayout(
+            crate::presentation::RuntimePresentationResourceLayoutError::Factory(
+                crate::presentation::RuntimePresentationFactoryCallError::InputType {
+                    index: 0,
+                    expected: BOOL,
+                    actual: Some(ALIAS)
+                }
+            )
+        )
+    );
     assert_eq!(
         calls.get(),
         0,
@@ -158,6 +169,16 @@ fn rejects_context_before_capture(fault: InvalidContext) {
     let error = engine
         .evaluate_expr_with_backend(&expression, &mut backend)
         .unwrap_err();
+    use crate::presentation::RuntimePresentationError;
+    let expected = match fault {
+        InvalidContext::MissingArtifact => RuntimePresentationError::MissingArtifact,
+        InvalidContext::ForeignProgram => RuntimePresentationError::Program,
+        InvalidContext::ForeignExecution => RuntimePresentationError::Execution,
+        InvalidContext::MissingLedger | InvalidContext::MissingParentLedger => {
+            RuntimePresentationError::Owner
+        }
+    };
+    assert_eq!(error, RuntimeEvalError::Presentation(expected), "{fault:?}");
     assert_eq!(calls.get(), 0, "{fault:?}: capture ran before {error}");
     assert!(engine.presentation.is_none(), "{fault:?}");
     assert_eq!(

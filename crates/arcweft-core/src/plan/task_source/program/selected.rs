@@ -192,7 +192,7 @@ impl RuntimeTaskSourceProgram {
         };
         let text = |field, actual: &str, expected: &str, meter: &mut TaskSemanticMeter| {
             let bytes = meter.checked_count_sum(actual.len(), expected.len())?;
-            meter.charge_work((bytes as u64).div_ceil(32))?;
+            meter.charge_source_passes(bytes, 1)?;
             check(field, actual == expected, meter)
         };
         check(

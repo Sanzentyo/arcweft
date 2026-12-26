@@ -6,8 +6,9 @@ use arcweft_adapter_context::manifest::{
 use arcweft_bundle::resource_codec::SourceMapSection;
 use arcweft_bundle::{
     ArcweftBundle, BundleAdapterHostCall, BundleAdapterManifest, BundleFormat, BundleManifest,
-    BundleRuntimeSummary,
+    BundleRuntimeBinding,
 };
+use arcweft_core::engine::FlowRunOutcome;
 use arcweft_core::entry::{EntryBindingIdentity, RuntimeEntryRoles};
 use arcweft_core::executor::{ArcweftExecutionTier, ArcweftRuntimeExecutor, RuntimeExecutor};
 use arcweft_core::pattern::RuntimeSemanticTypeId;
@@ -59,6 +60,21 @@ fn cli_entry(entry: &str, flow: &str) -> RuntimeEntrySpec {
     }
 }
 
+fn assert_echo_completed(report: &arcweft_runtime_host::BundleRunnerReport) {
+    assert_eq!(report.native_io.completed_tasks, 1);
+    assert_eq!(report.native_io.failed_tasks, 0);
+    assert_eq!(report.outcome, FlowRunOutcome::Completed);
+    assert_eq!(report.return_value.as_deref(), Some("custom-done"));
+    assert_eq!(
+        report
+            .steps
+            .iter()
+            .map(|step| step.task_requests)
+            .sum::<usize>(),
+        1
+    );
+}
+
 #[test]
 fn bundle_runner_executes_custom_adapter_without_cli() {
     let bundle = custom_echo_bundle();
@@ -77,10 +93,7 @@ fn bundle_runner_executes_custom_adapter_without_cli() {
 
     assert_eq!(report.source, "custom.arcw");
     assert_eq!(report.adapter_manifests, 1);
-    assert_eq!(report.native_io.completed_tasks, 1);
-    assert_eq!(report.native_io.failed_tasks, 0);
-    assert_eq!(report.final_status, "done return custom-done");
-    assert!(report.steps.iter().any(|step| step.task_requests == 1));
+    assert_echo_completed(&report);
 }
 
 #[test]
@@ -169,13 +182,7 @@ fn bundle_file_runner_executes_decoded_need_producer_awbc() {
     let _ = fs::remove_file(&path);
     let report = result.expect("decoded producer bundle runs");
 
-    assert_eq!(
-        report.native_io.completed_tasks, 1,
-        "decoded producer run did not complete its task: {report:?}"
-    );
-    assert_eq!(report.native_io.failed_tasks, 0);
-    assert_eq!(report.final_status, "done return custom-done");
-    assert!(report.steps.iter().any(|step| step.task_requests == 1));
+    assert_echo_completed(&report);
 }
 
 #[test]
@@ -520,13 +527,9 @@ fn custom_echo_bundle() -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: vec!["custom-echo".to_owned()],
             required_host_calls: vec!["custom.echo".to_owned()],
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: fixture_runtime_artifact_fingerprint(),
                 entry_flow: Some("flow.custom".to_owned()),
-                flows: product_awbc.flow_bindings.len(),
-                bytecode_instructions: product_awbc.instructions.len(),
-                line_task_groups: product_awbc.line_task_groups.len(),
-                stream_plans: product_awbc.stream_plans.len(),
             },
         },
         source_map(

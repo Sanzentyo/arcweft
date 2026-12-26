@@ -298,7 +298,6 @@ impl Mixer {
                 bus_slot,
                 effect_slot,
                 parameter,
-                transition_millis: _,
                 ..
             } => {
                 let sample_rate_hz = self.sample_rate_hz;
@@ -376,7 +375,7 @@ impl Mixer {
         let channels = usize::from(resource.audio.channels());
         let source = resource.audio.samples();
 
-        for frame in destination.chunks_exact_mut(2) {
+        for frame in destination.as_chunks_mut::<2>().0 {
             if voice.cursor >= frame_count {
                 if let Some(loop_start) = loop_start(voice.loop_mode, frame_count) {
                     voice.cursor = loop_start;
@@ -502,7 +501,7 @@ impl Bus {
                 effect.effect.process(stereo);
             }
         }
-        for frame in stereo.chunks_exact_mut(2) {
+        for frame in stereo.as_chunks_mut::<2>().0 {
             let gain = if self.muted { 0.0 } else { self.gain.next() };
             frame[0] *= gain;
             frame[1] *= gain;

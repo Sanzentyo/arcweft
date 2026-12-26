@@ -16,7 +16,7 @@ use crate::cell::{
     ReplCellList, ReplCellRecord, ReplEvaluateOutcome, ReplProgramStats, ReplResetOptions,
     ReplResetOutcome, ReplUndoOptions, ReplUndoOutcome,
 };
-use crate::compile::{CompiledReplCell, compile_repl_cell};
+use crate::compile::{ReplCellInspection, compile_repl_cell};
 use crate::error::ReplTransactionError;
 use crate::evidence::{ReplBindingEvidence, ReplGenerationEvidence, ReplGenerationId};
 use crate::hash::hash_parts;
@@ -59,7 +59,7 @@ pub struct ReplBaseChangeOutcome {
 pub struct ReplSession {
     base: ReplBaseSnapshot,
     options: ReplSessionOptions,
-    cells: Vec<CommittedReplCell>,
+    cells: Vec<ReplCellRecord>,
     bindings: Vec<ReplBindingRecord>,
     next_ordinal: u64,
     overlay_hash: String,
@@ -69,9 +69,8 @@ pub struct ReplSession {
 }
 
 struct ValidatedReplCell {
-    cell_id: ReplCellId,
     parsed: ParsedReplCell,
-    compiled: CompiledReplCell,
+    compiled: ReplCellInspection,
     program_stats: ReplProgramStats,
     verified_effects: Vec<String>,
     commit_hash: String,
@@ -145,6 +144,32 @@ impl ReplSession {
         }
     }
 
+    /// Parse against current bindings without committing or executing.
+    pub fn parse_cell(
+        &self,
+        input: &ReplCellInput,
+    ) -> Result<ParsedReplCell, ReplTransactionError> {
+        let prelude = live_binding_prelude(&self.bindings);
+        classify_repl_cell(ReplCellId::new(self.next_ordinal), input, &prelude)
+    }
+
+    /// Use the same project and typed compilation path as evaluation. This
+    /// performs neither the runtime preflight nor any host operations.
+    pub fn inspect_cell(
+        &self,
+        input: &ReplCellInput,
+    ) -> Result<ReplCellInspection, ReplTransactionError> {
+        let parsed = self.parse_cell(input)?;
+        compile_repl_cell(&parsed, &self.base)
+    }
+
+    /// Export active, successfully executed cells in submission order.
+    /// The caller validates the complete controller before writing it.
+    #[must_use]
+    pub fn saved_source(&self) -> String {
+        crate::source::saved_source(&self.cells)
+    }
+
     pub fn evaluate_cell<S, D, R>(
         &mut self,
         input: &ReplCellInput,
@@ -155,27 +180,24 @@ impl ReplSession {
         D: DebugEventSink,
         R: RagService,
     {
-        let cell_id = ReplCellId::new(self.next_ordinal);
-        let mut validated = self.validate_cell(cell_id, input, &mut *runtime.session)?;
-        let unsupported = std::mem::take(&mut validated.compiled.bindings.unsupported);
-        let committed_index = self.commit_validated_cell(validated);
+        let mut validated = self.validate_cell(input, &mut *runtime.session)?;
+        let cell_id = validated.parsed.id;
+        let unsupported = std::mem::take(&mut validated.compiled.projection.unsupported);
+        let committed_index = self.cells.len();
+        let committed = self.commit_validated_cell(validated);
         let launch_policy = self.options.capabilities.runtime_policy();
-        let mut execution =
-            execute_committed_cell(&self.cells[committed_index], runtime, launch_policy);
+        let mut execution = execute_committed_cell(&committed, runtime, launch_policy);
         if execution.status == ReplCellExecutionStatus::Executed && !unsupported.is_empty() {
             execution.status = ReplCellExecutionStatus::ExecutionFailed;
-            execution.error = Some(format!(
-                "REPL local binding(s) cannot cross cells without a supported snapshot: {}",
-                unsupported.join(", ")
-            ));
+            execution.error = Some(crate::ReplExecutionError::UnsupportedBindings(unsupported));
         }
-        let record = &mut self.cells[committed_index].record;
+        let record = &mut self.cells[committed_index];
         if execution.status == ReplCellExecutionStatus::Executed {
             self.bindings.extend(record.bindings.iter().cloned());
             record.execution = execution;
         } else {
             record.bindings.clear();
-            let error = execution.error.clone();
+            let error = execution.error.as_ref().map(ToString::to_string);
             record.execution = execution;
             self.push_invalidation(
                 ReplTierInvalidationReason::CellExecutionFailed,
@@ -185,25 +207,23 @@ impl ReplSession {
         }
         self.overlay_hash = self.compute_overlay_hash();
         self.cells[committed_index]
-            .record
-            .set_overlay_hash(self.overlay_hash.clone());
+            .overlay_hash
+            .clone_from(&self.overlay_hash);
         Ok(ReplEvaluateOutcome {
-            record: self.cells[committed_index].record.clone(),
+            record: self.cells[committed_index].clone(),
             committed: true,
         })
     }
 
     fn validate_cell<S>(
         &self,
-        cell_id: ReplCellId,
         input: &ReplCellInput,
         session: &mut S,
     ) -> Result<ValidatedReplCell, ReplTransactionError>
     where
         S: AgentSession,
     {
-        let prelude = live_binding_prelude(&self.bindings);
-        let parsed = classify_repl_cell(cell_id, input, &prelude)?;
+        let parsed = self.parse_cell(input)?;
         let compiled = compile_repl_cell(&parsed, &self.base)?;
         compiled
             .artifact
@@ -236,7 +256,7 @@ impl ReplSession {
                 ),
             });
         }
-        let runtime = &compiled.artifact.bundle.manifest.runtime;
+        let runtime = compiled.artifact.bundle.runtime_summary();
         let stats = ReplProgramStats {
             flows: runtime.flows,
             instructions: runtime.bytecode_instructions,
@@ -262,7 +282,6 @@ impl ReplSession {
             ],
         );
         Ok(ValidatedReplCell {
-            cell_id,
             parsed,
             compiled,
             program_stats: stats,
@@ -271,42 +290,51 @@ impl ReplSession {
         })
     }
 
-    fn commit_validated_cell(&mut self, validated: ValidatedReplCell) -> usize {
-        let entry = Some(
-            arcweft_core::plan::EntryRuntimeId::from_source_entity_body(
-                validated.compiled.artifact.manifest.entry_id.as_str(),
-            )
-            .expect("checked REPL bundles retain an exact canonical entry"),
-        );
-        let mut record = ReplCellRecord::new(
-            validated.cell_id,
-            validated.parsed.kind,
-            validated.parsed.source,
-            validated.parsed.source_hash,
-            validated.parsed.synthetic_source_hash,
-            validated.parsed.synthetic_controller_name,
-            self.base.program_hash.clone(),
-            self.generation,
-            validated.commit_hash,
-            entry,
-            validated.program_stats,
-            validated.verified_effects,
-            validated.compiled.bindings.snapshots,
-        );
-        let bundle = validated.compiled.artifact.bundle;
-        let committed = CommittedReplCell::new(record.clone(), bundle);
-        self.cells.push(committed);
+    fn commit_validated_cell(&mut self, validated: ValidatedReplCell) -> CommittedReplCell {
+        let ValidatedReplCell {
+            parsed,
+            compiled,
+            program_stats,
+            verified_effects,
+            commit_hash,
+        } = validated;
+        let id = parsed.id;
+        let artifact = compiled.artifact;
+        let entry = arcweft_core::plan::EntryRuntimeId::from_source_entity_body(
+            artifact.manifest.entry_id.as_str(),
+        )
+        .expect("checked REPL bundles retain an exact canonical entry");
+        self.cells.push(ReplCellRecord {
+            id,
+            ordinal: id.as_u64(),
+            kind: parsed.kind,
+            ends_in_return: parsed.ends_in_return,
+            source: parsed.source,
+            source_hash: parsed.source_hash,
+            synthetic_source_hash: parsed.synthetic_source_hash,
+            synthetic_controller_name: parsed.synthetic_controller_name,
+            base_program_hash: self.base.program_hash.clone(),
+            generation: self.generation,
+            commit_hash,
+            overlay_hash: String::new(),
+            entry: Some(entry.public_label().into_string()),
+            program_stats,
+            verified_effects,
+            bindings: compiled.projection.snapshots,
+            execution: crate::ReplExecutionRecord::pending(),
+        });
         self.next_ordinal = self.next_ordinal.saturating_add(1);
         self.overlay_hash = self.compute_overlay_hash();
-        record.set_overlay_hash(self.overlay_hash.clone());
-        let committed_index = self.cells.len().saturating_sub(1);
-        self.cells[committed_index].record = record.clone();
         self.push_invalidation(
             ReplTierInvalidationReason::CellCommitted,
-            Some(validated.cell_id),
+            Some(id),
             Some("pre-commit validation passed".to_owned()),
         );
-        committed_index
+        CommittedReplCell {
+            bundle: artifact.bundle,
+            diagnostics: artifact.execution_diagnostics,
+            source: parsed.source_map,
+        }
     }
 
     #[must_use]
@@ -314,7 +342,6 @@ impl ReplSession {
         let cells = self
             .cells
             .iter()
-            .map(|cell| &cell.record)
             .filter(|record| {
                 filter.include_invalidated
                     || record.execution.status != ReplCellExecutionStatus::Invalidated
@@ -335,15 +362,15 @@ impl ReplSession {
                 message: "no committed REPL cells to undo".to_owned(),
             })?;
         self.bindings
-            .retain(|binding| binding.cell_id != removed.record.id);
+            .retain(|binding| binding.cell_id != removed.id);
         self.overlay_hash = self.compute_overlay_hash();
         self.push_invalidation(
             ReplTierInvalidationReason::CellUndone,
-            Some(removed.record.id),
+            Some(removed.id),
             Some("undo removes committed overlay cell; host effects are not reversed".to_owned()),
         );
         Ok(ReplUndoOutcome {
-            removed: removed.record,
+            removed,
             remaining_cells: self.cells.len(),
             overlay_hash: self.overlay_hash.clone(),
         })
@@ -463,14 +490,14 @@ impl ReplSession {
         let cells = self
             .cells
             .iter()
-            .filter(|cell| cell.record.execution.status == ReplCellExecutionStatus::Executed)
+            .filter(|cell| cell.execution.status == ReplCellExecutionStatus::Executed)
             .map(|cell| ReplExecutableCell {
-                cell_id: cell.record.id,
-                ordinal: cell.record.ordinal,
-                commit_hash: cell.record.commit_hash.clone(),
-                source_hash: cell.record.source_hash.clone(),
-                synthetic_controller_name: cell.record.synthetic_controller_name.clone(),
-                entry: cell.record.entry.clone(),
+                cell_id: cell.id,
+                ordinal: cell.ordinal,
+                commit_hash: cell.commit_hash.clone(),
+                source_hash: cell.source_hash.clone(),
+                synthetic_controller_name: cell.synthetic_controller_name.clone(),
+                entry: cell.entry.clone(),
             })
             .collect();
         ReplExecutableSnapshot {
@@ -514,11 +541,7 @@ impl ReplSession {
             "repl.overlay",
             std::iter::once(self.base.program_hash.clone())
                 .chain(std::iter::once(self.generation.as_u64().to_string()))
-                .chain(
-                    self.cells
-                        .iter()
-                        .map(|cell| cell.record.commit_hash.clone()),
-                )
+                .chain(self.cells.iter().map(|cell| cell.commit_hash.clone()))
                 .chain(self.bindings.iter().map(|binding| {
                     format!(
                         "{}:{}:{}",
@@ -553,9 +576,9 @@ impl ReplSession {
     fn invalidate_cells(&mut self) -> usize {
         self.cells
             .iter_mut()
-            .filter(|cell| cell.record.execution.status != ReplCellExecutionStatus::Invalidated)
+            .filter(|cell| cell.execution.status != ReplCellExecutionStatus::Invalidated)
             .map(|cell| {
-                cell.record.mark_invalidated();
+                cell.mark_invalidated();
                 1_usize
             })
             .sum()

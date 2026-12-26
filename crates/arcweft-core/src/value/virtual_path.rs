@@ -4,62 +4,34 @@ use crate::pattern::{RUNTIME_STANDARD_VIRTUAL_PATH, RuntimeOpaqueTypeOwner};
 use crate::value::RuntimeValue;
 use thiserror::Error;
 
-/// Logical file spaces available to the standard path capability.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeVirtualPathSpace {
-    Save,
-    Asset,
-    Temp,
-    Export,
-}
-
-impl RuntimeVirtualPathSpace {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Save => "save",
-            Self::Asset => "asset",
-            Self::Temp => "temp",
-            Self::Export => "export",
-        }
-    }
-
-    #[must_use]
-    pub fn from_label(label: &str) -> Option<Self> {
-        match label {
-            "save" => Some(Self::Save),
-            "asset" => Some(Self::Asset),
-            "temp" => Some(Self::Temp),
-            "export" => Some(Self::Export),
-            _ => None,
-        }
-    }
-}
+use arcweft_id::{RelativeVirtualPath, VirtualPathError, VirtualPathSpace};
 
 /// Producer-checked standard VirtualPath payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeVirtualPath {
-    space: RuntimeVirtualPathSpace,
-    path: String,
+    space: VirtualPathSpace,
+    path: RelativeVirtualPath,
 }
 
 impl RuntimeVirtualPath {
-    #[must_use]
-    pub fn new(space: RuntimeVirtualPathSpace, path: impl Into<String>) -> Self {
-        Self {
+    pub fn try_new(
+        space: VirtualPathSpace,
+        path: impl Into<String>,
+    ) -> Result<Self, VirtualPathError> {
+        Ok(Self {
             space,
-            path: path.into(),
-        }
+            path: RelativeVirtualPath::try_new(path)?,
+        })
     }
 
     #[must_use]
-    pub const fn space(&self) -> RuntimeVirtualPathSpace {
+    pub const fn space(&self) -> VirtualPathSpace {
         self.space
     }
 
     #[must_use]
     pub fn path(&self) -> &str {
-        &self.path
+        self.path.as_str()
     }
 
     /// Canonical logical path carried by the file task protocol.
@@ -81,7 +53,7 @@ impl RuntimeVirtualPath {
         Self::exact_owner()
             .try_wrap(RuntimeValue::Tuple(vec![
                 RuntimeValue::String(self.space.as_str().to_owned()),
-                RuntimeValue::String(self.path),
+                RuntimeValue::String(self.path.into_string()),
             ]))
             .expect("the standard VirtualPath owner is exact")
     }
@@ -94,6 +66,8 @@ pub enum RuntimeVirtualPathError {
     InvalidOwner,
     #[error("VirtualPath payload must contain a known logical space and a path")]
     InvalidPayload,
+    #[error(transparent)]
+    InvalidPath(#[from] VirtualPathError),
 }
 
 impl TryFrom<&RuntimeValue> for RuntimeVirtualPath {
@@ -112,9 +86,9 @@ impl TryFrom<&RuntimeValue> for RuntimeVirtualPath {
         let [RuntimeValue::String(space), RuntimeValue::String(path)] = parts.as_slice() else {
             return Err(RuntimeVirtualPathError::InvalidPayload);
         };
-        let space = RuntimeVirtualPathSpace::from_label(space)
-            .ok_or(RuntimeVirtualPathError::InvalidPayload)?;
-        Ok(Self::new(space, path.clone()))
+        let space =
+            VirtualPathSpace::from_label(space).ok_or(RuntimeVirtualPathError::InvalidPayload)?;
+        Ok(Self::try_new(space, path.as_str())?)
     }
 }
 
@@ -126,12 +100,12 @@ mod tests {
     #[test]
     fn virtual_paths_round_trip_with_exact_standard_ownership() {
         for space in [
-            RuntimeVirtualPathSpace::Save,
-            RuntimeVirtualPathSpace::Asset,
-            RuntimeVirtualPathSpace::Temp,
-            RuntimeVirtualPathSpace::Export,
+            VirtualPathSpace::Save,
+            VirtualPathSpace::Asset,
+            VirtualPathSpace::Temp,
+            VirtualPathSpace::Export,
         ] {
-            let path = RuntimeVirtualPath::new(space, "nested/profile.json");
+            let path = RuntimeVirtualPath::try_new(space, "nested/profile.json").unwrap();
             assert_eq!(
                 RuntimeVirtualPath::try_from(&path.clone().into_value()),
                 Ok(path)
@@ -146,6 +120,18 @@ mod tests {
             Err(RuntimeVirtualPathError::InvalidOwner)
         );
         let expected = RuntimeVirtualPath::exact_owner();
+        let invalid = expected
+            .try_wrap(RuntimeValue::Tuple(vec![
+                RuntimeValue::String("save".into()),
+                RuntimeValue::String("../private".into()),
+            ]))
+            .unwrap();
+        assert_eq!(
+            RuntimeVirtualPath::try_from(&invalid),
+            Err(RuntimeVirtualPathError::InvalidPath(
+                VirtualPathError::RelativeComponent
+            ))
+        );
         let foreign = RuntimeOpaqueTypeOwner::exact(
             expected.producer().clone(),
             RuntimeSemanticTypeId::from_bytes([0xa5; 32]),

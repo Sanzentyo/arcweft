@@ -9,8 +9,7 @@ use arcweft_character::{
     },
 };
 use arcweft_lang_hir::symbol::{
-    ExternalDeclarationId, ProjectSymbolLinkError, ProjectSymbolTable, ProjectSymbolTargetId,
-    ResolvedProjectSymbol,
+    ExternalDeclarationId, ProjectSymbolTable, ProjectSymbolTargetId, ResolvedProjectSymbol,
 };
 use arcweft_lang_syntax::ast::{
     module_path::{CanonicalModulePath, ModulePathRoot},
@@ -107,16 +106,9 @@ impl CharacterRegistrar {
         ) {
             Ok(link) => link,
             Err(report) => {
-                diagnostics.extend(report.diagnostics().iter().cloned().map(|error| {
-                    let primary = link_error_source(&error).unwrap_or_else(|| fallback.clone());
-                    CharacterRegistrationDiagnostic::new(
-                        CharacterRegistrationDiagnosticKind::ProjectSymbol { error },
-                        primary,
-                        [],
-                    )
-                }));
-                return Err(CharacterRegistrationReport::from_diagnostics(diagnostics)
-                    .with_omitted(report.omitted_diagnostics()));
+                return Err(CharacterRegistrationReport::from_symbol_link(
+                    &report, &fallback,
+                ));
             }
         };
         let mut work = link.work_charged();
@@ -620,16 +612,9 @@ impl CharacterRegistrar {
         ) {
             Ok(link) => link,
             Err(report) => {
-                diagnostics.extend(report.diagnostics().iter().cloned().map(|error| {
-                    let primary = link_error_source(&error).unwrap_or_else(|| fallback.clone());
-                    CharacterRegistrationDiagnostic::new(
-                        CharacterRegistrationDiagnosticKind::ProjectSymbol { error },
-                        primary,
-                        [],
-                    )
-                }));
-                return Err(CharacterRegistrationReport::from_diagnostics(diagnostics)
-                    .with_omitted(report.omitted_diagnostics()));
+                return Err(CharacterRegistrationReport::from_symbol_link(
+                    &report, &fallback,
+                ));
             }
         };
         let mut work = link.work_charged();
@@ -1976,24 +1961,6 @@ impl<'a> From<&'a CharacterPartSelection> for CanonicalSelection<'a> {
             part: selection.part().as_str(),
             variant: selection.variant().as_str(),
         }
-    }
-}
-
-fn link_error_source(error: &ProjectSymbolLinkError) -> Option<SourceSpan> {
-    match error {
-        ProjectSymbolLinkError::DuplicateDeclaration { sites, .. } => sites.last().cloned(),
-        ProjectSymbolLinkError::DuplicatePublicId { duplicate, .. } => Some(duplicate.clone()),
-        ProjectSymbolLinkError::InaccessibleImport { source, .. }
-        | ProjectSymbolLinkError::VisibilityEscalation { source, .. }
-        | ProjectSymbolLinkError::AmbiguousImport { source, .. }
-        | ProjectSymbolLinkError::InvalidImportPath { source, .. }
-        | ProjectSymbolLinkError::InvalidDeclaration { source, .. }
-        | ProjectSymbolLinkError::UnknownImport { source, .. }
-        | ProjectSymbolLinkError::CyclicImport { source, .. }
-        | ProjectSymbolLinkError::ReservedTypeName { source, .. }
-        | ProjectSymbolLinkError::InvalidNominalDeclaration { source, .. } => Some(source.clone()),
-        ProjectSymbolLinkError::Limit { source, .. }
-        | ProjectSymbolLinkError::WorkOverflow { source, .. } => source.clone(),
     }
 }
 

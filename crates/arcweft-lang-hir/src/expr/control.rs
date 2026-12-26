@@ -174,6 +174,22 @@ pub enum HirComputationBlockKind {
     Option,
     Seq,
     Stream,
+    Const,
+}
+
+impl From<arcweft_lang_syntax::expressions::SyntaxComputationBlockKind>
+    for HirComputationBlockKind
+{
+    fn from(kind: arcweft_lang_syntax::expressions::SyntaxComputationBlockKind) -> Self {
+        use arcweft_lang_syntax::expressions::SyntaxComputationBlockKind as Syntax;
+        match kind {
+            Syntax::Result => Self::Result,
+            Syntax::Option => Self::Option,
+            Syntax::Seq => Self::Seq,
+            Syntax::Stream => Self::Stream,
+            Syntax::Const => Self::Const,
+        }
+    }
 }
 
 impl HirComputationBlockKind {
@@ -189,6 +205,7 @@ impl HirComputationBlockKind {
             Self::Option => 1,
             Self::Seq => 2,
             Self::Stream => 3,
+            Self::Const => 4,
         }
     }
 }

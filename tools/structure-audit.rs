@@ -275,6 +275,7 @@ mod workspace {
         pub root: PathBuf,
         pub dependencies: Vec<Dependency>,
         pub targets: Vec<Target>,
+        pub normal_paths: BTreeMap<String, Vec<String>>,
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -395,7 +396,7 @@ mod workspace {
 
     pub fn load(root: &Path) -> Result<Workspace> {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-        let output = Command::new(cargo)
+        let output = Command::new(&cargo)
             .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
             .arg("--manifest-path")
             .arg(root.join("Cargo.toml"))
@@ -409,7 +410,74 @@ mod workspace {
             );
         }
         let source = String::from_utf8(output.stdout).context("cargo metadata was not UTF-8")?;
-        parse_metadata(root, &source)
+        let mut workspace = parse_metadata(root, &source)?;
+        for package in &mut workspace.packages {
+            let defaults = match package.name.as_str() {
+                "arcweft-lsp" | "arcweft-verify-lsp" => true,
+                "arcweft-cli" => false,
+                _ => continue,
+            };
+            package.normal_paths = normal_targets(root, &cargo, &package.name, defaults)?;
+        }
+        Ok(workspace)
+    }
+
+    /// Ask Cargo for a single package's actual build. Workspace-wide feature
+    /// unification would turn other members' optional dependencies on here.
+    fn normal_targets(
+        root: &Path,
+        cargo: &OsString,
+        package: &str,
+        defaults: bool,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut command = Command::new(cargo);
+        command.args(["build", "--locked", "-Zunstable-options", "--unit-graph", "-p", package])
+            .arg("--manifest-path").arg(root.join("Cargo.toml")).current_dir(root);
+        if !defaults {
+            command.arg("--no-default-features");
+        }
+        let output = command.output().context("failed to obtain Cargo unit graph")?;
+        if !output.status.success() {
+            bail!("unit graph for {package} failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        let graph: Value = serde_json::from_slice(&output.stdout).context("invalid Cargo unit graph")?;
+        normal_target_paths(&graph)
+    }
+
+    /// Cargo target identities survive dependency aliases. Traverse only
+    /// normal edges from selected roots and retain a shortest path per target.
+    fn normal_target_paths(graph: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+        use std::collections::VecDeque;
+        let units = required_array(graph, "units")?;
+        let index = |value: &Value| -> Result<usize> {
+            let raw = value.as_u64().context("missing Cargo unit index")?;
+            let i = usize::try_from(raw)?;
+            if i >= units.len() { bail!("invalid Cargo unit index {raw}"); }
+            Ok(i)
+        };
+        let mut queue = VecDeque::new();
+        for root in required_array(graph, "roots")? {
+            queue.push_back((index(root)?, Vec::<String>::new()));
+        }
+        let mut visited = BTreeSet::new();
+        let mut paths = BTreeMap::new();
+        while let Some((id, mut path)) = queue.pop_front() {
+            if !visited.insert(id) { continue; }
+            let unit = &units[id];
+            let target = &unit["target"];
+            if required_field_string(unit, "mode")? != "build"
+                || required_array(target, "kind")?.iter().any(|kind| kind == "custom-build") {
+                continue;
+            }
+            let name = required_field_string(target, "name")?;
+            path.push(name.clone());
+            paths.entry(name).or_insert_with(|| path.clone());
+            for dependency in required_array(unit, "dependencies")? {
+                queue.push_back((index(&dependency["index"])?, path.clone()));
+            }
+        }
+        if paths.is_empty() { bail!("Cargo unit graph has no selected build roots"); }
+        Ok(paths)
     }
 
     fn parse_metadata(root: &Path, source: &str) -> Result<Workspace> {
@@ -464,6 +532,7 @@ mod workspace {
             root: package_root,
             dependencies,
             targets,
+            normal_paths: BTreeMap::new(),
         })
     }
 
@@ -536,6 +605,27 @@ mod workspace {
     mod tests {
         use super::*;
         use serde_json::json;
+
+        #[test]
+        fn normal_paths_follow_transitive_edges_and_exclude_build_scripts() {
+            let unit = |name, kind, dependencies: &[usize]| json!({
+                "mode": "build", "target": {"name":name, "kind":[kind]},
+                "dependencies": dependencies.iter().map(|index| json!({"index":index})).collect::<Vec<_>>(),
+            });
+            let mut graph = json!({"roots":[0], "units":[
+                unit("editor", "lib", &[1, 2]), unit("bridge", "lib", &[3]),
+                unit("build", "custom-build", &[4]), unit("cranelift", "lib", &[]),
+                unit("wgpu", "lib", &[]), unit("unselected", "lib", &[]),
+            ]});
+            let paths = normal_target_paths(&graph).unwrap();
+            assert_eq!(paths["cranelift"], ["editor", "bridge", "cranelift"]);
+            assert!(!paths.contains_key("wgpu"));
+            assert!(!paths.contains_key("unselected"));
+            graph["roots"] = json!([]);
+            assert!(normal_target_paths(&graph).is_err());
+            graph["roots"] = json!([42]);
+            assert!(normal_target_paths(&graph).is_err());
+        }
 
         #[test]
         fn metadata_members_are_the_only_package_authority() {
@@ -1418,6 +1508,19 @@ mod rules {
 
     fn evaluate_dependencies(workspace: &Workspace, findings: &mut Vec<Finding>) {
         for package in workspace.packages() {
+            for (target, path) in &package.normal_paths {
+                if let Some((code, suggestion)) = forbidden_runtime_target(&package.name, target) {
+                    findings.push(Finding::BlockingViolation(BlockingViolation::new(
+                        FindingData {
+                            code,
+                            path: package.manifest_path.clone(),
+                            line: None,
+                            message: format!("unexpected runtime dependency via {}", path.join(" -> ")),
+                            suggestion: suggestion.to_owned(),
+                        },
+                    )));
+                }
+            }
             for dependency in package
                 .dependencies
                 .iter()
@@ -1437,6 +1540,18 @@ mod rules {
                     )));
                 }
             }
+        }
+    }
+
+    fn forbidden_runtime_target(package: &str, target: &str) -> Option<(&'static str, &'static str)> {
+        match package {
+            "arcweft-lsp" | "arcweft-verify-lsp" if matches!(target,
+                "arcweft_runtime_host" | "arcweft_runtime_accelerator" |
+                "cranelift" | "cranelift_codegen" | "arrow" | "parquet") =>
+                Some(("ARCH005", "use the adapter-context capability contract in editor targets")),
+            "arcweft-cli" if matches!(target, "arcweft_glyphon" | "glyphon" | "wgpu") =>
+                Some(("ARCH006", "gate the GPU dependency behind a rendering feature in the CLI")),
+            _ => None,
         }
     }
 
@@ -1529,6 +1644,17 @@ mod rules {
             let mut findings = Vec::new();
             evaluate_file_size(&files, &mut findings);
             assert!(findings.is_empty());
+        }
+
+        #[test]
+        fn executable_boundaries_are_specific_to_their_consumer() {
+            for editor in ["arcweft-lsp", "arcweft-verify-lsp"] {
+                assert_eq!(forbidden_runtime_target(editor, "arrow").unwrap().0, "ARCH005");
+                assert!(forbidden_runtime_target(editor, "arcweft_adapter_context").is_none());
+            }
+            assert_eq!(forbidden_runtime_target("arcweft-cli", "wgpu").unwrap().0, "ARCH006");
+            assert!(forbidden_runtime_target("arcweft-cli", "arcweft_runtime_host").is_none());
+            assert!(forbidden_runtime_target("arcweft-player-native", "wgpu").is_none());
         }
 
         #[test]

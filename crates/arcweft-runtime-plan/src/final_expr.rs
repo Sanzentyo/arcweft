@@ -21,7 +21,7 @@ use arcweft_core::value::{
     RuntimeUnaryOp, RuntimeValue,
 };
 use arcweft_dialogue::CharacterDialoguePolicyTypeGraph;
-use arcweft_lang_hir::expr::{HirBinaryOp, HirExprKind, HirUnaryOp};
+use arcweft_lang_hir::expr::{HirBinaryOp, HirExprKind, HirShortCircuit, HirUnaryOp};
 use arcweft_lang_hir::identity::{ExprId, LocalId, PatternId, StmtId};
 use arcweft_lang_hir::item::HirFunctionBody;
 use arcweft_lang_hir::module::HirModule;
@@ -30,7 +30,7 @@ use arcweft_lang_hir::stmt::HirStmtKind;
 use arcweft_lang_sema::callable::{CheckedFmtFailurePolicy, FmtParameterId};
 use arcweft_lang_sema::final_analysis::{
     CheckedFieldReceiver, CheckedLocalCopyEvidence, CheckedLocalPlaceMode, CheckedLocalReadMode,
-    CheckedLocalUseSite, CheckedSyntheticUseOwner,
+    CheckedLocalUseSite, CheckedPipeBindingIdentity, CheckedSyntheticUseOwner,
 };
 
 use crate::agent::RuntimeAgentIntrinsic;
@@ -92,6 +92,14 @@ impl RuntimeExpressionOverrides {
         }
     }
 
+    /// Consume an evaluated operand when its owning continuation is lowered.
+    pub(crate) fn take_value(&mut self, owner: ExprId) -> Option<RuntimeExprSeed> {
+        match self.values.remove(&owner)? {
+            RuntimeExpressionEvaluation::Value(value) => Some(value),
+            RuntimeExpressionEvaluation::SemanticValue => None,
+        }
+    }
+
     pub(crate) fn contains_key(&self, owner: &ExprId) -> bool {
         self.values.contains_key(owner)
     }
@@ -138,10 +146,10 @@ pub(crate) struct FinalExprLowerer<'hir> {
         &'hir BTreeMap<RuntimeFormatTemplateKey, arcweft_core::plan::RuntimeFormatAttemptSeedId>,
     >,
     source_sites: FinalExprSourceSites<'hir>,
-    pipe_locals: &'hir BTreeMap<ExprId, RuntimeLocalSeedId>,
+    pipe_locals: &'hir BTreeMap<CheckedPipeBindingIdentity, RuntimeLocalSeedId>,
     try_locals: &'hir BTreeMap<ExprId, TryLocalSeeds>,
     scope_locals: Option<&'hir BTreeMap<RuntimeScopeOwner, ScopeLocalSeeds>>,
-    map_functions: Option<&'hir BTreeMap<ExprId, RuntimeFunctionSiteSeedId>>,
+    transform_functions: Option<&'hir BTreeMap<ExprId, RuntimeFunctionSiteSeedId>>,
     scope_continuations: Vec<RuntimeScopeContinuation>,
     /// Synthetic destinations for specialized call operands.  Structural
     /// payloads are allowed to consume these locals in ABI/role order only
@@ -229,7 +237,7 @@ enum PureTryContinuation {
         outer: Box<Self>,
     },
     ShortCircuit {
-        operator: HirBinaryOp,
+        operator: HirShortCircuit,
         right: ExprId,
         outer: Box<Self>,
     },
@@ -270,7 +278,7 @@ impl<'hir> FinalExprLowerer<'hir> {
         trait_methods: &'hir BTreeMap<RuntimeTraitMethodInstanceKey, RuntimeTraitMethodSeedId>,
         source_sites: FinalExprSourceSites<'hir>,
         control_locals: (
-            &'hir BTreeMap<ExprId, RuntimeLocalSeedId>,
+            &'hir BTreeMap<CheckedPipeBindingIdentity, RuntimeLocalSeedId>,
             &'hir BTreeMap<ExprId, TryLocalSeeds>,
         ),
     ) -> Self {
@@ -286,7 +294,7 @@ impl<'hir> FinalExprLowerer<'hir> {
             pipe_locals,
             try_locals,
             scope_locals: None,
-            map_functions: None,
+            transform_functions: None,
             scope_continuations: Vec::new(),
             specialized_operand_locals: None,
             closure_sites: None,
@@ -317,13 +325,13 @@ impl<'hir> FinalExprLowerer<'hir> {
 
     pub(crate) fn with_control_locals(
         mut self,
-        pipes: &'hir BTreeMap<ExprId, RuntimeLocalSeedId>,
+        pipes: &'hir BTreeMap<CheckedPipeBindingIdentity, RuntimeLocalSeedId>,
         tries: &'hir BTreeMap<ExprId, TryLocalSeeds>,
-        map_functions: &'hir BTreeMap<ExprId, RuntimeFunctionSiteSeedId>,
+        transform_functions: &'hir BTreeMap<ExprId, RuntimeFunctionSiteSeedId>,
     ) -> Self {
         self.pipe_locals = pipes;
         self.try_locals = tries;
-        self.map_functions = Some(map_functions);
+        self.transform_functions = Some(transform_functions);
         self
     }
 
@@ -335,11 +343,11 @@ impl<'hir> FinalExprLowerer<'hir> {
         self
     }
 
-    pub(crate) fn with_map_functions(
+    pub(crate) fn with_transform_functions(
         mut self,
         sites: &'hir BTreeMap<ExprId, RuntimeFunctionSiteSeedId>,
     ) -> Self {
-        self.map_functions = Some(sites);
+        self.transform_functions = Some(sites);
         self
     }
 
@@ -447,6 +455,39 @@ impl<'hir> FinalExprLowerer<'hir> {
         id: ExprId,
     ) -> Option<&crate::semantic_facts::RuntimeImplicitCallableFact> {
         self.semantic_facts.implicit_callable(id)
+    }
+
+    fn pipe_local(&self, id: ExprId) -> Result<RuntimeLocalSeedId, String> {
+        let pipe = self
+            .pipe(id)
+            .ok_or_else(|| format!("checked pipe is missing for {id:?}"))?;
+        self.pipe_locals
+            .get(&pipe.binding_identity())
+            .cloned()
+            .ok_or_else(|| format!("pipe binding for {id:?} has no admitted local"))
+    }
+
+    /// A pipe read belongs to a lexical binding, independent of any expression
+    /// substitutions used to sequence calls, branches and suspension points.
+    fn pipe_read(&self, id: ExprId) -> Result<RuntimeExprSeed, String> {
+        let use_row = self
+            .semantic_facts
+            .checked_synthetic_use(id)
+            .ok_or_else(|| format!("checked pipe read is missing for {id:?}"))?;
+        let CheckedSyntheticUseOwner::Pipe(binding) = use_row.owner() else {
+            return Err(format!("placeholder at {id:?} does not belong to a pipe"));
+        };
+        let local = self
+            .pipe_locals
+            .get(&binding)
+            .ok_or_else(|| format!("pipe read at {id:?} has no local in this scope"))?;
+        Ok(RuntimeExprSeed::new(
+            self.expression_source_type(id)?,
+            RuntimeExprSeedKind::Local(RuntimeLocalReadSeed::new(
+                local.clone(),
+                runtime_local_read_mode(use_row.mode()),
+            )),
+        ))
     }
 
     fn pipe(&self, id: ExprId) -> Option<&crate::semantic_facts::RuntimePipeFact> {
@@ -828,9 +869,7 @@ impl<'hir> FinalExprLowerer<'hir> {
                 "final-HIR expression {id:?} contains recovery and is not executable"
             ));
         }
-        if let Some(value) = self.literal(id)
-            && matches!(expression.kind(), HirExprKind::Call(_))
-        {
+        if let Some(value) = self.literal(id) {
             return Ok(RuntimeExprSeed::new(
                 self.expression_source_type(id)?,
                 RuntimeExprSeedKind::Value(value.clone()),
@@ -950,26 +989,54 @@ impl<'hir> FinalExprLowerer<'hir> {
                     self.lower_nominal_fields(id)?.into_boxed_slice(),
                 )
             }
-            HirExprKind::Binary(binary) => RuntimeExprSeedKind::Binary {
-                lhs: Box::new(self.lower(binary.left())?),
-                op: runtime_binary(binary.operator()).ok_or_else(|| {
-                    format!(
-                        "binary operator {:?} at {id:?} has no runtime expression representation",
-                        binary.operator()
-                    )
-                })?,
-                rhs: Box::new(self.lower(binary.right())?),
-            },
+            HirExprKind::Binary(binary) => {
+                let lhs = Box::new(self.lower(binary.left())?);
+                let rhs = Box::new(self.lower(binary.right())?);
+                if let Some(lazy) = binary.operator().short_circuit() {
+                    let skipped = Box::new(RuntimeExprSeed::new(
+                        self.expression_source_type(id)?,
+                        RuntimeExprSeedKind::Value(RuntimeValue::Bool(lazy.skipped())),
+                    ));
+                    let (then_expr, else_expr) = lazy.branches(rhs, skipped);
+                    RuntimeExprSeedKind::If {
+                        condition: lhs,
+                        then_expr,
+                        else_expr,
+                    }
+                } else {
+                    RuntimeExprSeedKind::Binary {
+                        lhs,
+                        op: runtime_binary(binary.operator()).ok_or_else(|| {
+                            format!("binary operator {:?} at {id:?} has no runtime expression representation", binary.operator())
+                        })?,
+                        rhs,
+                    }
+                }
+            }
             HirExprKind::Unary(unary) => RuntimeExprSeedKind::Unary {
                 op: match unary.operator() {
                     HirUnaryOp::Not => RuntimeUnaryOp::Not,
                     HirUnaryOp::Negate => RuntimeUnaryOp::Neg,
+                    HirUnaryOp::Old => {
+                        return Err(
+                            "postcondition snapshot is absent from its callable entry".to_owned()
+                        );
+                    }
                 },
                 expr: Box::new(self.lower(unary.operand())?),
             },
             HirExprKind::Closure(_) => self.lower_closure(id)?,
             HirExprKind::Block(block) => {
                 return self.lower_scoped_block(id, block.statements(), block.tail());
+            }
+            HirExprKind::ComputationBlock(block)
+                if block.kind() == arcweft_lang_hir::expr::HirComputationBlockKind::Const =>
+            {
+                let value =
+                    self.facts
+                        .constants
+                        .get(self.module, id, self.expression_source_type(id)?)?;
+                RuntimeExprSeedKind::Value(value.clone())
             }
             HirExprKind::ComputationBlock(block) if block.kind().is_carrier() => {
                 return self.lower_scoped_carrier(id, block);
@@ -1037,43 +1104,8 @@ impl<'hir> FinalExprLowerer<'hir> {
                 .into_boxed_slice(),
             },
             HirExprKind::Pipe(pipe) => {
-                let binding = self.pipe_locals.get(&id).cloned().ok_or_else(|| {
-                    format!("builder-issued once-only pipe local is missing for {id:?}")
-                })?;
-                let left_type = self.expression_type(pipe.left())?;
-                let pipe_fact = self
-                    .pipe(id)
-                    .ok_or_else(|| format!("checked pipe fact is missing for {id:?}"))?;
-                let overrides = pipe_fact
-                    .placeholders()
-                    .iter()
-                    .map(|placeholder| {
-                        let use_row = self
-                            .semantic_facts
-                            .checked_synthetic_use(*placeholder)
-                            .ok_or_else(|| {
-                                format!("checked pipe use is missing for {placeholder:?}")
-                            })?;
-                        if use_row.owner()
-                            != CheckedSyntheticUseOwner::Pipe(pipe_fact.binding_identity())
-                        {
-                            return Err(format!(
-                                "checked pipe use at {placeholder:?} has another owner"
-                            ));
-                        }
-                        Ok((
-                            *placeholder,
-                            RuntimeExprSeed::new(
-                                left_type,
-                                RuntimeExprSeedKind::Local(RuntimeLocalReadSeed::new(
-                                    binding.clone(),
-                                    runtime_local_read_mode(use_row.mode()),
-                                )),
-                            ),
-                        ))
-                    })
-                    .collect::<Result<RuntimeExpressionOverrides, String>>()?;
-                let body = self.clone_with_overrides(overrides).lower(pipe.right())?;
+                let binding = self.pipe_local(id)?;
+                let body = self.lower(pipe.right())?;
                 return Ok(RuntimeExprSeed::new(
                     self.expression_source_type(id)?,
                     RuntimeExprSeedKind::Let {
@@ -1082,6 +1114,9 @@ impl<'hir> FinalExprLowerer<'hir> {
                         body: Box::new(body),
                     },
                 ));
+            }
+            HirExprKind::Placeholder(arcweft_lang_hir::expr::HirPlaceholderKind::PipeLeft) => {
+                return self.pipe_read(id);
             }
             HirExprKind::Placeholder(_)
             | HirExprKind::Try(_)
@@ -1138,7 +1173,7 @@ impl<'hir> FinalExprLowerer<'hir> {
             pipe_locals: self.pipe_locals,
             try_locals: self.try_locals,
             scope_locals: self.scope_locals,
-            map_functions: self.map_functions,
+            transform_functions: self.transform_functions,
             scope_continuations: self.scope_continuations.clone(),
             specialized_operand_locals: self.specialized_operand_locals,
             closure_sites: self.closure_sites,
@@ -1497,16 +1532,13 @@ impl<'hir> FinalExprLowerer<'hir> {
             );
         }
         if let HirExprKind::Binary(binary) = expression.kind()
-            && matches!(
-                binary.operator(),
-                HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Implies
-            )
+            && let Some(operator) = binary.operator().short_circuit()
         {
             if self.contains_executable_try(binary.left())? {
                 return self.lower_with_try_continuation(
                     binary.left(),
                     PureTryContinuation::ShortCircuit {
-                        operator: binary.operator(),
+                        operator,
                         right: binary.right(),
                         outer: Box::new(continuation),
                     },
@@ -1514,7 +1546,7 @@ impl<'hir> FinalExprLowerer<'hir> {
             }
             return self.lower_short_circuit(
                 self.lower(binary.left())?,
-                binary.operator(),
+                operator,
                 binary.right(),
                 continuation,
             );
@@ -1772,41 +1804,8 @@ impl<'hir> FinalExprLowerer<'hir> {
         left: RuntimeExprSeed,
         continuation: PureTryContinuation,
     ) -> Result<RuntimeExprSeed, String> {
-        let binding = self.pipe_locals.get(&owner).cloned().ok_or_else(|| {
-            format!("builder-issued once-only pipe local is missing for {owner:?}")
-        })?;
-        let left_type = self.expression_type(pipe.left())?;
-        let pipe_fact = self
-            .pipe(owner)
-            .ok_or_else(|| format!("checked pipe fact is missing for {owner:?}"))?;
-        let overrides = pipe_fact
-            .placeholders()
-            .iter()
-            .map(|placeholder| {
-                let use_row = self
-                    .semantic_facts
-                    .checked_synthetic_use(*placeholder)
-                    .ok_or_else(|| format!("checked pipe use is missing for {placeholder:?}"))?;
-                if use_row.owner() != CheckedSyntheticUseOwner::Pipe(pipe_fact.binding_identity()) {
-                    return Err(format!(
-                        "checked pipe use at {placeholder:?} has another owner"
-                    ));
-                }
-                Ok((
-                    *placeholder,
-                    RuntimeExprSeed::new(
-                        left_type,
-                        RuntimeExprSeedKind::Local(RuntimeLocalReadSeed::new(
-                            binding.clone(),
-                            runtime_local_read_mode(use_row.mode()),
-                        )),
-                    ),
-                ))
-            })
-            .collect::<Result<RuntimeExpressionOverrides, String>>()?;
-        let body = self
-            .clone_with_overrides(overrides)
-            .lower_with_try_continuation(pipe.right(), continuation)?;
+        let binding = self.pipe_local(owner)?;
+        let body = self.lower_with_try_continuation(pipe.right(), continuation)?;
         Ok(RuntimeExprSeed::new(
             body.ty(),
             RuntimeExprSeedKind::Let {
@@ -1877,7 +1876,7 @@ impl<'hir> FinalExprLowerer<'hir> {
     fn lower_short_circuit(
         &self,
         condition: RuntimeExprSeed,
-        operator: HirBinaryOp,
+        operator: HirShortCircuit,
         right: ExprId,
         continuation: PureTryContinuation,
     ) -> Result<RuntimeExprSeed, String> {
@@ -1892,15 +1891,8 @@ impl<'hir> FinalExprLowerer<'hir> {
             )
         };
         let evaluated = self.lower_with_try_continuation(right, continuation.clone())?;
-        let skipped = self.apply_try_continuation(
-            literal(matches!(operator, HirBinaryOp::Or | HirBinaryOp::Implies)),
-            continuation,
-        )?;
-        let (then_expr, else_expr) = match operator {
-            HirBinaryOp::And | HirBinaryOp::Implies => (evaluated, skipped),
-            HirBinaryOp::Or => (skipped, evaluated),
-            _ => return Err("non-short-circuit operator reached short-circuit lowering".to_owned()),
-        };
+        let skipped = self.apply_try_continuation(literal(operator.skipped()), continuation)?;
+        let (then_expr, else_expr) = operator.branches(evaluated, skipped);
         if then_expr.ty() != else_expr.ty() {
             return Err("short-circuit Try branches disagree".to_owned());
         }
@@ -2347,18 +2339,18 @@ impl<'hir> FinalExprLowerer<'hir> {
             });
         }
         if let RuntimeResolvedCallDispatch::Static(
-            RuntimeResolvedStaticCallTarget::StandardMapPrefix(map),
+            RuntimeResolvedStaticCallTarget::TransformPrefix(map),
         ) = selected.dispatch()
         {
             let site = self
-                .map_functions
+                .transform_functions
                 .and_then(|sites| sites.get(&id))
                 .ok_or_else(|| {
-                    format!("Map prefix {id:?} has no admitted executable function site")
+                    format!("Transformation prefix {id:?} has no admitted executable function site")
                 })?;
             return Ok(RuntimeExprSeedKind::Function {
                 site: site.clone(),
-                captures: Box::new([self.lower(map.mapping())?]),
+                captures: Box::new([self.lower(map.callback())?]),
             });
         }
         if let Some(mutation) = selected.mutation() {
@@ -2392,9 +2384,9 @@ impl<'hir> FinalExprLowerer<'hir> {
                 }
             };
         }
-        if let RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::StandardMap(
-            _,
-        )) = selected.dispatch()
+        if let RuntimeResolvedCallDispatch::Static(
+            RuntimeResolvedStaticCallTarget::StandardTransform(_),
+        ) = selected.dispatch()
         {
             return Err(format!(
                 "Map call {id:?} requires its admitted control context"
@@ -2424,7 +2416,7 @@ impl<'hir> FinalExprLowerer<'hir> {
         if matches!(
             selected.dispatch(),
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Intrinsic(
-                RuntimeIntrinsic::CoreSeqSum
+                RuntimeIntrinsic::CoreSeqSum(arcweft_core::value::SumAccumulator::I64)
             ))
         ) {
             let [(source, RuntimeCallArgumentMode::Value)] = values.as_slice() else {
@@ -2463,26 +2455,20 @@ impl<'hir> FinalExprLowerer<'hir> {
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Format(_)) => {
                 unreachable!("formatter is lowered before generic call operands")
             }
-            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Agent(_))
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::VecPopFront)
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::VecPop)
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::VecPush)
-            | RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::AgentProbeComparison(_),
-            )
-            | RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
-                | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_),
-            )
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Variant(_))
-            | RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::RecordConstructor { .. },
-            )
-            | RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::CharacterDialogue(_),
-            )
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Reduction(_))
-            | RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Traverse) => {
+            RuntimeResolvedCallDispatch::Static(
+                RuntimeResolvedStaticCallTarget::Agent(_)
+                | RuntimeResolvedStaticCallTarget::VecPopFront
+                | RuntimeResolvedStaticCallTarget::VecPop
+                | RuntimeResolvedStaticCallTarget::VecPush
+                | RuntimeResolvedStaticCallTarget::AgentProbeComparison(_)
+                | RuntimeResolvedStaticCallTarget::AgentDiagnosticsHasError
+                | RuntimeResolvedStaticCallTarget::AgentFieldMethod(_)
+                | RuntimeResolvedStaticCallTarget::Variant(_)
+                | RuntimeResolvedStaticCallTarget::RecordConstructor { .. }
+                | RuntimeResolvedStaticCallTarget::CharacterDialogue(_)
+                | RuntimeResolvedStaticCallTarget::Reduction(_)
+                | RuntimeResolvedStaticCallTarget::Traverse,
+            ) => {
                 unreachable!("specialized dispatch was handled by source-row ANF")
             }
             RuntimeResolvedCallDispatch::Static(
@@ -2498,12 +2484,12 @@ impl<'hir> FinalExprLowerer<'hir> {
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::FlowTransfer(
                 _,
             )) => Err(format!("Flow transfer {id:?} requires a Goto statement")),
-            RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::StandardMap(
-                _,
-            )) => unreachable!("standard map is lowered before generic call operands"),
             RuntimeResolvedCallDispatch::Static(
-                RuntimeResolvedStaticCallTarget::StandardMapPrefix(_),
-            ) => unreachable!("Map prefix is lowered before generic call operands"),
+                RuntimeResolvedStaticCallTarget::StandardTransform(_),
+            ) => unreachable!("standard map is lowered before generic call operands"),
+            RuntimeResolvedCallDispatch::Static(
+                RuntimeResolvedStaticCallTarget::TransformPrefix(_),
+            ) => unreachable!("Transformation prefix is lowered before generic call operands"),
             RuntimeResolvedCallDispatch::Static(RuntimeResolvedStaticCallTarget::Registered(
                 registered,
             )) => {
@@ -2939,7 +2925,7 @@ impl<'hir> FinalExprLowerer<'hir> {
                 variant,
             )) => {
                 self.validate_variant_call_payload(id, selected, variant)?;
-                let scalar_values = self.abi_scalar_values(id, &local_values, selected)?;
+                let scalar_values = Self::abi_scalar_values(id, &local_values, selected)?;
                 let payload_ty = variant
                     .selected_payload_type()
                     .map_err(|error| error.to_string())?;
@@ -3464,11 +3450,16 @@ impl<'hir> FinalExprLowerer<'hir> {
         }
     }
 
-    fn scalar_values(
-        &self,
+    fn abi_scalar_values(
         id: ExprId,
         values: &[(RuntimeExprSeed, RuntimeCallArgumentMode)],
+        call: &RuntimeResolvedCall,
     ) -> Result<Vec<RuntimeExprSeed>, String> {
+        if values.len() != call.operands().len() {
+            return Err(format!(
+                "typed call {id:?} lost a source operand during ABI projection"
+            ));
+        }
         if values
             .iter()
             .any(|(_, mode)| *mode != RuntimeCallArgumentMode::Value)
@@ -3477,34 +3468,10 @@ impl<'hir> FinalExprLowerer<'hir> {
                 "typed call {id:?} requires non-spread runtime operands"
             ));
         }
-        Ok(values.iter().map(|(value, _)| value.clone()).collect())
-    }
-
-    fn abi_scalar_values(
-        &self,
-        id: ExprId,
-        values: &[(RuntimeExprSeed, RuntimeCallArgumentMode)],
-        call: &RuntimeResolvedCall,
-    ) -> Result<Vec<RuntimeExprSeed>, String> {
-        let operands = call.operands();
-        if values.len() != operands.len() {
-            return Err(format!(
-                "typed call {id:?} lost a source operand during ABI projection"
-            ));
-        }
-        let values = self.scalar_values(id, values)?;
-        call.abi_operands()
-            .map(|operand| {
-                let source_index = operands
-                    .iter()
-                    .position(|candidate| candidate == operand)
-                    .ok_or_else(|| format!("typed call {id:?} lost an ABI operand source row"))?;
-                values
-                    .get(source_index)
-                    .cloned()
-                    .ok_or_else(|| format!("typed call {id:?} lost an ABI operand value"))
-            })
-            .collect()
+        Ok(call
+            .abi_source_indices()
+            .map(|index| values[index].0.clone())
+            .collect())
     }
 
     fn exact_scalar_operand_value(
@@ -3775,7 +3742,7 @@ impl<'hir> FinalExprLowerer<'hir> {
                 "Agent host call {operation} at {id:?} cannot enter pure expression lowering"
             ));
         }
-        let values = self.abi_scalar_values(id, values, call)?;
+        let values = Self::abi_scalar_values(id, values, call)?;
         let operands = call.operands();
         let one = |values: &Vec<RuntimeExprSeed>| exact_one(id, values);
         Ok(RuntimeExprSeedKind::Agent(match intrinsic {
@@ -4178,8 +4145,6 @@ fn guard_owned_value(value: RuntimeExprSeed, guard: RuntimeIntrinsic) -> Runtime
 
 fn runtime_binary(operator: HirBinaryOp) -> Option<RuntimeBinaryOp> {
     Some(match operator {
-        HirBinaryOp::Or => RuntimeBinaryOp::Or,
-        HirBinaryOp::And => RuntimeBinaryOp::And,
         HirBinaryOp::Equal => RuntimeBinaryOp::Eq,
         HirBinaryOp::NotEqual => RuntimeBinaryOp::Ne,
         HirBinaryOp::GreaterOrEqual => RuntimeBinaryOp::Ge,
@@ -4191,7 +4156,11 @@ fn runtime_binary(operator: HirBinaryOp) -> Option<RuntimeBinaryOp> {
         HirBinaryOp::Multiply => RuntimeBinaryOp::Mul,
         HirBinaryOp::Divide => RuntimeBinaryOp::Div,
         HirBinaryOp::Remainder => RuntimeBinaryOp::Rem,
-        HirBinaryOp::Implies | HirBinaryOp::In | HirBinaryOp::Merge => {
+        HirBinaryOp::And
+        | HirBinaryOp::Or
+        | HirBinaryOp::Implies
+        | HirBinaryOp::In
+        | HirBinaryOp::Merge => {
             return None;
         }
     })

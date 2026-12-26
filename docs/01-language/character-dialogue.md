@@ -4,11 +4,36 @@
 does not have a `say` method, `Speaker`, `SpeakerRef`, or `SpeakerPreset`
 intermediate type.
 
+## Names and stable public identities
+
+Keep the source binding, the portable Character ID and the visible name
+independent. A declaration such as `pub character alice { display = "アリス" }`
+derives the public ID from the module and binding. If that derivation would
+use non-ASCII text, supply the ID explicitly.
+
+```arcw module
+pub character @character.alice アリス { display = "アリス" }
+entry cli @entry.main { goto @flow.main }
+flow main() {
+    let 名前 = "光"
+    アリス: #[名前]さん、おはよう。[p]
+}
+```
+
+The source binding here is `アリス`. The ID used by character manifests and
+external references is `character.alice`. The text in `display` can change
+independently. Arcweft never guesses a reading or transliterates a name.
+When only the public ID is present, the last identifier supplies the binding.
+The portable ID starts with `character.` and uses nonempty ASCII components.
+The local path starts with a letter or underscore and may contain letters,
+digits, underscores, hyphens and component separators. Reserved first
+components are `crate`, `self`, `super`, `parent` and `character`.
+
 ## Canonical surface
 
 Applying content directly to a Character uses square brackets:
 
-```arcw
+```arcw fragment dialogue
 alice()[
     おはよう。[p]
 ]
@@ -17,7 +42,7 @@ alice()[
 Parentheses create or reconfigure an immutable `CharacterDialogue`; they do
 not display content:
 
-```arcw
+```arcw design
 let phone_alice = alice(
     view = @view.PhoneMessage,
     voice = auto,
@@ -30,7 +55,7 @@ let worried = phone_alice(
 
 Square brackets then apply `DialogueContent` and produce a `DialogueLine`:
 
-```arcw
+```arcw fragment worried
 worried()[
     ……聞こえる？[p]
 ]
@@ -38,7 +63,7 @@ worried()[
 
 The concise colon form is direct content-application sugar:
 
-```arcw
+```arcw fragment dialogue
 alice:
     おはよう。[p]
 ```
@@ -46,7 +71,7 @@ alice:
 It lowers through the same path as `alice()[...]`; it does not expand to a
 method call. A line plan remains attached to the resulting line:
 
-```arcw
+```arcw design
 worried()[
     まだ話している途中……[p]
 ]
@@ -115,7 +140,7 @@ semantic identities, opaque owners, and persistence contracts are distinct.
 Dialogue presentation remains a persistent authored View mount. The target
 projection is nested and Character-owned:
 
-```arcw
+```arcw design
 pub view MainDialogue(dialogue: DialogueView) {
     Panel {
         Text(dialogue.character.display_name)

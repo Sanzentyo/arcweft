@@ -1239,8 +1239,10 @@ fn runtime_type_layout_digest(
             transcript.write_tag(3);
             transcript.write_u8(unsigned_int_kind_tag(*kind));
         }
-        AwbcRuntimeTypeShape::F32 => transcript.write_tag(4),
-        AwbcRuntimeTypeShape::F64 => transcript.write_tag(5),
+        AwbcRuntimeTypeShape::Float(format) => {
+            transcript.write_tag(4);
+            transcript.write_u8(format.semantic_tag());
+        }
         AwbcRuntimeTypeShape::String => transcript.write_tag(6),
         AwbcRuntimeTypeShape::Color => transcript.write_tag(39),
         AwbcRuntimeTypeShape::Char => transcript.write_tag(7),
@@ -1368,10 +1370,12 @@ fn runtime_type_layout_digest(
             }
         }
         AwbcRuntimeTypeShape::AgentValue => transcript.write_tag(37),
-        AwbcRuntimeTypeShape::MatrixF32 => transcript.write_tag(22),
-        AwbcRuntimeTypeShape::MatrixF64 => transcript.write_tag(23),
-        AwbcRuntimeTypeShape::TensorF32 => transcript.write_tag(24),
-        AwbcRuntimeTypeShape::TensorF64 => transcript.write_tag(25),
+        AwbcRuntimeTypeShape::DenseNumeric(ty) => {
+            transcript.write_tag(22);
+            for part in ty.semantic_parts() {
+                transcript.write_tag(u16::from(part));
+            }
+        }
         AwbcRuntimeTypeShape::Range(item) => {
             transcript.write_tag(26);
             transcript.write_type(program, *item)?;
@@ -1732,7 +1736,7 @@ impl CanonicalAwbcTranscript {
             RuntimeCodecUse::Tuple { items } => {
                 self.write_tag(3);
                 self.write_len(items.len())?;
-                for item in items.iter() {
+                for item in items {
                     self.write_codec_use(item)?;
                 }
             }
@@ -1744,7 +1748,7 @@ impl CanonicalAwbcTranscript {
             RuntimeCodecUse::RecordFields { fields } => {
                 self.write_tag(5);
                 self.write_len(fields.len())?;
-                for field in fields.iter() {
+                for field in fields {
                     self.write_codec_use(field)?;
                 }
             }
@@ -1757,7 +1761,7 @@ impl CanonicalAwbcTranscript {
                 self.write_str(name)?;
                 self.write_u8(u8::from(*deny_unknown_fields));
                 self.write_len(fields.len())?;
-                for field in fields.iter() {
+                for field in fields {
                     self.write_field_codec_use(field)?;
                 }
             }
@@ -1778,28 +1782,28 @@ impl CanonicalAwbcTranscript {
                     None => self.write_u8(0),
                 }
                 self.write_len(cases.len())?;
-                for case in cases.iter() {
+                for case in cases {
                     self.write_variant_codec_use(case)?;
                 }
             }
             RuntimeCodecUse::Builtin { payloads } => {
                 self.write_tag(8);
                 self.write_len(payloads.len())?;
-                for payload in payloads.iter() {
+                for payload in payloads {
                     self.write_codec_use(payload)?;
                 }
             }
             RuntimeCodecUse::Choice { alternatives } => {
                 self.write_tag(9);
                 self.write_len(alternatives.len())?;
-                for alternative in alternatives.iter() {
+                for alternative in alternatives {
                     self.write_codec_use(alternative)?;
                 }
             }
             RuntimeCodecUse::Opaque { arguments } => {
                 self.write_tag(10);
                 self.write_len(arguments.len())?;
-                for argument in arguments.iter() {
+                for argument in arguments {
                     self.write_codec_use(argument)?;
                 }
             }
@@ -1898,7 +1902,7 @@ fn runtime_value_kind(ty: &AwbcRuntimeType) -> RuntimeValueKind {
         AwbcRuntimeTypeShape::Bool => RuntimeValueKind::Bool,
         AwbcRuntimeTypeShape::Int(_) => RuntimeValueKind::SignedInteger,
         AwbcRuntimeTypeShape::UInt(_) => RuntimeValueKind::UnsignedInteger,
-        AwbcRuntimeTypeShape::F32 | AwbcRuntimeTypeShape::F64 => RuntimeValueKind::Float,
+        AwbcRuntimeTypeShape::Float(_) => RuntimeValueKind::Float,
         AwbcRuntimeTypeShape::String | AwbcRuntimeTypeShape::Char => RuntimeValueKind::Text,
         AwbcRuntimeTypeShape::Color => RuntimeValueKind::Color,
         AwbcRuntimeTypeShape::Duration => RuntimeValueKind::Duration,
@@ -1917,12 +1921,10 @@ fn runtime_value_kind(ty: &AwbcRuntimeType) -> RuntimeValueKind {
         AwbcRuntimeTypeShape::Opaque { .. } => RuntimeValueKind::Opaque,
         AwbcRuntimeTypeShape::Agent(_) => RuntimeValueKind::Agent,
         AwbcRuntimeTypeShape::AgentValue => RuntimeValueKind::AgentValue,
-        AwbcRuntimeTypeShape::MatrixF32 | AwbcRuntimeTypeShape::MatrixF64 => {
-            RuntimeValueKind::Matrix
-        }
-        AwbcRuntimeTypeShape::TensorF32 | AwbcRuntimeTypeShape::TensorF64 => {
-            RuntimeValueKind::Tensor
-        }
+        AwbcRuntimeTypeShape::DenseNumeric(ty) => match ty {
+            arcweft_core::math::RuntimeDenseNumericType::Matrix(_) => RuntimeValueKind::Matrix,
+            arcweft_core::math::RuntimeDenseNumericType::Tensor(_) => RuntimeValueKind::Tensor,
+        },
         AwbcRuntimeTypeShape::Range(_) => RuntimeValueKind::Range,
         AwbcRuntimeTypeShape::Iterator(_) => RuntimeValueKind::Iterator,
         AwbcRuntimeTypeShape::Array { .. } => RuntimeValueKind::Array,

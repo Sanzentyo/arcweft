@@ -1,25 +1,33 @@
 //! Checked portable dense images shared by AWBC constants and value snapshots.
 
-use crate::math::{RuntimeDenseNumericType, RuntimeFloatWidth};
+use crate::math::{FloatFormat, RuntimeDenseNumericType};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum RuntimeDenseNumericElements {
+    F16(Vec<u16>),
+    BF16(Vec<u16>),
+    F128(#[serde(with = "crate::value::float_storage_serde::quad_bits::elements")] Vec<u128>),
     F32(Vec<u32>),
     F64(Vec<u64>),
 }
 
 impl RuntimeDenseNumericElements {
-    pub const fn scalar_width(&self) -> RuntimeFloatWidth {
+    pub const fn scalar_format(&self) -> FloatFormat {
         match self {
-            Self::F32(_) => RuntimeFloatWidth::F32,
-            Self::F64(_) => RuntimeFloatWidth::F64,
+            Self::F16(_) => FloatFormat::F16,
+            Self::BF16(_) => FloatFormat::BF16,
+            Self::F128(_) => FloatFormat::F128,
+            Self::F32(_) => FloatFormat::F32,
+            Self::F64(_) => FloatFormat::F64,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
+            Self::F16(values) | Self::BF16(values) => values.len(),
+            Self::F128(values) => values.len(),
             Self::F32(values) => values.len(),
             Self::F64(values) => values.len(),
         }
@@ -47,8 +55,8 @@ pub enum RuntimeDenseNumericPayloadError {
     DimensionOverflow,
     #[error("dense payload scalar width {actual:?} does not match {expected:?}")]
     ScalarWidth {
-        expected: RuntimeFloatWidth,
-        actual: RuntimeFloatWidth,
+        expected: FloatFormat,
+        actual: FloatFormat,
     },
     #[error("dense payload {ty:?} does not admit rank {rank}")]
     Rank {
@@ -67,10 +75,10 @@ impl RuntimeDenseNumericPayload {
         dimensions: Vec<u64>,
         elements: RuntimeDenseNumericElements,
     ) -> Result<Self, RuntimeDenseNumericPayloadError> {
-        if ty.scalar_width() != elements.scalar_width() {
+        if ty.scalar_format() != elements.scalar_format() {
             return Err(RuntimeDenseNumericPayloadError::ScalarWidth {
-                expected: ty.scalar_width(),
-                actual: elements.scalar_width(),
+                expected: ty.scalar_format(),
+                actual: elements.scalar_format(),
             });
         }
         Self::validate_shape(ty, &dimensions, elements.len())?;
@@ -149,8 +157,8 @@ mod tests {
 
     #[test]
     fn dense_constant_admission_retains_rank_width_and_storage() {
-        let matrix = RuntimeDenseNumericType::Matrix(RuntimeFloatWidth::F32);
-        let tensor = RuntimeDenseNumericType::Tensor(RuntimeFloatWidth::F64);
+        let matrix = RuntimeDenseNumericType::Matrix(FloatFormat::F32);
+        let tensor = RuntimeDenseNumericType::Tensor(FloatFormat::F64);
         assert!(
             RuntimeDenseNumericPayload::try_new(
                 matrix,

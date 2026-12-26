@@ -12,6 +12,7 @@ pub mod executor;
 pub mod line_task;
 pub mod math;
 pub mod observation;
+mod ordered_rows;
 pub mod pattern;
 pub mod plan;
 pub mod presentation;
@@ -29,3 +30,6 @@ pub mod value;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

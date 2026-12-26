@@ -1,5 +1,5 @@
-use super::tests::file_uri;
 use super::*;
+use crate::test_support::{TestProject, file_uri};
 
 use arcweft_lang_sema::character_definition::{
     CharacterDefinitionRequestBudget, CharacterDefinitionWorkKind,
@@ -10,23 +10,19 @@ use lsp_types::{
     TextDocumentItem, TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier,
     WorkDoneProgressParams,
 };
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 
 const CHARACTER_REFERENCE_SOURCE: &str = "flow @flow.main main {\n    let hero = @character.akane\n}\n\
 entry server @entry.server.main {\n    goto @flow.main\n}\n";
 
 #[test]
 fn character_definition_cache_hit_replays_identical_shared_work() {
-    let project = CharacterDefinitionProject::new("character-cache-receipt");
+    let project = TestProject::new("character-cache-receipt");
     let source = CHARACTER_REFERENCE_SOURCE;
-    project.write_project(source, character_manifest());
+    write_character(&project, source, character_manifest());
     let uri = file_uri(&project.path("src/main.arcw"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &uri, source);
@@ -105,14 +101,14 @@ fn character_definition_cache_hit_replays_identical_shared_work() {
 
 #[test]
 fn character_owner_definition_returns_exact_manifest_location_link() {
-    let project = CharacterDefinitionProject::new("character-owner-link");
+    let project = TestProject::new("character-owner-link");
     let source = CHARACTER_REFERENCE_SOURCE;
     let manifest = character_manifest();
-    project.write_project(source, manifest);
+    write_character(&project, source, manifest);
     let uri = file_uri(&project.path("src/main.arcw"));
     let manifest_uri = file_uri(&project.path("assets/akane.awchar/character.awchar.json"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &uri, source);
@@ -145,13 +141,13 @@ fn character_owner_definition_returns_exact_manifest_location_link() {
 
 #[test]
 fn character_definition_rejects_changed_target_without_partial_location() {
-    let project = CharacterDefinitionProject::new("character-stale-target");
+    let project = TestProject::new("character-stale-target");
     let source = CHARACTER_REFERENCE_SOURCE;
     let manifest = character_manifest();
-    project.write_project(source, manifest);
+    write_character(&project, source, manifest);
     let uri = file_uri(&project.path("src/main.arcw"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &uri, source);
@@ -175,13 +171,13 @@ fn character_definition_rejects_changed_target_without_partial_location() {
 
 #[test]
 fn stale_target_request_schedules_a_complete_profile_rebuild() {
-    let project = CharacterDefinitionProject::new("character-stale-rebuild");
+    let project = TestProject::new("character-stale-rebuild");
     let source = CHARACTER_REFERENCE_SOURCE;
     let manifest = character_manifest();
-    project.write_project(source, manifest);
+    write_character(&project, source, manifest);
     let uri = file_uri(&project.path("src/main.arcw"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &uri, source);
@@ -223,14 +219,14 @@ fn stale_target_request_schedules_a_complete_profile_rebuild() {
 
 #[test]
 fn valid_open_manifest_overlay_rebuilds_one_complete_definition_generation() {
-    let project = CharacterDefinitionProject::new("character-manifest-overlay");
+    let project = TestProject::new("character-manifest-overlay");
     let source = CHARACTER_REFERENCE_SOURCE;
     let disk_manifest = character_manifest();
-    project.write_project(source, disk_manifest);
+    write_character(&project, source, disk_manifest);
     let source_uri = file_uri(&project.path("src/main.arcw"));
     let manifest_uri = file_uri(&project.path("assets/akane.awchar/character.awchar.json"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &source_uri, source);
@@ -268,14 +264,14 @@ fn valid_open_manifest_overlay_rebuilds_one_complete_definition_generation() {
 
 #[test]
 fn invalid_manifest_overlay_preserves_the_last_accepted_generation() {
-    let project = CharacterDefinitionProject::new("character-invalid-overlay");
+    let project = TestProject::new("character-invalid-overlay");
     let source = CHARACTER_REFERENCE_SOURCE;
     let disk_manifest = character_manifest();
-    project.write_project(source, disk_manifest);
+    write_character(&project, source, disk_manifest);
     let source_uri = file_uri(&project.path("src/main.arcw"));
     let manifest_uri = file_uri(&project.path("assets/akane.awchar/character.awchar.json"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &source_uri, source);
@@ -306,14 +302,14 @@ fn invalid_manifest_overlay_preserves_the_last_accepted_generation() {
 
 #[test]
 fn closing_manifest_overlay_rebuilds_remaining_profiles_from_disk() {
-    let project = CharacterDefinitionProject::new("character-overlay-close");
+    let project = TestProject::new("character-overlay-close");
     let source = CHARACTER_REFERENCE_SOURCE;
     let disk_manifest = character_manifest();
-    project.write_project(source, disk_manifest);
+    write_character(&project, source, disk_manifest);
     let source_uri = file_uri(&project.path("src/main.arcw"));
     let manifest_uri = file_uri(&project.path("assets/akane.awchar/character.awchar.json"));
     let mut session = ArcweftLspSession::new(
-        &LspConfig::new(arcweft_runtime_host::RuntimeHostRunnerKind::Native)
+        &LspConfig::new(arcweft_adapter_context::capabilities::RuntimeHostRunnerKind::Native)
             .with_profile_id("game"),
     );
     open(&mut session, &source_uri, source);
@@ -448,29 +444,10 @@ fn character_manifest() -> &'static str {
 }"#
 }
 
-struct CharacterDefinitionProject {
-    root: PathBuf,
-}
-
-impl CharacterDefinitionProject {
-    fn new(name: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("arcweft-{name}-{unique}"));
-        fs::create_dir_all(&root).expect("project root");
-        Self { root }
-    }
-
-    fn path(&self, relative: &str) -> PathBuf {
-        self.root.join(relative)
-    }
-
-    fn write_project(&self, source: &str, manifest: &str) {
-        self.write(
-            "arcw.toml",
-            r#"schema = 1
+fn write_character(project: &TestProject, source: &str, manifest: &str) {
+    project.write(
+        "arcw.toml",
+        r#"schema = 1
 
 [package]
 id = "org.arcweft.tests.character-definition"
@@ -491,36 +468,13 @@ residency = "startup"
 placement = "embedded"
 compression = "none"
 "#,
-        );
-        self.write("src/main.arcw", source);
-        self.write("assets/akane.awchar/character.awchar.json", manifest);
-        self.write_bytes(
-            "assets/akane.awchar/layers/body.png",
-            include_bytes!(
-                "../../../arcweft-character/tests/fixtures/zundamon.awchar/layers/body--default.png"
-            ),
-        );
-    }
-
-    fn write(&self, relative: &str, contents: &str) {
-        let path = self.path(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("fixture parent");
-        }
-        fs::write(path, contents).expect("fixture write");
-    }
-
-    fn write_bytes(&self, relative: &str, contents: &[u8]) {
-        let path = self.path(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("fixture parent");
-        }
-        fs::write(path, contents).expect("fixture write");
-    }
-}
-
-impl Drop for CharacterDefinitionProject {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+    );
+    project.write("src/main.arcw", source);
+    project.write("assets/akane.awchar/character.awchar.json", manifest);
+    project.write(
+        "assets/akane.awchar/layers/body.png",
+        include_bytes!(
+            "../../../arcweft-character/tests/fixtures/zundamon.awchar/layers/body--default.png"
+        ),
+    );
 }

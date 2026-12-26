@@ -1,4 +1,4 @@
-//! Parser-owned source projection for one Flow contract clause.
+//! Parser-owned source projection for one callable contract clause.
 //!
 //! Contract keywords and closed mode words are tokens rather than semantic
 //! name nodes.  The parser records their exact ranges here so attached syntax
@@ -8,20 +8,24 @@ use arcweft_source::SourceRange;
 
 use super::kinds::SyntaxKind;
 
-/// Closed mode vocabulary admitted by Flow condition clauses.
+/// Closed mode vocabulary admitted by condition clauses.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum PendingFlowContractMode {
+pub(crate) enum PendingContractMode {
     Default,
     Prove(SourceRange),
     Check(SourceRange),
     Debug(SourceRange),
+    Document(SourceRange),
 }
 
-impl PendingFlowContractMode {
+impl PendingContractMode {
     pub(crate) const fn source(self) -> Option<SourceRange> {
         match self {
             Self::Default => None,
-            Self::Prove(source) | Self::Check(source) | Self::Debug(source) => Some(source),
+            Self::Prove(source)
+            | Self::Check(source)
+            | Self::Debug(source)
+            | Self::Document(source) => Some(source),
         }
     }
 
@@ -31,22 +35,23 @@ impl PendingFlowContractMode {
             Self::Prove(source) => Self::Prove(rebase_range(source, offset)?),
             Self::Check(source) => Self::Check(rebase_range(source, offset)?),
             Self::Debug(source) => Self::Debug(rebase_range(source, offset)?),
+            Self::Document(source) => Self::Document(rebase_range(source, offset)?),
         })
     }
 }
 
-/// Exact keyword and mode ranges selected for one typed Flow contract node.
+/// Exact keyword and mode ranges selected for one typed callable contract node.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PendingFlowContractClauseProjection {
+pub(crate) struct PendingContractClauseProjection {
     clause_keyword: SourceRange,
-    mode: PendingFlowContractMode,
+    mode: PendingContractMode,
     no_effect_keyword: Option<SourceRange>,
 }
 
-impl PendingFlowContractClauseProjection {
+impl PendingContractClauseProjection {
     pub(crate) const fn new(
         clause_keyword: SourceRange,
-        mode: PendingFlowContractMode,
+        mode: PendingContractMode,
         no_effect_keyword: Option<SourceRange>,
     ) -> Self {
         Self {
@@ -60,7 +65,7 @@ impl PendingFlowContractClauseProjection {
         self.clause_keyword
     }
 
-    pub(crate) const fn mode(&self) -> PendingFlowContractMode {
+    pub(crate) const fn mode(&self) -> PendingContractMode {
         self.mode
     }
 
@@ -74,7 +79,7 @@ impl PendingFlowContractClauseProjection {
             | SyntaxKind::EnsuresClause
             | SyntaxKind::InvariantClause => self.no_effect_keyword.is_none(),
             SyntaxKind::NoEffectClause => {
-                matches!(self.mode, PendingFlowContractMode::Default)
+                matches!(self.mode, PendingContractMode::Default)
                     && self.no_effect_keyword.is_some()
             }
             SyntaxKind::AssumeClause
@@ -82,7 +87,7 @@ impl PendingFlowContractClauseProjection {
             | SyntaxKind::EffectsClause
             | SyntaxKind::ModifiesClause
             | SyntaxKind::DecreasesClause => {
-                matches!(self.mode, PendingFlowContractMode::Default)
+                matches!(self.mode, PendingContractMode::Default)
                     && self.no_effect_keyword.is_none()
             }
             _ => false,
@@ -133,15 +138,15 @@ fn rebase_range(range: SourceRange, offset: usize) -> Option<SourceRange> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PendingFlowContractClauseProjection, PendingFlowContractMode};
+    use super::{PendingContractClauseProjection, PendingContractMode};
     use crate::grammar::kinds::SyntaxKind;
     use arcweft_source::SourceRange;
 
     #[test]
     fn projection_keeps_no_effect_keywords_distinct_from_modes() {
-        let projection = PendingFlowContractClauseProjection::new(
+        let projection = PendingContractClauseProjection::new(
             SourceRange::new(10, 17),
-            PendingFlowContractMode::Default,
+            PendingContractMode::Default,
             Some(SourceRange::new(18, 27)),
         );
         assert!(

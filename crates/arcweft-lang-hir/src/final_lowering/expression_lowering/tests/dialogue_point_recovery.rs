@@ -43,10 +43,15 @@ fn recovered_point_actions_keep_their_owned_source_and_never_issue_marks() {
             .unwrap_or_else(|| panic!("typed point-action recovery: {markup}"));
         assert!(matches!(
             (recovered.identity(), recovered.payload()),
-            (HirDialoguePointActionIdentity::RecoveredMark(_), _)
-                | (HirDialoguePointActionIdentity::Invalid(_), _)
-                | (_, HirDialoguePointActionPayload::MissingCall(_))
-                | (_, HirDialoguePointActionPayload::MissingTimedCue(_))
+            (
+                HirDialoguePointActionIdentity::RecoveredMark(_)
+                    | HirDialoguePointActionIdentity::Invalid(_),
+                _
+            ) | (
+                _,
+                HirDialoguePointActionPayload::MissingCall(_)
+                    | HirDialoguePointActionPayload::MissingTimedCue(_)
+            )
         ));
         let source = module
             .source_anchor(HirSourceQuery::Expr {

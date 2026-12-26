@@ -40,52 +40,73 @@ fn trusted_proof_attribute_accepts_exactly_one_decoded_reason() {
 }
 
 #[test]
-fn trusted_proof_attribute_emits_only_the_eight_owned_diagnostic_codes() {
+fn trusted_attributes_identify_the_rejected_argument_and_original_duplicate_site() {
     let rows = [
         (
             "#[verify.trusted(reason = \"x\")]\npredicate denied() = true\n",
             "syntax.proof.trusted.not_proof",
+            "#[verify.trusted(reason = \"x\")]",
+            None,
         ),
         (
             "#[verify.trusted(reason = \"first\")]\n#[verify.trusted(reason = \"second\")]\nproof duplicate() = ()\n",
             "syntax.proof.trusted.duplicate",
+            "#[verify.trusted(reason = \"second\")]",
+            Some("#[verify.trusted(reason = \"first\")]"),
         ),
         (
             "#[verify.trusted]\nproof missing() = ()\n",
             "syntax.proof.trusted.reason_missing",
+            "#[verify.trusted]",
+            None,
         ),
         (
             "#[verify.trusted(reason = \"first\", reason = \"second\")]\nproof duplicate_reason() = ()\n",
             "syntax.proof.trusted.reason_duplicate",
+            "reason",
+            Some("reason"),
         ),
         (
             "#[verify.trusted(reason = 1)]\nproof not_string() = ()\n",
             "syntax.proof.trusted.reason_not_string",
+            "1",
+            None,
         ),
         (
             "#[verify.trusted(reason = \" \\t\")]\nproof empty() = ()\n",
             "syntax.proof.trusted.reason_empty",
+            "\" \\t\"",
+            None,
         ),
         (
             "#[verify.trusted(evidence = \"x\")]\nproof unknown() = ()\n",
             "syntax.proof.trusted.unknown_argument",
+            "evidence",
+            None,
         ),
         (
             "#[verify.trusted(\"x\")]\nproof positional() = ()\n",
             "syntax.proof.trusted.positional_argument",
+            "\"x\"",
+            None,
         ),
     ];
 
-    for (source, expected) in rows {
+    for (source, expected, focus, original) in rows {
         let built =
             parse_document(&document(source), crate::parser::ParseOptions::default()).unwrap();
-        let trusted_codes = built
-            .diagnostics()
-            .iter()
-            .map(super::super::grammar::event::PendingSyntaxDiagnostic::code)
-            .filter(|code| code.starts_with("syntax.proof.trusted."))
-            .collect::<Vec<_>>();
-        assert_eq!(trusted_codes, [expected], "{source}");
+        let [issue] = built.diagnostics() else {
+            panic!("{source}: {:?}", built.diagnostics())
+        };
+        assert_eq!(issue.code(), expected);
+        assert_eq!(&source[issue.range().as_range()], focus, "{source}");
+        assert_eq!(
+            issue.related_range().map(|range| &source[range.as_range()]),
+            original
+        );
+        if let Some(first) = issue.related_range() {
+            assert!(first.end() <= issue.range().start());
+        }
         assert_eq!(built.green().to_string(), source);
     }
 }
@@ -1350,6 +1371,35 @@ fn control_statements_and_thread_expression_own_typed_children() {
 }
 
 #[test]
+fn let_else_cannot_silently_consume_the_following_statement() {
+    for separator in [" ", "; ", "\n"] {
+        let source = format!("{{ let Some(x) = value else {{ return 0 }}{separator}return x }}\n");
+        let built = super::statement::parse_test_flow_statement_block(&document(&source)).unwrap();
+        assert_eq!(built.green().to_string(), source);
+        assert_eq!(
+            built
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code() == "syntax.statement.missing_separator"),
+            separator == " ",
+            "{source}",
+        );
+        if separator != " " {
+            assert_eq!(
+                built
+                    .index()
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.kind() == SyntaxKind::ReturnStatement)
+                    .count(),
+                2,
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
 fn let_statement_variants_share_pattern_and_initializer_authority() {
     let source = "{ let .Some(x) = value else { return; }; let picked = choice @choice.test { }; let scoped = scope named { 1 }; let repeated = loop { break 1; }; let waited = try await task(); let action = receive(channel); }\n";
     let built = parse_test_statement_block(&document(source)).unwrap();
@@ -1362,7 +1412,7 @@ fn let_statement_variants_share_pattern_and_initializer_authority() {
 
     for expected in [
         SyntaxKind::LetElseStatement,
-        SyntaxKind::LetChoiceStatement,
+        SyntaxKind::ChoiceExpression,
         SyntaxKind::LetStatement,
         SyntaxKind::LoopExpression,
         SyntaxKind::AwaitExpression,
@@ -1456,7 +1506,13 @@ fn predicate_and_proof_blocks_reject_non_contract_statement_families() {
     assert!(kinds.contains(&SyntaxKind::ProofCallStatement));
     assert!(!kinds.contains(&SyntaxKind::IfStatement));
     assert!(!kinds.contains(&SyntaxKind::WhileStatement));
-    assert!(!kinds.contains(&SyntaxKind::LetChoiceStatement));
+    assert!(!kinds.contains(&SyntaxKind::ChoiceExpression));
+    let diagnostic = built
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == "syntax.contract.choice")
+        .unwrap();
+    assert_eq!(&source[diagnostic.range().as_range()], "choice");
     assert_eq!(built.green().to_string(), source);
 }
 

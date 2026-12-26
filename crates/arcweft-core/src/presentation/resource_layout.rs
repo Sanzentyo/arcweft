@@ -21,8 +21,8 @@ pub enum RuntimePresentationResourceLayout {
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(tag = "producer", content = "call", rename_all = "snake_case")]
 pub(crate) enum RuntimePresentationResourceLayoutRef<'a> {
-    Factory(&'a RuntimePresentationFactoryCall),
-    View(&'a RuntimePresentationViewCall),
+    Factory(&'a Arc<RuntimePresentationFactoryCall>),
+    View(&'a Arc<RuntimePresentationViewCall>),
 }
 
 impl RuntimePresentationResourceLayout {
@@ -56,7 +56,7 @@ impl RuntimePresentationResourceLayout {
     }
 }
 
-impl<'a> RuntimePresentationResourceLayoutRef<'a> {
+impl RuntimePresentationResourceLayoutRef<'_> {
     pub(crate) fn resource(self) -> PresentationResourceKind {
         match self {
             Self::Factory(call) => call.resource(),
@@ -81,6 +81,30 @@ impl<'a> RuntimePresentationResourceLayoutRef<'a> {
             Self::View(call) => call.supplied().len(),
         }
     }
+    /// Validate original source arguments before evaluating any captured expression.
+    pub(crate) fn validate_execution_inputs(
+        self,
+        authority: crate::plan::PlanValueAuthority<'_>,
+        args: &[crate::value::RuntimeCallArgument],
+        result: RuntimeSemanticTypeId,
+    ) -> Result<(), RuntimePresentationResourceLayoutError> {
+        let input = |index: usize| {
+            let arg = args.get(index)?;
+            let row = authority.get(arg.value().ty())?;
+            Some((arg.abi_position(), arg.mode(), row.semantic_identity()))
+        };
+        match self {
+            Self::Factory(call) => {
+                let count = call.validate_plan_call(authority, args.len(), input, result)?;
+                call.validate_argument_count(count)?;
+            }
+            Self::View(call) => {
+                call.validate_plan_call(authority, args.len(), input, result)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_input_types(
         self,
         types: RuntimeProgramTypes<'_>,
@@ -111,7 +135,7 @@ impl<'a> RuntimePresentationResourceLayoutRef<'a> {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum RuntimePresentationResourceLayoutError {
     #[error(transparent)]
     Factory(#[from] RuntimePresentationFactoryCallError),

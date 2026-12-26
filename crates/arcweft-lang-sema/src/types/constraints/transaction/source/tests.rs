@@ -719,7 +719,7 @@ fn source_function_value_retains_its_own_type_and_constant_binder() {
     assert_eq!(closed.actual(), &function);
     assert!(closed.actual().semantic_identity_digest().is_ok());
     assert!(closed.final_expected().is_none());
-    assert!(closed.selection().is_unchecked());
+    assert!(closed.selection().is_none());
     assert_eq!(
         closed.source_projection(),
         &CheckedConstraintSourceProjection::Scalar
@@ -778,8 +778,8 @@ fn closed_source_owns_the_normalized_actual_expectation_and_container() {
     assert_eq!(closed.actual(), &expected);
     assert_eq!(closed.final_expected(), Some(&expected));
     assert_eq!(closed.ordinal().ordinal, 3);
-    assert_eq!(closed.selection().alternative(), Some(()));
-    assert_eq!(closed.selection().evidence(), Some(&()));
+    assert_eq!(closed.alternative(), Some(()));
+    assert_eq!(closed.selection().map(|((), evidence)| evidence), Some(&()));
     assert!(closed.source_projection().matches_actual(closed.actual()));
 }
 
@@ -940,7 +940,7 @@ fn completion_transforms_observed_evidence_into_its_distinct_checked_type() {
     assert_eq!(closed.actual(), &expected);
     assert_eq!(closed.final_expected(), Some(&expected));
     assert_eq!(
-        closed.selection().evidence(),
+        closed.selection().map(|(_, evidence)| evidence),
         Some(&CheckedCase {
             owner: expected.semantic_identity_digest().expect("closed owner"),
             tag: 7,

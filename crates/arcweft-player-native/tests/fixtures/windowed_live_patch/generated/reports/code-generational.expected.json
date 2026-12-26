@@ -15,14 +15,13 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "active_content_root": "48b2dcb0084e60cbf1ce756e9bc0f91fb133382da4fc905f7a437bcd05c8159e",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": null,
-      "last_step_finished": null,
+      "last_step": null,
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -33,7 +32,6 @@
     "patch_report": {
       "state": "idle",
       "source": null,
-      "message": "idle",
       "compatibility": null
     },
     "direct_image_probe": {
@@ -53,9 +51,8 @@
       "kind": "applied",
       "generation": 1,
       "compatibility": "code-generational",
-      "content_root": "8719edc0e124daa94e411b4f5d1d6dcfdc4a7b964adcab713ed7ee35b7d7c025",
-      "rejection_source": null,
-      "rejection_message": null
+      "content_root": "302ef65ec1ef87052dab414b79eb64712cd7706bcebecfb15f988d619267c5dd",
+      "rejection_source": null
     }
   ],
   "after_commit": {
@@ -73,14 +70,13 @@
       "active_generation": 1,
       "current_fiber_generation": 0,
       "retired_generation_count": 1,
-      "active_content_root": "8719edc0e124daa94e411b4f5d1d6dcfdc4a7b964adcab713ed7ee35b7d7c025",
+      "active_content_root": "302ef65ec1ef87052dab414b79eb64712cd7706bcebecfb15f988d619267c5dd",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": null,
-      "last_step_finished": null,
+      "last_step": null,
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -91,7 +87,6 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-generational"
     },
     "direct_image_probe": {
@@ -121,14 +116,19 @@
       "active_generation": 1,
       "current_fiber_generation": null,
       "retired_generation_count": 0,
-      "active_content_root": "8719edc0e124daa94e411b4f5d1d6dcfdc4a7b964adcab713ed7ee35b7d7c025",
+      "active_content_root": "302ef65ec1ef87052dab414b79eb64712cd7706bcebecfb15f988d619267c5dd",
       "queued_patch_count": 0,
       "is_finished": true,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "done return changed",
-      "last_step_finished": true,
+      "last_step": {
+        "state": {
+          "kind": "done"
+        },
+        "finished": true,
+        "return_value": "changed"
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -139,7 +139,6 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-generational"
     },
     "direct_image_probe": {
@@ -154,14 +153,7 @@
       ]
     }
   },
-  "observations": [
-    {
-      "key": "old_foreground_generation",
-      "value": "0"
-    },
-    {
-      "key": "new_foreground_generation",
-      "value": "1"
-    }
-  ]
+  "new_foreground": {
+    "generation": 1
+  }
 }

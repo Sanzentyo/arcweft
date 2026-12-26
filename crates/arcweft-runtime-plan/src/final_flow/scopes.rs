@@ -1,8 +1,8 @@
 //! Typed lexical frame joins: close the frame before either outer continuation.
 
 use super::{
-    ExprId, FinalFlowLowerer, HirContextualStmtBody, HirValueTypeOwner, RuntimeExprSeed,
-    RuntimeFlowMatchArmSeed, RuntimeFlowOpSeed, RuntimeFlowTail, RuntimeFlowValueContinuation,
+    ExprId, FinalFlowLowerer, FlowSequence, HirContextualStmtBody, HirValueTypeOwner,
+    RuntimeExprSeed, RuntimeFlowOpSeed, RuntimeFlowTail, RuntimeFlowValueContinuation,
     RuntimeLocalReadMode, RuntimePlanLowerError, RuntimeScopeContinuation, RuntimeScopeOwner,
     RuntimeTypeShape, RuntimeValue, StmtId, bind_seed, local_seed,
     normalized_variant_binding_pattern_seed, normalized_variant_expression_seed,
@@ -96,7 +96,7 @@ impl FinalFlowLowerer<'_> {
         statement: StmtId,
         body: &HirContextualStmtBody,
         outer: RuntimeFlowTail,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let fact = self
             .semantic_facts
             .statement_scope(statement)
@@ -105,11 +105,11 @@ impl FinalFlowLowerer<'_> {
                 RuntimePlanLowerError::new(format!("Scope {statement:?} has no checked fact"))
             })?;
         let Some(continuation) = fact.continuation() else {
-            let mut ops = vec![RuntimeFlowOpSeed::Scope {
+            let mut ops = FlowSequence::from(RuntimeFlowOpSeed::Scope {
                 identity: fact.identity().clone(),
                 body: self.lower_contextual_body(body)?,
-            }];
-            ops.extend(self.lower_flow_tail(outer)?);
+            });
+            ops.extend(self.schedule_tail(outer));
             return Ok(ops);
         };
         let owner = RuntimeScopeOwner::Statement(statement);
@@ -139,14 +139,14 @@ impl FinalFlowLowerer<'_> {
             identity: fact.identity().clone(),
         }];
         ops.extend(lowered?);
-        Ok(ops)
+        Ok(ops.into())
     }
 
     pub(super) fn complete_scope_success(
         &mut self,
         owner: RuntimeScopeOwner,
         value: RuntimeExprSeed,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let frame = self
             .scope_continuations
             .last()
@@ -162,7 +162,7 @@ impl FinalFlowLowerer<'_> {
     pub(super) fn complete_semantic_scope_success(
         &mut self,
         owner: RuntimeScopeOwner,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let unit = self.semantic_scope_unit(owner).ok_or_else(|| {
             RuntimePlanLowerError::new("semantic scope success lacks its checked Unit result")
         })?;
@@ -189,7 +189,7 @@ impl FinalFlowLowerer<'_> {
         &mut self,
         owner: RuntimeScopeOwner,
         value: RuntimeExprSeed,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let frame = self
             .scope_continuations
             .pop()
@@ -209,7 +209,7 @@ impl FinalFlowLowerer<'_> {
         &mut self,
         frame: &ScopeContinuationFrame,
         value: RuntimeExprSeed,
-    ) -> Result<Vec<RuntimeFlowOpSeed>, RuntimePlanLowerError> {
+    ) -> Result<FlowSequence, RuntimePlanLowerError> {
         let locals = self
             .control
             .scopes
@@ -222,14 +222,14 @@ impl FinalFlowLowerer<'_> {
         let success = if self.semantic_scope_unit(frame.owner).is_some() {
             self.apply_semantic_value_continuation(frame.outer.clone())?
         } else {
-            self.apply_value_continuation(
+            self.schedule_continuation(
                 local_seed(
                     frame.fact.value_type(),
                     locals.success.clone(),
                     RuntimeLocalReadMode::Move,
                 ),
                 frame.outer.clone(),
-            )?
+            )
         };
         let residual = match (frame.fact.residual_type(), &locals.residual) {
             (Some(ty), Some(local)) => {
@@ -247,36 +247,21 @@ impl FinalFlowLowerer<'_> {
             frame.fact.boundary_type(),
             residual,
         )?;
-        Ok(vec![
-            RuntimeFlowOpSeed::ExitScopeBind {
-                pattern: bind_seed(carrier, locals.carrier.clone()),
-                expr: value,
-            },
-            RuntimeFlowOpSeed::Match {
-                scrutinee: local_seed(carrier, locals.carrier, RuntimeLocalReadMode::Move),
-                arms: vec![
-                    RuntimeFlowMatchArmSeed {
-                        pattern: normalized_variant_binding_pattern_seed(
-                            carrier,
-                            0,
-                            Some(locals.success),
-                        )
-                        .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
-                        guard: None,
-                        ops: success,
-                    },
-                    RuntimeFlowMatchArmSeed {
-                        pattern: normalized_variant_binding_pattern_seed(
-                            carrier,
-                            1,
-                            locals.residual,
-                        )
-                        .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?,
-                        guard: None,
-                        ops: failure,
-                    },
-                ],
-            },
-        ])
+        let exit = RuntimeFlowOpSeed::ExitScopeBind {
+            pattern: bind_seed(carrier, locals.carrier.clone()),
+            expr: value,
+        };
+        let success_pattern =
+            normalized_variant_binding_pattern_seed(carrier, 0, Some(locals.success))
+                .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
+        let failure_pattern = normalized_variant_binding_pattern_seed(carrier, 1, locals.residual)
+            .map_err(|error| RuntimePlanLowerError::new(error.to_string()))?;
+        Ok(FlowSequence::from(exit).then(FlowSequence::matching(
+            local_seed(carrier, locals.carrier, RuntimeLocalReadMode::Move),
+            [
+                (success_pattern, None, success),
+                (failure_pattern, None, failure),
+            ],
+        )))
     }
 }

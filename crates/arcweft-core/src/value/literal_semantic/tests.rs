@@ -33,8 +33,10 @@ fn float_bits_integer_width_and_matrix_shape_are_executable_semantics() {
         digest(&RuntimeValue::i64(7)),
         digest(&RuntimeValue::Int(RuntimeInt::i32(7)))
     );
-    let row = RuntimeValue::MatrixF32(crate::math::DenseMatrix::new(1, 2, vec![1.0, 2.0]).unwrap());
-    let col = RuntimeValue::MatrixF32(crate::math::DenseMatrix::new(2, 1, vec![1.0, 2.0]).unwrap());
+    let row =
+        RuntimeValue::matrix_f32(crate::math::DenseMatrix::new(1, 2, vec![1.0, 2.0]).unwrap());
+    let col =
+        RuntimeValue::matrix_f32(crate::math::DenseMatrix::new(2, 1, vec![1.0, 2.0]).unwrap());
     assert_ne!(digest(&row), digest(&col));
 }
 

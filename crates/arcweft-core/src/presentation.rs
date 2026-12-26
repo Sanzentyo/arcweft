@@ -524,7 +524,7 @@ impl RuntimeCommandQueue {
         character: CharacterId,
         scope: RuntimeLineHandleScope,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Stage(
             RuntimeStageCommand::AcquireActor {
                 command: command.clone(),
@@ -544,7 +544,7 @@ impl RuntimeCommandQueue {
         look: CharacterLookId,
         crossfade: LogicalDuration,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Stage(
             RuntimeStageCommand::SetCharacterLook {
                 command: command.clone(),
@@ -562,7 +562,7 @@ impl RuntimeCommandQueue {
         &mut self,
         ticket: RuntimeVoiceStartTicket,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Voice(
             RuntimeVoiceCommand::StartDialogueVoice {
                 command: command.clone(),
@@ -576,7 +576,7 @@ impl RuntimeCommandQueue {
         &mut self,
         actor: RuntimeLineHandleToken,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Stage(
             RuntimeStageCommand::ReleaseActor {
                 command: command.clone(),
@@ -590,7 +590,7 @@ impl RuntimeCommandQueue {
         &mut self,
         cue: RuntimeLineHandleToken,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Stage(
             RuntimeStageCommand::CancelCue {
                 command: command.clone(),
@@ -605,7 +605,7 @@ impl RuntimeCommandQueue {
         handle: RuntimeLineHandleToken,
         policy: RuntimeDropPolicy,
     ) -> Result<RuntimeLineCommandId, RuntimeCommandQueueError> {
-        let command = RuntimeLineCommandId::new(self.activation.clone(), self.allocate_sequence()?);
+        let command = RuntimeLineCommandId::new(self.activation, self.allocate_sequence()?);
         self.commands.push(RuntimeLineHostCommand::Voice(
             RuntimeVoiceCommand::ReleaseDialogueVoice {
                 command: command.clone(),
@@ -657,7 +657,8 @@ pub enum RuntimeCommandQueueError {
     SequenceOverflow,
 }
 
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RuntimePresentationError {
     #[error("an explicit presentation scope requires its actual lexical capability")]
     ScopeCapabilityRequired,

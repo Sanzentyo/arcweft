@@ -177,8 +177,7 @@ impl<'a> Iterator for SchemaChildren<'a> {
             | Schema::U64
             | Schema::U128
             | Schema::USize
-            | Schema::F32
-            | Schema::F64
+            | Schema::Float(_)
             | Schema::String
             | Schema::Color
             | Schema::Char
@@ -283,8 +282,7 @@ impl RuntimeTypeSchema {
                 | Self::U64
                 | Self::U128
                 | Self::USize
-                | Self::F32
-                | Self::F64
+                | Self::Float(_)
                 | Self::String
                 | Self::Color
                 | Self::Char

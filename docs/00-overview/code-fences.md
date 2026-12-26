@@ -25,7 +25,7 @@ attribute と dialogue interpolation の一部であり、comment introducer と
 pub flow opening(state: GameState) -> Result<FlowExit, FlowError> {
     // Arcweft comments use `//`, not `#`.
     alice(id=@say.opening.001): おはよう。[p]
-    Ok(FlowExit::Done)
+    return Ok(FlowExit::Done)
 }
 ```
 
@@ -39,6 +39,20 @@ pub struct RuntimeStepInput {
 ```
 
 WGSL 単体の shader body は `wgsl` を使う。ただし、`shader @shader... { wgsl { ... } }` のような Arcweft DSL 全体の例は `arcw` を使う。
+
+## 言語仕様の例を検査する
+
+言語仕様の `arcw` フェンスでは、言語名の後ろに用途を記す。
+`just check-language-examples` は現在の CLI で各入力を独立にコンパイルする。
+実行中の操作やホスト機能の動作は、各機能の実行テストで別に確認する。
+
+| フェンスの情報文字列 | 読み方 |
+|---|---|
+| `arcw module` | このままファイルに保存してコンパイルできる。宣言だけの例には実行用の entry がない。 |
+| `arcw fragment dialogue` | [共通の宣言](../examples/contexts/dialogue.arcw) の `// @example` に置く。最後の語は [文脈ファイル](../examples/contexts) の名前を表す。 |
+| `arcw fragment portrait` | [台詞の宣言](../examples/contexts/portrait.arcw) と [プロジェクト設定](../examples/contexts/portrait.toml) を使う。公開サンプルの [キャラクター素材](../../samples/visual-novel-mini/assets/alice.awchar) も一時プロジェクトにコピーして表情名を解決する。 |
+| `arcw error control sema.break.value_target` | 指定の文脈で、意図した診断が最初に出ることを検査する。`module` は単独の入力を表す。 |
+| `arcw design` | 構文の模式図、APIの署名、作品固有の素材を要する設計例、実行形式を未提供の提案を含む。単独コンパイルの対象外。 |
 
 ## 理由
 

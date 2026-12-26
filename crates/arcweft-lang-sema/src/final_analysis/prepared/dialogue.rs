@@ -94,41 +94,34 @@ impl PreparedContentApplication {
         emission: PreparedContentEmission,
         expected_dialogue_content: Option<&TypeKind<crate::types::PreparedEffects>>,
     ) -> Option<Self> {
+        use super::{
+            PreparedExpressionResult as ResultKind, PreparedNonValueExpressionResult as NonValue,
+        };
+
         if content.is_some_and(|content| content.owner() != owner) {
             return None;
         }
         let valid_shell = match (shell.result(), &emission) {
-            (super::PreparedExpressionResult::Unavailable, _)
-            | (
-                super::PreparedExpressionResult::NonValue(
-                    super::PreparedNonValueExpressionResult::RegistryAddress(_),
-                ),
-                _,
-            ) => false,
+            (ResultKind::Value(value), PreparedContentEmission::ContentResult) => {
+                expected_dialogue_content == Some(value.ty())
+            }
             (
-                super::PreparedExpressionResult::Value(value),
-                PreparedContentEmission::ContentResult,
-            ) => expected_dialogue_content == Some(value.ty()),
-            (
-                super::PreparedExpressionResult::NonValue(
-                    super::PreparedNonValueExpressionResult::ContentEmission(callable),
-                ),
+                ResultKind::NonValue(NonValue::ContentEmission(callable)),
                 PreparedContentEmission::ObjectSpan(_),
             ) => matches!(callable, ContentCallableIdentity::TextProxyObject { .. }),
             (
-                super::PreparedExpressionResult::NonValue(
-                    super::PreparedNonValueExpressionResult::ContentEmission(callable),
-                ),
+                ResultKind::NonValue(NonValue::ContentEmission(callable)),
                 PreparedContentEmission::LanguageCallable(identity),
-            ) => *callable == *identity,
-            (
-                super::PreparedExpressionResult::NonValue(_),
-                PreparedContentEmission::ContentResult,
-            ) => false,
-            (super::PreparedExpressionResult::Value(_), PreparedContentEmission::ObjectSpan(_))
+            ) => callable == identity,
+            (ResultKind::Unavailable | ResultKind::NonValue(NonValue::RegistryAddress(_)), _)
             | (
-                super::PreparedExpressionResult::Value(_),
-                PreparedContentEmission::LanguageCallable(_),
+                ResultKind::NonValue(NonValue::ContentEmission(_)),
+                PreparedContentEmission::ContentResult,
+            )
+            | (
+                ResultKind::Value(_),
+                PreparedContentEmission::ObjectSpan(_)
+                | PreparedContentEmission::LanguageCallable(_),
             ) => false,
         };
         if !valid_shell {
@@ -303,14 +296,6 @@ impl PreparedDialogueApplication {
 
     pub(crate) const fn shell(&self) -> &PreparedExpressionShell {
         &self.shell
-    }
-
-    pub(crate) const fn target(&self) -> &CheckedCharacterDialogueTarget {
-        &self.target
-    }
-
-    pub(crate) const fn application_patch(&self) -> Option<&CheckedCharacterDialoguePatch> {
-        self.application_patch.as_ref()
     }
 
     pub(crate) const fn content(&self) -> HirDialogueContentId {

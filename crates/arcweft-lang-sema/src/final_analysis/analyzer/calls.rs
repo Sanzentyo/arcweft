@@ -1,10 +1,8 @@
 //! Ordinary-call probing, accounting, and final semantic selection.
 
-use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
-#[path = "calls/constraints.rs"]
 mod constraints;
-#[path = "calls/semantics.rs"]
 mod semantics;
 
 pub(crate) use constraints::CallAnalysisFailure;
@@ -21,34 +19,31 @@ pub(crate) use constraints::{
     AnalyzerPreparedDialoguePatchAdmission, AnalyzerPreparedExpressionResolution,
     AnalyzerPreparedUnselectedCall, AnalyzerPreparedUnselectedOutcome, CallAnalysisInvariant,
     PreparedCallApplicationTransaction, RanCandidateTransaction, SealedAcceptedCandidate,
-    run_prepared_candidate,
 };
 
-use constraints::validate_and_prepare_call_constraints;
-use semantics::select_prepared_candidates;
+use constraints::{run_prepared_candidate, validate_and_prepare_call_constraints};
+use semantics::{CandidateRecovery, CandidateSelection, select_prepared_candidates};
 pub(super) use semantics::{final_callable_effect_row, final_callable_effects};
 
 use super::expression_types::value_resolution_type;
 use super::expressions::AnalyzerExpressionExpectation;
-use super::preparation::AssociatedReceiverTypeResolution;
 use super::statements::{expression_span, source_span};
 use super::{
     AcceptedCandidateRank, Analyzer, AnalyzerExpressionContext, BTreeMap,
     CallCalleeClassificationFact, CallResolverAuthority, CallResolverRequest,
     CallableDeclarationKey, CallableDeclarationOwner, CallableGroupIndex, CallableInstantiation,
-    CandidateSelection, CharacterDialogueCharacterType, CharacterDialogueFieldCoordinate,
+    CharacterDialogueCharacterType, CharacterDialogueFieldCoordinate,
     CharacterDialoguePatchContext, CharacterOwnerSource, CheckedCallArgumentSlotSource,
     CheckedCharacterDialogueFactory, CheckedCharacterDialoguePatch,
     CheckedCharacterDialoguePatchField, CheckedCharacterDialogueReconfigure,
     CheckedCharacterDialogueTarget, CheckedExpressionResolution, CheckedPatchOperation,
     CheckedTypeSelection, CheckedValueResolution, EffectRow, EffectSet, ExprId,
-    FinalCallCalleeFacts, FinalSemanticAnalysisError, HirAssociatedSeparator, HirCallArgument,
-    HirCallArgumentSourcePart, HirCallCallee, HirCallInvocation, HirExprKind, HirExprSourceRole,
-    HirModule, HirSelectedMember, HirSourcePresence, HirSourceQuery, HirSourceSite,
-    PreparedResolvedCallable, PreparedResolvedExpression, RegisteredSemanticValueId,
-    ResolveCallOutcome, ResolvedCallTarget, ResolvedCharacterOwner, ResolverWork, ScopeId,
-    TypeKind, map_call_arguments, prepare_final_call_callee, prepare_language_free_dot_path,
-    resolve_call_target,
+    FinalCallCalleeFacts, FinalSemanticAnalysisError, HirCallArgument, HirCallArgumentSourcePart,
+    HirCallCallee, HirCallInvocation, HirExprKind, HirExprSourceRole, HirModule, HirSelectedMember,
+    HirSourcePresence, HirSourceQuery, HirSourceSite, PreparedResolvedCallable,
+    PreparedResolvedExpression, RegisteredSemanticValueId, ResolveCallOutcome, ResolvedCallTarget,
+    ResolvedCharacterOwner, ResolverWork, ScopeId, TypeKind, map_call_arguments,
+    prepare_final_call_callee, prepare_language_free_dot_path, resolve_call_target,
 };
 use crate::callable::{
     CallableCandidateId, DialogueCallableId, EnclosingGenericParameterScope,
@@ -98,24 +93,6 @@ struct ResolvedCallQuery {
 enum CallQueryResolution {
     Callable(Box<ResolvedCallQuery>),
     NonCallable,
-}
-
-struct AssociatedReceiverRecovery {
-    receiver: arcweft_lang_hir::identity::TypeId,
-    separator: HirAssociatedSeparator,
-    result: TypeKind,
-}
-
-struct StagedCallCalleeChildren {
-    recovery: Option<AssociatedReceiverRecovery>,
-    function_value_origin: Option<PreparedFunctionValueOriginEvidence>,
-}
-
-fn terminal_call_constraint_failure(
-    owner: ExprId,
-    failure: CallAnalysisFailure,
-) -> AnalyzerExpressionError {
-    AnalyzerExpressionError::Call { owner, failure }
 }
 
 pub(super) fn terminal_lower_constraint_failure(
@@ -177,13 +154,6 @@ struct PreparedCandidateBatch {
     probes: Vec<PreparedCandidateOutcome>,
 }
 
-struct PreparedRecoveryCandidateBatch {
-    candidates: Vec<Arc<PreparedResolvedCallable>>,
-    primary_argument_count: Option<usize>,
-    primary_projection: PreparedCandidateSemanticProjection,
-    discarded_projections: Vec<PreparedCandidateSemanticProjection>,
-}
-
 /// Complete move-only semantic state produced by one candidate attempt.
 ///
 /// The outer candidate transaction owns staging performed around the lower
@@ -196,86 +166,26 @@ struct PreparedCandidateSemanticProjection {
     branch: constraints::AnalyzerCallSealedBranch,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PreparedCallMappingRejection {
-    authored_arguments: usize,
-}
-
-impl PreparedCallMappingRejection {
-    fn from_authored(arguments: &[HirCallArgument]) -> Self {
-        Self {
-            authored_arguments: arguments.len(),
-        }
-    }
-}
-
-enum PreparedCandidateRejection {
-    Mapping(PreparedCallMappingRejection),
-    Constraint,
-}
-
-enum PreparedCallInputAdmission {
-    Admitted(crate::callable::PreparedCallInputs),
-    Rejected(PreparedCandidateRejection),
-}
-
 enum PreparedCandidateRunOutcome {
     Accepted {
         transaction: RanCandidateTransaction,
         rank: AcceptedCandidateRank,
     },
-    Rejected {
-        candidate: Arc<PreparedResolvedCallable>,
-        evidence: PreparedCandidateRejection,
-        branch: constraints::AnalyzerCallSealedBranch,
-    },
+    Rejected,
 }
 
-enum PreparedChildCandidateRunOutcome {
-    Deferred {
-        candidate: Arc<PreparedResolvedCallable>,
-        pending: crate::types::constraints::PendingChildConstraint<
-            constraints::AnalyzerCallConstraintDomain,
-        >,
-        rank_seed: AcceptedCandidateRank,
-        recipe: PreparedCallCandidateRecipe,
-        descendants: Vec<PreparedCorrelatedCallRecipe>,
-    },
-    Rejected {
-        candidate: Arc<PreparedResolvedCallable>,
-        evidence: PreparedCandidateRejection,
-    },
+struct DeferredCandidate {
+    pending: crate::types::constraints::PendingChildConstraint<
+        constraints::AnalyzerCallConstraintDomain,
+    >,
+    rank_seed: AcceptedCandidateRank,
+    recipe: PreparedCallCandidateRecipe,
+    descendants: Vec<PreparedCorrelatedCallRecipe>,
 }
 
 enum PreparedCandidatePreparationOutcome {
-    Accepted {
-        transaction: RanCandidateTransaction,
-        rank: AcceptedCandidateRank,
-    },
-    Deferred {
-        candidate: Arc<PreparedResolvedCallable>,
-        pending: crate::types::constraints::PendingChildConstraint<
-            constraints::AnalyzerCallConstraintDomain,
-        >,
-        rank_seed: AcceptedCandidateRank,
-        recipe: PreparedCallCandidateRecipe,
-        descendants: Vec<PreparedCorrelatedCallRecipe>,
-    },
-    Rejected {
-        candidate: Arc<PreparedResolvedCallable>,
-        evidence: PreparedCandidateRejection,
-        branch: constraints::AnalyzerCallSealedBranch,
-    },
-}
-
-enum PreparedCallCandidateExecution {
-    Root(RanCandidateTransaction),
-    Deferred {
-        pending: crate::types::constraints::PendingChildConstraint<
-            constraints::AnalyzerCallConstraintDomain,
-        >,
-        descendants: Vec<PreparedCorrelatedCallRecipe>,
-    },
+    Complete(PreparedCandidateRunOutcome),
+    Deferred(Box<DeferredCandidate>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -303,7 +213,7 @@ pub(super) struct PreparedCorrelatedCallRecipe {
     inputs: crate::callable::PreparedCallInputs,
     source_preparation: constraints::AnalyzerCallApplicationSources,
     prerequisites: Vec<Arc<super::state::CandidateSemanticProjection>>,
-    considered: Box<[Arc<PreparedResolvedCallable>]>,
+    considered: Arc<[Arc<PreparedResolvedCallable>]>,
     function_value_origin: Option<Arc<PreparedFunctionValueOriginEvidence>>,
     dialogue_context: CharacterDialoguePatchContext,
     accounting: crate::callable::RetainedResolverWork,
@@ -434,12 +344,7 @@ enum PreparedCandidateOutcome {
         transaction: SealedAcceptedCandidate,
         rank: AcceptedCandidateRank,
     },
-    Rejected {
-        candidate: Arc<PreparedResolvedCallable>,
-        evidence: PreparedCandidateRejection,
-        projection: super::state::CandidateSemanticProjection,
-        branch: constraints::AnalyzerCallSealedBranch,
-    },
+    Rejected(super::state::CandidateSemanticProjection),
 }
 
 impl PreparedCandidateOutcome {
@@ -449,7 +354,7 @@ impl PreparedCandidateOutcome {
     ) -> Result<SealedAcceptedCandidate, AnalyzerExpressionError> {
         match self {
             Self::Accepted { transaction, .. } => Ok(transaction),
-            Self::Rejected { .. } => Err(AnalyzerExpressionError::Call {
+            Self::Rejected(_) => Err(AnalyzerExpressionError::Call {
                 owner,
                 failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
                     crate::callable::CallConstraintInvariant::UnexpectedRejectedSelection,
@@ -458,111 +363,14 @@ impl PreparedCandidateOutcome {
         }
     }
 
-    fn recovery_argument_count(&self) -> Option<usize> {
+    fn into_projection(self) -> PreparedCandidateSemanticProjection {
         match self {
-            Self::Rejected { evidence, .. } => match evidence {
-                PreparedCandidateRejection::Mapping(rejection) => {
-                    Some(rejection.authored_arguments)
-                }
-                PreparedCandidateRejection::Constraint => None,
+            Self::Accepted { transaction, .. } => transaction.into_recovery_projection(),
+            Self::Rejected(outer) => PreparedCandidateSemanticProjection {
+                outer,
+                branch: constraints::AnalyzerCallSealedBranch::Empty,
             },
-            Self::Accepted { .. } => None,
         }
-    }
-
-    fn into_recovery_parts(
-        self,
-    ) -> (
-        Arc<PreparedResolvedCallable>,
-        PreparedCandidateSemanticProjection,
-    ) {
-        match self {
-            Self::Accepted { transaction, .. } => {
-                let (ran, outer) = transaction.into_parts();
-                let (candidate, branch) = ran.into_recovery_parts();
-                (
-                    candidate,
-                    PreparedCandidateSemanticProjection { outer, branch },
-                )
-            }
-            Self::Rejected {
-                candidate,
-                projection,
-                branch,
-                ..
-            } => (
-                candidate,
-                PreparedCandidateSemanticProjection {
-                    outer: projection,
-                    branch,
-                },
-            ),
-        }
-    }
-}
-
-impl PreparedCandidateBatch {
-    fn into_recovery(
-        self,
-        owner: ExprId,
-        primary: usize,
-        retained: impl IntoIterator<Item = usize>,
-    ) -> Result<PreparedRecoveryCandidateBatch, AnalyzerExpressionError> {
-        let retained = retained.into_iter().collect::<Vec<_>>();
-        let retained_set = retained.iter().copied().collect::<BTreeSet<_>>();
-        if retained_set.len() != retained.len()
-            || !retained_set.contains(&primary)
-            || retained_set.iter().any(|index| *index >= self.probes.len())
-        {
-            return Err(AnalyzerExpressionError::Call {
-                owner,
-                failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                    crate::callable::CallConstraintInvariant::UnexpectedRejectedSelection,
-                )),
-            });
-        }
-        let mut by_index = Vec::with_capacity(self.probes.len());
-        let mut primary_argument_count = None;
-        let mut primary_projection = None;
-        let mut discarded_projections = Vec::new();
-        for (index, outcome) in self.probes.into_iter().enumerate() {
-            let argument_count = outcome.recovery_argument_count();
-            let (candidate, projection) = outcome.into_recovery_parts();
-            by_index.push(candidate);
-            if index == primary {
-                primary_argument_count = argument_count;
-                primary_projection = Some(projection);
-            } else {
-                discarded_projections.push(projection);
-            }
-        }
-        let mut candidates = Vec::with_capacity(retained.len());
-        candidates.push(Arc::clone(by_index.get(primary).ok_or_else(|| {
-            AnalyzerExpressionError::Call {
-                owner,
-                failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                    crate::callable::CallConstraintInvariant::UnexpectedRejectedSelection,
-                )),
-            }
-        })?));
-        for index in retained {
-            if index != primary {
-                candidates.push(Arc::clone(&by_index[index]));
-            }
-        }
-        Ok(PreparedRecoveryCandidateBatch {
-            candidates,
-            primary_argument_count,
-            primary_projection: primary_projection.ok_or_else(|| {
-                AnalyzerExpressionError::Call {
-                    owner,
-                    failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                        crate::callable::CallConstraintInvariant::UnexpectedRejectedSelection,
-                    )),
-                }
-            })?,
-            discarded_projections,
-        })
     }
 }
 
@@ -697,16 +505,6 @@ impl From<crate::callable::CallConstraintInvariant> for CharacterDialogueResolut
     fn from(error: crate::callable::CallConstraintInvariant) -> Self {
         Self::Constraint(error)
     }
-}
-
-struct RecoveryCall<'a> {
-    source: CallSource<'a>,
-    callee: CallCalleeClassificationFact,
-    candidates: Vec<Arc<PreparedResolvedCallable>>,
-    considered: Vec<Arc<PreparedResolvedCallable>>,
-    argument_count: usize,
-    work: ResolverWork,
-    ambiguous: bool,
 }
 
 pub(super) fn checked_character_dialogue_target(
@@ -947,19 +745,13 @@ impl Analyzer<'_, '_, '_> {
                 },
             ));
         }
-        let staged_callee = match self.stage_call_callee_children(
+        let function_value_origin = self.stage_call_callee_children(
             context,
             source.module,
             source.call,
             source.expectation,
             source.site,
-        ) {
-            Ok(recovery) => recovery,
-            Err(error) => return Err(error),
-        };
-        if let Some(recovery) = staged_callee.recovery {
-            return self.publish_associated_receiver_recovery(context, source, recovery, work);
-        }
+        )?;
         let dialogue_context = if dialogue_application_metadata.is_some() {
             CharacterDialoguePatchContext::ImmediateContentApplication
         } else {
@@ -971,7 +763,7 @@ impl Analyzer<'_, '_, '_> {
             work,
             argument_count,
             dialogue_context,
-            staged_callee.function_value_origin,
+            function_value_origin,
         ) {
             Ok(CallQueryResolution::Callable(resolution)) => *resolution,
             Ok(CallQueryResolution::NonCallable) => {
@@ -983,21 +775,13 @@ impl Analyzer<'_, '_, '_> {
         };
         resolution.dialogue_patch_admissions =
             self.prepare_character_dialogue_source_admission(source, &resolution)?;
-        let probes = match self.prepare_resolved_candidates(context, source, &mut resolution) {
-            Ok(probes) => probes,
-            Err(error) => {
-                return Err(error);
-            }
-        };
+        let probes = self.prepare_resolved_candidates(context, source, &mut resolution)?;
         match select_prepared_candidates(&probes.probes) {
             CandidateSelection::Selected(selected) => {
                 self.publish_selected_call(context, source, resolution, probes, selected)
             }
-            CandidateSelection::Ambiguous { primary, tied } => {
-                self.publish_ambiguous_call(context, source, resolution, probes, primary, tied)
-            }
-            CandidateSelection::Rejected { primary } => {
-                self.publish_rejected_call(context, source, resolution, probes, primary)
+            CandidateSelection::Recover(recovery) => {
+                self.publish_unselected_call(context, source, resolution, probes, recovery)
             }
         }
     }
@@ -1113,7 +897,7 @@ impl Analyzer<'_, '_, '_> {
                     )
                     .map_err(CandidateFactOperationFailure::from)?;
                 drop(candidate_context);
-                if prepared.0.is_some() != !prepared.1.is_empty() {
+                if prepared.0.is_some() == prepared.1.is_empty() {
                     return Err(CandidateFactOperationFailure::Expression(
                         AnalyzerExpressionError::Call {
                             owner,
@@ -1214,13 +998,8 @@ impl Analyzer<'_, '_, '_> {
                 },
             ));
         }
-        let staged_callee =
+        let function_value_origin =
             self.stage_call_callee_children(context, module, call, expectation, source.site)?;
-        if staged_callee.recovery.is_some() {
-            return Err(AnalyzerExpressionError::fatal(
-                FinalSemanticAnalysisError::CallResolutionFailed { owner },
-            ));
-        }
         let dialogue_context = CharacterDialoguePatchContext::ReusableValue;
         let mut resolution = match self.resolve_call_query(
             context,
@@ -1228,7 +1007,7 @@ impl Analyzer<'_, '_, '_> {
             work,
             argument_count,
             dialogue_context,
-            staged_callee.function_value_origin,
+            function_value_origin,
         )? {
             CallQueryResolution::Callable(resolution) => *resolution,
             CallQueryResolution::NonCallable => {
@@ -1324,9 +1103,7 @@ impl Analyzer<'_, '_, '_> {
                 dialogue_patch_admissions: &resolution.dialogue_patch_admissions,
                 compile_time_scalar_admissions: Box::new([]),
             };
-            let PreparedCallInputAdmission::Admitted(inputs) =
-                self.admit_candidate_inputs(&mut request)?
-            else {
+            let Some(inputs) = self.admit_candidate_inputs(&mut request)? else {
                 continue;
             };
             self.prepare_application_result_schema(
@@ -1345,92 +1122,89 @@ impl Analyzer<'_, '_, '_> {
                             source_context.work(),
                         )
                         .with_consumer(source_context.consumer());
-                        let result = this.prepare_child_candidate(
+                        let result = this.prepare_candidate_impl(
                             PreparedCandidateRequest {
                                 context: &candidate_context,
                                 ..request
                             },
                             inputs,
                             &mut resolution.work,
-                            parent_source,
+                            Some(parent_source),
                         );
                         drop(candidate_context);
-                        result
-                            .map(CandidateFactTransactionAction::Extract)
-                            .map_err(CandidateFactOperationFailure::from)
+                        match result? {
+                            PreparedCandidatePreparationOutcome::Deferred(child) => {
+                                Ok(CandidateFactTransactionAction::Extract(Some(child)))
+                            }
+                            PreparedCandidatePreparationOutcome::Complete(
+                                PreparedCandidateRunOutcome::Rejected,
+                            ) => {
+                                // A rejected child contributes neither a branch nor
+                                // diagnostics to the parent candidate. Restore it
+                                // without constructing a projection to discard.
+                                Ok(CandidateFactTransactionAction::Rollback(None))
+                            }
+                            PreparedCandidatePreparationOutcome::Complete(
+                                PreparedCandidateRunOutcome::Accepted { .. },
+                            ) => Err(AnalyzerExpressionError::fatal(
+                                FinalSemanticAnalysisError::CallResolutionFailed {
+                                    owner: source.owner,
+                                },
+                            )
+                            .into()),
+                        }
                     },
                 )?;
-            let (outcome, projection) = match prepared {
-                CandidateFactTransactionOutcome::Extracted { value, projection } => {
-                    (value, projection)
-                }
-                CandidateFactTransactionOutcome::Committed(_)
-                | CandidateFactTransactionOutcome::RolledBack { .. } => {
+            let (mut child, projection) = match prepared {
+                CandidateFactTransactionOutcome::Extracted {
+                    value: Some(child),
+                    projection,
+                } => (child, projection),
+                CandidateFactTransactionOutcome::RolledBack(None) => continue,
+                _ => {
                     return Err(AnalyzerExpressionError::fact(
-                        crate::final_analysis::CandidateFactTransactionViolation::UnrecoverableLedger,
+                        CandidateFactTransactionViolation::UnrecoverableLedger,
                     ));
                 }
             };
-            if let PreparedChildCandidateRunOutcome::Deferred {
-                candidate: selected,
-                pending: mut candidate_pending,
-                rank_seed,
-                recipe,
-                descendants,
-            } = outcome
+            let recipe = &child.recipe;
+            if !Arc::ptr_eq(&recipe.candidate, candidate)
+                || recipe.group != candidate_group
+                || recipe.inputs.candidate() != Some(candidate.id())
             {
-                if !Arc::ptr_eq(&recipe.candidate, &selected)
-                    || recipe.candidate.id() != selected.id()
-                    || recipe.candidate.schema().semantic_digest()
-                        != selected.schema().semantic_digest()
-                    || recipe.group != selected.call_group()
-                    || recipe.inputs.candidate() != Some(selected.id())
-                {
-                    return Err(AnalyzerExpressionError::Call {
-                        owner: source.owner,
-                        failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                            crate::callable::CallConstraintInvariant::MalformedMapperSeal,
-                        )),
-                    });
-                }
-                // Retain the child's reads at its original effect frontier.
-                // Its surviving paths can then demand a body in the parent scope.
-                let prepared = (|| {
-                    self.facts.retain_child_effect_reads(
-                        &projection,
-                        &mut candidate_pending,
+                return Err(AnalyzerExpressionError::Call {
+                    owner: source.owner,
+                    failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
+                        crate::callable::CallConstraintInvariant::MalformedMapperSeal,
+                    )),
+                });
+            }
+            // Retain the child's reads at its original effect frontier.
+            // Its surviving paths can then demand a body in the parent scope.
+            let prepared = (|| {
+                self.facts.retain_child_effect_reads(
+                    &projection,
+                    &mut child.pending,
+                    &mut source_context.work(),
+                )?;
+                if let Some(effect) = &recipe.result_effect {
+                    self.prepare_application_result_effects(
+                        source.site,
+                        &recipe.candidate,
+                        effect,
                         &mut source_context.work(),
-                    )?;
-                    if let Some(effect) = &recipe.result_effect {
-                        self.prepare_application_result_effects(
-                            source.site,
-                            &recipe.candidate,
-                            effect,
-                            &mut source_context.work(),
-                        )
-                        .map_err(AnalyzerExpressionError::fatal)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = prepared {
-                    self.facts
-                        .discard_candidate_projection(projection)
-                        .map_err(AnalyzerExpressionError::fact)?;
-                    return Err(error);
+                    )
+                    .map_err(AnalyzerExpressionError::fatal)?;
                 }
-                candidates.push((
-                    selected,
-                    candidate_pending,
-                    rank_seed,
-                    recipe,
-                    descendants,
-                    projection,
-                ));
-            } else {
+                Ok(())
+            })();
+            if let Err(error) = prepared {
                 self.facts
                     .discard_candidate_projection(projection)
                     .map_err(AnalyzerExpressionError::fact)?;
+                return Err(error);
             }
+            candidates.push((child, projection));
         }
         if candidates.is_empty() {
             return Ok((None, Vec::new()));
@@ -1446,9 +1220,18 @@ impl Analyzer<'_, '_, '_> {
                 constraints::AnalyzerCallConstraintDomain,
             >,
         > = None;
+        // All viable children of a call saw the same ordered overload set.
+        // Freeze it once, without copying every candidate for every branch.
+        let considered: Arc<[_]> = resolution.considered.into();
         let mut recipes = Vec::with_capacity(candidates.len());
-        for (candidate, candidate_pending, rank_seed, recipe, descendants, projection) in candidates
-        {
+        for (child, projection) in candidates {
+            let DeferredCandidate {
+                pending: candidate_pending,
+                rank_seed,
+                recipe,
+                descendants,
+            } = *child;
+            let candidate = recipe.candidate;
             let choice = constraints::AnalyzerNestedCallChoice::new(
                 source.owner,
                 source.site,
@@ -1475,7 +1258,7 @@ impl Analyzer<'_, '_, '_> {
                 inputs: recipe.inputs,
                 source_preparation: recipe.source_preparation,
                 prerequisites: vec![Arc::new(projection)],
-                considered: resolution.considered.clone().into_boxed_slice(),
+                considered: Arc::clone(&considered),
                 function_value_origin: function_value_origin.clone(),
                 dialogue_context: resolution.dialogue_context,
                 accounting: accounting.clone(),
@@ -1900,49 +1683,6 @@ impl Analyzer<'_, '_, '_> {
         })
     }
 
-    fn prepare_pipe_call_receiver(
-        &mut self,
-        context: &AnalyzerExpressionContext<'_>,
-        call: ExprId,
-    ) -> Result<Option<crate::callable::PreparedCallValueOperand>, AnalyzerExpressionError> {
-        loop {
-            let Some(pipe) = self.pipe_stack.last().filter(|pipe| pipe.right == call) else {
-                return Ok(None);
-            };
-            let invalid =
-                || AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner);
-            let topology = self
-                .topology
-                .module(pipe.owner.module())
-                .ok_or_else(invalid)?;
-            let region = topology
-                .expression_uses()
-                .pipe_left_region(pipe.owner)
-                .map_err(|_| invalid())?;
-            if region.has_placeholders().map_err(|_| invalid())? {
-                return Ok(None);
-            }
-            let left = pipe.left;
-            let declarations = self
-                .facts
-                .effect_declarations()
-                .map_err(AnalyzerExpressionError::fact)?;
-            let result = self
-                .source_type_preparation(context.work())
-                .and_then(|types| types.call_value_operand(left, &pipe.value, declarations.read()));
-            match result {
-                Ok(receiver) => return Ok(Some(receiver)),
-                Err(error) => {
-                    let Some(dependency) = error.effect_observation_dependency() else {
-                        return Err(AnalyzerExpressionError::fatal(error));
-                    };
-                    self.prepare_effect_body_dependency(left, dependency, &mut context.work())
-                        .map_err(AnalyzerExpressionError::fatal)?;
-                }
-            }
-        }
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "call-query resolution keeps preparation, charged resolver execution, and checked fact publication atomic"
@@ -1986,15 +1726,7 @@ impl Analyzer<'_, '_, '_> {
                     })
             })
             .map(|(statement, _)| statement);
-        let (
-            mut callee_inputs,
-            implicit_extension_receiver,
-            callee,
-            outcome,
-            function_value_origin,
-        ) = loop {
-            let implicit_extension_receiver =
-                self.prepare_pipe_call_receiver(context, source.owner)?;
+        let (callee_inputs, callee, outcome, function_value_origin) = loop {
             let prepared = {
                 let types = self
                     .source_type_preparation(context.work())
@@ -2105,7 +1837,6 @@ impl Analyzer<'_, '_, '_> {
                         .prepared_calls()
                         .map_err(AnalyzerExpressionError::fact)?,
                     limits: &self.catalogs.callable_limits,
-                    implicit_extension_receiver: implicit_extension_receiver.clone(),
                 },
                 &mut work,
             )
@@ -2117,13 +1848,7 @@ impl Analyzer<'_, '_, '_> {
             let callee = request.classification();
             let outcome = resolve_call_target(request);
             let function_value_origin = prepared.into_function_value_origin();
-            break (
-                callee_inputs,
-                implicit_extension_receiver,
-                callee,
-                outcome,
-                function_value_origin,
-            );
+            break (callee_inputs, callee, outcome, function_value_origin);
         };
         let (considered, current_group) = match outcome {
             ResolveCallOutcome::Resolved(ResolvedCallTarget::Candidates(candidates)) => {
@@ -2193,29 +1918,6 @@ impl Analyzer<'_, '_, '_> {
                 });
             }
         };
-        if let Some(receiver) = implicit_extension_receiver.as_ref() {
-            if considered.iter().all(|candidate| {
-                matches!(
-                    candidate.instantiation(),
-                    crate::callable::CallableInstantiation::Extension { .. }
-                )
-            }) {
-                callee_inputs = crate::callable::PreparedCallCalleeConstraintInputs::ValueReceiver(
-                    receiver.clone(),
-                );
-            } else if considered.iter().any(|candidate| {
-                matches!(
-                    candidate.instantiation(),
-                    crate::callable::CallableInstantiation::Extension { .. }
-                )
-            }) {
-                return Err(AnalyzerExpressionError::fatal(
-                    FinalSemanticAnalysisError::CallResolutionFailed {
-                        owner: source.owner,
-                    },
-                ));
-            }
-        }
         Ok(CallQueryResolution::Callable(Box::new(ResolvedCallQuery {
             callee,
             considered,
@@ -2227,63 +1929,6 @@ impl Analyzer<'_, '_, '_> {
             dialogue_context,
             dialogue_patch_admissions: Box::new([]),
         })))
-    }
-
-    fn publish_associated_receiver_recovery(
-        &mut self,
-        source_context: &AnalyzerExpressionContext<'_>,
-        source: CallSource<'_>,
-        recovery: AssociatedReceiverRecovery,
-        mut work: ResolverWork,
-    ) -> Result<PreparedResolvedExpression, AnalyzerExpressionError> {
-        self.run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
-            source_context.work(),
-            |this, expression_authority, transaction_authority| {
-                let context = source_context.child_candidate(expression_authority);
-                let arguments =
-                    this.stage_unselected_call_arguments(&context, source, &mut work)?;
-                let callee = CallCalleeClassificationFact::AssociatedType {
-                    receiver: recovery.receiver,
-                    separator: recovery.separator,
-                };
-                let callee_expression = this
-                    .stage_associated_receiver_recovery_expression(
-                        &context,
-                        source.module,
-                        source.call,
-                        &recovery.result,
-                    )
-                    .map_err(AnalyzerExpressionError::fatal)?;
-                let selected_expression_inventory =
-                    arcweft_lang_hir::project::HirSelectedCallExpressionInventory::new(
-                        arguments,
-                        callee_expression,
-                    );
-                let enclosing_callable = this
-                    .enclosing_ordinary_callable(source.module, source.owner)
-                    .map_err(AnalyzerExpressionError::fatal)?;
-                this.facts
-                    .insert_unselected_call(
-                        &transaction_authority,
-                        source.site,
-                        AnalyzerPreparedUnselectedCall {
-                            enclosing_callable,
-                            outcome: AnalyzerPreparedUnselectedOutcome::Missing {
-                                callee: Some(callee),
-                                kind: crate::callable::UnknownCallKind::AssociatedType,
-                            },
-                            accounting: work.call_accounting(),
-                            selected_expression_inventory,
-                        },
-                    )
-                    .map_err(AnalyzerExpressionError::fact)?;
-                Ok(CandidateFactTransactionAction::Commit(
-                    crate::final_analysis::prepared::PreparedResolvedExpression::unavailable_call(),
-                ))
-            },
-        )?
-        .into_committed()
-        .map_err(AnalyzerExpressionError::fact)
     }
 
     fn publish_non_callable_call(
@@ -2366,37 +2011,6 @@ impl Analyzer<'_, '_, '_> {
         Ok(arguments.into_boxed_slice())
     }
 
-    fn stage_associated_receiver_recovery_expression(
-        &mut self,
-        context: &AnalyzerExpressionContext<'_>,
-        module: &HirModule,
-        call: &HirCallInvocation,
-        receiver_type: &TypeKind,
-    ) -> Result<Option<ExprId>, FinalSemanticAnalysisError> {
-        let HirCallCallee::UnresolvedDot { value_receiver, .. } = call.callee() else {
-            return Ok(None);
-        };
-        module
-            .resolve_expr(*value_receiver)
-            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
-        if !self.facts.expressions().contains_key(value_receiver) {
-            let receiver_type =
-                self.retain_source_value_type(context, *value_receiver, receiver_type)?;
-            self.facts
-                .publish_new_expression(
-                    *value_receiver,
-                    crate::final_analysis::prepared::PreparedResolvedExpression::value(
-                        receiver_type,
-                        CheckedTypeSelection::Inferred,
-                        EffectSet::new(),
-                        CheckedExpressionResolution::Structural,
-                    ),
-                )
-                .map_err(|_| FinalSemanticAnalysisError::WrongPayloadFamily)?;
-        }
-        Ok(Some(*value_receiver))
-    }
-
     fn prepare_resolved_candidates(
         &mut self,
         source_context: &AnalyzerExpressionContext<'_>,
@@ -2475,16 +2089,7 @@ impl Analyzer<'_, '_, '_> {
                         &mut resolution.work,
                     );
                     drop(context);
-                    match probe? {
-                        PreparedCandidateRunOutcome::Accepted { transaction, rank } => {
-                            Ok(CandidateFactTransactionAction::Extract(
-                                PreparedCandidateRunOutcome::Accepted { transaction, rank },
-                            ))
-                        }
-                        rejected @ PreparedCandidateRunOutcome::Rejected { .. } => {
-                            Ok(CandidateFactTransactionAction::Extract(rejected))
-                        }
-                    }
+                    Ok(CandidateFactTransactionAction::Extract(probe?))
                 },
             )?;
             let probe = match probe {
@@ -2496,19 +2101,9 @@ impl Analyzer<'_, '_, '_> {
                     rank,
                 },
                 CandidateFactTransactionOutcome::Extracted {
-                    value:
-                        PreparedCandidateRunOutcome::Rejected {
-                            candidate,
-                            evidence,
-                            branch,
-                        },
+                    value: PreparedCandidateRunOutcome::Rejected,
                     projection,
-                } => PreparedCandidateOutcome::Rejected {
-                    candidate,
-                    evidence,
-                    projection,
-                    branch,
-                },
+                } => PreparedCandidateOutcome::Rejected(projection),
                 CandidateFactTransactionOutcome::Committed(_)
                 | CandidateFactTransactionOutcome::RolledBack { .. } => {
                     return Err(AnalyzerExpressionError::fact(
@@ -2633,7 +2228,7 @@ impl Analyzer<'_, '_, '_> {
                     PreparedCandidateRunOutcome::Accepted { transaction, rank } => {
                         Ok(CandidateFactTransactionAction::Extract((transaction, rank)))
                     }
-                    PreparedCandidateRunOutcome::Rejected { .. } => {
+                    PreparedCandidateRunOutcome::Rejected => {
                         Err(AnalyzerExpressionError::fatal(
                             FinalSemanticAnalysisError::CallResolutionFailed { owner },
                         )
@@ -2657,7 +2252,7 @@ impl Analyzer<'_, '_, '_> {
         let transaction = ran.into_prepared_application()?;
         let inventory = AnalyzerPreparedCandidateInventory::from_considered(
             transaction.candidate(),
-            considered,
+            &considered,
         )
         .map_err(|error| AnalyzerExpressionError::Call {
             owner,
@@ -2960,7 +2555,7 @@ impl Analyzer<'_, '_, '_> {
                         PreparedCandidateRunOutcome::Accepted { transaction, rank } => {
                             Ok(CandidateFactTransactionAction::Extract((transaction, rank)))
                         }
-                        PreparedCandidateRunOutcome::Rejected { .. } => {
+                        PreparedCandidateRunOutcome::Rejected => {
                             Err(AnalyzerExpressionError::rejected(owner).into())
                         }
                     }
@@ -2979,7 +2574,7 @@ impl Analyzer<'_, '_, '_> {
         let transaction = ran.into_prepared_application()?;
         let inventory = AnalyzerPreparedCandidateInventory::from_considered(
             transaction.candidate(),
-            vec![Arc::clone(&candidate)],
+            std::slice::from_ref(&candidate),
         )
         .map_err(|error| AnalyzerExpressionError::Call {
             owner,
@@ -3060,8 +2655,7 @@ impl Analyzer<'_, '_, '_> {
             .remove(selected_index)
             .into_accepted(source.owner)?;
         for discarded in batch.probes {
-            let (_, projection) = discarded.into_recovery_parts();
-            self.discard_candidate_semantic_projection(source.owner, projection)?;
+            self.discard_candidate_semantic_projection(source.owner, discarded.into_projection())?;
         }
         let (selected_ran, outer_projection) = selected_transaction.into_parts();
         let selected_transaction = selected_ran.into_prepared_application()?;
@@ -3140,7 +2734,7 @@ impl Analyzer<'_, '_, '_> {
             .unwrap_or(CheckedExpressionResolution::Call);
         let inventory = AnalyzerPreparedCandidateInventory::from_considered(
             selected_transaction.candidate(),
-            resolution.considered.clone(),
+            &resolution.considered,
         )
         .map_err(|error| {
             CandidateFactOperationFailure::Expression(AnalyzerExpressionError::Call {
@@ -3520,7 +3114,7 @@ impl Analyzer<'_, '_, '_> {
             .unwrap_or(CheckedExpressionResolution::Call);
         let inventory = AnalyzerPreparedCandidateInventory::from_considered(
             transaction.candidate(),
-            recipe.considered.to_vec(),
+            &recipe.considered,
         )
         .map_err(|error| {
             CandidateFactOperationFailure::Expression(AnalyzerExpressionError::Call {
@@ -3655,117 +3249,148 @@ impl Analyzer<'_, '_, '_> {
         Ok(())
     }
 
-    fn publish_ambiguous_call(
+    fn publish_unselected_call(
         &mut self,
         context: &AnalyzerExpressionContext<'_>,
         source: CallSource<'_>,
         resolution: ResolvedCallQuery,
-        batch: PreparedCandidateBatch,
-        primary: usize,
-        tied: Vec<usize>,
+        mut batch: PreparedCandidateBatch,
+        recovery: CandidateRecovery,
     ) -> Result<PreparedResolvedExpression, AnalyzerExpressionError> {
         let ResolvedCallQuery {
             callee,
+            callee_inputs,
             considered,
-            work,
+            mut work,
+            argument_count,
             ..
         } = resolution;
-        let outcome = self.run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
+        let callee = Some(callee);
+        let (primary, outcome) = match recovery {
+            CandidateRecovery::Ambiguous { primary, tied } => (
+                primary,
+                AnalyzerPreparedUnselectedOutcome::Ambiguous {
+                    callee,
+                    considered,
+                    tied,
+                },
+            ),
+            CandidateRecovery::Rejected => (
+                0,
+                AnalyzerPreparedUnselectedOutcome::Rejected {
+                    callee,
+                    candidates: considered,
+                },
+            ),
+        };
+        if primary >= batch.probes.len() {
+            return Err(AnalyzerExpressionError::Call {
+                owner: source.owner,
+                failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
+                    crate::callable::CallConstraintInvariant::UnexpectedRejectedSelection,
+                )),
+            });
+        }
+        let primary = batch.probes.remove(primary).into_projection();
+        self.run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
             context.work(),
             |this, _expression_authority, transaction_authority| {
-                let recovery = batch.into_recovery(source.owner, primary, tied)?;
+                for discarded in batch.probes {
+                    this.discard_candidate_semantic_projection(
+                        source.owner,
+                        discarded.into_projection(),
+                    )?;
+                }
                 this.apply_primary_recovery_projection(
                     context.work(),
                     &transaction_authority,
                     source.owner,
-                    recovery.primary_projection,
-                    recovery.discarded_projections,
+                    primary,
                 )?;
-                let argument_count = source.call.arguments().len();
-                if recovery
-                    .primary_argument_count
-                    .is_some_and(|count| count != argument_count)
-                {
-                    return Err(AnalyzerExpressionError::Call {
-                        owner: source.owner,
-                        failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                            crate::callable::CallConstraintInvariant::MalformedMapperSeal,
-                        )),
-                    });
-                }
-                this.publish_recovery_call(
-                    RecoveryCall {
-                        source,
-                        callee,
-                        candidates: recovery.candidates,
-                        considered,
-                        argument_count,
-                        work,
-                        ambiguous: true,
-                    },
-                    &transaction_authority,
-                )
-                .map(CandidateFactTransactionAction::Commit)
-                .map_err(AnalyzerExpressionError::fatal)
+                let callee = this
+                    .independent_call_operand(source, &callee_inputs)
+                    .map_err(AnalyzerExpressionError::fatal)?;
+                let arguments = source
+                    .call
+                    .arguments()
+                    .iter()
+                    .map(HirCallArgument::value)
+                    .collect();
+                let selected_expression_inventory =
+                    arcweft_lang_hir::project::HirSelectedCallExpressionInventory::new(
+                        arguments, callee,
+                    );
+                work.record_retained_argument_fact_publications(argument_count)
+                    .map_err(|_| {
+                        AnalyzerExpressionError::fatal(
+                            FinalSemanticAnalysisError::CallResolutionFailed {
+                                owner: source.owner,
+                            },
+                        )
+                    })?;
+                let enclosing_callable = this
+                    .enclosing_ordinary_callable(source.module, source.owner)
+                    .map_err(AnalyzerExpressionError::fatal)?;
+                this.facts
+                    .insert_unselected_call(
+                        &transaction_authority,
+                        source.site,
+                        AnalyzerPreparedUnselectedCall {
+                            enclosing_callable,
+                            outcome,
+                            accounting: work.call_accounting(),
+                            selected_expression_inventory,
+                        },
+                    )
+                    .map_err(AnalyzerExpressionError::fact)?;
+                Ok(CandidateFactTransactionAction::Commit(
+                    PreparedResolvedExpression::unavailable_call(),
+                ))
             },
-        )?;
-        outcome
-            .into_committed()
-            .map_err(AnalyzerExpressionError::fact)
+        )?
+        .into_committed()
+        .map_err(AnalyzerExpressionError::fact)
     }
 
-    fn publish_rejected_call(
-        &mut self,
-        context: &AnalyzerExpressionContext<'_>,
+    /// Callee preparation precedes every candidate transaction. Keep only the
+    /// value it independently checked, even when the outer invocation fails.
+    /// Static names and inferred method values belong to a selected candidate.
+    fn independent_call_operand(
+        &self,
         source: CallSource<'_>,
-        resolution: ResolvedCallQuery,
-        batch: PreparedCandidateBatch,
-        primary: usize,
-    ) -> Result<PreparedResolvedExpression, AnalyzerExpressionError> {
-        let retained = 0..batch.probes.len();
-        let outcome = self.run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
-            context.work(),
-            |this, _expression_authority, transaction_authority| {
-                let recovery = batch.into_recovery(source.owner, primary, retained)?;
-                this.apply_primary_recovery_projection(
-                    context.work(),
-                    &transaction_authority,
-                    source.owner,
-                    recovery.primary_projection,
-                    recovery.discarded_projections,
-                )?;
-                let argument_count = source.call.arguments().len();
-                if recovery
-                    .primary_argument_count
-                    .is_some_and(|count| count != argument_count)
-                {
-                    return Err(AnalyzerExpressionError::Call {
-                        owner: source.owner,
-                        failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                            crate::callable::CallConstraintInvariant::MalformedMapperSeal,
-                        )),
-                    });
-                }
-                let considered = resolution.considered;
-                this.publish_recovery_call(
-                    RecoveryCall {
-                        source,
-                        callee: resolution.callee,
-                        candidates: recovery.candidates,
-                        considered,
-                        argument_count,
-                        work: resolution.work,
-                        ambiguous: false,
-                    },
-                    &transaction_authority,
-                )
-                .map(CandidateFactTransactionAction::Commit)
-                .map_err(AnalyzerExpressionError::fatal)
-            },
-        )?;
-        outcome
-            .into_committed()
-            .map_err(AnalyzerExpressionError::fact)
+        inputs: &crate::callable::PreparedCallCalleeConstraintInputs,
+    ) -> Result<Option<ExprId>, FinalSemanticAnalysisError> {
+        use crate::callable::PreparedCallCalleeConstraintInputs as Inputs;
+        let invalid = || FinalSemanticAnalysisError::CallResolutionFailed {
+            owner: source.owner,
+        };
+        let (operand, original) = match inputs {
+            Inputs::FunctionValue(value) => (value.source(), value.original()),
+            Inputs::ValueReceiver(receiver) => (receiver.source(), receiver.original()),
+            Inputs::DialogueCallee => {
+                let value = source
+                    .call
+                    .callee()
+                    .value_expression()
+                    .ok_or_else(invalid)?;
+                return self
+                    .facts
+                    .expressions()
+                    .get(&value)
+                    .map(|_| Some(value))
+                    .ok_or_else(invalid);
+            }
+            Inputs::Free | Inputs::EnumConstructor | Inputs::AssociatedType { .. } => {
+                return Ok(None);
+            }
+            Inputs::StaticContentCallee(_) | Inputs::DialogueApplication | Inputs::NonCallable => {
+                return Err(invalid());
+            }
+        };
+        if !self.call_value_operand_is_current(operand, original) {
+            return Err(invalid());
+        }
+        Ok(Some(operand))
     }
 
     fn apply_primary_recovery_projection(
@@ -3774,11 +3399,7 @@ impl Analyzer<'_, '_, '_> {
         transaction_authority: &CandidateFactTransactionAuthority<'_>,
         owner: ExprId,
         primary: PreparedCandidateSemanticProjection,
-        discarded: Vec<PreparedCandidateSemanticProjection>,
     ) -> Result<(), AnalyzerExpressionError> {
-        for projection in discarded {
-            self.discard_candidate_semantic_projection(owner, projection)?;
-        }
         let PreparedCandidateSemanticProjection { outer, branch } = primary;
         let mut projections = vec![outer];
         if let constraints::AnalyzerCallSealedBranch::Materialized {
@@ -3875,76 +3496,6 @@ impl Analyzer<'_, '_, '_> {
         Ok(())
     }
 
-    fn publish_recovery_call(
-        &mut self,
-        recovery: RecoveryCall<'_>,
-        transaction_authority: &CandidateFactTransactionAuthority<'_>,
-    ) -> Result<PreparedResolvedExpression, FinalSemanticAnalysisError> {
-        let RecoveryCall {
-            source,
-            callee,
-            candidates,
-            considered,
-            argument_count,
-            mut work,
-            ambiguous,
-        } = recovery;
-        if candidates.is_empty() {
-            return Err(FinalSemanticAnalysisError::CallResolutionFailed {
-                owner: source.owner,
-            });
-        }
-        work.record_retained_argument_fact_publications(
-            u64::try_from(argument_count)
-                .map_err(|_| FinalSemanticAnalysisError::AccountingOverflow)?,
-        )
-        .map_err(|_| FinalSemanticAnalysisError::CallResolutionFailed {
-            owner: source.owner,
-        })?;
-        let tied = candidates
-            .iter()
-            .map(|candidate| candidate.id().clone())
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let outcome = if ambiguous {
-            AnalyzerPreparedUnselectedOutcome::Ambiguous {
-                callee: Some(callee),
-                considered,
-                tied,
-            }
-        } else {
-            AnalyzerPreparedUnselectedOutcome::Rejected {
-                callee: Some(callee),
-                candidates: considered,
-            }
-        };
-        let enclosing_callable = self.enclosing_ordinary_callable(source.module, source.owner)?;
-        let selected_expression_inventory =
-            arcweft_lang_hir::project::HirSelectedCallExpressionInventory::new(
-                source
-                    .call
-                    .arguments()
-                    .iter()
-                    .map(HirCallArgument::value)
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                source.call.callee().value_expression(),
-            );
-        self.facts
-            .insert_unselected_call(
-                transaction_authority,
-                source.site,
-                AnalyzerPreparedUnselectedCall {
-                    enclosing_callable,
-                    outcome,
-                    accounting: work.call_accounting(),
-                    selected_expression_inventory,
-                },
-            )
-            .map_err(FinalSemanticAnalysisError::from)?;
-        Ok(crate::final_analysis::prepared::PreparedResolvedExpression::unavailable_call())
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "callee child staging exhaustively follows the final-HIR callee variants and their typed owners"
@@ -3956,7 +3507,7 @@ impl Analyzer<'_, '_, '_> {
         call: &HirCallInvocation,
         expectation: &AnalyzerExpressionExpectation<'_>,
         site: crate::callable::CheckedCallSite,
-    ) -> Result<StagedCallCalleeChildren, AnalyzerExpressionError> {
+    ) -> Result<Option<PreparedFunctionValueOriginEvidence>, AnalyzerExpressionError> {
         let expected = expectation.contextual_shape();
         let owns_callee_expression_fact = site.owns_callee_expression_fact();
         let mut function_value_origin = None;
@@ -3965,7 +3516,10 @@ impl Analyzer<'_, '_, '_> {
                 let expression = module.resolve_expr(*value).map_err(|_| {
                     AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
                 })?;
-                if let HirExprKind::Select(select) = expression.kind() {
+                let implicit_callee=self.topology.module(value.module())
+                    .and_then(|module|module.expression_uses().row(*value))
+                    .is_some_and(|row|row.callable_boundary()==Some(arcweft_lang_hir::project::HirExpressionCallableBoundary::ImplicitCallee));
+                if !implicit_callee && let HirExprKind::Select(select) = expression.kind() {
                     self.evaluate_expression(context, select.target(), None)?;
                 } else if !matches!(expression.kind(), HirExprKind::Path(_)) {
                     if matches!(expression.kind(), HirExprKind::ShortVariant(_))
@@ -3980,7 +3534,7 @@ impl Analyzer<'_, '_, '_> {
                                 &template,
                             ),
                         )?;
-                    } else if matches!(expression.kind(), HirExprKind::Call(_)) {
+                    } else if implicit_callee || matches!(expression.kind(), HirExprKind::Call(_)) {
                         if let Some(parameters) =
                             self.contextual_application_parameter_types(context, module, call)?
                         {
@@ -4062,8 +3616,8 @@ impl Analyzer<'_, '_, '_> {
             HirCallCallee::UnresolvedDot {
                 value_receiver,
                 nominal_receiver,
-                separator,
                 member,
+                ..
             } => {
                 let expression = module.resolve_expr(*value_receiver).map_err(|_| {
                     AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
@@ -4237,34 +3791,13 @@ impl Analyzer<'_, '_, '_> {
                                         .map_err(AnalyzerExpressionError::fatal)?
                                         .is_none()
                                         {
-                                            let receiver = nominal_receiver
-                                            .type_id()
-                                            .ok_or(
-                                                FinalSemanticAnalysisError::CallResolutionFailed {
+                                            let receiver = nominal_receiver.type_id().ok_or_else(|| {
+                                                AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::CallResolutionFailed {
                                                     owner: *value_receiver,
-                                                },
-                                            )
-                                            .map_err(AnalyzerExpressionError::fatal)?;
-                                            match self
-                                            .resolve_associated_receiver_type(receiver)
-                                            .map_err(AnalyzerExpressionError::fatal)?
-                                        {
-                                            AssociatedReceiverTypeResolution::Complete(_) => {}
-                                            AssociatedReceiverTypeResolution::UnresolvedNominal => {
-                                            }
-                                            AssociatedReceiverTypeResolution::WrongArity(
-                                                result,
-                                            ) => {
-                                                return Ok(StagedCallCalleeChildren {
-                                                    recovery: Some(AssociatedReceiverRecovery {
-                                                        receiver,
-                                                        separator: *separator,
-                                                        result,
-                                                    }),
-                                                    function_value_origin: None,
-                                                });
-                                            }
-                                        }
+                                                })
+                                            })?;
+                                            self.prepare_dot_receiver_type(receiver)
+                                                .map_err(AnalyzerExpressionError::fatal)?;
                                         }
                                     }
                                 }
@@ -4273,50 +3806,23 @@ impl Analyzer<'_, '_, '_> {
                     }
                 }
             }
-            HirCallCallee::Associated {
-                receiver,
-                separator,
-                ..
-            } => {
-                let receiver = receiver
-                    .type_id()
-                    .ok_or(FinalSemanticAnalysisError::RecoveredOwner)
+            HirCallCallee::Associated { receiver, .. } => {
+                let receiver = receiver.type_id().ok_or_else(|| {
+                    AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::RecoveredOwner)
+                })?;
+                self.resolve_type(receiver, false)
                     .map_err(AnalyzerExpressionError::fatal)?;
-                match self
-                    .resolve_associated_receiver_type(receiver)
-                    .map_err(AnalyzerExpressionError::fatal)?
-                {
-                    AssociatedReceiverTypeResolution::Complete(_) => {}
-                    AssociatedReceiverTypeResolution::UnresolvedNominal => {
-                        return Err(AnalyzerExpressionError::fatal(
-                            FinalSemanticAnalysisError::TypeResolutionFailed { owner: receiver },
-                        ));
-                    }
-                    AssociatedReceiverTypeResolution::WrongArity(result) => {
-                        return Ok(StagedCallCalleeChildren {
-                            recovery: Some(AssociatedReceiverRecovery {
-                                receiver,
-                                separator: *separator,
-                                result,
-                            }),
-                            function_value_origin: None,
-                        });
-                    }
-                }
             }
         }
-        Ok(StagedCallCalleeChildren {
-            recovery: None,
-            function_value_origin,
-        })
+        Ok(function_value_origin)
     }
 
-    /// Bidirectional application checking can use types already owned by
-    /// lexical bindings or checked expressions. No argument is evaluated or
-    /// published early: source evaluation and candidate facts keep their
-    /// ordinary owners. Named/spread arguments require a selected schema.
+    /// A data-last invocation can constrain an earlier callback. For a
+    /// nested application, synthesize its result under a child transaction
+    /// so the outer selection receives a type, never the nested call's facts.
+    /// Named and spread arguments still require the selected schema.
     fn contextual_application_parameter_types(
-        &self,
+        &mut self,
         context: &AnalyzerExpressionContext<'_>,
         module: &HirModule,
         call: &HirCallInvocation,
@@ -4338,7 +3844,19 @@ impl Analyzer<'_, '_, '_> {
                 let expression = module.resolve_expr(owner).map_err(|_| {
                     AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::InvalidOwner)
                 })?;
-                if let HirExprKind::Path(path) = expression.kind()
+                if matches!(
+                    expression.kind(),
+                    HirExprKind::Placeholder(arcweft_lang_hir::expr::HirPlaceholderKind::PipeLeft)
+                ) {
+                    let Some((_, left)) = self
+                        .pipe_input(owner)
+                        .map_err(AnalyzerExpressionError::fatal)?
+                    else {
+                        return Ok(None);
+                    };
+                    self.cached_expression_fact(context, left)?
+                        .and_then(|fact| fact.value_type().cloned())
+                } else if let HirExprKind::Path(path) = expression.kind()
                     && let Some(path) = path.as_resolved()
                     && let Some(resolution) = self
                         .resolve_path_value(module, owner, expression.scope(), path)
@@ -4346,6 +3864,11 @@ impl Analyzer<'_, '_, '_> {
                 {
                     self.staged_value_resolution_type(context, &resolution, owner)
                         .map_err(AnalyzerExpressionError::fatal)?
+                } else if matches!(
+                    expression.kind(),
+                    HirExprKind::Call(_) | HirExprKind::Pipe(_)
+                ) {
+                    self.synthesize_application_input(context, owner)?
                 } else {
                     None
                 }
@@ -4359,6 +3882,33 @@ impl Analyzer<'_, '_, '_> {
             parameters.push(ty);
         }
         Ok(Some(parameters))
+    }
+
+    fn synthesize_application_input(
+        &mut self,
+        context: &AnalyzerExpressionContext<'_>,
+        owner: ExprId,
+    ) -> Result<Option<TypeKind<crate::types::PreparedEffects>>, AnalyzerExpressionError> {
+        let outcome = self.run_candidate_fact_transaction::<_, AnalyzerExpressionError>(
+            context.work(),
+            |this, authority, _| {
+                let probe = context.child_candidate(authority);
+                let hint = match this.evaluate_expression(&probe, owner, None) {
+                    Ok(fact) => fact.value_type().cloned(),
+                    // The selected formal may give the argument a context
+                    // that is unavailable during synthesis.
+                    Err(AnalyzerExpressionError::Rejected(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                Ok(CandidateFactTransactionAction::Rollback(hint))
+            },
+        )?;
+        match outcome {
+            CandidateFactTransactionOutcome::RolledBack(ty) => Ok(ty),
+            _ => Err(AnalyzerExpressionError::fact(
+                CandidateFactTransactionViolation::UnrecoverableLedger,
+            )),
+        }
     }
 
     fn stage_function_value_origin(
@@ -4481,12 +4031,7 @@ impl Analyzer<'_, '_, '_> {
                 expression,
                 fact,
                 |local| self.facts.locals().get(&local),
-                |child| {
-                    self.facts
-                        .expressions()
-                        .get(&child)
-                        .and_then(super::super::PreparedExpressionFact::local_place_source)
-                },
+                |child| self.facts.expressions().get(&child),
                 row.capture_access(),
             )
             .map_err(AnalyzerExpressionError::fatal)?;
@@ -4695,15 +4240,8 @@ impl Analyzer<'_, '_, '_> {
         work: &mut ResolverWork,
     ) -> Result<PreparedCandidateRunOutcome, AnalyzerExpressionError> {
         let owner = request.owner;
-        let inputs = match self.admit_candidate_inputs(&mut request)? {
-            PreparedCallInputAdmission::Admitted(inputs) => inputs,
-            PreparedCallInputAdmission::Rejected(evidence) => {
-                return Ok(PreparedCandidateRunOutcome::Rejected {
-                    candidate: request.candidate,
-                    evidence,
-                    branch: constraints::AnalyzerCallSealedBranch::Empty,
-                });
-            }
+        let Some(inputs) = self.admit_candidate_inputs(&mut request)? else {
+            return Ok(PreparedCandidateRunOutcome::Rejected);
         };
         self.prepare_application_result_schema(
             request.site,
@@ -4712,19 +4250,8 @@ impl Analyzer<'_, '_, '_> {
         )
         .map_err(AnalyzerExpressionError::fatal)?;
         match self.prepare_candidate_impl(request, inputs, work, None)? {
-            PreparedCandidatePreparationOutcome::Accepted { transaction, rank } => {
-                Ok(PreparedCandidateRunOutcome::Accepted { transaction, rank })
-            }
-            PreparedCandidatePreparationOutcome::Rejected {
-                candidate,
-                evidence,
-                branch,
-            } => Ok(PreparedCandidateRunOutcome::Rejected {
-                candidate,
-                evidence,
-                branch,
-            }),
-            PreparedCandidatePreparationOutcome::Deferred { .. } => {
+            PreparedCandidatePreparationOutcome::Complete(outcome) => Ok(outcome),
+            PreparedCandidatePreparationOutcome::Deferred(_) => {
                 Err(AnalyzerExpressionError::fatal(
                     FinalSemanticAnalysisError::CallResolutionFailed { owner },
                 ))
@@ -4776,54 +4303,12 @@ impl Analyzer<'_, '_, '_> {
         })
     }
 
-    fn prepare_child_candidate(
-        &mut self,
-        request: PreparedCandidateRequest<'_, '_>,
-        inputs: crate::callable::PreparedCallInputs,
-        work: &mut ResolverWork,
-        parent_source: &mut crate::callable::CandidateConstraintSourceContext<
-            '_,
-            '_,
-            constraints::AnalyzerCallConstraintDomain,
-        >,
-    ) -> Result<PreparedChildCandidateRunOutcome, AnalyzerExpressionError> {
-        let owner = request.owner;
-        match self.prepare_candidate_impl(request, inputs, work, Some(parent_source))? {
-            PreparedCandidatePreparationOutcome::Deferred {
-                candidate,
-                pending,
-                rank_seed,
-                recipe,
-                descendants,
-            } => Ok(PreparedChildCandidateRunOutcome::Deferred {
-                candidate,
-                pending,
-                rank_seed,
-                recipe,
-                descendants,
-            }),
-            PreparedCandidatePreparationOutcome::Rejected {
-                candidate,
-                evidence,
-                ..
-            } => Ok(PreparedChildCandidateRunOutcome::Rejected {
-                candidate,
-                evidence,
-            }),
-            PreparedCandidatePreparationOutcome::Accepted { .. } => {
-                Err(AnalyzerExpressionError::fatal(
-                    FinalSemanticAnalysisError::CallResolutionFailed { owner },
-                ))
-            }
-        }
-    }
-
     /// Admit authored and semantic inputs through the exact candidate mapper.
     /// This pass reads source annotations and never checks the callable body.
     fn admit_candidate_inputs(
         &self,
         request: &mut PreparedCandidateRequest<'_, '_>,
-    ) -> Result<PreparedCallInputAdmission, AnalyzerExpressionError> {
+    ) -> Result<Option<crate::callable::PreparedCallInputs>, AnalyzerExpressionError> {
         let module = request.module;
         let owner = request.owner;
         let site = request.site;
@@ -4854,11 +4339,7 @@ impl Analyzer<'_, '_, '_> {
         })? {
             PreparedAttachedContentAdmission::Accepted(operand) => operand,
             PreparedAttachedContentAdmission::Rejected => {
-                return Ok(PreparedCallInputAdmission::Rejected(
-                    PreparedCandidateRejection::Mapping(
-                        PreparedCallMappingRejection::from_authored(authored_arguments),
-                    ),
-                ));
+                return Ok(None);
             }
         };
         let mapping = if semantic_operands.is_empty() {
@@ -4870,11 +4351,7 @@ impl Analyzer<'_, '_, '_> {
                 authored_arguments,
                 implicit,
             ) else {
-                return Ok(PreparedCallInputAdmission::Rejected(
-                    PreparedCandidateRejection::Mapping(
-                        PreparedCallMappingRejection::from_authored(authored_arguments),
-                    ),
-                ));
+                return Ok(None);
             };
             mapping
                 .seal_dialogue_application_metadata(
@@ -4908,11 +4385,7 @@ impl Analyzer<'_, '_, '_> {
                 authored_arguments,
                 None,
             ) else {
-                return Ok(PreparedCallInputAdmission::Rejected(
-                    PreparedCandidateRejection::Mapping(
-                        PreparedCallMappingRejection::from_authored(authored_arguments),
-                    ),
-                ));
+                return Ok(None);
             };
             mapping
         } else {
@@ -4968,12 +4441,9 @@ impl Analyzer<'_, '_, '_> {
         let inputs =
             crate::callable::PreparedCallInputs::new(mapping, semantic_operands, attached_content)
                 .with_type_application(type_application);
-        if !inputs.validates_type_application(candidate) {
-            return Ok(PreparedCallInputAdmission::Rejected(
-                PreparedCandidateRejection::Constraint,
-            ));
-        }
-        Ok(PreparedCallInputAdmission::Admitted(inputs))
+        Ok(inputs
+            .validates_type_application(candidate)
+            .then_some(inputs))
     }
 
     fn prepare_candidate_impl(
@@ -4981,7 +4451,7 @@ impl Analyzer<'_, '_, '_> {
         request: PreparedCandidateRequest<'_, '_>,
         inputs: crate::callable::PreparedCallInputs,
         work: &mut ResolverWork,
-        mut parent_source: Option<
+        parent_source: Option<
             &mut crate::callable::CandidateConstraintSourceContext<
                 '_,
                 '_,
@@ -5006,7 +4476,7 @@ impl Analyzer<'_, '_, '_> {
             compile_time_scalar_admissions,
             ..
         } = request;
-        let mut rank = AcceptedCandidateRank {
+        let rank = AcceptedCandidateRank {
             exact_matches: 0,
             declared_exact_matches: 0,
             unchecked_or_open: inputs.unchecked_or_open_slots(),
@@ -5080,30 +4550,36 @@ impl Analyzer<'_, '_, '_> {
                 .map_err(AnalyzerExpressionError::fact)?
                 .read(),
         )?;
-        let child_recipe = parent_source.as_ref().map(|_| PreparedCallCandidateRecipe {
-            result_effect: output.result_effect().cloned(),
-            candidate: Arc::clone(&candidate),
-            group: current_group,
-            consumer,
-            callee_inputs,
-            inputs,
-            source_preparation: constraint_set.application_sources(owner),
-        });
-        let execution = match parent_source.as_deref_mut() {
-            Some(parent_source) => constraints::run_prepared_child_candidate(
-                self,
-                owner,
-                site,
-                context,
-                attempt.cloned(),
-                parent_source,
-                constraint_set,
-                output,
-            )
-            .map(|contribution| PreparedCallCandidateExecution::Deferred {
-                pending: contribution.pending,
-                descendants: contribution.descendants,
-            }),
+        let execution = match parent_source {
+            Some(parent_source) => {
+                let recipe = PreparedCallCandidateRecipe {
+                    result_effect: output.result_effect().cloned(),
+                    candidate: Arc::clone(&candidate),
+                    group: current_group,
+                    consumer,
+                    callee_inputs,
+                    inputs,
+                    source_preparation: constraint_set.application_sources(owner),
+                };
+                constraints::run_prepared_child_candidate(
+                    self,
+                    owner,
+                    site,
+                    context,
+                    attempt.cloned(),
+                    parent_source,
+                    constraint_set,
+                    output,
+                )
+                .map(|contribution| {
+                    PreparedCandidatePreparationOutcome::Deferred(Box::new(DeferredCandidate {
+                        pending: contribution.pending,
+                        rank_seed: rank,
+                        recipe,
+                        descendants: contribution.descendants,
+                    }))
+                })
+            }
             None => run_prepared_candidate(
                 self,
                 owner,
@@ -5114,9 +4590,13 @@ impl Analyzer<'_, '_, '_> {
                 constraint_set,
                 output,
             )
-            .map(PreparedCallCandidateExecution::Root),
+            .map(|transaction| {
+                PreparedCandidatePreparationOutcome::Complete(
+                    PreparedCandidateRunOutcome::Accepted { transaction, rank },
+                )
+            }),
         };
-        let execution = match execution {
+        let mut outcome = match execution {
             Ok(execution) => execution,
             Err(crate::types::constraints::TypeConstraintFailure::Rejected(error)) => {
                 if let crate::types::constraints::TypeConstraintCandidateFailure::SourceProjection(
@@ -5130,11 +4610,9 @@ impl Analyzer<'_, '_, '_> {
                         admission.mismatch_failure(rejected.actual().clone()),
                     ));
                 }
-                return Ok(PreparedCandidatePreparationOutcome::Rejected {
-                    candidate: Arc::clone(&candidate),
-                    evidence: PreparedCandidateRejection::Constraint,
-                    branch: constraints::AnalyzerCallSealedBranch::Empty,
-                });
+                return Ok(PreparedCandidatePreparationOutcome::Complete(
+                    PreparedCandidateRunOutcome::Rejected,
+                ));
             }
             Err(crate::types::constraints::TypeConstraintFailure::Abort(error)) => {
                 return Err(AnalyzerExpressionError::Abort(error));
@@ -5153,39 +4631,20 @@ impl Analyzer<'_, '_, '_> {
                 return Err(terminal_lower_constraint_failure(owner, failure));
             }
         };
-        match execution {
-            PreparedCallCandidateExecution::Root(transaction) => {
-                rank.exact_matches = rank
-                    .exact_matches
-                    .checked_add(transaction.exact_argument_matches())
-                    .ok_or(FinalSemanticAnalysisError::AccountingOverflow)
-                    .map_err(AnalyzerExpressionError::fatal)?;
-                rank.declared_exact_matches = transaction.declared_exact_argument_matches();
-                if transaction.exact_result_match() {
-                    rank.exact_matches = rank
-                        .exact_matches
-                        .checked_add(1)
-                        .ok_or(FinalSemanticAnalysisError::AccountingOverflow)
-                        .map_err(AnalyzerExpressionError::fatal)?;
-                }
-                Ok(PreparedCandidatePreparationOutcome::Accepted { transaction, rank })
-            }
-            PreparedCallCandidateExecution::Deferred {
-                pending,
-                descendants,
-            } => Ok(PreparedCandidatePreparationOutcome::Deferred {
-                candidate: Arc::clone(&candidate),
-                pending,
-                rank_seed: rank,
-                recipe: child_recipe.ok_or_else(|| AnalyzerExpressionError::Call {
-                    owner,
-                    failure: CallAnalysisFailure::Invariant(CallAnalysisInvariant::Constraint(
-                        crate::callable::CallConstraintInvariant::MalformedMapperSeal,
-                    )),
-                })?,
-                descendants,
-            }),
+        if let PreparedCandidatePreparationOutcome::Complete(
+            PreparedCandidateRunOutcome::Accepted { transaction, rank },
+        ) = &mut outcome
+        {
+            rank.exact_matches = rank
+                .exact_matches
+                .checked_add(transaction.exact_argument_matches())
+                .and_then(|n| n.checked_add(usize::from(transaction.exact_result_match())))
+                .ok_or_else(|| {
+                    AnalyzerExpressionError::fatal(FinalSemanticAnalysisError::AccountingOverflow)
+                })?;
+            rank.declared_exact_matches = transaction.declared_exact_argument_matches();
         }
+        Ok(outcome)
     }
 
     pub(super) fn evaluate_call_constraint_source(
@@ -5778,23 +5237,11 @@ fn scope_is_dialogue_line_plan(module: &HirModule, mut scope: ScopeId) -> bool {
 mod tests {
     use super::*;
 
-    fn test_owner() -> ExprId {
-        let fixture = crate::final_analysis::tests::fixture("fn caller() { 1; }\n", None);
-        fixture
-            .project
-            .analysis_view()
-            .expect("executable HIR")
-            .module(&arcweft_lang_syntax::ast::module_path::CanonicalModulePath::crate_root())
-            .expect("root module")
-            .expressions()
-            .next()
-            .map(|(owner, _)| owner)
-            .expect("expression owner")
-    }
+    use crate::final_analysis::tests::call_frame_owner;
 
     #[test]
     fn frame_close_failure_overrides_rejected_result() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let stack = super::super::expression_error::CallFrameStack::new(2).expect("frame stack");
         let outer = stack.enter(owner).expect("outer frame");
         let _inner = stack.enter(owner).expect("inner frame");
@@ -5817,7 +5264,7 @@ mod tests {
 
     #[test]
     fn inherited_noncanonical_failure_remains_a_terminal_invariant() {
-        let owner = test_owner();
+        let owner = call_frame_owner();
         let parameter = crate::types::GenericTypeParameterId::new(
             crate::types::GenericParameterOwnerId::Detached(
                 crate::types::DetachedGenericOwnerId::new(0),

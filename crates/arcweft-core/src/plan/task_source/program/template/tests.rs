@@ -131,9 +131,9 @@ fn original_with_other_child(other: bool) -> RuntimePlan {
             RuntimeNeedProducerTemplateSeed {
                 definition: crate::task::NeedProducerDefinition {
                     function: definition(marker),
-                    family: family,
+                    family,
                     contract: NeedProducerContractDigest::from_bytes([marker; 32]),
-                    plan: plan,
+                    plan,
                     producer_site: NeedProducerSiteDigest::from_bytes([marker; 32]),
                     handle_type: crate::task::TaskHandleType::Need {
                         payload: RuntimeTypeSemanticDigest::from_bytes(*payload.as_bytes()),
@@ -354,7 +354,7 @@ pub(in crate::plan::task_source) fn executable() -> AwbcProgram {
             cancel_scope: string("元scope"),
             policy: AwbcTaskPolicy::AlwaysStart,
             handle_type: crate::task::TaskHandleType::Need {
-                payload: AwbcTypeId(if index == 0 { 1 } else { 0 }),
+                payload: AwbcTypeId(u32::from(index == 0)),
             },
             execution: crate::awbc::schema::AwbcTaskPlanExecution::Host(
                 crate::awbc::schema::AwbcHostTaskPlan {

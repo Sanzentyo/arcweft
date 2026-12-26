@@ -1576,6 +1576,19 @@ impl RuntimeMathAccelerator {
         }
     }
 
+    fn record_scalar_call(&mut self) {
+        self.stats.scalar_calls += 1;
+        self.stats.last_backend = Some(RuntimeMathBackend::Scalar);
+    }
+
+    /// A format with only a reference kernel makes no automatic backend
+    /// selection. Its invocation still belongs in the detailed math report.
+    pub(super) fn record_reference_kernel(&mut self, inputs: usize) {
+        self.stats.last_auto_reason = None;
+        self.stats.bytes_borrowed += inputs;
+        self.record_scalar_call();
+    }
+
     fn matmul_scalar<T>(
         &mut self,
         lhs: &DenseMatrix<T>,
@@ -1584,8 +1597,7 @@ impl RuntimeMathAccelerator {
     where
         T: Copy + Default + AddAssign + Mul<Output = T>,
     {
-        self.stats.scalar_calls += 1;
-        self.stats.last_backend = Some(RuntimeMathBackend::Scalar);
+        self.record_scalar_call();
         lhs.matmul_scalar(rhs).map_err(Into::into)
     }
 
@@ -1597,8 +1609,7 @@ impl RuntimeMathAccelerator {
     where
         T: Copy + Add<Output = T>,
     {
-        self.stats.scalar_calls += 1;
-        self.stats.last_backend = Some(RuntimeMathBackend::Scalar);
+        self.record_scalar_call();
         lhs.add_scalar(rhs).map_err(Into::into)
     }
 
@@ -1610,8 +1621,7 @@ impl RuntimeMathAccelerator {
     where
         T: Copy + Add<Output = T>,
     {
-        self.stats.scalar_calls += 1;
-        self.stats.last_backend = Some(RuntimeMathBackend::Scalar);
+        self.record_scalar_call();
         lhs.add_scalar(rhs).map_err(Into::into)
     }
 
@@ -1621,8 +1631,7 @@ impl RuntimeMathAccelerator {
         rhs: &DenseMatrixF32,
         bias: &DenseTensorF32,
     ) -> Result<DenseMatrixF32, RuntimeMathAcceleratorError> {
-        self.stats.scalar_calls += 1;
-        self.stats.last_backend = Some(RuntimeMathBackend::Scalar);
+        self.record_scalar_call();
         let rows = lhs.rows();
         let shared = lhs.cols();
         let cols = rhs.cols();

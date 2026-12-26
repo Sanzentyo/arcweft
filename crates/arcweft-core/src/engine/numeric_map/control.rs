@@ -2,19 +2,19 @@
 //! The original ordinary body remains authoritative and is checked in full.
 
 use super::*;
-use crate::plan::RuntimeStandardMapControl;
-use crate::value::RuntimeStandardMapFamily as Family;
+use crate::plan::RuntimeTransformControl;
+use crate::value::RuntimeTransformKind as Family;
 
 fn project_body<'a>(
     plan: &RuntimePlan,
-    control: &'a RuntimeStandardMapControl,
+    control: &'a RuntimeTransformControl,
 ) -> Option<&'a RuntimePattern> {
     let intrinsic = match control.family() {
-        Family::Array => RuntimeIntrinsic::CoreArrayIntoIter,
-        Family::Vec => RuntimeIntrinsic::CoreVecIntoIter,
-        Family::Seq => RuntimeIntrinsic::CoreSeqIntoIter,
-        Family::Slice => RuntimeIntrinsic::CoreSliceIntoIter,
-        Family::Option | Family::Result => return None,
+        Family::ArrayMap => RuntimeIntrinsic::CoreArrayIntoIter,
+        Family::VecMap => RuntimeIntrinsic::CoreVecIntoIter,
+        Family::SeqMap => RuntimeIntrinsic::CoreSeqIntoIter,
+        Family::SliceMap => RuntimeIntrinsic::CoreSliceIntoIter,
+        Family::OptionMap | Family::ResultMap | Family::Filter => return None,
     };
     let [
         FlowOp::Let {
@@ -55,7 +55,7 @@ fn project_body<'a>(
         return None;
     }
     match control.family() {
-        Family::Array => {
+        Family::ArrayMap => {
             let [FlowOp::Let { pattern, expr }] = rest else {
                 return None;
             };
@@ -88,7 +88,7 @@ fn project_body<'a>(
             }
             Some(pattern)
         }
-        Family::Vec | Family::Seq | Family::Slice
+        Family::VecMap | Family::SeqMap | Family::SliceMap
             if rest.is_empty() && binder(accumulator) == Some(control.result()) =>
         {
             Some(accumulator)
@@ -119,7 +119,7 @@ impl Engine {
         self.fiber.frame.normalize_pending_source_ranges(&owner);
         let position = self.fiber.frame.pending_ops.front()?.position()?;
         let source_operation = position.source_operation(&owner)?;
-        let Some(FlowOp::StandardMap(control)) = source_operation.operation(&owner) else {
+        let Some(FlowOp::StandardTransform(control)) = source_operation.operation(&owner) else {
             return None;
         };
         let ops = self.active_flow_operations().collect::<Vec<_>>();
@@ -191,8 +191,8 @@ impl Engine {
         let source = control.source();
         let continuation = if sum.is_none() {
             match control.completion() {
-                crate::plan::RuntimeStandardMapCompletion::Collection => None,
-                crate::plan::RuntimeStandardMapCompletion::Sum { map_operations } => {
+                crate::plan::RuntimeTransformCompletion::Collection => None,
+                crate::plan::RuntimeTransformCompletion::Sum { map_operations } => {
                     let mut position = self
                         .original_body_range(
                             &source_operation,

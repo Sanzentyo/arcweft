@@ -399,12 +399,16 @@ fn line_sources_admit_cumulative_quota_edges_and_reject_every_truncated_frame() 
     trailing.push(0);
     assert!(matches!(
         PreparedRuntimeLineGroupSources::preflight(&trailing, bounds, &resources(), &mut meter()),
-        Err(Error::Trailing { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::Trailing { .. }
+        ))
     ));
     let mut output = Vec::new();
     assert!(matches!(
         encoded.append_to(&mut output),
-        Err(Error::OutputCapacity { .. })
+        Err(Error::Framing(
+            crate::plan::construction::source::SourceFramingError::OutputCapacity { .. }
+        ))
     ));
     assert!(output.is_empty());
 }

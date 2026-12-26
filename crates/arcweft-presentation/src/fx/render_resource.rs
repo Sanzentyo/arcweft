@@ -104,7 +104,7 @@ pub struct ResolvedFxResourceOutput {
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum FxRenderResourceError {
     #[error("duplicate Fx render resource `{resource}`")]
-    DuplicateResource { resource: String },
+    DuplicateResource { resource: FxResourceId },
     #[error("Fx renderer interface {actual:?} is not a shader-resource invocation")]
     WrongInterface { actual: FxRendererInterface },
     #[error("Fx shader invocation is missing resource property")]
@@ -114,9 +114,12 @@ pub enum FxRenderResourceError {
     #[error("Fx shader property `{property}` has the wrong closed value type")]
     InvalidProperty { property: String },
     #[error("Fx render resource `{resource}` is not present in the shared table")]
-    UnknownResource { resource: String },
+    UnknownResource { resource: FxResourceId },
     #[error("Fx render resource `{resource}` does not support phase {phase:?}")]
-    UnsupportedPhase { resource: String, phase: FxPhase },
+    UnsupportedPhase {
+        resource: FxResourceId,
+        phase: FxPhase,
+    },
     #[error("Fx render value `{property}` must be in the closed interval [0, 1]")]
     InvalidOpacity { property: String },
     #[error("Fx render value `{property}` must be finite and non-negative")]
@@ -126,6 +129,24 @@ pub enum FxRenderResourceError {
 }
 
 impl FxRenderResourceError {
+    /// Checked identity supplied to the renderer, when the failure concerns
+    /// a particular resource.
+    #[must_use]
+    pub const fn resource(&self) -> Option<&FxResourceId> {
+        match self {
+            Self::DuplicateResource { resource }
+            | Self::UnknownResource { resource }
+            | Self::UnsupportedPhase { resource, .. } => Some(resource),
+            Self::WrongInterface { .. }
+            | Self::MissingResource
+            | Self::DuplicateProperty { .. }
+            | Self::InvalidProperty { .. }
+            | Self::InvalidOpacity { .. }
+            | Self::InvalidNonNegative { .. }
+            | Self::InvalidDirection => None,
+        }
+    }
+
     /// Stable diagnostic category for this closed render-resource failure.
     pub const fn diagnostic_code(&self) -> FxDiagnosticCode {
         match self {
@@ -161,7 +182,7 @@ impl ResolvedFxMask {
     ) -> Result<Self, FxRenderResourceError> {
         if let Some(resource) = &operation.resource {
             return Err(FxRenderResourceError::UnknownResource {
-                resource: resource.as_str().to_owned(),
+                resource: resource.clone(),
             });
         }
         let coverage = opacity(operation.coverage.unwrap_or(FiniteF32::ONE), "coverage")?;
@@ -317,13 +338,17 @@ impl FxRenderResourceTable {
         resource: FxResourceId,
         program: FxRenderProgram,
     ) -> Result<(), FxRenderResourceError> {
-        if self.0.contains_key(&resource) {
-            return Err(FxRenderResourceError::DuplicateResource {
-                resource: resource.as_str().to_owned(),
-            });
+        match self.0.entry(resource) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(program);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(slot) => {
+                Err(FxRenderResourceError::DuplicateResource {
+                    resource: slot.key().clone(),
+                })
+            }
         }
-        self.0.insert(resource, program);
-        Ok(())
     }
 
     pub fn get(&self, resource: &FxResourceId) -> Option<FxRenderProgram> {
@@ -342,7 +367,7 @@ impl FxRenderResourceTable {
         let invocation = ShaderInvocation::from_operation(operation)?;
         let program = self.get(&invocation.resource).ok_or_else(|| {
             FxRenderResourceError::UnknownResource {
-                resource: invocation.resource.as_str().to_owned(),
+                resource: invocation.resource.clone(),
             }
         })?;
         program.resolve(&invocation, operation.phase)
@@ -421,7 +446,7 @@ fn resolve_displacement(
     invocation.require_uniform_schema(&["amplitude", "period", "phase", "direction", "seed"])?;
     if phase != FxPhase::PostProcess {
         return Err(FxRenderResourceError::UnsupportedPhase {
-            resource: invocation.resource.as_str().to_owned(),
+            resource: invocation.resource.clone(),
             phase,
         });
     }
@@ -464,7 +489,7 @@ fn resolve_sparkle(
     invocation.require_uniform_schema(&["amount", "phase", "seed"])?;
     if phase != FxPhase::PostProcess {
         return Err(FxRenderResourceError::UnsupportedPhase {
-            resource: invocation.resource.as_str().to_owned(),
+            resource: invocation.resource.clone(),
             phase,
         });
     }
@@ -519,7 +544,7 @@ fn resolve_glow(
     }
     if phase != FxPhase::OffscreenPass {
         return Err(FxRenderResourceError::UnsupportedPhase {
-            resource: invocation.resource.as_str().to_owned(),
+            resource: invocation.resource.clone(),
             phase,
         });
     }
@@ -568,7 +593,7 @@ fn resolve_tint(
     invocation.require_uniform_schema(&["amount", "color"])?;
     if phase != FxPhase::PostProcess {
         return Err(FxRenderResourceError::UnsupportedPhase {
-            resource: invocation.resource.as_str().to_owned(),
+            resource: invocation.resource.clone(),
             phase,
         });
     }
@@ -851,19 +876,11 @@ mod tests {
             uniforms: Vec::new(),
         };
 
-        assert_eq!(
-            FxRenderResourceTable::arcweft_builtins().resolve_shader(&operation),
-            Err(FxRenderResourceError::UnknownResource {
-                resource: "missing.shader".to_owned(),
-            })
-        );
-        assert_eq!(
-            FxRenderResourceError::UnknownResource {
-                resource: "missing.shader".to_owned(),
-            }
-            .diagnostic_code(),
-            FxDiagnosticCode::MissingProvider
-        );
+        let failure = FxRenderResourceTable::arcweft_builtins()
+            .resolve_shader(&operation)
+            .unwrap_err();
+        assert_eq!(failure.resource(), operation.resource.as_ref());
+        assert_eq!(failure.diagnostic_code(), FxDiagnosticCode::MissingProvider);
     }
 
     #[test]

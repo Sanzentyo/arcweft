@@ -603,6 +603,7 @@ fn stage_local_fx_time_reaches_dialogue_prepared_glyph_mask() {
 fn missing_typed_shader_is_a_typed_diagnostic() {
     let id =
         arcweft_presentation::fx::FxId::try_new("test", "dialogue.missing_shader").expect("Fx id");
+    let resource = FxResourceId::try_new("missing.shader").unwrap();
     let graph = FxGraph::try_new(vec![FxNode::Shader {
         fx: id.clone(),
         properties: vec![
@@ -613,9 +614,7 @@ fn missing_typed_shader_is_a_typed_diagnostic() {
             ),
             FxProperty::new(
                 FxPropertyId::Resource,
-                FxStaticValue::Resource(
-                    FxResourceId::try_new("missing.shader").expect("resource id"),
-                ),
+                FxStaticValue::Resource(resource.clone()),
             ),
             FxProperty::new(
                 FxPropertyId::Uniforms,
@@ -641,19 +640,22 @@ fn missing_typed_shader_is_a_typed_diagnostic() {
 
     let (item, _, diagnostics) = prepare(&frame, 0, false, true, &resolver);
 
+    assert!(!item.paint.glyphs.is_empty());
     assert!(
         item.paint
             .glyphs
             .iter()
             .all(|glyph| glyph.effects.is_empty())
     );
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == arcweft_presentation::fx::FxDiagnosticCode::MissingProvider
-                && diagnostic.message.contains("missing.shader")
-        }),
-        "{diagnostics:#?}"
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(
+        diagnostic.code,
+        arcweft_presentation::fx::FxDiagnosticCode::MissingProvider
     );
+    assert_eq!(diagnostic.context.definition.as_ref(), Some(&id));
+    assert_eq!(diagnostic.context.resource.as_ref(), Some(&resource));
 }
 
 fn prepare(
@@ -828,6 +830,7 @@ fn frame(nodes: Vec<RichTextNode>) -> LineDisplayFrame {
     .expect("dialogue template");
     let spec = DialogueContentSpec::try_new(
         RuntimeLineId::canonical("prepared.dialogue.test").expect("line id"),
+        arcweft_text_model::DialogueLineIdOrigin::ExplicitAbsolute,
         TextKey::try_new("text.prepared.dialogue.test").expect("text key"),
         &template,
         test_character_plan(),

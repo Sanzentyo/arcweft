@@ -16,10 +16,10 @@ mod execution;
 mod rich_text_factories;
 #[path = "callable_execution/string_operations.rs"]
 mod string_operations;
-use execution::{
-    assert_awbc_return, assert_native_return, bind_character_dialogue_schema,
-    execute_decoded_awbc_character_dialogue_calls, execute_native_character_dialogue_calls,
+use execution::driver::{
+    assert_decoded_awbc_exit, assert_native_exit, bind_character_dialogue_schema,
 };
+use execution::{assert_awbc_return, assert_native_return};
 
 #[test]
 fn proved_assertions_allow_native_and_decoded_awbc_flow_and_generic_function_execution() {
@@ -574,14 +574,13 @@ fn callback_effect_inference_works_for_complete_and_partial_function_values() {
             "let function = invoke; let tail = function(21i64); return tail(|value| { log.info(\"effectful\"); 21i64 }) + tail(|value| 21i64)",
         ),
     ];
-    let failures = cases.into_iter().filter_map(|(label, declaration, body)| {
-        let source = format!("entry cli @entry.main {{ goto @flow.main }}\n{declaration}\nflow main() -> i64 {{ {body} }}\n");
-        arcweft_compiler::source::compile_source(&source).err().map(|error| {
-            (label, error.project().stage().to_owned(), error.project().diagnostics().iter()
-                .map(|diagnostic| diagnostic.diagnostic().message().to_owned()).collect::<Vec<_>>())
-        })
-    }).collect::<Vec<_>>();
-    assert!(failures.is_empty(), "{failures:#?}");
+    for (label, declaration, body) in cases {
+        let source = format!(
+            "entry cli @entry.main {{ goto @flow.main }}\n{declaration}\nflow main() -> i64 {{ {body} }}\n"
+        );
+        arcweft_compiler::source::compile_source(&source)
+            .unwrap_or_else(|error| panic!("{label}: {error:#?}"));
+    }
 }
 
 callable_case!(
@@ -641,7 +640,7 @@ fn assert_awbc_return_after_public_cold_restore(
     let fresh = || {
         let decoded = AwbcProgram::decode_canonical(&bytes, AwbcDecodeBudget::default()).unwrap();
         ArcweftRuntimeExecutor::from_admitted_awbc_product_flow_invocation(
-            execution::admit_standalone_awbc(&Arc::new(decoded)),
+            execution::driver::admit_standalone_awbc(&Arc::new(decoded)),
             compiled
                 .plan
                 .clone()
@@ -846,14 +845,13 @@ fn inferred_return_rows_and_widened_local_callable_contracts_compile() {
             "let tail = bind(40i64); return tail(2i64)",
         ),
     ];
-    let failures = cases.into_iter().filter_map(|(label, declaration, body)| {
-        let source = format!("entry cli @entry.main {{ goto @flow.main }}\n{declaration}\nflow main() -> i64 {{ {body} }}\n");
-        arcweft_compiler::source::compile_source(&source).err().map(|error| {
-            (label, error.project().stage().to_owned(), error.project().diagnostics().iter()
-                .map(|diagnostic| diagnostic.diagnostic().message().to_owned()).collect::<Vec<_>>())
-        })
-    }).collect::<Vec<_>>();
-    assert!(failures.is_empty(), "{failures:#?}");
+    for (label, declaration, body) in cases {
+        let source = format!(
+            "entry cli @entry.main {{ goto @flow.main }}\n{declaration}\nflow main() -> i64 {{ {body} }}\n"
+        );
+        arcweft_compiler::source::compile_source(&source)
+            .unwrap_or_else(|error| panic!("{label}: {error:#?}"));
+    }
 }
 
 callable_case!(
@@ -916,6 +914,8 @@ mod presentation_frame;
 mod presentation_scalar_values;
 #[path = "callable_cases/presentation_view_values.rs"]
 mod presentation_view_values;
+#[path = "callable_cases/standard_filter.rs"]
+mod standard_filter;
 #[path = "callable_cases/standard_map_control.rs"]
 mod standard_map_control;
 #[path = "callable_cases/standard_map_program.rs"]
@@ -1265,8 +1265,8 @@ entry cli @entry.main { goto @flow.main }
 "#;
 
     let compiled = compile_source(SOURCE).expect("both Character branches compile");
-    let native = execute_native_character_dialogue_calls(&compiled);
-    let awbc = execute_decoded_awbc_character_dialogue_calls(&compiled);
+    let native = assert_native_exit(&compiled, arcweft_core::engine::FlowExit::Done);
+    let awbc = assert_decoded_awbc_exit(&compiled, None);
     assert_eq!(native, awbc, "native and decoded AWBC produce equal values");
 
     let alice = CharacterId::try_new("character.alice").unwrap();
@@ -2793,40 +2793,49 @@ flow main() -> i64 {
 );
 
 #[test]
-fn nested_places_reject_moved_ancestors_and_overlapping_mutation_loans() {
-    for (source, expected_message) in [
-        (
-            r#"struct Leaf { items: Vec<Content>, total: i64 }
+fn nested_assignment_rejects_a_moved_ancestor() {
+    use arcweft_lang_sema::final_analysis::{CheckedLocalUseError, FinalSemanticAnalysisError};
+    let error = compile_source(
+        r#"
+struct Leaf { items: Vec<Content>, total: i64 }
 struct Root { leaf: Leaf }
 fn invalid(root: Root) -> i64 { let moved = root.leaf; root.leaf.total = 42i64; 0i64 }
 flow main() -> i64 { return 0i64 }
 "#,
-            "unavailable",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.project().semantic_error(),
+            Some(FinalSemanticAnalysisError::LocalUse(
+                CheckedLocalUseError::Unavailable { .. }
+            ))
         ),
-        (
-            r#"struct Leaf { items: Vec<Content> }
+        "{error:?}"
+    );
+}
+
+#[test]
+fn nested_mutation_rejects_moving_the_borrowed_receiver_in_a_call_argument() {
+    use arcweft_lang_sema::final_analysis::{CheckedLocalUseError, FinalSemanticAnalysisError};
+    let error = compile_source(
+        r#"
+struct Leaf { items: Vec<Content> }
 struct Root { leaf: Leaf }
 fn invalid(root: Root, value: Content) { root.leaf.items.push({ let moved = root.leaf; value }) }
 flow main() -> i64 { return 0i64 }
 "#,
-            "borrowed receiver",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.project().semantic_error(),
+            Some(FinalSemanticAnalysisError::LocalUse(
+                CheckedLocalUseError::BorrowedReceiverInvalidation { .. }
+            ))
         ),
-    ] {
-        let error =
-            compile_source(source).expect_err("invalid ancestor availability or overlapping loan");
-        assert!(
-            error
-                .project()
-                .diagnostics()
-                .iter()
-                .any(|diagnostic| diagnostic
-                    .diagnostic()
-                    .code()
-                    .is_some_and(|code| code.as_str() == "sema.final_analysis")
-                    && diagnostic.diagnostic().message().contains(expected_message)),
-            "{error:?}"
-        );
-    }
+        "{error:?}"
+    );
 }
 
 callable_case!(

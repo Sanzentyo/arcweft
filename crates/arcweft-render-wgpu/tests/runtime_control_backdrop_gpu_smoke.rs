@@ -1,8 +1,12 @@
+#[path = "support/gpu.rs"]
+mod gpu;
+
 use arcweft_id::PublicId;
 use arcweft_interaction_model::presentation::{
     ImageObjectAlignment, ImageObjectFit, ImageObjectTransform,
 };
 use arcweft_presentation::hit::HitRect;
+use gpu::{capture_pixel, color_rgba};
 
 use arcweft_presentation::input::{InteractionTarget, ViewportPoint};
 use arcweft_presentation::semantic::SemanticRole;
@@ -16,31 +20,21 @@ use arcweft_render_wgpu::geometry::{
     SharedFramePlanContext,
 };
 
+use arcweft_render_wgpu::offscreen::CaptureRequest;
+
 const TEST_FONT: &[u8] = include_bytes!("../../../web/assets/noto-sans-jp-vf.ttf");
 
 fn prepare(
     scene: &RenderScene,
-) -> Result<
-    arcweft_render_wgpu::geometry::PreparedFrame,
-    arcweft_render_wgpu::geometry::FramePlanError,
-> {
+) -> Result<PreparedFrame, arcweft_render_wgpu::geometry::FramePlanError> {
     let mut planner = SharedFramePlanContext::new();
     planner.register_font_bytes(TEST_FONT.to_vec())?;
     planner.prepare(scene)
 }
-use arcweft_render_wgpu::offscreen::{
-    CaptureAttachment, CaptureRequest, SharedFrameCapture, SharedOffscreenCapture,
-};
-
 #[test]
 #[ignore = "requires a local wgpu adapter; exact PNG promotion remains pinned-only"]
 fn prepared_control_backdrop_blur_executes_shared_renderer_path() {
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for runtime backdrop smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture font registers");
@@ -66,9 +60,7 @@ fn prepared_control_backdrop_blur_executes_shared_renderer_path() {
 #[test]
 #[ignore = "requires a local wgpu adapter"]
 fn refraction_resamples_the_backdrop_rim_and_tracks_the_pointer() {
-    let mut capture =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-            .expect("refraction acceptance requires a wgpu adapter");
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture font registers");
@@ -81,10 +73,7 @@ fn refraction_resamples_the_backdrop_rim_and_tracks_the_pointer() {
     let baseline = render(&prepare(&scene).expect("baseline prepares"));
     scene.text_inputs[0] = backdrop_control(Some(RenderControlFilter::Refraction { amount: 0.0 }));
     let zero = render(&prepare(&scene).expect("zero refraction prepares"));
-    assert_eq!(
-        baseline.attachment_rgba(CaptureAttachment::Color),
-        zero.attachment_rgba(CaptureAttachment::Color)
-    );
+    assert_eq!(color_rgba(&baseline), color_rgba(&zero));
 
     scene.text_inputs[0] = backdrop_control(Some(RenderControlFilter::Refraction { amount: 1.0 }));
     let mut frame = prepare(&scene).expect("refraction prepares");
@@ -116,12 +105,7 @@ fn refraction_resamples_the_backdrop_rim_and_tracks_the_pointer() {
 #[test]
 #[ignore = "requires a local wgpu adapter; exact PNG promotion remains pinned-only"]
 fn prepared_control_foreground_filter_blur_executes_shared_renderer_path() {
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for runtime foreground filter smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture font registers");
@@ -147,12 +131,7 @@ fn prepared_control_foreground_filter_blur_executes_shared_renderer_path() {
 #[test]
 #[ignore = "requires a local wgpu adapter; exact PNG promotion remains pinned-only"]
 fn rounded_runtime_control_stroke_draws_straight_edges() {
-    let Ok(mut capture) =
-        pollster::block_on(SharedOffscreenCapture::new(wgpu::TextureFormat::Rgba8Unorm))
-    else {
-        eprintln!("no compatible wgpu adapter available for runtime stroke smoke");
-        return;
-    };
+    let mut capture = gpu::offscreen();
     capture
         .register_font_bytes(TEST_FONT.to_vec())
         .expect("capture font registers");
@@ -356,25 +335,4 @@ fn checker_rgba(width: u32, height: u32) -> Vec<u8> {
 
 fn target(value: &str) -> InteractionTarget {
     InteractionTarget::new(PublicId::try_new(value).unwrap())
-}
-
-fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
-    let offset = ((y * width + x) * 4) as usize;
-    [
-        rgba[offset],
-        rgba[offset + 1],
-        rgba[offset + 2],
-        rgba[offset + 3],
-    ]
-}
-
-fn capture_pixel(capture: &SharedFrameCapture, x: u32, y: u32) -> [u8; 4] {
-    pixel(
-        capture
-            .attachment_rgba(CaptureAttachment::Color)
-            .expect("whole-frame color attachment exists"),
-        capture.width,
-        x,
-        y,
-    )
 }

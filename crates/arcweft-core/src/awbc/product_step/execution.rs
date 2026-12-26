@@ -5,7 +5,6 @@ use crate::awbc::vm::{
     step_with_host_context,
 };
 use crate::pure::{RuntimeCallBackend, RuntimeCompactPureHelper, RuntimeExternalCallContext};
-use crate::step::{RuntimeStepInput, input_event_text_payload, input_event_trigger_name};
 use crate::value::RuntimeValue;
 use crate::{entry::RuntimeSchemaLimits, stream::StreamRuntimeId, task::RuntimeProgramOwner};
 
@@ -292,18 +291,4 @@ pub(super) fn stream_id_for(program: &AwbcProgram, stream: AwbcStreamPlanId) -> 
             StreamRuntimeId::canonical(&format!("awbc_stream_{}", stream.0))
                 .expect("generated AWBC stream ID is canonical")
         })
-}
-
-pub(super) fn input_choice_selection(input: &RuntimeStepInput) -> Option<(Option<&str>, &str)> {
-    input.input_events.iter().find_map(|event| {
-        let trigger = input_event_trigger_name(event)?;
-        let selection = input_event_text_payload(event)?;
-        match trigger {
-            "choice" | "select" => Some((None, selection)),
-            trigger => trigger
-                .strip_prefix("choice:")
-                .or_else(|| trigger.strip_prefix("select:"))
-                .map(|choice| (Some(choice), selection)),
-        }
-    })
 }

@@ -14,13 +14,14 @@ pub(crate) trait TaskDescriptorVisitor {
     fn blob(&mut self, bytes: &[u8], depth: usize) -> Result<(), RuntimeSchemaError>;
 }
 
-impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest, S> {
+impl<P, S> TaskSpec<P, super::TaskPlanSemanticDigest, S> {
     pub(crate) fn admit_retained(
         &self,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         self.admit_retained_with_handle(None, admission)
     }
@@ -32,6 +33,7 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         self.request.admit_source(admission)?;
         admission.admit_composite(P::admission_origin(), |owner, resources| {
@@ -54,6 +56,7 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
     ) -> Result<(), crate::value::AwbcRuntimeValueSnapshotError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         self.validate_outcome().map_err(|error| {
             crate::value::AwbcRuntimeValueSnapshotError::Message {
@@ -83,6 +86,7 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
     pub(super) fn validate_task_descriptor(&self) -> Result<(), super::TaskEnsureError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::snapshot(
             crate::entry::RuntimeSchemaLimits::engine_default(),
@@ -94,6 +98,7 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
     pub(super) fn validate_need_descriptor(&self) -> Result<(), RuntimeNeedHandleError>
     where
         P: crate::value::RuntimeStoredValue,
+        S: super::TaskExecutionSource,
     {
         let mut resources = crate::entry::schema::value_encoding::ValueResourceAdmission::snapshot(
             crate::entry::RuntimeSchemaLimits::engine_default(),
@@ -102,15 +107,16 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
         self.validate_descriptor_inputs(&mut resources, 0, P::borrowed_view)
             .map_err(|error| RuntimeNeedHandleError::Descriptor(Box::new(error)))
     }
-}
 
-impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest, S> {
     pub(crate) fn validate_descriptor_inputs(
         &self,
         resources: &mut crate::entry::schema::value_encoding::ValueResourceAdmission,
         depth: usize,
         view: impl Fn(&P) -> crate::value::RuntimeValueView<'_>,
-    ) -> Result<(), RuntimeSchemaError> {
+    ) -> Result<(), RuntimeSchemaError>
+    where
+        S: super::TaskExecutionSource,
+    {
         resources.validate_task_descriptor(self, depth)?;
         for value in self.request.payloads() {
             resources.validate_view(view(value), depth + 1, None)?;
@@ -121,7 +127,10 @@ impl<P, S: super::TaskExecutionSource> TaskSpec<P, super::TaskPlanSemanticDigest
         &self,
         visitor: &mut impl TaskDescriptorVisitor,
         depth: usize,
-    ) -> Result<(), RuntimeSchemaError> {
+    ) -> Result<(), RuntimeSchemaError>
+    where
+        S: super::TaskExecutionSource,
+    {
         visitor.node(depth)?;
         let next = depth + 1;
         visitor.fixed(&self.generation.get().to_le_bytes(), next)?;

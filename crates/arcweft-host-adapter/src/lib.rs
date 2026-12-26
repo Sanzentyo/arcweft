@@ -3,6 +3,8 @@
 //! This crate only owns typed policy and dispatch tables. Concrete I/O, GPU,
 //! network, or OS integration belongs in adapter crates or application hosts.
 
+mod arguments;
+pub use arguments::{HostCallArgs, HostCallArgumentError};
 mod system_info;
 pub use system_info::{HostSystemInfo, SystemInfoAdapter};
 
@@ -11,15 +13,15 @@ use arcweft_adapter_context::manifest::{
 };
 use arcweft_core::pattern::{
     RuntimeCheckedType, RuntimeSemanticTypeId, RuntimeSemanticTypeIdentityEncoder,
+    RuntimeSemanticTypeTag,
 };
 use arcweft_core::step::RuntimeHostCallMode;
 use arcweft_core::task::{
-    BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, NamedHostArg, Progress, TaskDispatchIdentity,
-    TaskPolicy, TaskPublicationRevision, TaskSpec,
+    BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, Progress, TaskDispatchIdentity, TaskPolicy,
+    TaskPublicationRevision, TaskSpec,
 };
 use arcweft_core::value::{
     RuntimeBundleAssetContext, RuntimePayload, RuntimeSignedIntWidth, RuntimeUnsignedIntWidth,
-    RuntimeValue,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -299,12 +301,6 @@ pub struct HostTaskMetrics {
     pub system_info_ops: usize,
     pub bytes_read: usize,
     pub bytes_written: usize,
-}
-
-/// Shared typed view over generic custom host-call payloads.
-pub struct HostCallArgs<'a> {
-    positional: &'a [RuntimePayload],
-    named: &'a [NamedHostArg<RuntimePayload>],
 }
 
 /// Host adapter registration error.
@@ -653,6 +649,9 @@ fn ensure_no_nested_need(ty: &AdapterTypeKind) -> Result<(), HostCallRuntimeType
         | AdapterTypeKind::U64
         | AdapterTypeKind::U128
         | AdapterTypeKind::USize
+        | AdapterTypeKind::F16
+        | AdapterTypeKind::BF16
+        | AdapterTypeKind::F128
         | AdapterTypeKind::F32
         | AdapterTypeKind::F64
         | AdapterTypeKind::DenseNumeric { .. }
@@ -704,8 +703,16 @@ fn encode_adapter_semantic_type(
             .encode_semantic_identity(encoder),
         AdapterTypeKind::USize => RuntimeCheckedType::Unsigned(RuntimeUnsignedIntWidth::USize)
             .encode_semantic_identity(encoder),
-        AdapterTypeKind::F32 => RuntimeCheckedType::F32.encode_semantic_identity(encoder),
-        AdapterTypeKind::F64 => RuntimeCheckedType::F64.encode_semantic_identity(encoder),
+        AdapterTypeKind::F16 => RuntimeCheckedType::Float(arcweft_core::value::FloatFormat::F16)
+            .encode_semantic_identity(encoder),
+        AdapterTypeKind::BF16 => RuntimeCheckedType::Float(arcweft_core::value::FloatFormat::BF16)
+            .encode_semantic_identity(encoder),
+        AdapterTypeKind::F128 => RuntimeCheckedType::Float(arcweft_core::value::FloatFormat::F128)
+            .encode_semantic_identity(encoder),
+        AdapterTypeKind::F32 => RuntimeCheckedType::Float(arcweft_core::value::FloatFormat::F32)
+            .encode_semantic_identity(encoder),
+        AdapterTypeKind::F64 => RuntimeCheckedType::Float(arcweft_core::value::FloatFormat::F64)
+            .encode_semantic_identity(encoder),
         AdapterTypeKind::DenseNumeric { ty } => {
             RuntimeCheckedType::DenseNumeric(*ty).encode_semantic_identity(encoder)
         }
@@ -713,28 +720,28 @@ fn encode_adapter_semantic_type(
         AdapterTypeKind::Char => RuntimeCheckedType::Char.encode_semantic_identity(encoder),
         AdapterTypeKind::Bytes => RuntimeCheckedType::Bytes.encode_semantic_identity(encoder),
         AdapterTypeKind::Vec { item } => {
-            encoder.write_tag(48);
+            encoder.write_tag(RuntimeSemanticTypeTag::Vec);
             encode_adapter_semantic_type(encoder, item);
         }
         AdapterTypeKind::Seq { item } => {
-            encoder.write_tag(51);
+            encoder.write_tag(RuntimeSemanticTypeTag::Seq);
             encode_adapter_semantic_type(encoder, item);
         }
         AdapterTypeKind::Need { item } => {
-            encoder.write_tag(54);
+            encoder.write_tag(RuntimeSemanticTypeTag::Need);
             encode_adapter_semantic_type(encoder, item);
         }
         AdapterTypeKind::Result { ok, error } => {
-            encoder.write_tag(57);
+            encoder.write_tag(RuntimeSemanticTypeTag::Result);
             encode_adapter_semantic_type(encoder, ok);
             encode_adapter_semantic_type(encoder, error);
         }
         AdapterTypeKind::Option { item } => {
-            encoder.write_tag(58);
+            encoder.write_tag(RuntimeSemanticTypeTag::Option);
             encode_adapter_semantic_type(encoder, item);
         }
         AdapterTypeKind::Nominal { nominal } => {
-            encoder.write_tag(65);
+            encoder.write_tag(RuntimeSemanticTypeTag::AcceptedNominal);
             match nominal.owner() {
                 AdapterNominalOwner::Standard => encoder.write_u8(0),
                 AdapterNominalOwner::Environment { owner } => {
@@ -757,7 +764,7 @@ fn encode_adapter_semantic_type(
             }
         }
         AdapterTypeKind::Tuple { items } => {
-            encoder.write_tag(75);
+            encoder.write_tag(RuntimeSemanticTypeTag::Tuple);
             encoder.write_len(items.len());
             for item in items {
                 encode_adapter_semantic_type(encoder, item);
@@ -817,172 +824,6 @@ impl HostAdapterRegistryBuilder {
     }
 }
 
-impl<'a> HostCallArgs<'a> {
-    pub fn new(
-        positional: &'a [RuntimePayload],
-        named: &'a [NamedHostArg<RuntimePayload>],
-    ) -> Self {
-        Self { positional, named }
-    }
-
-    pub fn from_custom_request(request: &'a HostTaskRequest) -> Option<Self> {
-        let HostTaskRequest::Custom {
-            args, named_args, ..
-        } = request
-        else {
-            return None;
-        };
-        Some(Self::new(args, named_args))
-    }
-
-    pub fn expect_len(&self, len: usize) -> Result<(), String> {
-        if self.positional.len() == len {
-            Ok(())
-        } else {
-            Err(format!(
-                "expected {len} positional host-call arguments, got {}",
-                self.positional.len()
-            ))
-        }
-    }
-
-    /// Reads one required positional-or-named parameter, rejecting extra arguments.
-    pub fn single(&self, name: &str) -> Result<&'a RuntimeValue, String> {
-        match (self.positional, self.named) {
-            ([value], []) => Ok(value.value()),
-            ([], [argument]) if argument.name == name => Ok(argument.value.value()),
-            _ => Err(format!(
-                "expected exactly one positional argument or named `{name}` argument"
-            )),
-        }
-    }
-
-    pub fn string(&self, index: usize) -> Result<String, String> {
-        match self.positional.get(index).map(|payload| &payload.0) {
-            Some(RuntimeValue::String(value)) => Ok(value.clone()),
-            Some(value) => Err(format!(
-                "host-call argument #{index} must be String, got {}",
-                runtime_value_kind(value)
-            )),
-            None => Err(format!("missing positional host-call argument #{index}")),
-        }
-    }
-
-    pub fn bool(&self, index: usize) -> Result<bool, String> {
-        match self.positional.get(index).map(|payload| &payload.0) {
-            Some(RuntimeValue::Bool(value)) => Ok(*value),
-            Some(value) => Err(format!(
-                "host-call argument #{index} must be Bool, got {}",
-                runtime_value_kind(value)
-            )),
-            None => Err(format!("missing positional host-call argument #{index}")),
-        }
-    }
-
-    pub fn i32(&self, index: usize) -> Result<i32, String> {
-        match self.positional.get(index).map(|payload| &payload.0) {
-            Some(RuntimeValue::Int(value)) => value
-                .try_into_i32()
-                .ok_or_else(|| format!("host-call argument #{index} is outside the i32 range")),
-            Some(value) => Err(format!(
-                "host-call argument #{index} must be i32, got {}",
-                runtime_value_kind(value)
-            )),
-            None => Err(format!("missing positional host-call argument #{index}")),
-        }
-    }
-
-    pub fn u32(&self, index: usize) -> Result<u32, String> {
-        match self.positional.get(index).map(|payload| &payload.0) {
-            Some(RuntimeValue::UInt(value)) => value
-                .try_into_u32()
-                .ok_or_else(|| format!("host-call argument #{index} is outside the u32 range")),
-            Some(RuntimeValue::Int(value)) => value
-                .try_into_i64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| format!("host-call argument #{index} is outside the u32 range")),
-            Some(value) => Err(format!(
-                "host-call argument #{index} must be u32, got {}",
-                runtime_value_kind(value)
-            )),
-            None => Err(format!("missing positional host-call argument #{index}")),
-        }
-    }
-
-    pub fn variant(&self, index: usize) -> Result<HostCallVariantArg<'a>, String> {
-        match self.positional.get(index).map(|payload| &payload.0) {
-            Some(RuntimeValue::Variant(variant)) => Ok(HostCallVariantArg {
-                owner: variant.owner(),
-                ordinal: variant.ordinal(),
-                name: variant.name(),
-                payload: variant.payload(),
-            }),
-            Some(value) => Err(format!(
-                "host-call argument #{index} must be Variant, got {}",
-                runtime_value_kind(value)
-            )),
-            None => Err(format!("missing positional host-call argument #{index}")),
-        }
-    }
-
-    pub fn named_string(&self, name: &str) -> Result<Option<String>, String> {
-        self.named
-            .iter()
-            .find(|arg| arg.name == name)
-            .map(|arg| match &arg.value.0 {
-                RuntimeValue::String(value) => Ok(value.clone()),
-                value => Err(format!(
-                    "host-call argument `{name}` must be String, got {}",
-                    runtime_value_kind(value)
-                )),
-            })
-            .transpose()
-    }
-}
-
-/// Borrowed enum-like variant argument decoded from a host-call payload.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HostCallVariantArg<'a> {
-    pub owner: &'a arcweft_core::pattern::RuntimeVariantIdentity,
-    pub ordinal: u32,
-    pub name: &'a str,
-    pub payload: Option<&'a RuntimeValue>,
-}
-
-fn runtime_value_kind(value: &RuntimeValue) -> &'static str {
-    match value {
-        RuntimeValue::Unit => "Unit",
-        RuntimeValue::Bool(_) => "Bool",
-        RuntimeValue::Int(_) => "Int",
-        RuntimeValue::UInt(_) => "UInt",
-        RuntimeValue::F32(_) => "F32",
-        RuntimeValue::F64(_) => "F64",
-        RuntimeValue::MatrixF32(_) => "MatrixF32",
-        RuntimeValue::MatrixF64(_) => "MatrixF64",
-        RuntimeValue::TensorF32(_) => "TensorF32",
-        RuntimeValue::TensorF64(_) => "TensorF64",
-        RuntimeValue::String(_) => "String",
-        RuntimeValue::Color(_) => "Color",
-        RuntimeValue::NeedHandle(_) => "Need",
-        RuntimeValue::Char(_) => "Char",
-        RuntimeValue::Duration(_) => "Duration",
-        RuntimeValue::Progress(_) => "Progress",
-        RuntimeValue::Range(_) => "Range",
-        RuntimeValue::EntityRef(_) => "Ref",
-        RuntimeValue::Tuple(_) => "Tuple",
-        RuntimeValue::Seq(_) => "Seq",
-        RuntimeValue::Record(_) => "Record",
-        RuntimeValue::NominalRecord(_) => "NominalRecord",
-        RuntimeValue::Opaque(_) => "Opaque",
-        RuntimeValue::PresentationResource(_) => "PresentationResource",
-        RuntimeValue::Agent(value) => value.label(),
-        RuntimeValue::Reduction(_) => "Reduction",
-        RuntimeValue::Callable(_) => "Function",
-        RuntimeValue::Variant(_) => "Variant",
-        RuntimeValue::Iterator(_) => "Iterator",
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -1011,6 +852,7 @@ mod tests {
     use arcweft_core::task::{
         CancelScopeId, HostTaskRequest, TaskClass, TaskOutcomeContract, TaskPolicy, TaskPriority,
     };
+    use arcweft_core::value::RuntimeValue;
 
     #[derive(Debug)]
     struct StaticAdapter {
@@ -1126,90 +968,6 @@ mod tests {
             HostAdapterError::MissingHostCallImplementations {
                 host_call_ids: vec!["fixture.first".to_owned(), "fixture.second".to_owned()]
             }
-        );
-    }
-
-    #[test]
-    fn custom_host_call_args_preserve_positional_and_named_payloads() {
-        let request = HostTaskRequest::custom_with_named_args(
-            "fixture",
-            "op",
-            [RuntimePayload::from("title")],
-            [("mode".to_owned(), RuntimePayload::from("fullscreen"))],
-        );
-        let args = HostCallArgs::from_custom_request(&request).expect("custom args");
-
-        assert_eq!(args.string(0).expect("positional string"), "title");
-        assert_eq!(
-            args.named_string("mode").expect("named string"),
-            Some("fullscreen".to_owned())
-        );
-        assert_eq!(args.named_string("missing").expect("missing named"), None);
-    }
-
-    #[test]
-    fn custom_host_call_args_decode_variant_payloads() {
-        use arcweft_core::entry::{
-            RuntimeNominalDeclarationId, RuntimeNominalSchemaBody, RuntimeNominalSchemaCase,
-            RuntimeNominalSchemaDefinition, RuntimeNominalSchemaGraph,
-            RuntimeNominalSchemaIdentity, RuntimeNominalTypeId, RuntimeSchemaLimits,
-        };
-        let semantic = arcweft_core::pattern::RuntimeSemanticTypeId::from_bytes([7; 32]);
-        let graph = RuntimeNominalSchemaGraph::try_new(
-            vec![RuntimeNominalSchemaDefinition::new(
-                RuntimeNominalDeclarationId::from_bytes(*semantic.as_bytes()),
-                RuntimeNominalSchemaIdentity::new(
-                    RuntimeNominalTypeId::try_new("WindowMode").unwrap(),
-                    semantic,
-                ),
-                vec![],
-                RuntimeNominalSchemaBody::Variant {
-                    cases: [
-                        "Normal",
-                        "Minimized",
-                        "Maximized",
-                        "BorderlessFullscreen",
-                        "Fullscreen",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ordinal, name)| {
-                        RuntimeNominalSchemaCase::new(
-                            u32::try_from(ordinal).unwrap(),
-                            name.to_owned(),
-                            None,
-                        )
-                    })
-                    .collect(),
-                },
-            )],
-            RuntimeSchemaLimits::engine_default(),
-        )
-        .unwrap();
-        let value = graph
-            .try_variant_value(semantic, 4, None, RuntimeSchemaLimits::engine_default())
-            .unwrap();
-        let RuntimeValue::Variant(variant) = &value else {
-            unreachable!()
-        };
-        let owner = variant.owner().clone();
-        let request = HostTaskRequest::custom("fixture", "op", [RuntimePayload(value)]);
-        let args = HostCallArgs::from_custom_request(&request).expect("custom args");
-        let variant = args.variant(0).expect("variant arg");
-
-        assert_eq!(
-            variant,
-            HostCallVariantArg {
-                owner: &owner,
-                ordinal: 4,
-                name: "Fullscreen",
-                payload: None,
-            }
-        );
-        assert!(
-            args.string(0)
-                .expect_err("variant is not string")
-                .contains("Variant")
         );
     }
 

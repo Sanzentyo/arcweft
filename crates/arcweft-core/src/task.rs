@@ -1,4 +1,5 @@
 use crate::pattern::{RuntimeCheckedType, RuntimeSemanticTypeId};
+use crate::value::AwbcRuntimeValueSnapshotError;
 use crate::value::{RuntimeExpr, RuntimePayload, RuntimeValue};
 use arcweft_need::Need;
 pub use arcweft_need::Progress;
@@ -55,11 +56,13 @@ mod need_handle;
 pub use handle_type::TaskHandleType;
 mod specification;
 pub use need_handle::{RuntimeNeedHandle, RuntimeNeedHandleError, RuntimeNeedHandleSaveSnapshot};
+#[cfg(test)]
 pub(crate) use specification::{NeedProducerAssertionError, NeedProducerAssertionField};
+
 pub use specification::{NeedProducerInstance, TaskHandle, TaskSpec};
 mod journal;
-pub(crate) use journal::TaskAdmissionUndo;
 pub use journal::{TaskAdmissionJournal, TaskSubmission};
+pub(crate) use journal::{TaskAdmissionTransaction, TaskAdmissionUndo};
 mod snapshot;
 pub(crate) use snapshot::{TaskSnapshotSource, TaskSourceRestore};
 pub use snapshot::{TaskSpecSaveSnapshot, TaskSubmissionSaveSnapshot};
@@ -348,6 +351,51 @@ impl TaskPublicationCursor {
         Some(self.cmp(&other))
     }
 }
+
+/// Public identity and scheduling information for a submitted task.
+/// Payloads and continuation authority remain with the executor.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRequestReport {
+    pub task_id: TaskId,
+    pub task_key: TaskKey,
+    pub class: TaskClass,
+    pub execution: TaskExecutionKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+}
+
+impl From<&TaskSubmission> for TaskRequestReport {
+    fn from(task: &TaskSubmission) -> Self {
+        let spec = task.spec();
+        Self {
+            task_id: task.task_id(),
+            task_key: task.task_key(),
+            class: spec.class.clone(),
+            execution: spec.request.kind(),
+            operation: spec.request.as_host().map(HostTaskRequest::host_call_id),
+        }
+    }
+}
+
+/// A payload-free observation of a normalized task publication.
+/// This is not an ingress token and cannot authorize a completion.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDelivery {
+    pub task_id: TaskId,
+    pub cursor: TaskPublicationCursor,
+}
+
+impl<P> From<&TaskEvent<P>> for TaskDelivery {
+    fn from(event: &TaskEvent<P>) -> Self {
+        Self {
+            task_id: event.correlation.task_id,
+            cursor: event.cursor,
+        }
+    }
+}
+
 /// One producer-owned, in-memory state publication for a typed `Need<T>`.
 ///
 /// This boundary deliberately does not add a `RuntimeValue` or AWBC wire
@@ -495,21 +543,20 @@ impl RuntimeNeedPublication {
     pub(crate) fn inert_rollback_image(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeNeedPublicationRollbackImage, String> {
+    ) -> Result<RuntimeNeedPublicationRollbackImage, AwbcRuntimeValueSnapshotError> {
         self.admit_retained(
             &mut crate::value::RuntimeRetainedValueAdmission::for_program(
                 owner.clone(),
                 crate::entry::RuntimeSchemaLimits::engine_default(),
             ),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         self.snapshot_admitted(owner)
     }
 
     pub(crate) fn snapshot_admitted(
         &self,
         owner: &RuntimeProgramOwner,
-    ) -> Result<RuntimeNeedPublicationRollbackImage, String> {
+    ) -> Result<RuntimeNeedPublicationRollbackImage, AwbcRuntimeValueSnapshotError> {
         Ok(match self {
             Self::State {
                 correlation,
@@ -526,8 +573,7 @@ impl RuntimeNeedPublication {
                             crate::value::AwbcRuntimeValueSnapshot::from_admitted_runtime_value(
                                 value.value(),
                                 owner,
-                            )
-                            .map_err(|error| error.to_string())?,
+                            )?,
                         ))
                     }
                     Need::Ready(RuntimeNeedOutcome::InfrastructureFailure(failure)) => {
@@ -559,22 +605,20 @@ impl RuntimeNeedPublication {
     pub(crate) fn from_rollback_image(
         image: RuntimeNeedPublicationRollbackImage,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
-        image
-            .admit_retained(
-                &mut crate::value::RuntimeRetainedValueAdmission::for_program(
-                    owner.clone(),
-                    crate::entry::RuntimeSchemaLimits::engine_default(),
-                ),
-            )
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
+        image.admit_retained(
+            &mut crate::value::RuntimeRetainedValueAdmission::for_program(
+                owner.clone(),
+                crate::entry::RuntimeSchemaLimits::engine_default(),
+            ),
+        )?;
         Self::from_admitted_rollback_image(image, owner)
     }
 
     pub(crate) fn from_admitted_rollback_image(
         image: RuntimeNeedPublicationRollbackImage,
         owner: &RuntimeProgramOwner,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AwbcRuntimeValueSnapshotError> {
         Ok(match image {
             RuntimeNeedPublicationRollbackImage::State {
                 correlation,
@@ -588,9 +632,7 @@ impl RuntimeNeedPublication {
                     Need::Pending(progress) => Need::Pending(progress),
                     Need::Ready(RuntimeNeedOutcome::Value(saved)) => {
                         Need::Ready(RuntimeNeedOutcome::Value(RuntimePayload(
-                            saved
-                                .into_admitted_runtime_value(owner)
-                                .map_err(|error| error.to_string())?,
+                            saved.into_admitted_runtime_value(owner)?,
                         )))
                     }
                     Need::Ready(RuntimeNeedOutcome::InfrastructureFailure(failure)) => {
@@ -763,34 +805,28 @@ impl TaskOutcomeContract {
         }
     }
 
-    pub fn try_payload(&self, value: RuntimeValue) -> Result<RuntimePayload, String> {
-        self.bind_for_standalone_publication()?
-            .try_payload(value)
-            .map_err(|error| error.to_string())
+    /// Binds this standalone contract and checks the complete Ready payload.
+    pub fn try_payload(
+        &self,
+        value: RuntimeValue,
+    ) -> Result<RuntimePayload, TaskOutcomeValueError> {
+        self.bind_standalone()?.try_payload(value)
     }
 
-    pub fn try_result_ok(&self, value: RuntimeValue) -> Result<RuntimePayload, String> {
-        self.bind_for_standalone_publication()?
-            .try_result_ok(value)
-            .map_err(|error| error.to_string())
+    /// Binds this standalone contract and checks the Result success payload.
+    pub fn try_result_ok(
+        &self,
+        value: RuntimeValue,
+    ) -> Result<RuntimePayload, TaskOutcomeValueError> {
+        self.bind_standalone()?.try_result_ok(value)
     }
 
-    pub fn try_result_err(&self, value: RuntimeValue) -> Result<RuntimePayload, String> {
-        self.bind_for_standalone_publication()?
-            .try_result_err(value)
-            .map_err(|error| error.to_string())
-    }
-
-    fn bind_for_standalone_publication(&self) -> Result<BoundTaskOutcome, String> {
-        self.bind_standalone().map_err(|error| match error {
-            TaskOutcomeBindingError::InvalidStandaloneType => {
-                "standalone task outcome needs program authority".into()
-            }
-            TaskOutcomeBindingError::ProgramRequiresExecutable => {
-                "program task result requires its bound executable".into()
-            }
-            error => error.to_string(),
-        })
+    /// Binds this standalone contract and checks the Result error payload.
+    pub fn try_result_err(
+        &self,
+        value: RuntimeValue,
+    ) -> Result<RuntimePayload, TaskOutcomeValueError> {
+        self.bind_standalone()?.try_result_err(value)
     }
 
     #[must_use]
@@ -1722,17 +1758,11 @@ impl<P> TaskEvent<P> {
         admission.validate_metadata(&(self.correlation, self.cursor))?;
         match &self.kind {
             TaskEventKind::Ready(value) => {
-                let spec =
-                    spec.ok_or_else(|| crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message: "queued Ready has no exact admitted task correlation".into(),
+                let spec = spec
+                    .filter(|spec| !matches!(&spec.request, TaskRequest::Program(_)))
+                    .ok_or_else(|| AwbcRuntimeValueSnapshotError::QueuedHostReceipt {
+                        task: Box::new(self.correlation),
                     })?;
-                if matches!(&spec.request, TaskRequest::Program(_)) {
-                    return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                        message:
-                            "a Program task retains its result locally, not in a queued Host Ready"
-                                .into(),
-                    });
-                }
                 admission.validate_metadata(&spec.outcome)?;
                 admission.admit_composite(P::admission_origin(), |owner, resources| {
                     let view = value.borrowed_view();
@@ -1744,9 +1774,11 @@ impl<P> TaskEvent<P> {
                     Ok(())
                 })
             }
-            TaskEventKind::ProgramTerminal(_) => Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "Program retirement belongs to its original journal, not a queued task event".into(),
-            }),
+            TaskEventKind::ProgramTerminal(_) => {
+                Err(AwbcRuntimeValueSnapshotError::QueuedProgramRetirement {
+                    task: Box::new(self.correlation),
+                })
+            }
             TaskEventKind::InfrastructureFailure(failure) => admission.validate_metadata(failure),
             TaskEventKind::Progress(progress) => admission.validate_metadata(progress),
             TaskEventKind::Cancelled => Ok(()),
@@ -1790,21 +1822,17 @@ impl TaskEvent {
 pub(crate) fn inspect_host_payload_ownership(
     value: &RuntimePayload,
 ) -> Result<(), RuntimeHostPayloadOwnershipError> {
-    let handles = value.value().affine_handles().map_err(|error| {
-        RuntimeHostPayloadOwnershipError::InvalidValueGraph {
-            message: error.to_string(),
-        }
-    })?;
+    let handles = value.value().affine_handles()?;
     if let Some(handle) = handles.first() {
         return Err(match handle {
             crate::value::ownership::RuntimeAffineHandle::Line(handle) => {
                 RuntimeHostPayloadOwnershipError::ForeignLineHandle {
-                    token: handle.token().clone(),
+                    token: Box::new(handle.token().clone()),
                 }
             }
             crate::value::ownership::RuntimeAffineHandle::Presentation { token, .. } => {
                 RuntimeHostPayloadOwnershipError::ForeignPresentationHandle {
-                    token: token.clone(),
+                    token: Box::new(token.clone()),
                 }
             }
         });
@@ -1816,14 +1844,14 @@ pub(crate) fn inspect_host_payload_ownership(
 pub enum RuntimeHostPayloadOwnershipError {
     #[error("host result contains a presentation handle not issued to the host: {token:?}")]
     ForeignPresentationHandle {
-        token: crate::runtime_id::RuntimePresentationHandleToken,
+        token: Box<crate::runtime_id::RuntimePresentationHandleToken>,
     },
     #[error("host result contains a dialogue line handle not issued to the host: {token:?}")]
     ForeignLineHandle {
-        token: crate::runtime_id::RuntimeLineHandleToken,
+        token: Box<crate::runtime_id::RuntimeLineHandleToken>,
     },
-    #[error("host result has an invalid affine value graph: {message}")]
-    InvalidValueGraph { message: String },
+    #[error("host result has an invalid affine value graph: {0}")]
+    InvalidValueGraph(#[from] crate::value::ownership::RuntimeAffineHandleError),
 }
 
 #[cfg(test)]
@@ -1875,7 +1903,11 @@ mod host_ready_ownership_tests {
             ]));
             assert_eq!(
                 event.inspect_host_ready_ownership(),
-                Err(RuntimeHostPayloadOwnershipError::ForeignPresentationHandle { token })
+                Err(
+                    RuntimeHostPayloadOwnershipError::ForeignPresentationHandle {
+                        token: Box::new(token)
+                    }
+                )
             );
         }
     }
@@ -1903,7 +1935,9 @@ mod host_ready_ownership_tests {
         let event = ready(RuntimeValue::Tuple(vec![RuntimeValue::Unit, handle]));
         assert_eq!(
             event.inspect_host_ready_ownership(),
-            Err(RuntimeHostPayloadOwnershipError::ForeignLineHandle { token })
+            Err(RuntimeHostPayloadOwnershipError::ForeignLineHandle {
+                token: Box::new(token)
+            })
         );
 
         let other_affine = ready(RuntimeValue::NeedHandle(crate::tests::reusable_need(
@@ -2124,6 +2158,7 @@ impl<Expression> RuntimeHostArgumentTemplate<Expression> {
 }
 
 impl HostTaskRequest {
+    #[cfg(test)]
     pub(crate) fn runtime_values(&self) -> impl Iterator<Item = &RuntimeValue> {
         self.payloads().map(RuntimePayload::value)
     }

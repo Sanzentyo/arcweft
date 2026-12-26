@@ -371,7 +371,6 @@ pub enum SignatureQueryOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SignatureNotApplicable {
     CursorOutsideArgumentList,
-    UnknownCallee,
     UnsupportedSurface,
     NonCallableCallee,
 }

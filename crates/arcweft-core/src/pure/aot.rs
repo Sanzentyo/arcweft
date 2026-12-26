@@ -2,8 +2,7 @@ use super::{
     AotPureFunctionBackend, AotPureI64Plan, AotPureScalarPlan, PureFunctionBackend,
     PureFunctionBackendKind, PureFunctionRequest, PureFunctionResult, PureFunctionStats,
     RuntimePureControlBindings, RuntimePureFunctionRef, RuntimePureScalar,
-    RuntimePureScalarInteger, evaluate_scalar_binary, evaluate_scalar_unary,
-    runtime_value_as_scalar,
+    RuntimePureScalarInteger,
 };
 use crate::plan::{RuntimePureInputType, RuntimePureOutputType};
 use crate::runtime_id::RuntimeLocalDeclarationId;
@@ -371,64 +370,31 @@ impl AotPureScalarPlan {
             inputs.len(),
             slots,
         )?;
-        T::try_from_runtime_value(self.name(), value.into_runtime_value())
+        T::try_from_runtime_value(self.name(), RuntimeValue::from(value))
             .map(|value| (value, stats))
     }
 
-    /// Calls the compiled helper with `f32` inputs.
-    pub fn call_f32_with_inputs_scratch(
+    /// Calls a homogeneous floating-point helper, preserving the exact ABI width.
+    pub fn call_float_with_inputs_scratch<T: super::RuntimePureFloat>(
         &self,
-        inputs: &[f32],
+        inputs: &[T],
         slots: &mut Vec<RuntimePureScalar>,
-    ) -> Result<(f32, PureFunctionStats), RuntimeEvalError> {
-        if self.input_type != RuntimePureInputType::F32
-            || self.output_type != RuntimePureOutputType::F32
-        {
+    ) -> Result<(T, PureFunctionStats), RuntimeEvalError> {
+        if self.input_type != T::INPUT || self.output_type != T::OUTPUT {
             return Err(unsupported_aot(
                 self.name(),
-                "AOT scalar helper type does not match f32 call",
+                "AOT scalar helper type does not match float call",
             ));
         }
         let (value, stats) = self.call_with_scalar_inputs_scratch(
-            inputs.iter().copied().map(RuntimePureScalar::F32),
+            inputs.iter().copied().map(T::scalar),
             inputs.len(),
             slots,
         )?;
-        match value {
-            RuntimePureScalar::F32(value) => Ok((value, stats)),
-            value => Err(unsupported_aot(
-                self.name(),
-                format!("AOT scalar f32 result expected f32, got {}", value.label()),
-            )),
-        }
-    }
-
-    /// Calls the compiled helper with `f64` inputs.
-    pub fn call_f64_with_inputs_scratch(
-        &self,
-        inputs: &[f64],
-        slots: &mut Vec<RuntimePureScalar>,
-    ) -> Result<(f64, PureFunctionStats), RuntimeEvalError> {
-        if self.input_type != RuntimePureInputType::F64
-            || self.output_type != RuntimePureOutputType::F64
-        {
-            return Err(unsupported_aot(
-                self.name(),
-                "AOT scalar helper type does not match f64 call",
-            ));
-        }
-        let (value, stats) = self.call_with_scalar_inputs_scratch(
-            inputs.iter().copied().map(RuntimePureScalar::F64),
-            inputs.len(),
-            slots,
-        )?;
-        match value {
-            RuntimePureScalar::F64(value) => Ok((value, stats)),
-            value => Err(unsupported_aot(
-                self.name(),
-                format!("AOT scalar f64 result expected f64, got {}", value.label()),
-            )),
-        }
+        Ok((
+            T::from_value(self.name(), RuntimeValue::from(value))?,
+            stats,
+        ))
     }
 
     fn call_with_scalar_inputs_scratch(
@@ -562,7 +528,7 @@ impl AotCompileContext {
         let helper = request.function_ref()?;
         let mut slots = BTreeMap::new();
         for binding in request.bindings() {
-            if runtime_value_as_scalar(&binding.value).is_none() {
+            if RuntimePureScalar::project(&binding.value).is_none() {
                 return Err(unsupported_aot(
                     helper.name,
                     format!("local {} is not a scalar value", binding.local),
@@ -591,7 +557,7 @@ impl AotCompileContext {
             .bindings()
             .iter()
             .map(|binding| {
-                runtime_value_as_scalar(&binding.value).ok_or_else(|| {
+                RuntimePureScalar::project(&binding.value).ok_or_else(|| {
                     unsupported_aot(
                         helper.name,
                         format!("local {} is not a scalar value", binding.local),
@@ -777,18 +743,14 @@ impl AotScalarEvaluator<'_> {
             }
             AotScalarExpr::AddCall { lhs, rhs } => {
                 self.stats.evaluated_calls += 1;
-                evaluate_scalar_binary(
-                    self.eval_scalar(lhs)?,
-                    RuntimeBinaryOp::Add,
-                    self.eval_scalar(rhs)?,
-                )
+                self.eval_scalar(lhs)?
+                    .apply_binary(RuntimeBinaryOp::Add, self.eval_scalar(rhs)?)
             }
-            AotScalarExpr::Unary { op, expr } => {
-                evaluate_scalar_unary(*op, self.eval_scalar(expr)?)
-            }
+            AotScalarExpr::Unary { op, expr } => self.eval_scalar(expr)?.apply_unary(*op),
             AotScalarExpr::Binary { lhs, op, rhs } => {
                 self.stats.evaluated_binary_ops += 1;
-                evaluate_scalar_binary(self.eval_scalar(lhs)?, *op, self.eval_scalar(rhs)?)
+                self.eval_scalar(lhs)?
+                    .apply_binary(*op, self.eval_scalar(rhs)?)
             }
             AotScalarExpr::If {
                 condition,
@@ -821,7 +783,10 @@ impl AotScalarEvaluator<'_> {
             }
             AotScalarBoolExpr::Compare { lhs, op, rhs } => {
                 self.stats.evaluated_binary_ops += 1;
-                match evaluate_scalar_binary(self.eval_scalar(lhs)?, *op, self.eval_scalar(rhs)?)? {
+                match self
+                    .eval_scalar(lhs)?
+                    .apply_binary(*op, self.eval_scalar(rhs)?)?
+                {
                     RuntimePureScalar::Bool(value) => Ok(value),
                     value => Err(unsupported_aot(
                         self.name,
@@ -1013,7 +978,7 @@ fn compile_aot_scalar_expr(
     ctx: &mut AotCompileContext,
 ) -> Result<AotScalarExpr, RuntimeEvalError> {
     match expr.kind() {
-        RuntimeExprKind::Value(value) => runtime_value_as_scalar(value)
+        RuntimeExprKind::Value(value) => RuntimePureScalar::project(value)
             .map(AotScalarExpr::Const)
             .ok_or_else(|| {
                 unsupported_aot(

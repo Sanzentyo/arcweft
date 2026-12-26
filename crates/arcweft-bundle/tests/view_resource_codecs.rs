@@ -576,7 +576,10 @@ fn nested_view_calls_preserve_authored_order_and_require_typed_bindings() {
                 )
                 .semantic_identity_digest()
             } else {
-                arcweft_core::pattern::RuntimeCheckedType::F32.semantic_identity_digest()
+                arcweft_core::pattern::RuntimeCheckedType::Float(
+                    arcweft_core::value::FloatFormat::F32,
+                )
+                .semantic_identity_digest()
             },
         },
     };
@@ -628,8 +631,10 @@ fn nested_view_calls_preserve_authored_order_and_require_typed_bindings() {
                         ordinal: 1,
                         name: "opacity".to_owned(),
                         role: arcweft_bundle::resource_codec::view::ViewParameterRole::Value,
-                        semantic_type: arcweft_core::pattern::RuntimeCheckedType::F32
-                            .semantic_identity_digest(),
+                        semantic_type: arcweft_core::pattern::RuntimeCheckedType::Float(
+                            arcweft_core::value::FloatFormat::F32,
+                        )
+                        .semantic_identity_digest(),
                         value_type: Some(FxRuntimeType::F32),
                         value_slot: Some(1),
                         default_program: None,

@@ -103,8 +103,7 @@ impl Counts {
         meter: &mut TaskSemanticMeter,
     ) -> Result<(), Error> {
         match &row.kind {
-            Kind::Bind { .. } | Kind::Typed(_) => self.binding(depth)?,
-            Kind::Discard => {}
+            Kind::Bind { .. } | Kind::Typed(_) | Kind::Whole(_) => self.binding(depth)?,
             Kind::Literal(bytes) | Kind::Entity(bytes) => {
                 let literal = AwbcRuntimeValueSnapshot::preflight_literal_source(
                     bytes,
@@ -114,20 +113,19 @@ impl Counts {
                 )?;
                 self.literal(literal.storage_bytes(), literal.elements())?;
             }
-            Kind::Tuple(count) | Kind::Or(count) => self.children(*count, false)?,
-            Kind::Record { fields, rest } => {
-                self.children(fields.len() / 4, true)?;
-                self.rest(rest, depth)?;
-            }
-            Kind::Sequence { items, rest } => {
-                self.children(*items, false)?;
-                self.rest(rest, depth)?;
-            }
-            Kind::Variant { payload, .. } => self.children(usize::from(*payload), false)?,
-            Kind::Whole(_) => {
-                self.binding(depth)?;
-                self.children(1, false)?;
-            }
+            Kind::Discard
+            | Kind::Tuple(_)
+            | Kind::Or(_)
+            | Kind::Variant { .. }
+            | Kind::Record { .. }
+            | Kind::Sequence { .. } => {}
+        }
+        let children = row.kind.children();
+        if children > 0 {
+            self.children(children, matches!(row.kind, Kind::Record { .. }))?;
+        }
+        if let Kind::Record { rest, .. } | Kind::Sequence { rest, .. } = &row.kind {
+            self.rest(rest, depth)?;
         }
         self.check()
     }

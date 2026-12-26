@@ -22,10 +22,10 @@ impl Analyzer<'_, '_, '_> {
     ) -> Result<Option<PreparedResolvedExpression>, AnalyzerExpressionError> {
         if let CompileTimeStyleType::NumericLiteral(kind) = expected {
             let HirExprKind::Literal(literal) = expression.kind() else {
-                return Err(AnalyzerExpressionError::rejected(owner));
+                return Err(AnalyzerExpressionError::invalid_style_number(owner, kind));
             };
             let number = CheckedStyleNumber::try_from((kind, literal))
-                .map_err(|_| AnalyzerExpressionError::rejected(owner))?;
+                .map_err(|_| AnalyzerExpressionError::invalid_style_number(owner, kind))?;
             return Ok(Some(Self::checked_style_operand(
                 CheckedStyleOperand::Number(number),
             )));
@@ -40,10 +40,10 @@ impl Analyzer<'_, '_, '_> {
         };
         if let Some(numeric) = numeric {
             let (number, operand) = StyleSourceGrammar::number(module, owner, numeric)
-                .ok_or_else(|| AnalyzerExpressionError::rejected(owner))?;
+                .ok_or_else(|| AnalyzerExpressionError::invalid_style_number(owner, numeric))?;
             let value = number
                 .specified_value(operand.is_some())
-                .map_err(|_| AnalyzerExpressionError::rejected(owner))?;
+                .map_err(|_| AnalyzerExpressionError::invalid_style_number(owner, numeric))?;
             if let Some(operand) = operand {
                 let checked = self.evaluate_expression(
                     context,

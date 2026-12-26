@@ -50,7 +50,12 @@ impl ContentClassifier for RedClassifier {
     ) -> Result<ClassificationReport, arcweft_content_policy::PolicyError> {
         let findings = match input {
             PolicyInputRef::Image(image)
-                if image.pixels().chunks_exact(4).any(|pixel| pixel[0] > 200) =>
+                if image
+                    .pixels()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[0] > 200) =>
             {
                 vec![PolicyFinding::new(
                     PolicyCategory::new("safety.visual"),

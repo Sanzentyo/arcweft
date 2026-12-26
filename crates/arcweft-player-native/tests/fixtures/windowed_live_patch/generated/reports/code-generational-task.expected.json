@@ -15,14 +15,52 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "48e01ae2d0df7d5240d4b425e40e6b6b9fcb1c3636940c03d4148a16eb91b047",
+      "active_content_root": "74c9daab388d7fbf1142f0c1b52d53a0d4f5865a6a2f2a4f25d938d3f13c29b5",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "need_waiting 96fc48d435c383f49271c61587205087848743e93751b7fcdc67f300a965b468",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "need_waiting",
+          "need": [
+            150,
+            252,
+            72,
+            212,
+            53,
+            195,
+            131,
+            244,
+            146,
+            113,
+            198,
+            21,
+            135,
+            32,
+            80,
+            135,
+            132,
+            135,
+            67,
+            233,
+            55,
+            81,
+            183,
+            252,
+            220,
+            103,
+            243,
+            0,
+            169,
+            101,
+            180,
+            104
+          ]
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -33,12 +71,12 @@
     "patch_report": {
       "state": "idle",
       "source": null,
-      "message": "idle",
       "compatibility": null
     },
     "direct_image_probe": {
-      "kind": "unavailable",
-      "message": "bundle image object `sprite.object` references missing asset `sprite`"
+      "kind": "missing_object_asset",
+      "object_id": "sprite.object",
+      "asset_id": "sprite"
     }
   },
   "outcomes": [
@@ -46,9 +84,8 @@
       "kind": "applied",
       "generation": 1,
       "compatibility": "code-generational",
-      "content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
-      "rejection_source": null,
-      "rejection_message": null
+      "content_root": "2c874d042cee86f579376b9994403ecf3b39bd97c506a7595423a952e9ca1822",
+      "rejection_source": null
     }
   ],
   "after_commit": {
@@ -66,14 +103,52 @@
       "active_generation": 1,
       "current_fiber_generation": 0,
       "retired_generation_count": 1,
-      "active_content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
+      "active_content_root": "2c874d042cee86f579376b9994403ecf3b39bd97c506a7595423a952e9ca1822",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "need_waiting 96fc48d435c383f49271c61587205087848743e93751b7fcdc67f300a965b468",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "need_waiting",
+          "need": [
+            150,
+            252,
+            72,
+            212,
+            53,
+            195,
+            131,
+            244,
+            146,
+            113,
+            198,
+            21,
+            135,
+            32,
+            80,
+            135,
+            132,
+            135,
+            67,
+            233,
+            55,
+            81,
+            183,
+            252,
+            220,
+            103,
+            243,
+            0,
+            169,
+            101,
+            180,
+            104
+          ]
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -84,12 +159,12 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-generational"
     },
     "direct_image_probe": {
-      "kind": "unavailable",
-      "message": "bundle image object `sprite.object` references missing asset `sprite`"
+      "kind": "missing_object_asset",
+      "object_id": "sprite.object",
+      "asset_id": "sprite"
     }
   },
   "after_observe": {
@@ -107,14 +182,19 @@
       "active_generation": 1,
       "current_fiber_generation": null,
       "retired_generation_count": 0,
-      "active_content_root": "f6eee136bf49548b8a126eeb45f09286a2b6862a76c7946488c1e94eb5cfb624",
+      "active_content_root": "2c874d042cee86f579376b9994403ecf3b39bd97c506a7595423a952e9ca1822",
       "queued_patch_count": 0,
       "is_finished": true,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "done return changed",
-      "last_step_finished": true,
+      "last_step": {
+        "state": {
+          "kind": "done"
+        },
+        "finished": true,
+        "return_value": "changed"
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -125,34 +205,27 @@
     "patch_report": {
       "state": "applied",
       "source": "embedding_api",
-      "message": "patch applied at frame boundary",
       "compatibility": "code-generational"
     },
     "direct_image_probe": {
-      "kind": "unavailable",
-      "message": "bundle image object `sprite.object` references missing asset `sprite`"
+      "kind": "missing_object_asset",
+      "object_id": "sprite.object",
+      "asset_id": "sprite"
     }
   },
-  "observations": [
-    {
-      "key": "old_task_generation",
-      "value": "0"
-    },
-    {
-      "key": "task_generation_after_commit",
-      "value": "0"
-    },
-    {
-      "key": "old_foreground_completion",
-      "value": "done return ready"
-    },
-    {
-      "key": "task_generation_after_completion",
-      "value": "none"
-    },
-    {
-      "key": "new_entry_generation",
-      "value": "1"
+  "new_foreground": {
+    "generation": 1,
+    "previous_task": {
+      "generation_at_request": 0,
+      "generation_after_commit": 0,
+      "generation_after_completion": null,
+      "completion": {
+        "state": {
+          "kind": "done"
+        },
+        "finished": true,
+        "return_value": "ready"
+      }
     }
-  ]
+  }
 }

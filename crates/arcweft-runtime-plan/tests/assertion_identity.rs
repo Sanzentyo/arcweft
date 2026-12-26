@@ -37,7 +37,8 @@ use arcweft_lang_syntax::{
 use arcweft_runtime_plan::{
     assertion_identity::{
         AssertionConditionIndex, AssertionConditionIndexError, RuntimeAssertionMode,
-        RuntimeAssertionModeError, RuntimeAssertionProjectionError, derive_runtime_assertion_guard,
+        RuntimeAssertionModeError, RuntimeAssertionProjectionError, RuntimeAssertionSource,
+        derive_runtime_assertion_guard,
     },
     flow::{RuntimeEntryLoweringInput, RuntimePlanLowerReport, lower_runtime_plan_with_stats},
     semantic_facts::{
@@ -263,7 +264,7 @@ fn check_failure_retains_exact_session_identity() {
     let inventory = report.bind_assertion_inventory(artifact);
     for (index, guard) in guards.iter().copied().enumerate() {
         let site = inventory.site(guard).expect("fresh-session assertion site");
-        assert_eq!(site.statement(), statement);
+        assert_eq!(site.source(), RuntimeAssertionSource::Statement(statement));
         assert_eq!(usize::from(site.condition().get()), index);
         assert_eq!(site.mode(), RuntimeAssertionMode::Check);
         assert_eq!(
@@ -286,7 +287,10 @@ fn check_failure_retains_exact_session_identity() {
             )),
         )
         .expect("Check failure joins the exact fresh-session site");
-    assert_eq!(fault.identity().statement(), statement);
+    assert_eq!(
+        fault.identity().source(),
+        RuntimeAssertionSource::Statement(statement)
+    );
     assert_eq!(fault.identity().condition().get(), 0);
     assert_eq!(fault.identity().mode(), RuntimeAssertionMode::Check);
     assert_eq!(fault.identity().span(), &condition_span);
@@ -325,7 +329,10 @@ fn enabled_debug_failure_retains_exact_session_identity() {
     let artifact = RuntimeArtifactFingerprint::try_from_bytes([5; 32]).expect("artifact");
     let inventory = report.bind_assertion_inventory(artifact);
     let second = inventory.site(guards[1]).expect("second Debug site");
-    assert_eq!(second.statement(), statement);
+    assert_eq!(
+        second.source(),
+        RuntimeAssertionSource::Statement(statement)
+    );
     assert_eq!(second.condition().get(), 1);
     assert_eq!(second.mode(), RuntimeAssertionMode::Debug);
     assert_eq!(second.presentation().condition_label(), "false");
@@ -342,7 +349,10 @@ fn enabled_debug_failure_retains_exact_session_identity() {
             )),
         )
         .expect("Debug failure joins the exact fresh-session site");
-    assert_eq!(fault.identity().statement(), statement);
+    assert_eq!(
+        fault.identity().source(),
+        RuntimeAssertionSource::Statement(statement)
+    );
     assert_eq!(fault.identity().condition().get(), 1);
     assert_eq!(fault.identity().mode(), RuntimeAssertionMode::Debug);
     assert_eq!(fault.identity().span(), &condition_span);
@@ -373,7 +383,7 @@ fn condition_indices_follow_authored_zero_based_order() {
     let inventory = report.bind_assertion_inventory(artifact);
     for (index, guard) in guards.into_iter().enumerate() {
         let site = inventory.site(guard).expect("condition site");
-        assert_eq!(site.statement(), statement);
+        assert_eq!(site.source(), RuntimeAssertionSource::Statement(statement));
         assert_eq!(usize::from(site.condition().get()), index);
     }
 }
@@ -669,7 +679,7 @@ fn lower_assertion_project(
             local_analysis.expression_origin(owner).unwrap(),
         );
     }
-    input.push_flow(flow_owner, accepted_flow_fixture(&project, flow_owner));
+    input.push_flow(flow_owner, accepted_flow_fixture(project, flow_owner));
     for (condition, value) in conditions.iter().copied().zip(values.iter().copied()) {
         input.push_expression_literal(condition, RuntimeValue::Bool(value));
     }

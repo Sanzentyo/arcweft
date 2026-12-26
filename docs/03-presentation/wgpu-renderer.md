@@ -31,10 +31,26 @@ encoding outside the measured workload.
 
 ## Direct primitives and compositing
 
-`ViewScene` preserves paint order as direct context ranges and compositing groups. The direct renderer draws solid and rounded rectangles, borders, linear gradients, images, and prepared text into the active target. A group is rendered through an offscreen target so its children and effects can be composed as one subtree. The group pass order is specified in [Layered rendering](layered-rendering.md).
+`ViewScene` preserves paint order as direct context ranges and compositing groups. The direct renderer draws solid and rounded rectangles, borders, linear gradients, images, and prepared text into the active target. The compositor allocates a group target for explicit isolation or local effects. The group pass order is specified in [Layered rendering](layered-rendering.md).
 
 The current compositor supports color-matrix filters (brightness, contrast, grayscale, saturation, hue rotation, invert, sepia, and opacity), blur, and drop-shadow filters; outer and inset box shadows; all declared `ViewBlendMode` values; and inset, circle, ellipse, polygon, and vector-path clips. Vector paths accept move, line, horizontal/vertical line, quadratic/cubic curve, and close commands under non-zero or even-odd fill, with curves flattened into bounded edge plans. URL clip resources and unsupported path commands return typed planning errors.
 
-Masks accept prepared external textures and linear, radial, or conic gradients. External mask textures carry alpha or luminance sampling; sizing, positioning, and repeat modes are resolved by a typed mask plan. Element masks need a prepared capture resource, which the current compositor does not receive, and return a typed error. Missing mask/image resources and unsupported filters, clips, blend modes, or shadow plans also propagate through `ViewCompositorError` rather than being silently substituted.
+Masks accept prepared textures and linear, radial, or conic gradients. Texture
+coverage uses alpha or luminance. A mask's sizing area is the group's logical
+rectangle. Generated gradients use that area as their natural size. A texture
+uses its intrinsic dimensions. The sampling plan resolves size, position and
+repeat along each axis before mapping the tile to a cropped or scaled target.
+A percentage position uses the space left after sizing the tile, which can
+be negative for oversized tiles. A single tile with `space` keeps its position.
+
+Gradient angles start at the top and increase clockwise. Linear fills and masks
+share the same direction. The projection of the rectangle onto that direction
+defines the span from the first to the last stop. A 90° mask runs left to right
+across its tile at any pixel ratio.
+
+Element masks require a prepared capture resource, which the current compositor
+does not receive. They return a typed error. Missing mask and image resources,
+unsupported filters, clips, blend modes and shadow plans also propagate through
+`ViewCompositorError`.
 
 The frame and scene owners are [`geometry.rs`](../../crates/arcweft-render-wgpu/src/geometry.rs), [`view_scene.rs`](../../crates/arcweft-render-wgpu/src/view_scene.rs), [`view_compositor.rs`](../../crates/arcweft-render-wgpu/src/view_compositor.rs), and [`renderer.rs`](../../crates/arcweft-render-wgpu/src/renderer.rs). Effect, clip, mask, blend, and shadow plans are owned by their corresponding `view_*` modules in the same crate.

@@ -23,9 +23,8 @@ use crate::runtime_id::{
 use crate::step::RuntimeDialogueContentEventKind;
 use crate::stream::StreamRuntimeState;
 use crate::task::{
-    NeedProducerLaunchOriginRestore, NeedProducerRegistry, NeedProducerRegistryImage,
-    RuntimeNeedProducerRegistrySaveSnapshot, RuntimeNeedProducerState, TaskId,
-    TaskPublicationCursor,
+    NeedProducerRegistry, NeedProducerRegistryImage, RuntimeNeedProducerRegistrySaveSnapshot,
+    RuntimeNeedProducerState, TaskId, TaskPublicationCursor,
 };
 use crate::value::{AwbcRuntimeValueSnapshot, RuntimePayload, RuntimeStoredValue, RuntimeValue};
 use std::cmp::Ordering;
@@ -212,7 +211,7 @@ fn snapshot_work_tag(tag: &LineTaskWorkTag) -> AwbcProductLineTaskWorkTagSnapsho
     AwbcProductLineTaskWorkTagSnapshot {
         instance: match tag.instance() {
             LineTaskWorkInstance::Activation(activation) => {
-                AwbcProductLineTaskWorkInstanceSnapshot::Activation(activation.clone())
+                AwbcProductLineTaskWorkInstanceSnapshot::Activation(*activation)
             }
             LineTaskWorkInstance::Scheduled(token) => {
                 AwbcProductLineTaskWorkInstanceSnapshot::Scheduled(token.clone())
@@ -312,7 +311,7 @@ impl ProductChildFiberOwner {
                 site,
             } => AwbcProductChildFiberOwnerSnapshot::Deferred {
                 content: *content,
-                activation: activation.clone(),
+                activation: *activation,
                 registration: *registration,
                 site: *site,
             },
@@ -324,7 +323,7 @@ impl ProductChildFiberOwner {
                 site,
             } => AwbcProductChildFiberOwnerSnapshot::ScopedDeferred {
                 content: *content,
-                activation: activation.clone(),
+                activation: *activation,
                 owner: *owner,
                 registration: *registration,
                 site: *site,
@@ -387,7 +386,7 @@ impl ProductChildFiberOwner {
                 site,
             } => Self::Deferred {
                 content: *content,
-                activation: activation.clone(),
+                activation: *activation,
                 registration: *registration,
                 site: *site,
             },
@@ -399,7 +398,7 @@ impl ProductChildFiberOwner {
                 site,
             } => Self::ScopedDeferred {
                 content: *content,
-                activation: activation.clone(),
+                activation: *activation,
                 owner: *owner,
                 registration: *registration,
                 site: *site,
@@ -462,6 +461,7 @@ pub struct AwbcProductExecutorSnapshot {
     pub dialogue_occurrences: Vec<AwbcProductDialogueOccurrenceSnapshot>,
     pub next_host_call_sequence: u64,
     pub next_audio_sequence: u64,
+    pub next_choice_instance: crate::runtime_id::RuntimeIdCursor,
     pub compact_pure_stats: crate::step::RuntimePureCallStats,
     pub observations: crate::observation::RuntimeObservationSaveSnapshot,
 }
@@ -474,7 +474,7 @@ struct ProductSaveMetadata<'a, Bindings> {
     dialogue_effect_callback_activations: &'a BTreeSet<RuntimeDialogueEffectCallbackActivationId>,
     live_flow_bindings: Bindings,
     entry_bound: bool,
-    active_choice: Option<(AwbcChoiceId, Option<&'a str>, &'a [usize])>,
+    active_choice: Option<(AwbcChoiceId, &'a crate::plan::ChoiceActivation)>,
     pending_host_call: &'a Option<AwbcProductPendingHostCallSnapshot>,
     started_tasks: &'a BTreeSet<TaskId>,
     task_publications: &'a BTreeMap<TaskId, TaskPublicationCursor>,
@@ -489,6 +489,7 @@ struct ProductSaveMetadata<'a, Bindings> {
     flow_defer_frontier: crate::scope::RuntimeDeferRegistrationFrontier,
     next_host_call_sequence: u64,
     next_audio_sequence: u64,
+    next_choice_instance: crate::runtime_id::RuntimeIdCursor,
 }
 
 /// AWBC session-save projection of [`AwbcProductExecutorSnapshot`].
@@ -534,6 +535,7 @@ pub struct AwbcProductExecutorSaveSnapshot {
     pub dialogue_occurrences: Vec<AwbcProductDialogueOccurrenceSnapshot>,
     pub next_host_call_sequence: u64,
     pub next_audio_sequence: u64,
+    pub next_choice_instance: crate::runtime_id::RuntimeIdCursor,
     pub compact_pure_stats: crate::step::RuntimePureCallStats,
     pub observations: crate::observation::RuntimeObservationSaveSnapshot,
 }
@@ -553,10 +555,73 @@ pub struct AwbcNeedPublicationSaveSnapshot {
 /// whose contract requires quiescence is still live.
 #[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum AwbcProductSaveError {
+    #[error("failed to save a product AWBC value: {0}")]
+    Value(#[source] Box<crate::value::AwbcRuntimeValueSnapshotError>),
     #[error("AWBC Product save requires quiescence for Needs {needs:?}")]
     NeedsQuiescence { needs: Vec<crate::task::NeedId> },
     #[error("invalid AWBC Product save snapshot: {message}")]
     InvalidSnapshot { message: String },
+}
+
+impl From<crate::value::AwbcRuntimeValueSnapshotError> for AwbcProductSaveError {
+    fn from(error: crate::value::AwbcRuntimeValueSnapshotError) -> Self {
+        Self::Value(Box::new(error))
+    }
+}
+
+impl From<AwbcProductStepBuildError> for AwbcProductSaveError {
+    fn from(error: AwbcProductStepBuildError) -> Self {
+        match error {
+            AwbcProductStepBuildError::NeedsQuiescence { needs } => Self::NeedsQuiescence { needs },
+            AwbcProductStepBuildError::RestoreValue(source) => Self::Value(source),
+            error => Self::InvalidSnapshot {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+impl From<crate::line_task::RuntimeDialogueRegistrySnapshotError> for AwbcProductSaveError {
+    fn from(error: crate::line_task::RuntimeDialogueRegistrySnapshotError) -> Self {
+        crate::value::AwbcRuntimeValueSnapshotError::from(error).into()
+    }
+}
+
+impl From<AwbcProductSaveError> for AwbcProductStepBuildError {
+    fn from(error: AwbcProductSaveError) -> Self {
+        match error {
+            AwbcProductSaveError::Value(source) => Self::RestoreValue(source),
+            AwbcProductSaveError::InvalidSnapshot { message } => Self::RestoreSnapshot { message },
+            AwbcProductSaveError::NeedsQuiescence { needs } => Self::NeedsQuiescence { needs },
+        }
+    }
+}
+
+impl From<super::ProductStepError> for AwbcProductStepBuildError {
+    fn from(error: super::ProductStepError) -> Self {
+        match error {
+            super::ProductStepError::Line(source) => source.into(),
+            super::ProductStepError::DialogueRegistry(source) => source.into(),
+            super::ProductStepError::CheckpointSnapshot(error) => error.into(),
+            super::ProductStepError::CheckpointRestore(source) => source,
+            super::ProductStepError::CheckpointValue(source) => source.into(),
+            super::ProductStepError::Fiber(source) => {
+                crate::value::AwbcRuntimeValueSnapshotError::from(source).into()
+            }
+            error => Self::RestoreSnapshot {
+                message: error.to_string(),
+            },
+        }
+    }
+}
+
+impl From<super::ProductStepError> for AwbcProductSaveError {
+    fn from(error: super::ProductStepError) -> Self {
+        match error {
+            super::ProductStepError::CheckpointSnapshot(error) => error,
+            error => AwbcProductStepBuildError::from(error).into(),
+        }
+    }
 }
 
 fn visit_runtime_value_graph<E>(
@@ -593,7 +658,7 @@ pub type AwbcProductActiveDialogueSaveSnapshot = super::AwbcProductActiveDialogu
 impl Clone for AwbcProductActiveDialogueSaveSnapshot {
     fn clone(&self) -> Self {
         Self {
-            activation: self.activation.clone(),
+            activation: self.activation,
             content: self.content,
             target: self.target.clone(),
             target_type: self.target_type,
@@ -621,7 +686,7 @@ pub struct AwbcProductDialogueEffectSaveSnapshot {
     pub callback: crate::value::AwbcRuntimeValueSnapshot,
 }
 
-impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::PresentationScopeStorage>
+impl<V, O, E, N, B, R, G, L, P, H, S>
     super::AwbcProductActiveDialogue<
         V,
         O,
@@ -639,12 +704,11 @@ impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::Presentati
             &'program crate::awbc::schema::AwbcContentUnit,
             &'program crate::awbc::schema::AwbcLineTaskGroup,
         ),
-        crate::line_task::RuntimeDialogueRegistrySnapshotError,
+        crate::value::AwbcRuntimeValueSnapshotError,
     > {
-        let invalid =
-            |message: &str| crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                message: message.to_owned(),
-            };
+        let invalid = |message: &str| crate::value::AwbcRuntimeValueSnapshotError::Message {
+            message: message.to_owned(),
+        };
         let content = program
             .content_units
             .get(self.content.index())
@@ -653,12 +717,15 @@ impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::Presentati
             .line_task_group
             .and_then(|id| program.line_task_groups.get(id.index()))
             .ok_or_else(|| invalid("active dialogue snapshot content has no line-task group"))?;
-        if self.activation_fiber().is_some_and(|fiber| {
-            fiber.root != crate::awbc::fiber::AwbcFiberRoot::Function(group.activation)
-        }) {
-            return Err(invalid(
-                "dialogue activation fiber root differs from its original content group",
-            ));
+        if let Some(fiber) = self.activation_fiber()
+            && fiber.root != crate::awbc::fiber::AwbcFiberRoot::Function(group.activation)
+        {
+            return Err(
+                crate::value::AwbcRuntimeValueSnapshotError::ActivationRoot {
+                    expected: group.activation,
+                    actual: fiber.root,
+                },
+            );
         }
         Ok((content, group))
     }
@@ -679,6 +746,7 @@ impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::Presentati
     ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError>
     where
         V: crate::value::RuntimeStoredValue,
+        S: crate::presentation::resources::PresentationScopeStorage,
     {
         use crate::value::RuntimeValueView;
         let invalid =
@@ -792,7 +860,7 @@ impl<V, O, E, N, B, R, G, L, P, H, S: crate::presentation::resources::Presentati
         admission.admit_composite(V::admission_origin(), |owner, resources| {
             resources.validate_view(target, 0, None)?;
             AwbcRuntimeValueSnapshot::validate_admitted_storage_view(target, owner, resources)?;
-            for value in self.task_inputs.iter() {
+            for value in &self.task_inputs {
                 let view = value.borrowed_view();
                 view.admit_ownership(
                     crate::value::ownership::RuntimeValueOwnershipRequirement::Unrestricted,
@@ -917,9 +985,7 @@ impl super::ActiveDialogue {
         }
         match &self.phase {
             super::ProductDialoguePhase::Transitioning => {
-                return Err(invalid(
-                    "cannot snapshot an in-flight dialogue phase transition".to_owned(),
-                ));
+                return Err(crate::value::AwbcRuntimeValueSnapshotError::DialogueTransition.into());
             }
             super::ProductDialoguePhase::Activating { fiber, pending }
             | super::ProductDialoguePhase::Closing(super::ProductDialogueClosing {
@@ -954,8 +1020,7 @@ impl super::ActiveDialogue {
             reducer.admit_retained(&view, admission)?;
             line.restore_admit_reducer(&self.activation, &view, reducer)?;
         }
-        self.validate_pending_input_actions()
-            .map_err(|error| invalid(error.to_string()))?;
+        self.validate_pending_input_actions()?;
         Ok(())
     }
 }
@@ -1044,7 +1109,7 @@ impl AwbcProductActiveDialogueSaveSnapshot {
         }
         match &self.phase {
             super::AwbcProductDialoguePhase::Transitioning => {
-                return Err(invalid("dialogue transition cannot be restored"));
+                return Err(crate::value::AwbcRuntimeValueSnapshotError::DialogueTransition.into());
             }
             super::AwbcProductDialoguePhase::Activating { fiber, pending }
             | super::AwbcProductDialoguePhase::Closing(super::AwbcProductDialogueClosing {
@@ -1070,8 +1135,7 @@ impl AwbcProductActiveDialogueSaveSnapshot {
                 .ok_or_else(|| invalid("active dialogue line task graph is malformed"))?;
             reducer.admit_retained(&view, admission)?;
         }
-        self.validate_pending_input_actions()
-            .map_err(|error| invalid(&error.to_string()))?;
+        self.validate_pending_input_actions()?;
         Ok(())
     }
 
@@ -1141,7 +1205,7 @@ fn stage_actor_in_register<V: RuntimeStoredValue, O, N, B, R, G>(
     .ok()
 }
 
-impl<V: RuntimeStoredValue> super::AwbcProductPendingLineOperation<V> {
+impl<V> super::AwbcProductPendingLineOperation<V> {
     fn admit_retained<O, N, B, R, G>(
         &self,
         program: &crate::awbc::schema::AwbcProgram,
@@ -1149,7 +1213,10 @@ impl<V: RuntimeStoredValue> super::AwbcProductPendingLineOperation<V> {
         fiber: &crate::awbc::fiber::FiberState<V, O, N, B, R, G>,
         line: &crate::line_task::RuntimeDialogueActivationState<AwbcTypeId, V>,
         admission: &mut crate::value::RuntimeRetainedValueAdmission,
-    ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError> {
+    ) -> Result<(), crate::line_task::RuntimeDialogueRegistrySnapshotError>
+    where
+        V: RuntimeStoredValue,
+    {
         use crate::awbc::schema::{AwbcInstruction, AwbcLineOperation};
         use crate::presentation::{
             RuntimeLineHostCommand, RuntimeStageCommand, RuntimeVoiceCommand,
@@ -1451,9 +1518,7 @@ fn snapshot_dialogue_phase_for_save(
 ) -> Result<AwbcProductDialoguePhaseSaveSnapshot, crate::value::AwbcRuntimeValueSnapshotError> {
     Ok(match phase {
         super::ProductDialoguePhase::Transitioning => {
-            return Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                message: "cannot snapshot an in-flight dialogue phase transition".to_owned(),
-            });
+            return Err(crate::value::AwbcRuntimeValueSnapshotError::DialogueTransition);
         }
         super::ProductDialoguePhase::Activating { fiber, pending } => {
             AwbcProductDialoguePhaseSaveSnapshot::Activating {
@@ -1548,20 +1613,17 @@ fn restore_pending_line_operation_from_save(
 fn restore_dialogue_phase_from_save(
     phase: AwbcProductDialoguePhaseSaveSnapshot,
     owner: crate::value::RuntimeValueRestoreContext<'_>,
-) -> Result<super::ProductDialoguePhase, String> {
+) -> Result<super::ProductDialoguePhase, crate::value::AwbcRuntimeValueSnapshotError> {
     Ok(match phase {
         AwbcProductDialoguePhaseSaveSnapshot::Transitioning => {
-            return Err("dialogue transition cannot be restored".into());
+            return Err(crate::value::AwbcRuntimeValueSnapshotError::DialogueTransition);
         }
         AwbcProductDialoguePhaseSaveSnapshot::Activating { fiber, pending } => {
             super::ProductDialoguePhase::Activating {
-                fiber: fiber
-                    .into_admitted_live_for_program(owner)
-                    .map_err(|error| error.to_string())?,
+                fiber: fiber.into_admitted_live_for_program(owner)?,
                 pending: pending
                     .map(|pending| restore_pending_line_operation_from_save(pending, owner))
-                    .transpose()
-                    .map_err(|error| error.to_string())?,
+                    .transpose()?,
             }
         }
         AwbcProductDialoguePhaseSaveSnapshot::Reducing { line_task } => {
@@ -1580,15 +1642,12 @@ fn restore_dialogue_phase_from_save(
                 state: match closing.state {
                     AwbcProductDialogueClosingStateSaveSnapshot::Activation { fiber, pending } => {
                         super::ProductDialogueClosingState::Activation {
-                            fiber: fiber
-                                .into_admitted_live_for_program(owner)
-                                .map_err(|error| error.to_string())?,
+                            fiber: fiber.into_admitted_live_for_program(owner)?,
                             pending: pending
                                 .map(|pending| {
                                     restore_pending_line_operation_from_save(pending, owner)
                                 })
-                                .transpose()
-                                .map_err(|error| error.to_string())?,
+                                .transpose()?,
                         }
                     }
                     AwbcProductDialogueClosingStateSaveSnapshot::LineTask { line_task } => {
@@ -1610,7 +1669,7 @@ fn snapshot_active_dialogue(
     crate::line_task::RuntimeDialogueRegistrySnapshotError,
 > {
     Ok(AwbcProductActiveDialogueSaveSnapshot {
-        activation: active.activation.clone(),
+        activation: active.activation,
         content: active.content,
         target: crate::value::AwbcRuntimeValueSnapshot::from_admitted_opaque(
             &active.target,
@@ -1765,23 +1824,19 @@ impl AwbcProductExecutorSnapshot {
                 message: "Product snapshot requires its original AWBC program".to_owned(),
             });
         };
-        admission
-            .admit_composite(
-                crate::entry::schema::value_encoding::ValueAdmissionOrigin::InertSnapshot,
-                |selected, _| {
-                    if selected.is_some_and(|selected| selected.same_program(owner)) {
-                        Ok(())
-                    } else {
-                        Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
-                            message: "Product admission selected a different executable lease"
-                                .to_owned(),
-                        })
-                    }
-                },
-            )
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        admission.admit_composite(
+            crate::entry::schema::value_encoding::ValueAdmissionOrigin::InertSnapshot,
+            |selected, _| {
+                if selected.is_some_and(|selected| selected.same_program(owner)) {
+                    Ok(())
+                } else {
+                    Err(crate::value::AwbcRuntimeValueSnapshotError::Message {
+                        message: "Product admission selected a different executable lease"
+                            .to_owned(),
+                    })
+                }
+            },
+        )?;
         let snapshot = self;
         if snapshot.fiber.presentation_bank() != crate::runtime_id::RuntimePresentationBankId::Root
         {
@@ -1789,46 +1844,35 @@ impl AwbcProductExecutorSnapshot {
                 message: "Product main fiber must retain the Root presentation bank".into(),
             });
         }
-        admission
-            .validate_metadata(&(
-                ProductSaveMetadata {
-                    runtime_generation: self.runtime_generation,
-                    dialogue_effect_callback_activations: &self
-                        .dialogue_effect_callback_activations,
-                    live_flow_bindings: &self.live_flow_bindings,
-                    entry_bound: self.entry_bound,
-                    active_choice: self.active_choice.as_ref().map(|choice| {
-                        (
-                            choice.choice,
-                            choice.public_id.as_deref(),
-                            choice.option_indices.as_slice(),
-                        )
-                    }),
-                    pending_host_call: &self.pending_host_call,
-                    started_tasks: &self.started_tasks,
-                    task_publications: &self.task_publications,
-                    need_publications: &self.need_publications,
-                    emitted_content: &self.emitted_content,
-                    stream_sequences: &self.stream_sequences,
-                    next_generation: self.next_generation,
-                    next_fiber_instance: self.next_fiber_instance,
-                    flow_defer_frontier: self.flow_defer_frontier,
-                    next_host_call_sequence: self.next_host_call_sequence,
-                    next_audio_sequence: self.next_audio_sequence,
-                },
-                &self.compact_pure_stats,
-            ))
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        admission.validate_metadata(&(
+            ProductSaveMetadata {
+                runtime_generation: self.runtime_generation,
+                dialogue_effect_callback_activations: &self.dialogue_effect_callback_activations,
+                live_flow_bindings: &self.live_flow_bindings,
+                entry_bound: self.entry_bound,
+                active_choice: self
+                    .active_choice
+                    .as_ref()
+                    .map(|choice| (choice.choice, &choice.activation)),
+                pending_host_call: &self.pending_host_call,
+                started_tasks: &self.started_tasks,
+                task_publications: &self.task_publications,
+                need_publications: &self.need_publications,
+                emitted_content: &self.emitted_content,
+                stream_sequences: &self.stream_sequences,
+                next_generation: self.next_generation,
+                next_fiber_instance: self.next_fiber_instance,
+                flow_defer_frontier: self.flow_defer_frontier,
+                next_host_call_sequence: self.next_host_call_sequence,
+                next_audio_sequence: self.next_audio_sequence,
+                next_choice_instance: self.next_choice_instance,
+            },
+            &self.compact_pure_stats,
+        ))?;
         let dialogue_receivers = self.admit_presentation_execution(program, admission)?;
         if let Some(banks) = &snapshot.presentation {
             let artifact = super::AwbcProductProgram::fingerprint_for(program)?;
-            banks
-                .admit_retained(owner, artifact, admission)
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+            banks.admit_retained(owner, artifact, admission)?;
         }
         snapshot
             .fiber
@@ -1856,11 +1900,7 @@ impl AwbcProductExecutorSnapshot {
                 message: error.to_string(),
             })?;
         if let Some(root) = &snapshot.root {
-            root.admit_retained(admission).map_err(|error| {
-                AwbcProductStepBuildError::RootSnapshot {
-                    message: error.to_string(),
-                }
-            })?;
+            root.admit_retained(admission)?;
         }
         if snapshot.fiber.instance.get() != std::num::NonZeroU64::MIN {
             return Err(AwbcProductStepBuildError::RestoreSnapshot {
@@ -1896,30 +1936,16 @@ impl AwbcProductExecutorSnapshot {
             });
         }
         validate_task_publications(snapshot, admission)?;
-        snapshot
-            .actions
-            .admit_retained(admission)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        snapshot.actions.admit_retained(admission)?;
         let receipts = snapshot
             .need_producers
-            .admit_retained_with_receipts(admission)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: format!("invalid Need producer registry snapshot: {error}"),
-            })?;
-        snapshot
-            .observations
-            .admit_retained(admission)
-            .map_err(|message| AwbcProductStepBuildError::RestoreSnapshot { message })?;
+            .admit_retained_with_receipts(admission)?;
+        snapshot.observations.admit_retained(admission)?;
         validate_need_publication_cursors(snapshot, &snapshot.need_producers)?;
 
         snapshot
             .fiber
-            .admit_retained_with_await_many_receipts(&receipts, admission)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+            .admit_retained_with_await_many_receipts(&receipts, admission)?;
         let mut host_calls = HostCallRestore::new(
             program,
             &receipts,
@@ -1930,21 +1956,14 @@ impl AwbcProductExecutorSnapshot {
         host_calls.admit(Some(&snapshot.fiber), snapshot.pending_host_call)?;
         let mut child_line_commands = BTreeSet::new();
         for child in &snapshot.child_fibers {
-            admission
-                .validate_metadata(&(
-                    &child.owner,
-                    child.runtime_generation,
-                    &child.pending_host_call,
-                ))
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+            admission.validate_metadata(&(
+                &child.owner,
+                child.runtime_generation,
+                &child.pending_host_call,
+            ))?;
             child
                 .fiber
-                .admit_retained_with_await_many_receipts(&receipts, admission)
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+                .admit_retained_with_await_many_receipts(&receipts, admission)?;
             Self::validate_child_owner(program, &child.owner)?;
             host_calls.admit(Some(&child.fiber), child.pending_host_call)?;
             if let Some(pending) = &child.pending_line_operation {
@@ -1977,11 +1996,7 @@ impl AwbcProductExecutorSnapshot {
                     .dialogues
                     .active_line(activation)
                     .ok_or_else(invalid)?;
-                pending
-                    .admit_retained(program, activation, &child.fiber, line, admission)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                        message: error.to_string(),
-                    })?;
+                pending.admit_retained(program, activation, &child.fiber, line, admission)?;
             }
         }
         super::defer::validate_flow_defer_contour(
@@ -2004,23 +2019,19 @@ impl AwbcProductExecutorSnapshot {
             ),
         )
         .map_err(|message| AwbcProductStepBuildError::RestoreSnapshot { message })?;
+        self.validate_active_choice(program)?;
         self.validate_live_flow_bindings(program)?;
         let deferred_children = expected_deferred_children(snapshot)?;
-        snapshot
-            .dialogues
-            .admit_retained(
-                admission,
-                &deferred_children,
-                |active, command, actor, slot| {
-                    active.validates_received_stage_actor(program, command, actor, slot)
-                },
-                |activation, _, value, retired| {
-                    dialogue_receivers.validate_result_discards(program, activation, value, retired)
-                },
-            )
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        snapshot.dialogues.admit_retained(
+            admission,
+            &deferred_children,
+            |active, command, actor, slot| {
+                active.validates_received_stage_actor(program, command, actor, slot)
+            },
+            |activation, _, value, retired| {
+                dialogue_receivers.validate_result_discards(program, activation, value, retired)
+            },
+        )?;
         let mut dialogue_children = BTreeMap::<_, Vec<_>>::new();
         let mut program_cancelled_dialogues = BTreeSet::new();
         for child in &snapshot.child_fibers {
@@ -2078,10 +2089,7 @@ impl AwbcProductExecutorSnapshot {
             }),
         ) {
             let slots =
-                super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, fiber)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                        message: error.to_string(),
-                    })?;
+                super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, fiber)?;
             for (token, slot) in slots {
                 if received_slots.insert(token, slot).is_some() {
                     return Err(AwbcProductStepBuildError::RestoreSnapshot {
@@ -2118,19 +2126,15 @@ impl AwbcProductExecutorSnapshot {
                 });
             }
 
-            for (token, slot) in shared_line.received_defer_slots(super::PRODUCT_EXECUTION_ID, activation)
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() })? {
+            for (token, slot) in shared_line.received_defer_slots(super::PRODUCT_EXECUTION_ID, activation)? {
                 if received_slots.insert(token, slot).is_some() {
                     return Err(AwbcProductStepBuildError::RestoreSnapshot { message: "received defer capture occurs in multiple slots".into() });
                 }
             }
 
-            active.admit_retained(program, shared_line, admission).map_err(|error| {
-                AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() }
-            })?;
+            active.admit_retained(program, shared_line, admission)?;
             if let Some(fiber) = active.activation_fiber() {
-                let slots = super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, fiber)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() })?;
+                let slots = super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, fiber)?;
                 for (token, slot) in slots {
                     if token.activation() != activation && received_slots.insert(token, slot).is_some() {
                         return Err(AwbcProductStepBuildError::RestoreSnapshot {
@@ -2141,8 +2145,7 @@ impl AwbcProductExecutorSnapshot {
             }
             let children = dialogue_children.get(activation).map(Vec::as_slice).unwrap_or_default();
             for child in children {
-                for (token, slot) in super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, &child.fiber)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() })? {
+                for (token, slot) in super::line::product_fiber_handle_owners(super::PRODUCT_EXECUTION_ID, &child.fiber)? {
                     if token.activation() != activation && received_slots.insert(token, slot).is_some() {
                         return Err(AwbcProductStepBuildError::RestoreSnapshot { message: "received handle occurs in multiple line child slots".into() });
                     }
@@ -2207,10 +2210,7 @@ impl AwbcProductExecutorSnapshot {
                         AwbcProductLineTaskPhaseSnapshot::Closed { .. }
                     )
                 },
-            )
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+            )?;
             if let Some(reducer) = reducer {
                 let group = program
                     .content_units
@@ -2226,12 +2226,7 @@ impl AwbcProductExecutorSnapshot {
                     }
                 })?;
                 shared_line
-                    .restore_admit_reducer(&active.activation, &view, reducer)
-                    .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                        message: format!(
-                            "line reducer is not isomorphic to scheduled handle authority: {error}"
-                        ),
-                    })?;
+                    .restore_admit_reducer(&active.activation, &view, reducer)?;
             }
             let expected_child_custody = shared_line
                 .scheduled_child_custody_keys()
@@ -2375,7 +2370,7 @@ impl AwbcProductExecutorSnapshot {
                     });
                 }
                 let tag = LineTaskWorkTag::activation(
-                    active.activation.clone(),
+                    active.activation,
                     LineTaskWork::Defer(*registration),
                 );
                 let tokens = child
@@ -2418,10 +2413,7 @@ impl AwbcProductExecutorSnapshot {
                         .chain(scope.defer_releasing.iter().map(|release| release.registration))
                 });
             shared_line
-                .admit_restored_scoped_defer_registrations(scoped_registration_ids)
-                .map_err(|error| {
-                    AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() }
-                })?;
+                .admit_restored_scoped_defer_registrations(scoped_registration_ids)?;
             for fiber in lexical_fibers {
                 for frame in &fiber.frames {
                     for (scope_id, scope) in frame.deferred_scopes() {
@@ -2434,10 +2426,9 @@ impl AwbcProductExecutorSnapshot {
                             if owner.active_scope(fiber).is_none_or(|active| active.defer_exit.is_none())
                                 || expected_scoped_inflight.insert(owner, inflight).is_some()
                             {
-                                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                                    message: "in-flight defer is outside its fiber's active lexical scope"
-                                        .to_owned(),
-                                });
+                                return Err(crate::value::AwbcRuntimeValueSnapshotError::UnpairedScopedDefer {
+                                    owner, inflight,
+                                }.into());
                             }
                         }
                         for deferred in &scope.defers {
@@ -2465,8 +2456,7 @@ impl AwbcProductExecutorSnapshot {
                                             .and_then(|lease| lease.validate_deferred_capture(
                                                 &handle,
                                                 &crate::line_task::RuntimeHandleOwnerSlot::parent_fiber(super::PRODUCT_EXECUTION_ID, slot),
-                                            ))
-                                            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot { message: error.to_string() })?;
+                                            ))?;
                                         continue;
                                     }
                                     if scope_defer_tokens
@@ -2535,13 +2525,12 @@ impl AwbcProductExecutorSnapshot {
                         && !child.fiber.has_exit_work())
                     || expected_scoped_inflight.remove(owner) != Some(inflight)
                 {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "scoped defer child does not match its active lexical scope"
-                            .to_owned(),
-                    });
+                    return Err(crate::value::AwbcRuntimeValueSnapshotError::UnpairedScopedDefer {
+                        owner:*owner, inflight,
+                    }.into());
                 }
                 let tag = LineTaskWorkTag::activation(
-                    active.activation.clone(),
+                    active.activation,
                     LineTaskWork::Defer(*registration),
                 );
                 let tokens = child
@@ -2591,12 +2580,10 @@ impl AwbcProductExecutorSnapshot {
                             .to_owned(),
                 });
             }
-            if !expected_scoped_inflight.is_empty() {
-                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                    message:
-                        "scoped defer child snapshot is not paired with the exact lexical scope"
-                            .to_owned(),
-                });
+            if let Some((owner,inflight)) = expected_scoped_inflight.into_iter().next() {
+                return Err(crate::value::AwbcRuntimeValueSnapshotError::UnpairedScopedDefer {
+                    owner,inflight,
+                }.into());
             }
             // The activation has already matched each unstarted packet's
             // values to its ChildScope leases. Only taken packets have a
@@ -2633,13 +2620,7 @@ impl AwbcProductExecutorSnapshot {
         host_calls.admit_replies(&snapshot.queued_host_call_replies, admission)?;
         snapshot
             .dialogues
-            .validate_published_receiver_slots(super::PRODUCT_EXECUTION_ID, &received_slots)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
-        if let Some(active) = &snapshot.active_choice {
-            Self::validate_active_choice(program, active)?;
-        }
+            .validate_published_receiver_slots(super::PRODUCT_EXECUTION_ID, &received_slots)?;
         if snapshot
             .emitted_content
             .iter()
@@ -2654,11 +2635,7 @@ impl AwbcProductExecutorSnapshot {
                     .to_owned(),
             });
         }
-        admission.finish_presentation_custody().map_err(|error| {
-            AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            }
-        })?;
+        admission.finish_presentation_custody()?;
         Ok(())
     }
 
@@ -2786,45 +2763,40 @@ impl AwbcProductExecutorSnapshot {
     }
 
     fn validate_active_choice(
+        &self,
         program: &crate::awbc::schema::AwbcProgram,
-        active: &AwbcProductActiveChoiceSnapshot,
     ) -> Result<(), AwbcProductStepBuildError> {
-        let Some(choice) = program.choices.get(active.choice.index()) else {
-            return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                message: "active choice snapshot references missing AWBC choice".to_owned(),
-            });
+        let waiting =
+            self.fiber
+                .suspension
+                .as_ref()
+                .and_then(|suspension| match &suspension.reason {
+                    crate::awbc::fiber::FiberSuspensionReason::Choice { choice, .. } => {
+                        Some(*choice)
+                    }
+                    _ => None,
+                });
+        let invalid = || {
+            AwbcProductStepBuildError::RestoreSnapshot {
+            message: "active choice snapshot does not match its exact typed source option range or occurrence".to_owned(),
+        }
         };
-        let start = usize::try_from(choice.options.start).map_err(|_| {
-            AwbcProductStepBuildError::RestoreSnapshot {
-                message: "active choice source range start exceeds usize".to_owned(),
-            }
-        })?;
-        let end = usize::try_from(choice.options.checked_end().ok_or_else(|| {
-            AwbcProductStepBuildError::RestoreSnapshot {
-                message: "active choice source range overflows u32".to_owned(),
-            }
-        })?)
-        .map_err(|_| AwbcProductStepBuildError::RestoreSnapshot {
-            message: "active choice source range end exceeds usize".to_owned(),
-        })?;
-        let mut previous = None;
-        for source_index in &active.option_indices {
-            if *source_index < start
-                || *source_index >= end
-                || previous.is_some_and(|previous| previous >= *source_index)
+        if waiting != self.active_choice.as_ref().map(|active| active.choice) {
+            return Err(invalid());
+        }
+        if let Some(active) = &self.active_choice {
+            let candidates =
+                super::choice::source_options(program, active.choice).ok_or_else(invalid)?;
+            if self.next_choice_instance.last_issued() != Some(active.activation.instance.get())
+                || active.activation.availability.len() != candidates.len()
+                || !active.activation.has_selection()
+                || candidates
+                    .iter()
+                    .zip(&active.activation.availability)
+                    .any(|(option, state)| !option.conditions.permits(*state))
             {
-                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                    message:
-                        "active choice snapshot does not match its exact typed source option range"
-                            .to_owned(),
-                });
+                return Err(invalid());
             }
-            if program.choice_options.get(*source_index).is_none() {
-                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                    message: "active choice snapshot references a missing source option".to_owned(),
-                });
-            }
-            previous = Some(*source_index);
         }
         Ok(())
     }
@@ -2872,17 +2844,16 @@ impl AwbcProductExecutorSnapshot {
             }
         }
         if let Some(active) = &snapshot.active_choice {
-            for target in active.option_indices.iter().filter_map(|source_index| {
-                program
-                    .choice_options
-                    .get(*source_index)
-                    .and_then(|option| option.target)
-                    .map(|target| {
-                        program
-                            .flow_identity(target)
-                            .expect("verified choice target has an exact Flow identity")
-                    })
-            }) {
+            for target in super::choice::source_options(program, active.choice)
+                .expect("validated active choice source range")
+                .iter()
+                .filter_map(|option| option.target)
+                .map(|target| {
+                    program
+                        .flow_identity(target)
+                        .expect("verified choice target has an exact semantic Flow binding")
+                })
+            {
                 if !flows.contains(target) {
                     return Err(AwbcProductStepBuildError::RestoreSnapshot {
                         message: format!(
@@ -2981,11 +2952,7 @@ impl AwbcProductExecutorSaveSnapshot {
         let owner = &crate::task::RuntimeProgramOwner::Awbc(program.program_arc());
         let mut admission =
             program.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
-        snapshot
-            .admit_retained(owner, &mut admission)
-            .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                message: error.to_string(),
-            })?;
+        snapshot.admit_retained(owner, &mut admission)?;
         let needs = snapshot
             .need_producers
             .quiescence_blocking_needs()
@@ -3062,6 +3029,7 @@ impl AwbcProductExecutorSaveSnapshot {
             dialogue_occurrences: snapshot.dialogue_occurrences.clone(),
             next_host_call_sequence: snapshot.next_host_call_sequence,
             next_audio_sequence: snapshot.next_audio_sequence,
+            next_choice_instance: snapshot.next_choice_instance,
             compact_pure_stats: snapshot.compact_pure_stats,
             observations: snapshot.observations.clone(),
         })
@@ -3074,10 +3042,7 @@ impl AwbcProductExecutorSaveSnapshot {
         let mut admission =
             program.retained_value_admission(crate::entry::RuntimeSchemaLimits::engine_default());
         self.admit_presentation_execution(program, &mut admission)?;
-        let actions = crate::action::RuntimeActionMailbox::from_rows(self.actions, &mut admission)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        let actions = crate::action::RuntimeActionMailbox::from_rows(self.actions, &mut admission)?;
         let owner = crate::task::RuntimeProgramOwner::Awbc(program.program_arc());
         let presentation = self.presentation.map(|banks| {
             banks.retain_program(
@@ -3089,11 +3054,7 @@ impl AwbcProductExecutorSaveSnapshot {
         });
         if let Some(banks) = &presentation {
             let artifact = program.artifact_fingerprint();
-            banks
-                .admit_retained(&owner, artifact, &mut admission)
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+            banks.admit_retained(&owner, artifact, &mut admission)?;
         }
         let root = self
             .root
@@ -3111,11 +3072,7 @@ impl AwbcProductExecutorSaveSnapshot {
                     })
             })
             .transpose()?;
-        admission
-            .validate_metadata_collection(self.queued_task_events.len())
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        admission.validate_metadata_collection(self.queued_task_events.len())?;
         let need_publication_count = self.need_publications.len();
         let need_publications = self
             .need_publications
@@ -3129,16 +3086,9 @@ impl AwbcProductExecutorSaveSnapshot {
         }
         let need_producers = self
             .need_producers
-            .bind(program.task_source.as_ref(), &mut admission)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+            .bind(program.task_source.as_ref(), &mut admission)?;
         for event in &self.queued_task_events {
-            event
-                .admit_retained(need_producers.task_spec(event.correlation), &mut admission)
-                .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                })?;
+            event.admit_retained(need_producers.task_spec(event.correlation), &mut admission)?;
         }
         let queued_task_events = self.queued_task_events;
         Ok(AwbcProductExecutorSnapshot {
@@ -3178,6 +3128,7 @@ impl AwbcProductExecutorSaveSnapshot {
             dialogue_occurrences: self.dialogue_occurrences,
             next_host_call_sequence: self.next_host_call_sequence,
             next_audio_sequence: self.next_audio_sequence,
+            next_choice_instance: self.next_choice_instance,
             compact_pure_stats: self.compact_pure_stats,
             observations: self.observations,
         })
@@ -3308,32 +3259,23 @@ pub struct AwbcProductChildFiberSnapshot {
 #[serde(deny_unknown_fields)]
 pub struct AwbcProductActiveChoiceSnapshot {
     pub choice: AwbcChoiceId,
-    pub public_id: Option<String>,
-    pub option_indices: Vec<usize>,
+    pub activation: crate::plan::ChoiceActivation,
 }
 
 fn validate_task_publications(
     snapshot: &AwbcProductExecutorSnapshot,
     admission: &mut crate::value::RuntimeRetainedValueAdmission,
 ) -> Result<(), AwbcProductStepBuildError> {
-    admission
-        .validate_metadata_collection(snapshot.queued_task_events.len())
-        .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-            message: error.to_string(),
-        })?;
+    admission.validate_metadata_collection(snapshot.queued_task_events.len())?;
     let mut queued_through = BTreeMap::<TaskId, TaskPublicationCursor>::new();
     for event in &snapshot.queued_task_events {
-        event
-            .admit_retained(
-                snapshot.need_producers.task_spec(event.correlation),
-                admission,
-            )
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        event.admit_retained(
+            snapshot.need_producers.task_spec(event.correlation),
+            admission,
+        )?;
         let cursor = TaskPublicationCursor::from_event(event);
         if queued_through
-            .insert(event.correlation.task_id.clone(), cursor)
+            .insert(event.correlation.task_id, cursor)
             .is_some_and(|previous| {
                 !matches!(
                     cursor.compare_same_source(previous),
@@ -3428,7 +3370,7 @@ fn expected_deferred_children(
         };
         if (child.fiber.status.is_terminal() && !child.fiber.has_exit_work())
             || expected
-                .insert(activation.clone(), (*registration, *site))
+                .insert(*activation, (*registration, *site))
                 .is_some()
         {
             return Err(AwbcProductStepBuildError::RestoreSnapshot {
@@ -3453,13 +3395,10 @@ impl AwbcProductStepExecutor {
                 dialogue_effect_callback_activations: &self.dialogue_effect_callback_activations,
                 live_flow_bindings: bindings,
                 entry_bound: self.entry_bound,
-                active_choice: self.active_choice.as_ref().map(|choice| {
-                    (
-                        choice.choice,
-                        choice.public_id.as_deref(),
-                        choice.option_indices.as_slice(),
-                    )
-                }),
+                active_choice: self
+                    .active_choice
+                    .as_ref()
+                    .map(|choice| (choice.choice, &choice.activation)),
                 pending_host_call: &self.pending_host_call,
                 started_tasks: &self.started_tasks,
                 task_publications: &self.task_publications,
@@ -3471,6 +3410,7 @@ impl AwbcProductStepExecutor {
                 flow_defer_frontier: self.flow_defer_frontier,
                 next_host_call_sequence: self.next_host_call_sequence,
                 next_audio_sequence: self.next_audio_sequence,
+                next_choice_instance: self.next_choice_instance,
             },
             &self.compact_pure_stats,
         ))
@@ -3533,14 +3473,7 @@ impl AwbcProductStepExecutor {
         }
         let rollback = match self.snapshot() {
             Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Err((
-                    self,
-                    AwbcProductStepBuildError::RestoreSnapshot {
-                        message: error.to_string(),
-                    },
-                ));
-            }
+            Err(error) => return Err((self, error.into())),
         };
         let admitted = self.program.clone();
         let rollback_admission = match self.validate_snapshot_target(
@@ -3719,7 +3652,6 @@ impl AwbcProductStepExecutor {
             .frame
             .observations
             .admit_retained(admission)
-            .map_err(|message| crate::value::AwbcRuntimeValueSnapshotError::Message { message })
     }
     fn snapshot_admitted_task_state(
         &self,
@@ -3731,78 +3663,52 @@ impl AwbcProductStepExecutor {
         ),
         AwbcProductSaveError,
     > {
-        let need_producers = self
-            .need_producers
-            .snapshot_admitted(owner)
-            .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                message: error.to_string(),
-            })?;
+        let need_producers = self.need_producers.snapshot_admitted(owner)?;
         let queued_task_events = self
             .queued_task_events
             .iter()
-            .map(|event| {
-                AwbcProductTaskEventSaveSnapshot::from_admitted_live(event, owner)
-                    .map_err(|message| AwbcProductSaveError::InvalidSnapshot { message })
-            })
+            .map(|event| AwbcProductTaskEventSaveSnapshot::from_admitted_live(event, owner))
             .collect::<Result<_, _>>()?;
         Ok((need_producers, queued_task_events))
     }
     pub fn snapshot(&self) -> Result<AwbcProductExecutorSnapshot, AwbcProductSaveError> {
-        let _admission = self
-            .retained_execution_admission(super::checkpoint::ProductCheckpointTarget::Main)
-            .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                message: error.to_string(),
-            })?;
+        let _admission =
+            self.retained_execution_admission(super::checkpoint::ProductCheckpointTarget::Main)?;
         let owner = crate::task::RuntimeProgramOwner::Awbc(self.program_arc());
         let root = self
             .root
             .as_ref()
             .map(|root| root.snapshot_admitted(&owner))
-            .transpose()
-            .map_err(|message| AwbcProductSaveError::InvalidSnapshot { message })?;
+            .transpose()?;
         let (need_producers, queued_task_events) = self.snapshot_admitted_task_state(&owner)?;
-        let fiber =
-            AwbcFiberStateSnapshot::from_admitted_live(&self.fiber, &owner).map_err(|error| {
-                AwbcProductSaveError::InvalidSnapshot {
-                    message: error.to_string(),
-                }
-            })?;
+        let fiber = AwbcFiberStateSnapshot::from_admitted_live(&self.fiber, &owner)?;
         let child_fibers = self
             .child_fibers
             .iter()
             .map(|child| {
                 Ok(AwbcProductChildFiberSnapshot {
                     owner: child.owner.snapshot(),
-                    fiber: AwbcFiberStateSnapshot::from_admitted_live(&child.fiber, &owner)
-                        .map_err(|error| error.to_string())?,
+                    fiber: AwbcFiberStateSnapshot::from_admitted_live(&child.fiber, &owner)?,
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
                     pending_line_operation: child
                         .pending_line_operation
                         .as_ref()
                         .map(|pending| snapshot_pending_line_operation_for_save(pending, &owner))
-                        .transpose()
-                        .map_err(|error| error.to_string())?,
+                        .transpose()?,
                 })
             })
-            .collect::<Result<_, String>>()
-            .map_err(|message| AwbcProductSaveError::InvalidSnapshot { message })?;
+            .collect::<Result<_, crate::value::AwbcRuntimeValueSnapshotError>>()?;
         let dialogues = self
             .dialogues
-            .snapshot_admitted(&owner, |active| snapshot_active_dialogue(active, &owner))
-            .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                message: error.to_string(),
-            })?;
+            .snapshot_admitted(&owner, |active| snapshot_active_dialogue(active, &owner))?;
         Ok(AwbcProductExecutorSnapshot {
             root,
             presentation: self
                 .presentation
                 .as_ref()
                 .map(|banks| banks.snapshot_admitted())
-                .transpose()
-                .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                    message: error.to_string(),
-                })?,
+                .transpose()?,
             runtime_generation: self.runtime_generation,
             fiber,
             child_fibers,
@@ -3813,8 +3719,7 @@ impl AwbcProductStepExecutor {
             active_choice: self.active_choice.as_ref().map(|active| {
                 AwbcProductActiveChoiceSnapshot {
                     choice: active.choice,
-                    public_id: active.public_id.clone(),
-                    option_indices: active.option_indices.clone(),
+                    activation: active.activation.clone(),
                 }
             }),
             pending_host_call: self.pending_host_call,
@@ -3822,20 +3727,13 @@ impl AwbcProductStepExecutor {
             task_publications: self.task_publications.clone(),
             need_publications: self.need_publications.clone(),
             need_producers,
-            actions: self.actions.snapshot_admitted(&owner).map_err(|error| {
-                AwbcProductSaveError::InvalidSnapshot {
-                    message: error.to_string(),
-                }
-            })?,
+            actions: self.actions.snapshot_admitted(&owner)?,
             queued_task_events,
             queued_host_call_replies: self
                 .queued_host_call_replies
                 .iter()
                 .map(|reply| reply.to_admitted_image(&owner))
-                .collect::<Result<_, _>>()
-                .map_err(|error| AwbcProductSaveError::InvalidSnapshot {
-                    message: error.to_string(),
-                })?,
+                .collect::<Result<_, _>>()?,
             emitted_content: self.emitted_content.clone(),
             stream_sequences: self.stream_sequences.clone(),
             next_generation: self.next_generation,
@@ -3854,13 +3752,13 @@ impl AwbcProductStepExecutor {
                 .collect(),
             next_host_call_sequence: self.next_host_call_sequence,
             next_audio_sequence: self.next_audio_sequence,
+            next_choice_instance: self.next_choice_instance,
             compact_pure_stats: self.compact_pure_stats,
             observations:
                 crate::observation::RuntimeObservationSaveSnapshot::from_admitted_live_for_program(
                     &self.facade_fiber.frame.observations,
                     &owner,
-                )
-                .map_err(|message| AwbcProductSaveError::InvalidSnapshot { message })?,
+                )?,
         })
     }
 
@@ -3892,22 +3790,15 @@ impl AwbcProductStepExecutor {
             .map(|image| {
                 crate::root::RootRuntime::from_admitted_rollback_image(image, materialization)
             })
-            .transpose()
-            .map_err(|message| AwbcProductStepBuildError::RootSnapshot { message })?;
+            .transpose()?;
         let queued_task_events = snapshot
             .queued_task_events
             .into_iter()
             .map(|event| event.into_admitted_live(materialization))
-            .collect::<Result<VecDeque<_>, _>>()
-            .map_err(|message| AwbcProductStepBuildError::RestoreSnapshot { message })?;
-        let need_producers = match snapshot.need_producers.into_admitted_live(materialization) {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                    message: error.to_string(),
-                });
-            }
-        };
+            .collect::<Result<VecDeque<_>, _>>()?;
+        let need_producers = snapshot
+            .need_producers
+            .into_admitted_live(materialization)?;
         let mut registry = NeedProducerRegistry::default();
         registry
             .restore_admitted_registry_with_policy(need_producers, policy)
@@ -3918,11 +3809,6 @@ impl AwbcProductStepExecutor {
         let mut launches = BTreeSet::new();
         for child in &snapshot.child_fibers {
             let AwbcProductChildFiberOwnerSnapshot::Program { handle, .. } = &child.owner else {
-                if matches!(child.fiber.root, crate::awbc::fiber::AwbcFiberRoot::Task(_)) {
-                    return Err(AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "task root lacks its accepted Program owner".into(),
-                    });
-                }
                 continue;
             };
             let accepted = need_producers.program_launch_for_handle(*handle);
@@ -3941,35 +3827,25 @@ impl AwbcProductStepExecutor {
         }
         let fiber = snapshot
             .fiber
-            .into_admitted_live_for_program(materialization)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: format!("invalid root fiber snapshot: {error}"),
-            })?;
+            .into_admitted_live_for_program(materialization)?;
         let mut executor = Self::for_fiber(program, fiber, snapshot.runtime_generation);
         executor.presentation = snapshot
             .presentation
             .map(|banks| banks.into_admitted_live(materialization))
-            .transpose()
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+            .transpose()?;
         executor.format_context = format_context;
-        executor.actions = snapshot
-            .actions
-            .into_live_admitted(materialization)
-            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-                message: error.to_string(),
-            })?;
+        executor.actions = snapshot.actions.into_live_admitted(materialization)?;
         executor.child_fibers = snapshot
             .child_fibers
             .into_iter()
             .map(|child| {
                 Ok(ProductChildFiber {
-                    owner: ProductChildFiberOwner::restore(&child.owner, &need_producers)?,
+                    owner: ProductChildFiberOwner::restore(&child.owner, &need_producers).map_err(
+                        |message| AwbcProductStepBuildError::RestoreSnapshot { message },
+                    )?,
                     fiber: child
                         .fiber
-                        .into_admitted_live_for_program(materialization)
-                        .map_err(|error| error.to_string())?,
+                        .into_admitted_live_for_program(materialization)?,
                     runtime_generation: child.runtime_generation,
                     pending_host_call: child.pending_host_call,
                     pending_line_operation: child
@@ -3977,12 +3853,10 @@ impl AwbcProductStepExecutor {
                         .map(|pending| {
                             restore_pending_line_operation_from_save(pending, materialization)
                         })
-                        .transpose()
-                        .map_err(|error| error.to_string())?,
+                        .transpose()?,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(|message| AwbcProductStepBuildError::RestoreSnapshot { message })?
+            .collect::<Result<Vec<_>, AwbcProductStepBuildError>>()?
             .into();
         executor.dialogue_effect_callback_activations =
             snapshot.dialogue_effect_callback_activations;
@@ -4016,12 +3890,12 @@ impl AwbcProductStepExecutor {
             .collect();
         executor.next_host_call_sequence = snapshot.next_host_call_sequence;
         executor.next_audio_sequence = snapshot.next_audio_sequence;
+        executor.next_choice_instance = snapshot.next_choice_instance;
         executor.compact_pure_stats = snapshot.compact_pure_stats;
         executor.root = root;
         executor.facade_fiber.frame.observations = snapshot
             .observations
-            .into_admitted_live_for_program(materialization)
-            .map_err(|message| AwbcProductStepBuildError::RestoreSnapshot { message })?;
+            .into_admitted_live_for_program(materialization)?;
         executor.rebuild_facade_stream_states_from_compact();
         executor.sync_facade();
         Ok(executor)
@@ -4036,19 +3910,13 @@ impl AwbcProductStepExecutor {
             snapshot,
             materialization,
             |_, active, _| {
-                let invalid = |error: crate::value::AwbcRuntimeValueSnapshotError| {
-                    crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                        message: error.to_string(),
-                    }
-                };
                 let effect_callbacks = active
                     .effect_callbacks
                     .into_iter()
                     .map(|binding| {
                         let value = binding
                             .callback
-                            .into_admitted_runtime_value(materialization)
-                            .map_err(invalid)?;
+                            .into_admitted_runtime_value(materialization)?;
                         let RuntimeValue::Callable(callback) = value else {
                             return Err(
                                 crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
@@ -4060,10 +3928,8 @@ impl AwbcProductStepExecutor {
                         Ok((binding.site, callback))
                     })
                     .collect::<Result<_, _>>()?;
-                let RuntimeValue::Opaque(target) = active
-                    .target
-                    .into_admitted_runtime_value(materialization)
-                    .map_err(invalid)?
+                let RuntimeValue::Opaque(target) =
+                    active.target.into_admitted_runtime_value(materialization)?
                 else {
                     return Err(
                         crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
@@ -4083,8 +3949,7 @@ impl AwbcProductStepExecutor {
                         .into_vec()
                         .into_iter()
                         .map(|value| value.into_admitted_runtime_value(materialization))
-                        .collect::<Result<_, _>>()
-                        .map_err(invalid)?,
+                        .collect::<Result<_, crate::value::AwbcRuntimeValueSnapshotError>>()?,
                     values: active
                         .values
                         .into_vec()
@@ -4098,19 +3963,13 @@ impl AwbcProductStepExecutor {
                                     .into_admitted_runtime_value(materialization)?,
                             })
                         })
-                        .collect::<Result<_, crate::value::AwbcRuntimeValueSnapshotError>>()
-                        .map_err(invalid)?,
+                        .collect::<Result<_, crate::value::AwbcRuntimeValueSnapshotError>>()?,
                     effect_callbacks,
                     voice: active.voice,
                     presentation_root: active
                         .presentation_root
                         .map(|root| root.into_admitted_live(materialization.owner())),
-                    phase: restore_dialogue_phase_from_save(active.phase, materialization)
-                        .map_err(|message| {
-                            crate::line_task::RuntimeDialogueRegistrySnapshotError::Frame {
-                                message,
-                            }
-                        })?,
+                    phase: restore_dialogue_phase_from_save(active.phase, materialization)?,
                     elapsed_nanos: active.elapsed_nanos,
                     pending_content_events: active.pending_content_events,
                     pending_input_actions: active.pending_input_actions,
@@ -4120,9 +3979,7 @@ impl AwbcProductStepExecutor {
                 })
             },
         )
-        .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
-            message: error.to_string(),
-        })
+        .map_err(Into::into)
     }
     pub(super) fn validate_snapshot(
         &self,
@@ -4195,26 +4052,17 @@ impl AwbcProductStepExecutor {
         &self,
         active: AwbcProductActiveChoiceSnapshot,
     ) -> Result<ActiveChoice, AwbcProductStepBuildError> {
-        let options = active
-            .option_indices
-            .iter()
-            .map(|source_index| {
-                self.program
-                    .choice_options
-                    .get(*source_index)
-                    .map(|option| self.choice_runtime_option(option))
-                    .ok_or_else(|| AwbcProductStepBuildError::RestoreSnapshot {
-                        message: "active choice snapshot references a missing source option"
-                            .to_owned(),
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ActiveChoice {
-            choice: active.choice,
-            public_id: active.public_id,
-            options,
-            option_indices: active.option_indices,
-        })
+        let restored = self
+            .choice_from_frame(active.choice, active.activation.instance)
+            .map_err(|error| AwbcProductStepBuildError::RestoreSnapshot {
+                message: error.to_string(),
+            })?;
+        if restored.activation != active.activation {
+            return Err(AwbcProductStepBuildError::RestoreSnapshot {
+                message: "choice eligibility differs from the retained register values".into(),
+            });
+        }
+        Ok(restored)
     }
 
     fn live_flow_bindings<'a>(
@@ -4233,15 +4081,12 @@ impl AwbcProductStepExecutor {
             )
             .collect::<BTreeSet<_>>();
         if let Some(active) = &self.active_choice {
-            for target in active
-                .options
-                .iter()
-                .filter_map(|option| option.target.as_ref())
-            {
-                if let Some(function) = self.program.flow_function(target) {
-                    functions.insert(function);
-                }
-            }
+            functions.extend(
+                super::choice::source_options(&self.program, active.choice)
+                    .expect("the active choice references verified options")
+                    .iter()
+                    .filter_map(|option| option.target),
+            );
         }
         self.program
             .flow_bindings
@@ -4302,7 +4147,7 @@ mod tests {
         ));
         assert_eq!(
             super::restore_dialogue_phase_from_save(phase, (&owner).into()).unwrap_err(),
-            "dialogue transition cannot be restored"
+            crate::value::AwbcRuntimeValueSnapshotError::DialogueTransition
         );
     }
 
@@ -4382,7 +4227,7 @@ mod tests {
         };
         let frame = super::super::ActiveDialogue {
             presentation_root: None,
-            activation: activation.clone(),
+            activation,
             content: crate::awbc::schema::AwbcContentUnitId(0),
             target: {
                 let producer =

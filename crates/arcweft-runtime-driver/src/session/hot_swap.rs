@@ -465,10 +465,10 @@ impl BundleSession {
             return Err(BundleHotSwapError::Prepare(error));
         }
 
-        if matches!(
-            compatibility,
-            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
-        ) {
+        // Equal code bytes do not transfer ownership of live handles. A
+        // content swap installs the new presentation and future-entry factory
+        // while the running program keeps the exact ledger that issued them.
+        if compatibility.replaces_executable() {
             let replacement = self
                 .executor
                 .replace_admitted_product_awbc_program(next_runtime.program.clone());
@@ -481,18 +481,26 @@ impl BundleSession {
         let mut next_runtime = Some(next_runtime);
 
         if install_runtime {
-            self.activate_runtime(next_runtime.take().expect("active runtime is staged"));
-            if let Some(next_presentation) = next_presentation {
-                self.presentation = next_presentation;
-            } else {
+            let runtime = next_runtime.take().expect("active runtime is staged");
+            let mut presentation = next_presentation.unwrap_or_else(|| {
                 self.pending_input_events.clear();
                 self.pending_dialogue_input_actions.clear();
                 self.pending_presentation_inputs.clear();
                 self.pending_host_call_results.clear();
                 self.waiting_action_receive_calls.clear();
                 self.view_virtualization = Default::default();
-                self.presentation = BundlePresentationSnapshot::default();
-            }
+                BundlePresentationSnapshot::default()
+            });
+            let catalog = if compatibility.replaces_executable() {
+                &runtime.dialogue_content
+            } else {
+                &self.executable_image().dialogue_content
+            };
+            presentation
+                .dialogue
+                .inherit_read_lines(&self.presentation.dialogue, catalog);
+            self.activate_runtime(runtime);
+            self.presentation = presentation;
         }
 
         let committed = self
@@ -502,7 +510,7 @@ impl BundleSession {
         if committed == SwapCompatibility::CodeGenerational {
             self.executor.commit_product_timeout_reload(timeout_reload);
         }
-        if committed == SwapCompatibility::CodeCompatible {
+        if committed.replaces_executable() {
             self.executor
                 .rebind_generation(next_id)
                 .expect("the generation allocator advances past the active executor");
@@ -517,14 +525,9 @@ impl BundleSession {
             self.environment = next_environment;
             self.presentation_generation = self.swap.pin_active_generation();
         }
-        if matches!(
-            committed,
-            SwapCompatibility::ContentOnly | SwapCompatibility::CodeCompatible
-        ) {
+        if committed.replaces_executable() {
             self.executable_generation = self.swap.pin_active_generation();
-        }
-        if committed == SwapCompatibility::CodeCompatible {
-            self.runtime_generation_pin = Some(self.swap.pin_active_generation());
+            self.runtime_generation_pin = Some(Arc::clone(&self.executable_generation));
         }
         self.retained_asset_origins = asset_origins;
         self.retire_unused_generations();

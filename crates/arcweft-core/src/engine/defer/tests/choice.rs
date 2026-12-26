@@ -2,24 +2,16 @@ use super::*;
 use crate::effect::LineEffectRequest;
 use crate::engine::{Engine, FlowEvent, FlowExit, FlowFiberStatus, FlowFiberStatusRollbackImage};
 use crate::step::{RuntimeStepInput, RuntimeStepOptions};
+use arcweft_interaction_model::input::{InputEpoch, InputSequence};
 
-fn selection(choice: &str, option: &str) -> RuntimeStepInput {
-    use arcweft_interaction_model::{
-        id::Identifier,
-        input::{InputEpoch, InputEventKind, InputSequence, InteractionTarget, RoutedInputEvent},
-        payload::InteractionPayload,
-    };
+fn selection(instance: u64, option: &str) -> RuntimeStepInput {
+    use arcweft_interaction_model::choice::{ChoiceInstanceId, ChoiceSelection};
+    let instance = ChoiceInstanceId::new(std::num::NonZeroU64::new(instance).unwrap());
     RuntimeStepInput {
         input_events: vec![
-            RoutedInputEvent::new(
-                InputEpoch::new(0),
-                InputSequence::new(0),
-                InteractionTarget::new("choice").unwrap(),
-                InputEventKind::Custom {
-                    name: Identifier::new(format!("choice:{choice}")).unwrap(),
-                },
-            )
-            .with_payload(InteractionPayload::Text(option.into())),
+            ChoiceSelection::new(instance, option)
+                .unwrap()
+                .into_input(InputEpoch::default(), InputSequence::default()),
         ],
         ..RuntimeStepInput::default()
     }
@@ -43,14 +35,7 @@ fn native_choice_target_drains_callee_and_caller_scopes_once_across_restore() {
         for _ in 0..100 {
             let input = if matches!(engine.fiber.frame.status, FlowFiberStatus::Choice(_)) {
                 reached_choice = true;
-                selection(
-                    "test.choice",
-                    if case == GotoCase::ChoiceContinue {
-                        "Next"
-                    } else {
-                        "next"
-                    },
-                )
+                selection(1, "next")
             } else {
                 RuntimeStepInput::default()
             };
@@ -67,7 +52,7 @@ fn native_choice_target_drains_callee_and_caller_scopes_once_across_restore() {
             );
             for event in &step.output.flow_events {
                 match event {
-                    FlowEvent::ChoiceSelected { id, option } => {
+                    FlowEvent::ChoiceSelected { id, option, .. } => {
                         assert_eq!(id.as_deref(), Some("test.choice"));
                         assert_eq!(option, "next");
                         selections += 1;
@@ -155,9 +140,16 @@ fn native_choice_target_drains_callee_and_caller_scopes_once_across_restore() {
                     finished = true;
                     break;
                 }
-                FlowFiberStatus::Failed(message) => {
+                FlowFiberStatus::Failed(failure) => {
                     assert_eq!(case, GotoCase::ChoiceFailure);
-                    assert_eq!(message, "inner cleanup failed");
+                    assert_eq!(
+                        failure.trap_code(),
+                        Some(crate::step::RuntimeTrapCode::ExplicitPanic)
+                    );
+                    assert_eq!(
+                        engine.effective_fiber_status(),
+                        FlowFiberStatus::Failed(failure)
+                    );
                     assert_eq!(
                         logs,
                         [
@@ -213,7 +205,7 @@ fn native_choice_retains_accepted_input_while_joined_child_runs() {
             engine.child_fibers.push_back(child);
             engine.run_child_next = false;
             sent = true;
-            selection("test.choice", "next")
+            selection(1, "next")
         } else {
             RuntimeStepInput::default()
         };
@@ -304,9 +296,9 @@ fn native_choice_rejects_stale_and_invalid_input_without_losing_original_options
     let FlowFiberStatus::Choice(state) = &engine.fiber.frame.status else {
         panic!("original choice")
     };
-    let options = state.options().as_ptr();
+    let options = state.source_options().unwrap().as_ptr();
     let owner = RuntimeProgramOwner::Plan(engine.program_plan());
-    for (choice, option) in [("stale", "next"), ("test.choice", "missing")] {
+    for (choice, option) in [(2, "next"), (1, "missing")] {
         let step = engine.step(selection(choice, option), RuntimeStepOptions::default());
         assert_eq!(step.output.diagnostics.len(), 1);
         assert!(step.output.effects.line.is_empty());
@@ -314,7 +306,7 @@ fn native_choice_rejects_stale_and_invalid_input_without_losing_original_options
         let FlowFiberStatus::Choice(state) = &step.fiber_status else {
             panic!("invalid input keeps the original Choice")
         };
-        assert_eq!(state.options().as_ptr(), options);
+        assert_eq!(state.source_options().unwrap().as_ptr(), options);
         assert_eq!(state.id(), Some("test.choice"));
         engine =
             Engine::from_rollback_image(engine.inert_rollback_image().unwrap(), &owner).unwrap();

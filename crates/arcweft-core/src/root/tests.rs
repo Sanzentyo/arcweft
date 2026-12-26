@@ -642,7 +642,10 @@ fn reducer_receives_one_owned_affine_event_without_copying_it() {
         let (callable, args) = root.begin_reduction().unwrap().unwrap().into_parts();
         assert_eq!(callable, fixture.contract.roles.reducer);
         assert_eq!(args.len(), 2);
-        assert!(args[1].ownership() == crate::value::ownership::RuntimeValueOwnership::Affine);
+        assert_eq!(
+            args[1].ownership(),
+            crate::value::ownership::RuntimeValueOwnership::Affine
+        );
         let result = root
             .complete_reduction(
                 Ok(reduction(fixture.state(RuntimeValue::Bool(false)))),
@@ -1038,6 +1041,133 @@ fn rejected_initializer_retains_pending_owner_and_queued_events_before_retry() {
     }
 }
 
+fn committed_command(index: u32) -> RuntimeCommandEnvelope {
+    RuntimeCommandEnvelope {
+        transition: TransitionSequence::ZERO,
+        index,
+        command: RuntimeCommand::new_accepted(
+            RuntimeCommandConstructorId::try_new("set").unwrap(),
+            RuntimeCommandTargetId::try_new("output").unwrap(),
+            RuntimePayload(RuntimeValue::Bool(true)),
+        ),
+    }
+}
+
+fn command_call(command: &RuntimeCommandEnvelope) -> RuntimeHostCallStart {
+    use crate::task::{
+        HostCallProducerDefinition, HostTaskRequest, NeedProducerContractDigest,
+        NeedProducerSiteDigest, TaskPlanSemanticDigest,
+    };
+    RuntimeHostCallStart {
+        id: command.host_call_id(),
+        producer: HostCallProducerDefinition {
+            contract: NeedProducerContractDigest::from_bytes([1; 32]),
+            plan: TaskPlanSemanticDigest::from_bytes([2; 32]),
+            site: NeedProducerSiteDigest::from_bytes([3; 32]),
+        },
+        request: HostTaskRequest::custom(
+            "fixture",
+            "set",
+            [RuntimePayload(RuntimeValue::Bool(true))],
+        ),
+        result: semantic(4),
+        mode: crate::step::RuntimeHostCallMode::Immediate,
+        deterministic: true,
+    }
+}
+
+#[test]
+fn root_publication_rejects_wrong_prefix_count_and_request_order_before_consumption() {
+    let (mut root, _) = retained_root_fixture(RootExecutionLimits::engine_default());
+    let mut tasks = NeedProducerRegistry::default();
+    root.active
+        .committed_commands
+        .extend((0..3).map(committed_command));
+    let commands = [committed_command(0), committed_command(1)];
+    let starts = || commands.iter().map(command_call).collect::<Vec<_>>();
+    let mut publish = |batch: &[RuntimeCommandEnvelope], calls| {
+        RootRuntime::publish_commands(
+            Some(&mut root),
+            batch,
+            calls,
+            GenerationId::new(1),
+            &mut tasks,
+        )
+    };
+
+    assert_eq!(
+        publish(&commands, vec![]),
+        Err(RootCommandDispatchError::PrefixMismatch)
+    );
+    let wrong = [committed_command(0), committed_command(2)];
+    assert_eq!(
+        publish(&wrong, wrong.iter().map(command_call).collect()),
+        Err(RootCommandDispatchError::PrefixMismatch)
+    );
+    let mut mismatch = starts();
+    mismatch[1].id = commands[0].host_call_id();
+    assert_eq!(
+        publish(&commands, mismatch),
+        Err(RootCommandDispatchError::RequestMismatch {
+            expected: commands[1].host_call_id(),
+            actual: commands[0].host_call_id(),
+        })
+    );
+    assert_eq!(tasks.task_admissions().count(), 0);
+    assert!(root.committed_commands().eq(&[
+        committed_command(0),
+        committed_command(1),
+        committed_command(2)
+    ]));
+}
+
+#[test]
+fn root_publication_rolls_back_partial_tasks_and_matches_a_clean_retry() {
+    use crate::task::{HostTaskRequest, SystemInfoKind, SystemInfoRequest};
+
+    let generation = GenerationId::new(1);
+    let commands = [
+        committed_command(0),
+        committed_command(1),
+        committed_command(2),
+    ];
+    let starts = || commands.iter().map(command_call).collect::<Vec<_>>();
+    let (mut root, _) = retained_root_fixture(RootExecutionLimits::engine_default());
+    root.active
+        .committed_commands
+        .extend((0..4).map(committed_command));
+    let mut tasks = NeedProducerRegistry::default();
+    let prior = command_call(&committed_command(8))
+        .admit(generation, &mut tasks)
+        .unwrap();
+
+    let mut invalid = starts();
+    invalid[2].request = HostTaskRequest::SystemInfo(SystemInfoRequest {
+        kind: SystemInfoKind::CoreCount,
+    });
+    assert_eq!(
+        RootRuntime::publish_commands(Some(&mut root), &commands, invalid, generation, &mut tasks),
+        Err(RootCommandDispatchError::TaskAdmission {
+            request: commands[2].host_call_id(),
+            source: Box::new(NeedProducerAdmissionError::InvalidProducerArguments),
+        })
+    );
+    assert!(tasks.task_admissions().eq([prior.into_submission()]));
+    assert_eq!(root.active.pending_command_count(), 4);
+
+    let mut fresh = NeedProducerRegistry::default();
+    let reference = starts()
+        .into_iter()
+        .map(|call| call.admit(generation, &mut fresh).unwrap())
+        .collect::<Vec<_>>();
+    let issued =
+        RootRuntime::publish_commands(Some(&mut root), &commands, starts(), generation, &mut tasks)
+            .unwrap();
+    assert_eq!(issued, reference);
+    assert_eq!(tasks.task_admissions().count(), 4);
+    assert!(root.committed_commands().eq([&committed_command(3)]));
+}
+
 #[test]
 fn complete_root_admission_bounds_state_events_and_committed_commands_together() {
     use crate::task::RuntimeProgramOwner;
@@ -1056,15 +1186,7 @@ fn complete_root_admission_bounds_state_events_and_committed_commands_together()
     .unwrap();
     root.active
         .committed_commands
-        .push_back(RuntimeCommandEnvelope {
-            transition: TransitionSequence::ZERO,
-            index: 0,
-            command: RuntimeCommand::new_accepted(
-                RuntimeCommandConstructorId::try_new("set").unwrap(),
-                RuntimeCommandTargetId::try_new("output").unwrap(),
-                RuntimePayload(RuntimeValue::Bool(true)),
-            ),
-        });
+        .push_back(committed_command(0));
     let mut visited = 0;
     root.visit_runtime_values(|_| visited += 1);
     assert_eq!(visited, 3);

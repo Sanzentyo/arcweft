@@ -654,11 +654,14 @@ impl TaskExecutionSource for RuntimeTaskSourceAssertion {
     }
 }
 
-impl<P, S: TaskExecutionSource> TaskRequest<P, S> {
+impl<P, S> TaskRequest<P, S> {
     pub(super) fn validate_handle_type(
         &self,
         expected: super::TaskHandleType,
-    ) -> Result<(), super::TaskEnsureError> {
+    ) -> Result<(), super::TaskEnsureError>
+    where
+        S: TaskExecutionSource,
+    {
         match self {
             Self::Host(_) if matches!(expected, super::TaskHandleType::Need { .. }) => Ok(()),
             Self::Host(_) => Err(super::TaskEnsureError::OutcomeContractMismatch),
@@ -666,7 +669,10 @@ impl<P, S: TaskExecutionSource> TaskRequest<P, S> {
         }
     }
 
-    pub(super) fn matches_plan(&self, plan: TaskPlanSemanticDigest) -> bool {
+    pub(super) fn matches_plan(&self, plan: TaskPlanSemanticDigest) -> bool
+    where
+        S: TaskExecutionSource,
+    {
         match self {
             Self::Host(_) => true,
             Self::Program(source) => source.expected_key_bytes() == *plan.as_bytes(),
@@ -676,7 +682,10 @@ impl<P, S: TaskExecutionSource> TaskRequest<P, S> {
     pub(super) fn admit_source(
         &self,
         admission: &mut RuntimeRetainedValueAdmission,
-    ) -> Result<(), AwbcRuntimeValueSnapshotError> {
+    ) -> Result<(), AwbcRuntimeValueSnapshotError>
+    where
+        S: TaskExecutionSource,
+    {
         match self {
             Self::Host(_) => Ok(()),
             Self::Program(source) => source.admit_source(admission),
@@ -687,7 +696,10 @@ impl<P, S: TaskExecutionSource> TaskRequest<P, S> {
         &self,
         visitor: &mut impl TaskDescriptorVisitor,
         depth: usize,
-    ) -> Result<(), RuntimeSchemaError> {
+    ) -> Result<(), RuntimeSchemaError>
+    where
+        S: TaskExecutionSource,
+    {
         match self {
             Self::Host(request) => request.visit_descriptor(visitor, depth),
             Self::Program(source) => {

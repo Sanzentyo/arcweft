@@ -1,0 +1,7 @@
+entry cli @entry.main { goto @flow.main }
+
+flow main() -> f16 {
+    let half = const { std.f16.from_bits(0x3800u16) }
+    let rounded = 2048f16 + 1f16
+    return std.f16.sqrt(4f16) - half + (rounded - 2048f16)
+}

@@ -1,13 +1,15 @@
 use arcweft_presentation::hit::HitRect;
 use arcweft_render_wgpu::view_compositor::{
-    ViewCompositor, ViewCompositorError, ViewCompositorFrame, ViewDirectPrimitiveRenderer,
-    ViewDirectRenderFrame, ViewNoMaskTextures, ViewTextRenderFrame, ViewTextRenderer,
+    ViewCompositor, ViewCompositorError, ViewCompositorFrame, ViewCompositorPlan,
+    ViewDirectPrimitiveRenderer, ViewDirectRenderFrame, ViewNoMaskTextures, ViewTextRenderFrame,
+    ViewTextRenderer,
 };
 use arcweft_render_wgpu::view_effects::ViewTextureExtent;
 use arcweft_render_wgpu::view_scene::{
-    PreparedTextId, ViewAffine2D, ViewBoxShadow, ViewBoxShadowCornerRadius, ViewBoxShadowList,
-    ViewBoxShadowRadii, ViewColorRgba8, ViewCompositingEffects, ViewCompositingGroup,
-    ViewPaintNode, ViewPrimitiveRange, ViewScene, ViewSceneContext,
+    PreparedTextId, ViewAffine2D, ViewBlendMode, ViewBoxShadow, ViewBoxShadowCornerRadius,
+    ViewBoxShadowList, ViewBoxShadowRadii, ViewColorRgba8, ViewCompositingEffects,
+    ViewCompositingGroup, ViewFilter, ViewFilterList, ViewPaintNode, ViewPrimitiveRange, ViewScene,
+    ViewSceneContext,
 };
 
 struct NoopDirectRenderer;
@@ -65,14 +67,14 @@ fn radii(
     )
 }
 
-fn gpu_context() -> Option<(wgpu::Device, wgpu::Queue)> {
+fn gpu_context() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: false,
     }))
-    .ok()?;
+    .expect("selected shadow test requires a GPU adapter");
 
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("arcweft-view-box-shadow-gpu-smoke"),
@@ -82,7 +84,7 @@ fn gpu_context() -> Option<(wgpu::Device, wgpu::Queue)> {
         memory_hints: wgpu::MemoryHints::Performance,
         trace: wgpu::Trace::Off,
     }))
-    .ok()
+    .expect("create the shadow test device")
 }
 
 fn smoke_scene() -> ViewScene {
@@ -92,6 +94,7 @@ fn smoke_scene() -> ViewScene {
         ViewCompositingGroup::new(
             HitRect::new(24.0, 24.0, 112.0, 72.0),
             ViewCompositingEffects {
+                blend_mode: ViewBlendMode::Screen,
                 box_shadows: ViewBoxShadowList::new([ViewBoxShadow::inset_with_radii(
                     0.0,
                     3.0,
@@ -110,6 +113,7 @@ fn smoke_scene() -> ViewScene {
         ViewCompositingGroup::new(
             HitRect::new(176.0, 40.0, 112.0, 72.0),
             ViewCompositingEffects {
+                backdrop_filters: ViewFilterList::new([ViewFilter::Invert(0.25)]),
                 box_shadows: ViewBoxShadowList::new([
                     ViewBoxShadow::outer_with_radii(
                         0.0,
@@ -133,11 +137,7 @@ fn smoke_scene() -> ViewScene {
 #[test]
 #[ignore = "requires a local wgpu adapter; exact PNG promotion remains manual"]
 fn per_corner_outer_and_elliptical_inset_shadow_cards_execute_gpu_compositor_path() {
-    let Some((device, queue)) = gpu_context() else {
-        eprintln!("no compatible wgpu adapter available for seq06.13e smoke");
-        return;
-    };
-
+    let (device, queue) = gpu_context();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let extent = ViewTextureExtent::new(320, 180);
     let final_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -184,5 +184,17 @@ fn per_corner_outer_and_elliptical_inset_shadow_cards_execute_gpu_compositor_pat
     queue.submit([encoder.finish()]);
 
     assert_eq!(stats.box_shadow_passes, 3);
-    assert!(stats.shader_passes >= 6);
+    let plan = ViewCompositorPlan::from_scene(&scene, 1.0);
+    assert_eq!(
+        plan.shader_pass_count(),
+        usize::try_from(stats.shader_passes).unwrap()
+    );
+    assert_eq!(
+        plan.offscreen_target_count(),
+        usize::try_from(stats.offscreen_targets).unwrap()
+    );
+    assert_eq!(
+        plan.backdrop_copy_count(),
+        usize::try_from(stats.backdrop_copies).unwrap()
+    );
 }

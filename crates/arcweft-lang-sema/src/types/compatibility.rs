@@ -958,13 +958,14 @@ where
             .enter(&TypeKind::AgentValue, ty)
             .map_err(TypeCompatibilityFailure::Control)?;
     }
-    if !already_entered && policy.rejects_recovery() {
-        if let Some(kind) = forbidden_here::<_, C>(ty) {
-            return Err(TypeCompatibilityFailure::Forbidden {
-                side: TypeCompatibilitySide::Actual,
-                kind,
-            });
-        }
+    if !already_entered
+        && policy.rejects_recovery()
+        && let Some(kind) = forbidden_here::<_, C>(ty)
+    {
+        return Err(TypeCompatibilityFailure::Forbidden {
+            side: TypeCompatibilitySide::Actual,
+            kind,
+        });
     }
     use cross_shape::AgentValueShape;
     match ty.agent_value_shape() {

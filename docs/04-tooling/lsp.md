@@ -5,6 +5,7 @@
 - diagnostics
 - hover
 - completion
+- signature help
 - go to definition
 - find references
 - semantic tokens
@@ -29,6 +30,12 @@
   identities. They do not reconstruct declaration or dialogue identity from raw
   source. Formatting preserves authored `@.suffix` / `@..suffix` / `@...suffix`
   and `@super...` relative IDs.
+- 本文に `#` を入力すると `#[名前]` の補完を表示する。敬称を続ける例は
+  `#[名前]さん`。通常の文字列と `#raw()` 本文は対象外。
+- 下書きの台詞上では、確定したプロジェクト内の仮 ID を一括で明示 ID にする
+  リファクタリングを選べる。衝突回避と参照更新の規則は
+  [`arcw locale stabilize`](../01-language/localization-dialogue.md#stabilizing-drafts)
+  と共通。編集中のソースと解析対象がずれた場合は、その編集案を公開しない。
 - `Need` unhandled diagnostics
 - naked await in flow diagnostics
 - borrow crosses await diagnostics
@@ -100,12 +107,33 @@ AWF0103 style::explicit_decl_id
 AWF0104 style::generated_surface_form
 ```
 
-LSP severities follow the same default policy: redundant declaration identity is
-a warning, declaration binding mismatch is an error, explicit declaration IDs
-are hints, and generated surface forms are informational diagnostics.
+The CLI and LSP share the same severity and source spans for each lint.
+Redundant declaration identity is a warning, declaration binding mismatch is
+an error, explicit declaration IDs are hints, and generated surface forms are
+informational diagnostics.
+
+The server publishes each diagnostic with the URI and version of the analyzed
+document. Its labels and notes link to that same URI. The server checks the
+source identity and revision of every label and edit before converting byte
+ranges to editor positions. Equal byte lengths alone do not identify a revision.
+
+A diagnostic keeps its suggestions in `data.suggestions`. A suggestion with
+nonoverlapping edits also produces one `quickfix` action covering the complete
+set of edits. Only machine-applicable suggestions are marked as preferred.
+A hint without edits stays informational. For example, an unterminated block
+comment points back to its opening delimiter and offers to insert `*/` at EOF.
+
+When a client requests `textDocument/codeAction`, the server selects diagnostics
+at the caret or in the selected range, including zero-width insertions. It uses
+the current analysis even if the request echoes diagnostic data from an older
+version. A filter in `context.only` includes the requested kinds and their
+descendants. For example, `refactor` includes `refactor.rewrite`.
+
 Item-level `#[generated]` / `#[allow(...)]` and source-level
 `#![generated(...)]` / `#![allow(...)]` use the same lint policy as CLI checks
-and formatter expansion. This includes proof declarations: their explicit
+and formatter expansion. A lint selector is resolved in the lint registry.
+It does not create an unknown-symbol diagnostic. The same policy applies to
+proof declarations. Their explicit
 identity and outer attributes are retained by the typed syntax projection, so
 `proof @proof.name name(...)` is warned as redundant while
 `#[generated] proof @proof.name name(...)` is reported only as a generated
@@ -114,35 +142,49 @@ surface.
 ## Custom requests
 
 The current stdio session dispatches `arcweft/replCommand` through an optional
-`LspReplCommandExecutor`. Other custom method names are not exposed as active
-request handlers.
+`LspReplCommandExecutor`. It uses the same REPL command parameters as
+[`arcweft.repl.command`](cli.md#agent-observation). The outer LSP request
+ID correlates the transport response. The nested `command_id` identifies
+the dispatched command. The result mirrors the visible command diagnostics
+at the top level. Setting `include_diagnostics` to `false` leaves both lists
+empty and preserves `is_error` and the command status. Without an executor,
+the command reports `host_unavailable` when diagnostics are enabled.
 
 ## Agent-oriented JSON
 
-CLI/LSP は `arcweft-verify` の machine-readable diagnostics を共有する。
+CLI と LSP は `arcweft-verify` の診断を共有する。`pending.arcw` に
+`proof pending() requires true = ()` と末尾の LF を保存したとき、
+`arcw verify pending.arcw --json` が返す診断のうち、次の項目が
+検証対象とソース上の位置を表す。
 
 ```json
 {
-  "id": "diagnostic.obligation.0001",
-  "severity": "error",
-  "message": "lifetime promotion to `'flow` requires proof or audit",
-  "source": { "start": 120, "end": 155 },
-  "obligation": "obligation.0001",
-  "related_ids": ["'flow"],
-  "actions": [
-    {
-      "id": "action.generate_proof_stub",
-      "label": "Generate proof stub",
-      "kind": "generate_proof_stub"
-    }
-  ]
+  "id": "verify.pending.proof.pending.body",
+  "source": {
+    "source": {
+      "id": "arcweft-project://pending/pending.arcw",
+      "revision": "9c67bf646eae6c682bd1a13235fb19d69ab00164920bf19faac9878227c8e151",
+      "source_len": 35
+    },
+    "start": 0,
+    "end": 34
+  },
+  "obligation": "proof.pending.body"
 }
 ```
 
-`arcweft-verify-lsp` is a Sans I/O helper crate. It converts verifier reports into
-`lsp-types` diagnostics and code actions. It does not own stdio, sockets, open
-document state, file watching, request cancellation, or client capability
-negotiation.
+`start` と `end` は UTF-8 の半開バイト範囲を表す。上の宣言は
+`0..34` で、末尾の改行を含まない。証明のひな型を追加する操作の
+`source_edit.span` は同じ文書の `35..35` を指す。
+`arcweft-source` の `SourceCoordinate` は読み込み時に範囲の順序と
+文書長を検査する。文書 ID、改訂、バイト長と両端の文字境界を照合して
+初めて、その文書の `SourceSpan` を取得できる。
+
+`arcweft-verify-lsp` converts resolved verifier diagnostics and actions into
+`lsp-types` values. Both entry points require a position mapper. A stale or
+invalid diagnostic is omitted together with its actions. If only an edit is
+invalid, the helper skips that action, including any command attached to it.
+Independent commands on the same diagnostic remain available.
 
 `arcweft-lsp` is the transport crate. It uses `lsp-server` with synchronous stdio
 transport and keeps the language-server session, FULL text-document cache,
@@ -150,22 +192,13 @@ client capability negotiation, publish-diagnostics notifications, and request
 dispatch outside the verifier helper. Document sync is
 `TextDocumentSyncKind::FULL`.
 
-The verifier helper returns `lsp-types` data only; opening documents, applying
-workspace edits, watching files, and
-resolving editor capabilities remain transport-adapter responsibilities.
-
-Actual LSP ranges must not treat byte offsets as `Position.character` values.
-`arcweft-verify-lsp` exposes `LspPositionMapper`, while `arcweft-lsp` owns a
-source-aware `LineIndex` that maps Arcweft UTF-8 byte spans to the negotiated LSP
-encoding. UTF-16 remains the default, and UTF-8 is selected only when the client
-advertises it through initialize capabilities.
-
-Source-level code actions return `WorkspaceEdit` values when the server can map
-the current document snapshot. The server does not offer RichText source
-rewrites or generic workspace
-commands. Verifier host commands remain typed action payloads for an owning
-client integration; the server does not reinterpret them as arbitrary
-source-edit injection.
+The transport supplies a source-aware `LineIndex` through
+`LspPositionMapper` for both diagnostics and edits. The server selects UTF-8
+when advertised, then UTF-32, with UTF-16 as the default. CR, LF and CRLF
+each count as one line break. The client applies a `WorkspaceEdit` to the
+matching document snapshot. The server does not offer RichText rewrites
+or generic workspace commands. Verifier host commands are typed action
+payloads for an owning client integration.
 
 Adapter completions, hover, and signature help are also Sans I/O. The LSP helper
 consumes an already-resolved adapter manifest containing standard adapter facts,
@@ -176,6 +209,13 @@ same data source. Rust ADT display uses `arcweft-rust-abi` metadata formatting,
 so struct fields, enum variants, newtype inners, and nested `Vec` / `Option` /
 `Result` / tuple references are visible in completion detail and hover without
 the LSP parsing Rust source, querying rust-analyzer, or running Cargo by itself.
+An exported type uses its accepted, dot-separated Arcweft path for
+completion and hover lookup. For example, a package mounted as `quest`
+can expose `quest.PlayerStats`. The Rust path and package ID remain
+available as provenance. The adapter and Rust ABI render primitive type
+names with the language spellings, including `Unit`, `bool`, `char`,
+`f16`, `bf16` and `f128`.
+
 Borrowed Rust references are not exported through this metadata surface: the
 Rust ABI macros reject borrowed function parameters, borrowed return values, and
 borrowed ADT fields before metadata is generated.
@@ -220,14 +260,37 @@ with the same `TypeCheckEnv`. Later phases are skipped when an earlier phase
 fails, so LSP diagnostics do not report verifier obligations for source that
 has not passed profile-aware type checking.
 
-Final call facts own callable diagnostics. A rejected, ambiguous, non-callable,
-or missing final outcome retains an error at its exact HIR call source and
+The open revision contributes its grammar diagnostics once. Project analysis
+supplies the other source diagnostics. Each edit in `data.suggestions` uses
+the same document revision and negotiated position encoding as its primary
+range. A stale label or edit invalidates the projection.
+Undo may restore identical text after the grammar snapshot has changed.
+The session rebuilds from current overlays when the previous parse is stale.
+Publication still checks the document version and exact syntax snapshot.
+A syntax rejection during project discovery retains the bounded prefix of
+original diagnostics and a separate count of omitted diagnostics.
+
+Final call facts own callable diagnostics. A rejected, ambiguous or
+non-callable outcome retains an error at its exact HIR call source and
 grants no result type or execution plan. The compiler projects that same
 diagnostic before verification and runtime lowering; CLI and LSP consume the
 shared source diagnostic. Signature queries project diagnostics from the same
 available semantic facts. Discarded candidate probes do not publish their own
 diagnostic rows. Source, cancellation, resource and invariant failures retain
 their owning failure disposition instead of becoming a viable call.
+
+When a type fails to resolve, the compiler retains the nominal resolver's
+diagnostics, including the type arguments and related declaration locations.
+This applies to a type used as the receiver of an associated call. An
+invalid type stops analysis before candidate selection. A missing callable
+declaration also keeps its own source diagnostic.
+
+A callee that has already produced a checked value keeps its own source
+coordinates when a later invocation fails. For example, if `sum(1i64)` returns
+a function, `sum(1i64)(true)` can report a type error on the second application
+while retaining the first application's result. This also applies to a
+receiver obtained from a call. Rejected contextual arguments, including
+unselected callback bodies, gain no independent execution plan.
 
 The accepted project owns one compiler phase lease. A completed
 `ProjectAnalysisLease` retains the exact HIR/source/symbol ancestor, registered
@@ -245,14 +308,30 @@ Signature caches and in-flight responses remain bound to that accepted
 generation; an edit invalidates old responses even when both generations have
 completed analysis. Verifier diagnostics require the compiled phase.
 
+The active parameter is a coordinate in the displayed signature. For a
+selected call it comes from the checked argument mapping. For an ambiguous
+or rejected call, signature help applies the same binding rules to the
+argument prefix through the cursor, within the query budget. Named arguments,
+implicit receivers, partial application and later parameter groups therefore
+use their declared positions. An extra argument or a spread covering several
+parameters has no unique active parameter. Help can still show the signature
+and the original diagnostics. Parameter label offsets use UTF-16 code units
+even when document positions use UTF-8.
+
+File URIs encode path data, including spaces, literal percent signs, query
+delimiters and fragment delimiters. Decoding requires valid UTF-8. Drive
+and UNC paths use their client URI form, including paths received from the
+Windows filesystem with an extended-length prefix.
+
 Type-argument hover and Rust nominal navigation use accepted type-resolution
 nodes, including nested and explicit type arguments. Their type and alias
 information remains available when the node has no runtime value projection.
 
-Workspace edits are negotiated in the transport. If the client advertises
-`workspace.workspaceEdit.documentChanges`, edit-bearing code actions and
-rename results are returned as versioned `documentChanges`; otherwise they fall
-back to the plain `changes` map. The server still never writes files directly.
+The transport returns code actions and renames as `documentChanges` when the
+client advertises `workspace.workspaceEdit.documentChanges`. Each open document
+carries its version so the client can reject a stale edit. Other clients
+receive a `changes` map without version numbers. Insertions at the same
+position retain their supplied order. The client writes the files.
 
 The helper also exposes adapter requirement diagnostics. The transport or
 profile-aware compiler path supplies typed requirements collected from route
@@ -283,7 +362,7 @@ host calls executable.
 For profile-level checks, transports can compare adapter manifests against the
 selected runner through `RuntimeHostCapabilities::check_adapter_manifest` or the
 LSP wrapper `profile_manifest_conformance_diagnostics`. The underlying report is
-typed in `arcweft-runtime-host`, so LSP, CLI, and CI checks can share the same
+typed in `arcweft_adapter_context::capabilities`, so LSP, CLI, and CI checks can share the same
 host-call conformance rule.
 
 Native and browser runners should use different presets. Native CLI/player

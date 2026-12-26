@@ -92,7 +92,8 @@ types:
 - `Unit`, `Never`, `bool`, `String`, `char`
 - `i8`, `i16`, `i32`, `i64`, `i128`, `isize`
 - `u8`, `u16`, `u32`, `u64`, `u128`, `usize`
-- `f32`, `f64`
+- `f16`, `bf16`, `f32`, `f64`, `f128`
+- the [dense matrix and tensor labels](../01-language/standard-types-and-prelude.md#dense-matrix-and-tensor-types)
 - `Vec<T>`, `Seq<T>`, `Option<T>`
 - any other label is treated as a named adapter/Rust type
 

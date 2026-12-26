@@ -487,19 +487,15 @@ impl CheckedProjectFunctionRuntimeSelection {
         ) {
             return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidResult.into());
         }
-        let group = if matches!(
-            self.outcome,
-            CheckedProjectFunctionRuntimeOutcome::Partial { .. }
-        ) {
-            self.checked
-                .signature()
-                .groups()
-                .last()
-                .ok_or(CheckedProjectFunctionRuntimeSelectionError::InvalidRootGroup)?
-                .index()
-        } else {
-            self.position.group()
-        };
+        // A closed body always owns the last declared group. In a data-last
+        // extension the receiver completes that group in the same source call.
+        let group = self
+            .checked
+            .signature()
+            .groups()
+            .last()
+            .ok_or(CheckedProjectFunctionRuntimeSelectionError::InvalidRootGroup)?
+            .index();
         self.close_environment_with_control(group, enclosing, control)
     }
 
@@ -882,11 +878,30 @@ pub(crate) fn select_project_callable_runtime(
     {
         return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidResult);
     }
+    let trailing_receiver = match selected.instantiation() {
+        ResolvedCallableBaseInstantiation::Extension {
+            group, parameter, ..
+        } if *group != join.current_group() => {
+            if !matches!(input, CheckedProjectFunctionRuntimeInput::Direct)
+                || !matches!(outcome, CheckedProjectFunctionRuntimeOutcome::Invoke { .. })
+                || join.current_group().get().checked_add(1) != Some(group.get())
+                || !checked
+                    .signature()
+                    .group(*group)
+                    .is_some_and(|g| g.parameters().len() == 1 && parameter.get() == 0)
+            {
+                return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidContinuationAbi);
+            }
+            Some(CallableParameterCoordinate::new(*group, *parameter))
+        }
+        _ => None,
+    };
     let current_group_materialization = checked_project_function_parameter_materialization(
         application,
         checked,
         &solution,
         join.current_group(),
+        trailing_receiver,
     )?;
     let result_type = match &outcome {
         CheckedProjectFunctionRuntimeOutcome::Continue { abi, .. } => abi.function_type(),
@@ -895,10 +910,11 @@ pub(crate) fn select_project_callable_runtime(
     };
     // The incoming continuation owns its residual binder. The checked
     // application already specializes the invocation row for this group.
-    let application_type = if matches!(
-        outcome,
-        CheckedProjectFunctionRuntimeOutcome::Partial { .. }
-    ) {
+    let application_type = if trailing_receiver.is_some()
+        || matches!(
+            outcome,
+            CheckedProjectFunctionRuntimeOutcome::Partial { .. }
+        ) {
         callable_type.clone()
     } else if let CheckedProjectFunctionRuntimeOutcome::Continue { abi } = &outcome
         && abi.position().group() == join.current_group()
@@ -1001,6 +1017,7 @@ fn checked_project_function_parameter_materialization(
     checked: &CheckedCallableFacts,
     solution: &FrozenCallTypeSolution,
     group: CallableGroupIndex,
+    mut trailing_receiver: Option<CallableParameterCoordinate>,
 ) -> Result<
     Box<[CheckedProjectFunctionParameterMaterialization]>,
     CheckedProjectFunctionRuntimeSelectionError,
@@ -1026,7 +1043,14 @@ fn checked_project_function_parameter_materialization(
                         group, parameter, ..
                     },
                 ..
-            } => CallableParameterCoordinate::new(*group, *parameter),
+            } => {
+                let coordinate = CallableParameterCoordinate::new(*group, *parameter);
+                if trailing_receiver == Some(coordinate) && source_index == 0 {
+                    trailing_receiver = None;
+                    continue;
+                }
+                coordinate
+            }
             super::CheckedCallRuntimeOperand::Argument { slot, .. } => {
                 let CheckedCallOperandDestination::Parameter(coordinate) = slot.destination()
                 else {
@@ -1069,10 +1093,9 @@ fn checked_project_function_parameter_materialization(
         match (rest, parameter.presence(), operand_indices.len()) {
             (true, CallableParameterPresence::Required, _) => {}
             (false, CallableParameterPresence::Required, 1) => {}
-            (true, CallableParameterPresence::Defaulted, _)
+            (true | false, CallableParameterPresence::Defaulted, _)
             | (_, CallableParameterPresence::Optional, _)
-            | (false, CallableParameterPresence::Required, _)
-            | (false, CallableParameterPresence::Defaulted, _) => {
+            | (false, CallableParameterPresence::Required, _) => {
                 return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidContinuationAbi);
             }
         }
@@ -1095,7 +1118,7 @@ fn checked_project_function_parameter_materialization(
             operand_indices: operand_indices.into_boxed_slice(),
         });
     }
-    if !physical.is_empty() {
+    if trailing_receiver.is_some() || !physical.is_empty() {
         return Err(CheckedProjectFunctionRuntimeSelectionError::InvalidContinuationAbi);
     }
     Ok(rows.into_boxed_slice())

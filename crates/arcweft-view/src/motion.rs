@@ -422,14 +422,14 @@ impl ViewCubicBezier {
         let mut low = 0.0;
         let mut high = 1.0;
         for _ in 0..14 {
-            let mid = (low + high) * 0.5;
+            let mid = f32::midpoint(low, high);
             if cubic(mid, self.x1, self.x2) < target_x {
                 low = mid;
             } else {
                 high = mid;
             }
         }
-        unit_to_progress(cubic((low + high) * 0.5, self.y1, self.y2))
+        unit_to_progress(cubic(f32::midpoint(low, high), self.y1, self.y2))
     }
 }
 

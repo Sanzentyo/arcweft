@@ -183,7 +183,7 @@ fn quantified_residual_exposes_original_scopes_dependencies_and_uniform_choices(
     let futures: Vec<_> = support.input_exceptions.collect();
     assert_eq!(futures.len(), 1);
     assert!(futures[0].is_unknown(&f).unwrap());
-    assert_eq!(futures[0].parameters(), &[e.clone()]);
+    assert_eq!(futures[0].parameters(), std::slice::from_ref(&e));
     assert!(matches!(
         futures[0].role().unwrap(),
         ResidualFunctionRole::Future { actual: None }
@@ -209,7 +209,7 @@ fn quantified_residual_exposes_original_scopes_dependencies_and_uniform_choices(
             continue;
         };
         lexical_scopes += 1;
-        assert_eq!(parameters, &[e.clone()]);
+        assert_eq!(parameters, std::slice::from_ref(&e));
         assert_eq!(domain.parameters(), parameters);
         assert!(matches!(
             domain.view().unwrap(),
@@ -244,7 +244,7 @@ fn quantified_residual_exposes_original_scopes_dependencies_and_uniform_choices(
             };
             assert!(function.is_unknown(&f).unwrap());
             let argument = arguments.next().unwrap();
-            assert_eq!(argument.parameters(), &[e.clone()]);
+            assert_eq!(argument.parameters(), std::slice::from_ref(&e));
             assert!(
                 matches!(argument.view().unwrap(), ResidualPreparedRowView::Canonical(value) if value.known().unwrap().single_reference() == Some(&e))
             );

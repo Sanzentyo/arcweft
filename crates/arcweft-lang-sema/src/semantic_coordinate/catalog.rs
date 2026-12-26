@@ -61,7 +61,7 @@ pub enum AcceptedSemanticRootCatalogError {
     )]
     CallableDeclarationMismatch {
         expected: CallableDeclarationKey,
-        retained: crate::callable::CheckedCallableDeclaration,
+        retained: Box<crate::callable::CheckedCallableDeclaration>,
     },
     #[error("accepted root catalog contains an unrecoverable digest collision for {root:?}")]
     DigestCollision { root: HirSemanticPathRoot },
@@ -245,20 +245,13 @@ fn accepted_declaration_id(
     declaration: &CallableDeclarationKey,
     facts: &crate::callable::CheckedCallableFacts,
 ) -> Result<AcceptedDeclarationSemanticId, AcceptedSemanticRootCatalogError> {
-    let crate::callable::CheckedCallableDeclaration::Project(retained) = facts.id().declaration()
-    else {
+    let retained = facts.id().declaration();
+    if !matches!(retained, crate::callable::CheckedCallableDeclaration::Project(key) if key == declaration)
+    {
         return Err(
             AcceptedSemanticRootCatalogError::CallableDeclarationMismatch {
                 expected: declaration.clone(),
-                retained: facts.id().declaration().clone(),
-            },
-        );
-    };
-    if retained != declaration {
-        return Err(
-            AcceptedSemanticRootCatalogError::CallableDeclarationMismatch {
-                expected: declaration.clone(),
-                retained: facts.id().declaration().clone(),
+                retained: Box::new(retained.clone()),
             },
         );
     }

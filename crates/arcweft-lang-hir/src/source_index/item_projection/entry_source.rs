@@ -157,26 +157,9 @@ pub(super) fn exact_manifest(
     let Ok(expected) = entry_sources(owner, attached, retained) else {
         return false;
     };
-    let is_entry_query = |candidate: &&HirSourceQuery| {
-        matches!(
-            candidate,
-            HirSourceQuery::Item {
-                owner: actual,
-                role: HirItemSourceRole::Entry(_),
-            } if *actual == owner
-        )
-    };
+    let entry = |role: &HirItemSourceRole| matches!(role, HirItemSourceRole::Entry(_));
     let Some((id, members)) = expected else {
-        return index
-            .requirements
-            .keys()
-            .find(|candidate| is_entry_query(candidate))
-            .is_none()
-            && index
-                .components
-                .keys()
-                .find(|candidate| is_entry_query(candidate))
-                .is_none();
+        return index.item_manifest_matches(owner, entry, [], []);
     };
     let mut expected = Vec::with_capacity(members.len() + 1);
     expected.push((entry_query(owner, HirEntrySourcePart::Id), id));
@@ -194,18 +177,14 @@ pub(super) fn exact_manifest(
     let Ok(expected) = expected else {
         return false;
     };
-    index
-        .requirements
-        .iter()
-        .filter(|(candidate, _)| is_entry_query(candidate))
-        .eq(expected
+    index.item_manifest_matches(
+        owner,
+        entry,
+        expected
             .iter()
-            .map(|(query, _)| (query, &HirSourceRequirement::Required)))
-        && index
-            .components
-            .iter()
-            .filter(|(candidate, _)| is_entry_query(candidate))
-            .eq(expected.iter().map(|(query, site)| (query, site)))
+            .map(|(query, _)| (query, &HirSourceRequirement::Required)),
+        expected.iter().map(|(query, site)| (query, site)),
+    )
 }
 
 #[allow(

@@ -1,21 +1,30 @@
 # Semicolon Policy
 
-Arcweft is script-friendly: semicolons are not required for normal flow, dialogue, or scenario-style code.
+A newline usually ends a statement. Write `;` to put two statements on
+one line or to discard the last value of a block. Dialogue reads naturally
+with one line per speaker turn.
 
-```arcw
-flow opening {
-    alice: おはよう。[p]
-    alice: 今日はいい天気だね。[p]
+```arcw module
+pub character alice { display = "Alice" }
+
+flow opening() {
+    alice[おはよう。]
+    alice[今日はいい天気だね。] {
+        log.info("greeting complete")
+    }
 }
 ```
 
-However, semicolons remain useful after Arcweft gained expression-oriented `if`, `match`, `loop`, and block expressions.
+The example has three Flow items. Two are dialogue lines. The braces after
+the second line introduce a separate lexical scope. To attach work to the
+second line, use a [line plan](grammar.md#dialogue-and-line-plans) with `with`.
+A plan belongs to the dialogue immediately before it.
 
 ## Why keep `;`?
 
-Because expression-oriented blocks need a way to explicitly discard a final value.
+A block can produce a value. A trailing semicolon makes the block discard it.
 
-```arcw
+```arcw module
 fn answer() -> i32 {
     42
 }
@@ -29,41 +38,28 @@ Without `;`, the final expression `answer()` would try to return `i32`.
 
 ## Final rule
 
-```text
-newline:
-  normal statement separator
-
-;:
-  optional separator
-  explicit value-discard marker
-  useful mainly for final expressions in value-producing blocks
-```
+A newline at the outer level separates complete statements. A leading
+`.` or `|>` continues the preceding expression. A grammar production can
+also consume more than one line, as in an indented dialogue plan.
+An explicit `;` closes the statement even when another follows on the same
+line. Delimiters inside a nested expression belong to that expression.
 
 ## Statement-oriented vs value-producing blocks
 
-Value-producing blocks:
+In a value-producing block the final expression supplies the result.
 
-```arcw
+```arcw fragment flow
 let x = {
     let a = 1
     a + 1
 }
 ```
 
-The final expression is the block value.
+Flow bodies, line plans, and `while` and `for` bodies use statements.
+Use the [control transfer](control-transfer-return-out-yield.md) for the
+enclosing construct to pass a value out explicitly.
 
-Statement-oriented blocks:
-
-```text
-flow body
-with: dialogue line plan
-while body
-for body
-```
-
-These do not export a value via final expression. Use explicit control transfer:
-
-```arcw
+```arcw design
 return expr
 out expr
 break expr
@@ -71,57 +67,46 @@ break expr
 
 ## Same-line statements
 
-Allowed:
+A single line can hold two declarations.
 
-```arcw
+```arcw fragment flow
 let a = 1; let b = 2
 ```
 
-Formatter should rewrite to:
+A formatter can split them across lines without changing the bindings.
 
-```arcw
+```arcw fragment flow
 let a = 1
 let b = 2
 ```
 
 ## Value discard
 
-Two forms are valid:
+Both spellings below discard the result.
 
-```arcw
+```arcw design
 expr;
 let _ = expr
 ```
 
-Use `let _ = expr` when discard is semantically important, especially with scoped handles:
+Use `let _ = expr` to draw attention to a discarded handle.
 
-```arcw
+```arcw design
 let _ = se.play(@se.page_start)
 ```
 
 If the discarded value implements `CancelOnDrop`, discarding triggers drop/cancel behavior.
 
-Use `expr;` when the only goal is to make a final expression `Unit`:
+A trailing semicolon is enough when a function should return `Unit`.
 
-```arcw
+```arcw module
 fn debug_log() -> Unit {
-    log_debug();
+    log.info("ready");
 }
 ```
 
 ## Recommendation
 
-```text
-Dialogue/scenario code:
-  avoid semicolons.
-
-Typed expression-heavy helpers:
-  use semicolon only for explicit value discard.
-
-Handle/resource discard:
-  prefer `let _ = expr` because it communicates drop/cancel intent.
-```
-
-Therefore Arcweft keeps `;`, but it is optional and uncommon in scripts.
-
-
+Prefer one statement per line in scenarios. In expression blocks, keep a
+semicolon when removing it would change the returned value. Use an explicit
+wildcard binding when the lifetime of a discarded handle matters.

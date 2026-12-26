@@ -11,7 +11,8 @@ use lsp_types::{
     },
 };
 
-use super::{ArcweftLspSession, tests::TestProject, tests::file_uri};
+use super::ArcweftLspSession;
+use crate::test_support::{TestProject, file_uri};
 use crate::{
     config::LspConfig,
     profiles::{
@@ -21,7 +22,7 @@ use crate::{
     requests::{RequestRegistry, with_test_request_registry},
     uri_key::LspUriKey,
 };
-use arcweft_runtime_host::RuntimeHostRunnerKind;
+use arcweft_adapter_context::capabilities::RuntimeHostRunnerKind;
 
 const MANIFEST: &str = r#"schema = 1
 
@@ -271,9 +272,7 @@ fn recovered_module_is_excluded_from_executable_caches() {
                 .iter()
                 .any(|diagnostic| {
                     diagnostic.kind() == LspProfileDiagnosticKind::ProjectCompile
-                        && diagnostic
-                            .message()
-                            .contains("project compilation failed during ")
+                        && !diagnostic.project_compile_diagnostics().is_empty()
                 })
         );
     });

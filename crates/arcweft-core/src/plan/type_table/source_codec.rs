@@ -19,7 +19,7 @@ use crate::plan::type_scope::source_codec::{
     RuntimeTypeScopeCodecError, RuntimeTypeScopeCodecLimits,
 };
 use crate::runtime_id::RuntimePlanTypeId;
-use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter};
+use crate::task::semantic::{TaskSemanticEncodingError, TaskSemanticMeter, TaskSourceFrame};
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 const DOMAIN: &[u8] = b"arcweft.runtime.type-sources.v1\0";
@@ -333,6 +333,7 @@ impl RuntimePlanTypeTable {
         result
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn encode_sources(
         &self,
         limits: RuntimeTypeSourceLimits,
@@ -352,7 +353,7 @@ impl RuntimePlanTypeTable {
         meter.status()?;
         let result = (|| {
             limit("encoded bytes", bytes.len(), limits.encoded_bytes)?;
-            charge_source(meter, bytes.len())?;
+            meter.charge_source_passes(bytes.len(), 3)?;
             let mut reader = Reader::new(bytes, limits, meter);
             reader.table(false)?;
             Ok(PreparedRuntimeTypeTableSource {
@@ -369,6 +370,7 @@ impl RuntimePlanTypeTable {
         result
     }
 
+    #[cfg(test)]
     pub(in crate::plan) fn decode_sources(
         bytes: &[u8],
         limits: RuntimeTypeSourceLimits,
@@ -380,7 +382,7 @@ impl RuntimePlanTypeTable {
 
 struct Writer<'a> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<TaskSourceFrame<'a>>,
     length: usize,
     type_count: usize,
     counts: Counts,
@@ -395,7 +397,7 @@ impl<'a> Writer<'a> {
     ) -> Self {
         Self {
             output,
-            meter,
+            meter: meter.map(|meter| meter.source_frame(3)),
             length: 0,
             type_count,
             counts: Counts::new(limits),
@@ -415,7 +417,7 @@ impl<'a> Writer<'a> {
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), RuntimeTypeSourceError> {
         self.extent(bytes.len())?;
         if let Some(meter) = &mut self.meter {
-            charge_source(meter, bytes.len())?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = &mut self.output {
             output.extend_from_slice(bytes);
@@ -456,13 +458,9 @@ impl<'a> Writer<'a> {
                     self.string(action.as_str())?;
                 }
             }
-            let prepared = if let Some(meter) = &mut self.meter {
-                row.scope()
-                    .prepare_source_encoding(self.counts.limits.scope(), meter)?
-            } else {
-                row.scope()
-                    .prepare_source_in_frame(self.counts.limits.scope())?
-            };
+            let prepared = row
+                .scope()
+                .prepare_source_in_frame(self.counts.limits.scope(), self.meter.as_mut())?;
             self.count(prepared.encoded_bytes())?;
             self.extent(prepared.encoded_bytes())?;
             self.counts.storage(prepared.storage_bytes())?;
@@ -648,17 +646,6 @@ fn check_reference(actual: u32, maximum: usize) -> Result<(), RuntimeTypeSourceE
     if actual == 0 || actual as usize > maximum {
         return Err(RuntimeTypeSourceError::Reference { actual, maximum });
     }
-    Ok(())
-}
-fn charge_source(
-    meter: &mut TaskSemanticMeter,
-    bytes: usize,
-) -> Result<(), RuntimeTypeSourceError> {
-    let work = u64::try_from(bytes)
-        .ok()
-        .and_then(|bytes| bytes.checked_mul(3))
-        .ok_or(RuntimeTypeSourceError::Arithmetic)?;
-    meter.charge_work(work)?;
     Ok(())
 }
 

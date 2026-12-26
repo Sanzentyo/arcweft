@@ -7,7 +7,7 @@ pub(super) mod residual;
 use residual::EffectResidualProgram;
 
 mod binding;
-pub(crate) use binding::{BoundScopedEffectCompletion, PreparedEffectScopedBinding};
+pub(crate) use binding::BoundScopedEffectCompletion;
 mod closing;
 
 /// The immutable original relation, including dependency signatures, lexical
@@ -275,6 +275,7 @@ impl ImportedEffectRelation {
 impl ScopedEffectCompletion {
     /// Substitute only supplied Future inputs. Every other Future stays free,
     /// and the immutable original program is shared with the previous value.
+    #[cfg(test)]
     pub(crate) fn specialize_partial<C: DecisionControl>(
         self: &Arc<Self>,
         bindings: &[(&PreparedEffectUnknownRef, &EffectRow)],

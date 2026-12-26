@@ -10,25 +10,13 @@ use arcweft_lang_hir::{
     },
     stmt::HirStmtKind,
 };
-use arcweft_lang_sema::{
-    final_analysis::{CheckedTypeSelection, FinalSemanticAnalysis},
-    types::TypeKind,
-};
+use arcweft_lang_sema::{final_analysis::CheckedTypeSelection, types::TypeKind};
 use arcweft_lang_syntax::ast::common::TextRange;
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// Computes Arcweft inlay hints for one source snapshot.
 pub fn hints(profile: &LspProfile, document: &DocumentSnapshot) -> Vec<InlayHint> {
-    let mut hints = inferred_let_type_inlay_hints(profile, document);
-    hints.sort_by_key(inlay_sort_key);
-    hints
-}
-
-fn inferred_let_type_inlay_hints(
-    profile: &LspProfile,
-    document: &DocumentSnapshot,
-) -> Vec<InlayHint> {
     let Some(accepted) = profile.accepted_environment() else {
         return Vec::new();
     };
@@ -43,156 +31,90 @@ fn inferred_let_type_inlay_hints(
     let module = module.as_ref();
     let analysis = semantic.final_analysis();
 
-    let numeric_fallback_ranges = numeric_fallback_ranges(module, analysis);
-    let sites = final_hir_let_sites(module);
-    let mut hints = sites
-        .into_iter()
-        .filter_map(|site| {
-            let checked = analysis.expression(site.initializer)?;
-            let ty = checked.value_type()?;
-            let has_numeric_fallback = numeric_fallback_ranges.iter().any(|range| {
-                range.start() >= site.expr_range.start() && range.end() <= site.expr_range.end()
-            });
-            let emit_resolved_type =
-                matches!(ty, TypeKind::Function { .. }) || has_numeric_fallback;
-            if !emit_resolved_type {
-                return None;
-            }
-            Some(let_inlay_for_site(&site, ty, document))
-        })
-        .collect::<Vec<_>>();
-    if profile.arbitrary_expression_type_inlays() {
-        hints.extend(expression_type_inlay_hints(module, analysis, document));
+    let mut hints = BTreeSet::new();
+    let mut fallbacks = Vec::new();
+    for (id, expression) in module.expressions() {
+        let Some(checked) = analysis.expression(id) else {
+            continue;
+        };
+        let fallback =
+            checked.type_selection() == Some(CheckedTypeSelection::DefaultNumericFallback);
+        let label_type = checked.value_type().filter(|ty| {
+            profile.arbitrary_expression_type_inlays()
+                && should_emit_expression_type_inlay(expression.kind(), ty)
+        });
+        if !fallback && label_type.is_none() {
+            continue;
+        }
+        let Some(range) = expression_range(module, id) else {
+            continue;
+        };
+        if fallback {
+            fallbacks.push(range);
+        }
+        if let Some(ty) = label_type
+            && range.start() < range.end()
+            && document.text().get(range.start()..range.end()).is_some()
+        {
+            hints.insert((range.end(), ty.source_label()));
+        }
     }
+
+    // Sweep from right to left. Among all numeric defaults starting
+    // inside or after this initializer, the earliest end tells us whether
+    // one lies entirely inside it. Nested let sites share the same sweep.
+    fallbacks.sort_unstable_by_key(arcweft_lang_syntax::ast::common::TextRange::start);
+    let mut remaining = fallbacks.into_iter().rev().peekable();
+    let mut earliest_end = usize::MAX;
+    for site in final_hir_let_sites(module).into_iter().rev() {
+        while let Some(range) = remaining.next_if(|range| range.start() >= site.expr_range.start())
+        {
+            earliest_end = earliest_end.min(range.end());
+        }
+        let Some(ty) = analysis
+            .expression(site.initializer)
+            .and_then(|checked| checked.value_type())
+        else {
+            continue;
+        };
+        if matches!(ty, TypeKind::Function { .. }) || earliest_end <= site.expr_range.end() {
+            hints.insert((site.position, ty.source_label()));
+        }
+    }
+
     hints
-}
-
-fn numeric_fallback_ranges(module: &HirModule, analysis: &FinalSemanticAnalysis) -> Vec<TextRange> {
-    analysis
-        .expressions()
-        .filter(|(_, checked)| {
-            checked.type_selection() == Some(CheckedTypeSelection::DefaultNumericFallback)
-        })
-        .map(|(id, _)| id)
-        .filter(|id| id.module() == module.module_id())
-        .filter_map(|id| expression_range(module, id))
-        .collect()
-}
-
-fn let_inlay_for_site(
-    site: &LetTypeInlaySite,
-    ty: &TypeKind,
-    document: &DocumentSnapshot,
-) -> InlayHint {
-    InlayHint {
-        position: document
-            .line_index()
-            .position_from_byte_offset(site.position),
-        label: InlayHintLabel::String(format!(": {}", ty.source_label())),
-        kind: Some(InlayHintKind::TYPE),
-        text_edits: None,
-        tooltip: None,
-        padding_left: None,
-        padding_right: None,
-        data: None,
-    }
-}
-
-fn expression_type_inlay_hints(
-    module: &HirModule,
-    analysis: &FinalSemanticAnalysis,
-    document: &DocumentSnapshot,
-) -> Vec<InlayHint> {
-    let mut emitted = HashSet::new();
-    analysis
-        .expressions()
-        .filter_map(|(id, checked)| {
-            if id.module() != module.module_id() {
-                return None;
-            }
-            let expression = module.resolve_expr(id).ok()?;
-            let source_range = expression_range(module, id)?;
-            if source_range.start() >= source_range.end()
-                || source_range.end() > document.text().len()
-            {
-                return None;
-            }
-            let source = document
-                .text()
-                .get(source_range.start()..source_range.end())?;
-            let ty = checked.value_type()?;
-            if !should_emit_expression_type_inlay(expression.kind(), ty, source) {
-                return None;
-            }
-            let label = ty.source_label();
-            if !emitted.insert((source_range.end(), label.clone())) {
-                return None;
-            }
-            Some(expression_inlay_for_range(
-                source_range,
-                label.as_str(),
-                document,
-            ))
+        .into_iter()
+        .map(|(offset, label)| InlayHint {
+            position: document.line_index().position_from_byte_offset(offset),
+            label: InlayHintLabel::String(format!(": {label}")),
+            kind: Some(InlayHintKind::TYPE),
+            text_edits: None,
+            tooltip: None,
+            padding_left: None,
+            padding_right: None,
+            data: None,
         })
         .collect()
 }
 
-fn should_emit_expression_type_inlay(kind: &HirExprKind, ty: &TypeKind, source: &str) -> bool {
-    if matches!(ty, TypeKind::Function { .. } | TypeKind::Never) {
-        return false;
-    }
-    if aggregate_literal_inlay_site(kind, ty, source) {
-        return false;
-    }
-    !matches!(
-        kind,
-        HirExprKind::Unit
-            | HirExprKind::Literal(_)
-            | HirExprKind::EntityReference(_)
-            | HirExprKind::LifetimePath(_)
-            | HirExprKind::Path(_)
-            | HirExprKind::ShortVariant(_)
-            | HirExprKind::Placeholder(_)
-            | HirExprKind::Tuple(_)
-            | HirExprKind::BracketSequence(_)
-            | HirExprKind::NumericBracketSequence(_)
-            | HirExprKind::RecordLiteral(_)
-            | HirExprKind::Error(_)
-    )
-}
-
-fn aggregate_literal_inlay_site(kind: &HirExprKind, ty: &TypeKind, source: &str) -> bool {
-    matches!(
-        ty,
-        TypeKind::ProjectNominal(_)
-            | TypeKind::AcceptedNominal(_)
-            | TypeKind::OpenNominal(_)
-            | TypeKind::CharacterNominal(_)
-            | TypeKind::Named(_)
-    ) && matches!(
-        kind,
-        HirExprKind::Call(_) | HirExprKind::Record(_) | HirExprKind::RecordLiteral(_)
-    ) && source.trim_end().ends_with('}')
-        && source.contains('{')
-}
-
-fn expression_inlay_for_range(
-    source_range: TextRange,
-    type_label: &str,
-    document: &DocumentSnapshot,
-) -> InlayHint {
-    InlayHint {
-        position: document
-            .line_index()
-            .position_from_byte_offset(source_range.end()),
-        label: InlayHintLabel::String(format!(": {type_label}")),
-        kind: Some(InlayHintKind::TYPE),
-        text_edits: None,
-        tooltip: None,
-        padding_left: None,
-        padding_right: None,
-        data: None,
-    }
+fn should_emit_expression_type_inlay(kind: &HirExprKind, ty: &TypeKind) -> bool {
+    !matches!(ty, TypeKind::Function { .. } | TypeKind::Never)
+        && !matches!(
+            kind,
+            HirExprKind::Unit
+                | HirExprKind::Literal(_)
+                | HirExprKind::EntityReference(_)
+                | HirExprKind::LifetimePath(_)
+                | HirExprKind::Path(_)
+                | HirExprKind::ShortVariant(_)
+                | HirExprKind::Placeholder(_)
+                | HirExprKind::Tuple(_)
+                | HirExprKind::BracketSequence(_)
+                | HirExprKind::NumericBracketSequence(_)
+                | HirExprKind::Record(_)
+                | HirExprKind::RecordLiteral(_)
+                | HirExprKind::Error(_)
+        )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -239,7 +161,7 @@ fn final_hir_let_sites(module: &HirModule) -> Vec<LetTypeInlaySite> {
             })
         })
         .collect::<Vec<_>>();
-    sites.sort_by_key(|site| (site.expr_range.start(), site.expr_range.end()));
+    sites.sort_unstable_by_key(|site| (site.expr_range.start(), site.expr_range.end()));
     sites
 }
 
@@ -261,15 +183,4 @@ fn source_range(module: &HirModule, query: HirSourceQuery) -> Option<TextRange> 
         return None;
     };
     Some(TextRange::new(span.range().start(), span.range().end()))
-}
-
-fn inlay_sort_key(hint: &InlayHint) -> (u32, u32, String) {
-    let label = match &hint.label {
-        InlayHintLabel::String(label) => label.clone(),
-        InlayHintLabel::LabelParts(parts) => parts
-            .iter()
-            .map(|part| part.value.as_str())
-            .collect::<String>(),
-    };
-    (hint.position.line, hint.position.character, label)
 }

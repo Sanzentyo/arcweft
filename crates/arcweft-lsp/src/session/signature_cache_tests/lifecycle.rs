@@ -1,7 +1,7 @@
 use std::{
     sync::{Arc, RwLock, TryLockError, Weak, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use lsp_server::{ErrorCode, Notification, RequestId};
@@ -23,7 +23,7 @@ use crate::{
     uri_key::LspUriKey,
 };
 
-use super::{ArcweftLspSession, SOURCE, SignatureCacheFixture, position_after};
+use super::{ArcweftLspSession, SOURCE, SignatureCacheFixture, TEST_WAIT, position_after};
 
 fn invalid_change(uri: lsp_types::Uri, version: i32) -> Notification {
     Notification::new(
@@ -40,7 +40,7 @@ fn invalid_change(uri: lsp_types::Uri, version: i32) -> Notification {
 }
 
 fn wait_for_gate(control: &RequestControl, expected: RequestGateState) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + TEST_WAIT;
     while *control.gate() != expected {
         assert!(
             Instant::now() < deadline,
@@ -51,7 +51,7 @@ fn wait_for_gate(control: &RequestControl, expected: RequestGateState) {
 }
 
 fn wait_for_session_writer(session: &Arc<RwLock<ArcweftLspSession>>) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + TEST_WAIT;
     loop {
         match session.try_read() {
             Err(TryLockError::WouldBlock) => break,
@@ -82,10 +82,7 @@ fn binding_for(
 
 #[test]
 fn document_change_cancels_and_evicts_before_failed_rebuild_waits_for_publication() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-lifecycle-change-order",
-        Duration::from_secs(10),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-lifecycle-change-order");
     let accepted = fixture.accepted();
     let seed = fixture.prepare(100, position_after(SOURCE, "sum("));
     let response = fixture.publish(&seed, fixture.execute(&seed));
@@ -121,7 +118,7 @@ fn document_change_cancels_and_evicts_before_failed_rebuild_waits_for_publicatio
 
     drop(gate);
     completed_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(TEST_WAIT)
         .expect("notification completes after publication lock release")
         .expect("failed rebuild remains a handled notification");
     notification.join().expect("notification thread");
@@ -142,10 +139,7 @@ fn document_change_cancels_and_evicts_before_failed_rebuild_waits_for_publicatio
 
 #[test]
 fn document_close_cancels_and_evicts_before_profile_unmapping() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-lifecycle-close-order",
-        Duration::from_secs(10),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-lifecycle-close-order");
     let accepted = fixture.accepted();
     let seed = fixture.prepare(110, position_after(SOURCE, "sum("));
     let response = fixture.publish(&seed, fixture.execute(&seed));
@@ -188,7 +182,7 @@ fn document_close_cancels_and_evicts_before_profile_unmapping() {
 
     drop(gate);
     completed_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(TEST_WAIT)
         .expect("close completes after publication lock release")
         .expect("document close notification");
     notification.join().expect("notification thread");
@@ -340,10 +334,7 @@ fn workspace_removal_cancels_bound_work_before_clearing_the_environment() {
 
 #[test]
 fn shutdown_closes_admission_before_waiting_for_request_cancellation() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-lifecycle-shutdown-order",
-        Duration::from_secs(10),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-lifecycle-shutdown-order");
     let prepared = fixture.prepare(150, position_after(SOURCE, "sum("));
     let gate = prepared.control().gate();
     let session = Arc::clone(&fixture.session);
@@ -358,7 +349,7 @@ fn shutdown_closes_admission_before_waiting_for_request_cancellation() {
         completed_tx.send(()).expect("shutdown completion receiver");
     });
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + TEST_WAIT;
     let mut probe_id = 151;
     loop {
         match registry.admit(RequestId::from(probe_id), binding_for(&prepared)) {
@@ -380,7 +371,7 @@ fn shutdown_closes_admission_before_waiting_for_request_cancellation() {
 
     drop(gate);
     completed_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(TEST_WAIT)
         .expect("shutdown completes after cancellation gate release");
     shutdown.join().expect("shutdown thread");
     assert_eq!(
@@ -391,10 +382,7 @@ fn shutdown_closes_admission_before_waiting_for_request_cancellation() {
 
 #[test]
 fn active_limit_bounds_old_generation_retention_across_replacements() {
-    let fixture = SignatureCacheFixture::new_with_deadline(
-        "lsp-signature-lifecycle-retention-cap",
-        Duration::from_secs(30),
-    );
+    let fixture = SignatureCacheFixture::new("lsp-signature-lifecycle-retention-cap");
     let mut prepared = Vec::with_capacity(MAX_ACTIVE_SIGNATURE_REQUESTS);
     let mut retained =
         Vec::<Weak<AcceptedProfileEnvironment>>::with_capacity(MAX_ACTIVE_SIGNATURE_REQUESTS);

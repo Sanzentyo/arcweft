@@ -3,7 +3,7 @@
 use super::super::RuntimePlanSourceConstruction;
 use super::super::expression::RuntimeExpressionSourceHandles;
 use super::cursor::{Cursor, Ordinary};
-use super::{Counts, Error, PreparedRuntimeProjectCallSource, charge};
+use super::{Counts, Error, PreparedRuntimeProjectCallSource};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId};
 use crate::plan::{
@@ -25,15 +25,15 @@ impl PreparedRuntimeProjectCallSource<'_> {
         source.meter.status()?;
         let result = (|| {
             handles.validate(source, self.limits.expression)?;
-            charge(&mut source.meter, self.bytes.len())?;
-            let mut cursor = Cursor::new(self.bytes, self.limits);
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
+            let mut cursor = Cursor::with_limits(self.bytes, self.limits);
             let row = cursor.row()?;
             cursor.finish()?;
             let mut counts = Counts::new(self.limits)?;
             let callee = self.expression(row.callee, &mut counts, source, handles, resources)?;
             counts.operands(row.operand_count)?;
             let mut operands = Vec::with_capacity(row.operand_count);
-            let mut operand = Cursor::new(row.operands, self.limits);
+            let mut operand = Cursor::with_limits(row.operands, self.limits);
             for _ in 0..row.operand_count {
                 let (mode, bytes) = operand.operand()?;
                 operands.push(RuntimeProjectCallOperandSeed {
@@ -44,7 +44,7 @@ impl PreparedRuntimeProjectCallSource<'_> {
             operand.finish()?;
             counts.ordinary(row.ordinary_count)?;
             let mut ordinary = Vec::with_capacity(row.ordinary_count);
-            let mut parameter = Cursor::new(row.ordinary, self.limits);
+            let mut parameter = Cursor::with_limits(row.ordinary, self.limits);
             let mut previous = None;
             for index in 0..row.ordinary_count {
                 let parsed = parameter.ordinary(index, row.operand_count, row.binding, previous)?;
@@ -71,18 +71,15 @@ impl PreparedRuntimeProjectCallSource<'_> {
                         binding,
                         sources,
                     } => {
-                        counts.sources(sources.len() / 4)?;
+                        counts.sources(sources.len())?;
                         Materialization::Rest(RuntimeProjectCallRestMaterializationSeed {
                             parameter,
                             abi_ty: ty(source, abi),
                             binding_ty: ty(source, binding),
                             source_indices: sources
-                                .chunks_exact(4)
-                                .map(|bytes| {
-                                    u32::from_le_bytes(
-                                        bytes.try_into().expect("source index width"),
-                                    )
-                                })
+                                .iter()
+                                .copied()
+                                .map(u32::from_le_bytes)
                                 .collect(),
                         })
                     }

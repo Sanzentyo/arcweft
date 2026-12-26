@@ -16,10 +16,11 @@ use super::indentation::{
 };
 use super::trigger::emit_trigger_pattern;
 use super::{
-    BlockSequenceKind, StatementBodyContext, emit_statement_with_role, top_level_operator,
+    BlockSequenceKind, StatementBodyContext, StatementEnd, emit_statement_with_role,
+    top_level_operator,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 
 pub(in crate::parser) fn emit_dialogue_line_plan(
     parser: &mut DocumentParser<'_, '_>,
@@ -96,7 +97,7 @@ pub(in crate::parser) fn colon_dialogue_plan_start(
 
 fn emit_braced_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: SyntaxKind) {
     parser.start(SyntaxKind::DialogueLinePlanBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close_before(parser, parser.cursor(), end, "{").unwrap_or(end);
     let mut ordinal = 0_u32;
     while parser.cursor() < close {
@@ -130,8 +131,7 @@ fn emit_braced_body(parser: &mut DocumentParser<'_, '_>, end: usize, item_kind: 
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.dialogue.line_plan_missing_close",
     );
     parser.finish();
@@ -174,15 +174,20 @@ fn emit_indented_body(
             break;
         }
         let start = parser.cursor();
-        let item_end = indented_item_end(
-            parser,
-            start,
-            interval.end(),
-            suite_indent,
-            |_, _| true,
-            |_, _| false,
+        let boundary = line_plan_init_item_end(parser, start, interval.end()).map_or_else(
+            || {
+                indented_item_end(
+                    parser,
+                    start,
+                    interval.end(),
+                    suite_indent,
+                    |_, _| true,
+                    |_, _| false,
+                )
+            },
+            |end| StatementEnd::after_item(parser, end, interval.end()),
         );
-        let item_end = line_plan_init_item_end(parser, start, interval.end()).unwrap_or(item_end);
+        let item_end = boundary.content_end();
         let significant_end = trimmed_end(parser, start, item_end);
         if indent_cursor.observe(parser, start) == suite_indent {
             emit_line_plan_item(parser, significant_end, item_kind, ordinal);
@@ -194,7 +199,7 @@ fn emit_indented_body(
             bump_until(parser, significant_end);
             parser.finish();
         }
-        bump_until(parser, item_end);
+        bump_until(parser, boundary.consumed_end());
         ordinal = ordinal
             .checked_add(1)
             .expect("the grammar budget bounds line-plan item ordinals");
@@ -263,7 +268,7 @@ fn emit_line_plan_item(
     }
     emit_statement_with_role(
         parser,
-        end,
+        StatementEnd::Boundary(end),
         item_kind,
         SyntaxRole::DialogueLinePlanItem(ordinal),
         StatementBodyContext::ThreadFlow,
@@ -525,7 +530,7 @@ fn emit_indented_cancel_rule_body(
         let dialogue_plan = (item_indent == suite_indent)
             .then(|| dialogue_plan_interval(parser, start, interval.end()))
             .flatten();
-        let item_end = dialogue_plan.map_or_else(
+        let boundary = dialogue_plan.map_or_else(
             || {
                 indented_item_end(
                     parser,
@@ -536,13 +541,14 @@ fn emit_indented_cancel_rule_body(
                     |_, _| false,
                 )
             },
-            DialoguePlanInterval::end,
+            |plan| StatementEnd::after_item(parser, plan.end(), interval.end()),
         );
+        let item_end = boundary.content_end();
         let significant_end = trimmed_end(parser, start, item_end);
         if item_indent == suite_indent {
             super::emit_thread_flow_item(
                 parser,
-                significant_end,
+                StatementEnd::Boundary(significant_end),
                 ordinal,
                 dialogue_plan.map(DialoguePlanInterval::owner_end),
             );
@@ -554,7 +560,7 @@ fn emit_indented_cancel_rule_body(
             bump_until(parser, significant_end);
             parser.finish();
         }
-        bump_until(parser, item_end);
+        bump_until(parser, boundary.consumed_end());
         ordinal = ordinal
             .checked_add(1)
             .expect("the grammar budget bounds cancellation-body item ordinals");
@@ -655,13 +661,21 @@ pub(super) fn dialogue_plan_interval(
     if crate::parser::expression::labelled_loop_start(parser, statement_start, limit) {
         return None;
     }
-    let head_end = physical_line_end(parser, statement_start, limit);
+    let mut head_end = limit;
     let mut depth = 0_usize;
     let mut saw_postfix_close = false;
     let mut saw_await = false;
     let mut with = None;
-    for index in statement_start..head_end {
-        let text = token_text(parser, index)?;
+    for index in statement_start..limit {
+        let token = parser.token_at(index)?;
+        if token.kind() == SyntaxKind::NewlineToken {
+            head_end = index;
+            break;
+        }
+        let text = parser.text_of(token);
+        if depth == 0 && text == ";" {
+            return None;
+        }
         if depth == 0 && text == "await" {
             saw_await = true;
         }

@@ -565,7 +565,7 @@ impl<V: Clone + Ord> EffectDecision<V> {
 
     pub(super) fn admit_copy<C: DecisionControl>(&self, control: &mut C) -> Result<(), C::Error> {
         control.charge(DecisionWork::Visit)?;
-        for _ in self.nodes.iter() {
+        for _ in &self.nodes {
             control.charge(DecisionWork::Node)?;
         }
         Ok(())
@@ -1783,7 +1783,7 @@ impl<'c, V: Clone + Ord, C: DecisionControl> DecisionBuilder<'c, V, C> {
         mut value: impl FnMut(&V) -> Option<bool>,
     ) -> Result<Root, C::Error> {
         let mut indices = Vec::new();
-        for node in decision.nodes.iter() {
+        for node in decision.nodes {
             self.control.charge(DecisionWork::Visit)?;
             let low = EffectDecision::<V>::mapped_root(node.low, &indices);
             let high = EffectDecision::<V>::mapped_root(node.high, &indices);
@@ -2057,7 +2057,7 @@ impl<'c, V: Clone + Ord, C: DecisionControl> DecisionBuilder<'c, V, C> {
         replacements: &BTreeMap<V, Root>,
     ) -> Result<Root, C::Error> {
         let mut indices = Vec::new();
-        for node in source.nodes.iter() {
+        for node in source.nodes {
             self.control.charge(DecisionWork::Visit)?;
             let low = EffectDecision::<V>::mapped_root(node.low, &indices);
             let high = EffectDecision::<V>::mapped_root(node.high, &indices);

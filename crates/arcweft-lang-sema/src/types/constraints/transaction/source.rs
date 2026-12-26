@@ -294,7 +294,7 @@ impl<D: ConstraintDomain> PartialEq for ClosedConstraintSourceTrace<D> {
 
 impl<D: ConstraintDomain> Eq for ClosedConstraintSourceTrace<D> {}
 
-pub(crate) enum ClosedSourceSelection<D: ConstraintDomain> {
+enum ClosedSourceSelection<D: ConstraintDomain> {
     Unchecked,
     Checked {
         alternative: D::AlternativeIndex,
@@ -480,7 +480,7 @@ impl<D: ConstraintDomain> ClosedConstraintProbe<D> {
         let Some(receipt) = retained.probe_receipt() else {
             return Ok(None);
         };
-        if !receipt.matches_closed_expectation(self.selection().alternative(), expected) {
+        if !receipt.matches_closed_expectation(self.alternative(), expected) {
             return Ok(None);
         }
         let scope = self.original.occurrence_scope();
@@ -673,9 +673,25 @@ impl<D: ConstraintDomain> ClosedConstraintProbe<D> {
             ClosedSourceSelection::Checked { expected, .. } => Some(expected.value()),
         }
     }
-    pub(crate) const fn selection(&self) -> &ClosedSourceSelection<D> {
-        &self.selection
+    pub(crate) const fn alternative(&self) -> Option<D::AlternativeIndex> {
+        match &self.selection {
+            ClosedSourceSelection::Unchecked => None,
+            ClosedSourceSelection::Checked { alternative, .. } => Some(*alternative),
+        }
     }
+
+    /// A checked alternative and its evidence are issued in the same transition.
+    pub(crate) fn selection(&self) -> Option<(D::AlternativeIndex, &D::CheckedEvidence)> {
+        match &self.selection {
+            ClosedSourceSelection::Unchecked => None,
+            ClosedSourceSelection::Checked {
+                alternative,
+                evidence,
+                ..
+            } => Some((*alternative, evidence)),
+        }
+    }
+
     pub(crate) const fn prepared_source_projection(&self) -> PreparedConstraintSourceProjection {
         self.prepared_source_projection
     }
@@ -685,24 +701,6 @@ impl<D: ConstraintDomain> ClosedConstraintProbe<D> {
 
     pub(crate) fn result_origin(&self) -> Option<ConstraintResultProjection<D>> {
         self.actual.associated_result()
-    }
-}
-
-impl<D: ConstraintDomain> ClosedSourceSelection<D> {
-    pub(crate) const fn is_unchecked(&self) -> bool {
-        matches!(self, Self::Unchecked)
-    }
-    pub(crate) const fn alternative(&self) -> Option<D::AlternativeIndex> {
-        match self {
-            Self::Unchecked => None,
-            Self::Checked { alternative, .. } => Some(*alternative),
-        }
-    }
-    pub(crate) fn evidence(&self) -> Option<&D::CheckedEvidence> {
-        match self {
-            Self::Unchecked => None,
-            Self::Checked { evidence, .. } => Some(evidence.as_ref()),
-        }
     }
 }
 

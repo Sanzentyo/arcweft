@@ -32,7 +32,7 @@ sources, including normal completion when it contributes `Unit`. Nested
 callables retain separate return boundaries. This rejection does not publish
 an accepted verifier generation.
 
-```arcw
+```arcw design
 pub flow title(state: GameState) -> Result<FlowExit, FlowError> {
     if state.config.skip_title {
         return Ok(FlowExit.Goto(@flow.opening))
@@ -50,7 +50,7 @@ In a Line plan, a direct Line capability call uses the same typed operation
 producer as a binding before its value moves to the result. Other result
 expressions retain their normal evaluation order and budgeted value continuation.
 
-```arcw
+```arcw fragment dialogue
 let (actor, voice) = alice()[おはよう。[p]]
 with:
     let actor = alice.stage.acquire(scope=line)
@@ -66,7 +66,7 @@ Do not use `return` for line-plan values.
 statement with `Unit` type, and the expression must match the item type of the
 surrounding generator-like construct.
 
-```arcw
+```arcw design
 fn rms_level(frames: Stream<AudioFrame, AudioError>) -> Stream<f32, AudioError> {
     for frame in frames {
         yield frame.rms()
@@ -96,7 +96,7 @@ Do not use `yield` in a non-generator function, flow, hook, memo function, or
 dialogue line plan. An ordinary `fn` becomes a generator only when its own
 scope contains `yield`; use `out` for line-plan results.
 
-```arcw
+```arcw design
 let outcome = alice()[長い台詞です。[p]]
 with 'line {
     cancel on input(.SkipLine) {
@@ -114,7 +114,7 @@ consumes an existing stream or granted port.
 
 `break` leaves the nearest loop.
 
-```arcw
+```arcw fragment control
 loop {
     if done {
         break
@@ -124,7 +124,7 @@ loop {
 
 `break expr` gives a `loop` expression its value.
 
-```arcw
+```arcw fragment control
 let result = loop {
     if ready {
         break value
@@ -134,7 +134,7 @@ let result = loop {
 
 `continue` starts the next iteration.
 
-```arcw
+```arcw design
 while let .Some(event) = queue.pop_front() {
     if !event.is_relevant() {
         continue
@@ -150,7 +150,7 @@ with that label, including across inner loops. A nested declaration with the
 same label shadows the outer label. An unknown label or a transfer across a
 closure, Thread, or callable boundary is rejected.
 
-```arcw
+```arcw design
 'events: loop {
     let event = await_input_event()
 
@@ -164,9 +164,13 @@ closure, Thread, or callable boundary is rejected.
 
 ## `break expr` is loop-only
 
-`while` and `for` are statement-oriented and return `Unit`.
+`while`, `while let` and `for` are statement loops. A `break` targeting one of
+them cannot carry a value. This also applies when a `loop` expression encloses
+the statement loop. Use a label to send the value to that outer expression.
+The diagnostic highlights the value and identifies the statement loop that
+would receive it.
 
-```arcw
+```arcw error control sema.break.value_target
 while cond {
     break 1  // error
 }
@@ -178,7 +182,7 @@ Use `loop` if you need a value.
 
 Dialogue `cancel on ...` branches may use `return`, `out`, `goto`, or `continue` depending on their target.
 
-```arcw
+```arcw design
 alice()[長い台詞です。[p]]
 with:
     cancel on input(.SkipLine):
@@ -228,7 +232,7 @@ Flow targets.
 
 `out` is only valid for line-plan, cue-block, and content-scope outputs. These scopes may also be labeled:
 
-```arcw
+```arcw design
 alice()[長い台詞です。[p]]
 with 'line {
     cancel on input(.SkipLine):

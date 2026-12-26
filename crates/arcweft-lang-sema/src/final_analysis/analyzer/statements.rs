@@ -5,17 +5,17 @@ use arcweft_lang_hir::item::HirEnumVariantPayload;
 use super::{
     Analyzer, AssertionContext, BTreeMap, BTreeSet, CallableDeclarationKey, CallableEffectContract,
     CheckedAssertionDisposition, CheckedExpressionResolution, CheckedIteration,
-    CheckedIteratorFamily, CheckedSuspensionStatement, CheckedTraitConformance,
-    CheckedTraitIdentity, CheckedTypeSelection, CheckedValueResolution, EffectClauseSource,
-    EffectId, EffectItemSource, EffectRow, EffectSet, ExprId, FinalSemanticAnalysisError,
-    FinalSemanticAnalysisInput, GenericParameterOwnerId, GenericTypeBinding,
-    GenericTypeParameterId, GenericTypeScope, HirAssertionMode, HirCallableEffectSourcePart,
-    HirCallableSourceOwner, HirCallableSourceRole, HirExprKind, HirExprSourceRole, HirFunctionItem,
-    HirGenericParameter, HirImplMember, HirItem, HirItemKind, HirItemSourceRole, HirModule,
-    HirName, HirPatternSourceRole, HirScopeKind, HirScopeOwner, HirScopeSourceRole, HirSourceQuery,
-    HirStmtKind, HirTypeKind, ItemId, ModuleSegment, PatternId, PreparedAssignmentStatement,
-    PreparedExpressionFact, PreparedStatementPayload, ProjectSymbolTable, ScopeId, SourceSpan,
-    TypeId, TypeKind, TypeSourceEvidence,
+    CheckedSuspensionStatement, CheckedTraitConformance, CheckedTraitIdentity,
+    CheckedTypeSelection, CheckedValueResolution, EffectClauseSource, EffectId, EffectItemSource,
+    EffectRow, EffectSet, ExprId, FinalSemanticAnalysisError, FinalSemanticAnalysisInput,
+    GenericParameterOwnerId, GenericTypeBinding, GenericTypeParameterId, GenericTypeScope,
+    HirAssertionMode, HirCallableEffectSourcePart, HirCallableSourceOwner, HirCallableSourceRole,
+    HirExprKind, HirExprSourceRole, HirFunctionItem, HirGenericParameter, HirImplMember, HirItem,
+    HirItemKind, HirItemSourceRole, HirModule, HirName, HirPatternSourceRole, HirScopeKind,
+    HirScopeOwner, HirScopeSourceRole, HirSourceQuery, HirStmtKind, HirTypeKind, ItemId,
+    ModuleSegment, PatternId, PreparedAssignmentStatement, PreparedExpressionFact,
+    PreparedStatementPayload, ProjectSymbolTable, ScopeId, SourceSpan, TypeId, TypeKind,
+    TypeSourceEvidence,
     expression_error::AnalyzerExpressionContext,
     items::{SourceCallableShell, checked_catalog_error},
 };
@@ -92,7 +92,7 @@ impl Analyzer<'_, '_, '_> {
     ) -> Result<PreparedIteration, FinalSemanticAnalysisError> {
         let types = self.source_type_preparation(context.work())?;
         let graph = self.facts.effect_declarations()?.read();
-        if let Some((family, item)) = CheckedIteratorFamily::source_item(source) {
+        if let Some((family, item)) = crate::types::IteratorStateKind::source_item(source) {
             return Ok(CheckedIteration::Builtin {
                 family,
                 item: types.retain_prepared(owner, item, graph)?,
@@ -316,10 +316,6 @@ impl Analyzer<'_, '_, '_> {
                 }
                 Ok(PreparedStatementPayload::HirOwned)
             }
-            HirStmtKind::Break { value, .. } => {
-                self.validate_break_statement(module, owner, *value)?;
-                Ok(PreparedStatementPayload::HirOwned)
-            }
             HirStmtKind::Yield { .. } => Ok(PreparedStatementPayload::Yield),
             HirStmtKind::Wait { target } => Ok(PreparedStatementPayload::Suspension(Box::new(
                 CheckedSuspensionStatement::Wait { target: *target },
@@ -345,59 +341,12 @@ impl Analyzer<'_, '_, '_> {
             | HirStmtKind::SourceLocale(_)
             | HirStmtKind::Scope(_)
             | HirStmtKind::Include(_)
+            | HirStmtKind::Break { .. }
             | HirStmtKind::Continue { .. }
             | HirStmtKind::ProofCall { .. } => Ok(PreparedStatementPayload::HirOwned),
             HirStmtKind::Error => Err(FinalSemanticAnalysisError::RecoveredOwner),
         }?;
         Ok(prepared)
-    }
-
-    fn validate_break_statement(
-        &self,
-        module: &HirModule,
-        owner: super::StmtId,
-        value: Option<ExprId>,
-    ) -> Result<(), FinalSemanticAnalysisError> {
-        let target = self
-            .topology
-            .control_transfer(owner)
-            .map_err(|_| FinalSemanticAnalysisError::InvalidOwner)?;
-        if target.kind() != arcweft_lang_hir::project::HirControlTransferKind::Break {
-            return Err(FinalSemanticAnalysisError::WrongPayloadFamily);
-        }
-        let Some(value) = value else {
-            return Ok(());
-        };
-        let target = target
-            .target()
-            .map_err(|error| FinalSemanticAnalysisError::ControlTransfer(*error))?;
-        match target.loop_family() {
-            Some(arcweft_lang_hir::project::HirLoopTargetFamily::LoopExpression) => Ok(()),
-            Some(
-                arcweft_lang_hir::project::HirLoopTargetFamily::WhileStatement
-                | arcweft_lang_hir::project::HirLoopTargetFamily::WhileLetStatement
-                | arcweft_lang_hir::project::HirLoopTargetFamily::ForStatement,
-            ) => {
-                let target = target
-                    .loop_body_owner()
-                    .and_then(arcweft_lang_hir::project::HirSemanticBodyOwner::statement_owner)
-                    .ok_or(FinalSemanticAnalysisError::WrongPayloadFamily)?;
-                Err(FinalSemanticAnalysisError::BreakValueRequiresLoop {
-                    owner,
-                    value,
-                    target,
-                    value_source: expression_span(module, value)?,
-                    target_source: source_span(
-                        module,
-                        HirSourceQuery::Stmt {
-                            owner: target,
-                            role: arcweft_lang_hir::source_index::HirStmtSourceRole::Whole,
-                        },
-                    )?,
-                })
-            }
-            None => Err(FinalSemanticAnalysisError::WrongPayloadFamily),
-        }
     }
 
     fn prepared_assignment_statement(

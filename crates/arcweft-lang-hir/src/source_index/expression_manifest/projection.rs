@@ -8,7 +8,6 @@ use arcweft_lang_syntax::expressions::{
     SyntaxDialogueContentProjection, SyntaxDialogueNodeProjection,
     SyntaxDialoguePointActionPayload, SyntaxPlaceholderKind, SyntaxPostfixBracketProjection,
     SyntaxPostfixCandidateFailureKind, SyntaxRecordField, SyntaxSelectedMember,
-    SyntaxUnaryOperator,
 };
 use arcweft_lang_syntax::incremental::ParsedSource;
 use arcweft_lang_syntax::name::SyntaxNameIssue;
@@ -133,11 +132,9 @@ pub(super) fn expression_payload_matches(
                 | (HirBorrowKind::Mutable, SyntaxBorrowKind::Mutable)
         ),
         (HirExprKind::Dereference(_), ExpressionProjection::Dereference { .. }) => true,
-        (HirExprKind::Unary(actual), ExpressionProjection::Unary { operator, .. }) => matches!(
-            (actual.operator(), operator),
-            (HirUnaryOp::Not, SyntaxUnaryOperator::Not)
-                | (HirUnaryOp::Negate, SyntaxUnaryOperator::Negate)
-        ),
+        (HirExprKind::Unary(actual), ExpressionProjection::Unary { operator, .. }) => {
+            actual.operator() == HirUnaryOp::from(*operator)
+        }
         (
             HirExprKind::Range(actual),
             ExpressionProjection::Range {
@@ -222,26 +219,12 @@ pub(super) fn expression_payload_matches(
             HirExprKind::ComputationBlock(actual),
             ExpressionProjection::ComputationBlock(expected),
         ) => {
-            matches!(
-                (actual.kind(), expected),
-                (
-                    HirComputationBlockKind::Result,
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Result
-                ) | (
-                    HirComputationBlockKind::Option,
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Option
-                ) | (
-                    HirComputationBlockKind::Seq,
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Seq
-                ) | (
-                    HirComputationBlockKind::Stream,
-                    arcweft_lang_syntax::expressions::SyntaxComputationBlockKind::Stream
-                )
-            ) && attached.block().is_some_and(|block| {
-                block
-                    .statements()
-                    .is_ok_and(|statements| statements.len() == actual.statements().len())
-            })
+            actual.kind() == HirComputationBlockKind::from(*expected)
+                && attached.block().is_some_and(|block| {
+                    block
+                        .statements()
+                        .is_ok_and(|statements| statements.len() == actual.statements().len())
+                })
         }
         (
             HirExprKind::NamedBlock(actual),
@@ -367,21 +350,26 @@ fn choice_item_projection_matches(
         AttachedChoiceCompactAction as SyntaxAction, AttachedChoiceItem as SyntaxItem,
         AttachedRequiredChoiceEntityReference,
     };
+    let target_matches =
+        |actual: &HirIdRefValue, target: &AttachedRequiredChoiceEntityReference| match target {
+            AttachedRequiredChoiceEntityReference::Reference(expected) => {
+                choice_id_projection_matches(actual, expected.value())
+            }
+            AttachedRequiredChoiceEntityReference::Missing(_) => {
+                matches!(actual, HirIdRefValue::Recovered(value)
+                                if value.shape() == crate::leaf::HirIdRefShape::Missing
+                                    && value.issue() == crate::leaf::HirIdRefIssue::Missing)
+            }
+        };
     match (actual, expected) {
+        (Item::Fallback(actual), SyntaxItem::Fallback { target, .. }) => {
+            target_matches(actual, target)
+        }
         (Item::CompactArm(actual), SyntaxItem::CompactArm(expected)) => {
             choice_id_projection_matches(actual.id(), expected.id().value())
                 && match (actual.action(), expected.action()) {
                     (Action::Goto(actual), SyntaxAction::Goto { target, .. }) => {
-                        match target.as_ref() {
-                            AttachedRequiredChoiceEntityReference::Reference(expected) => {
-                                choice_id_projection_matches(actual, expected.value())
-                            }
-                            AttachedRequiredChoiceEntityReference::Missing(_) => {
-                                matches!(actual, HirIdRefValue::Recovered(value)
-                                if value.shape() == crate::leaf::HirIdRefShape::Missing
-                                    && value.issue() == crate::leaf::HirIdRefIssue::Missing)
-                            }
-                        }
+                        target_matches(actual, target)
                     }
                     (Action::Out(_), SyntaxAction::Out { .. })
                     | (Action::Missing, SyntaxAction::Missing(_)) => true,
@@ -727,7 +715,7 @@ pub(super) fn expression_children_match(
         }
         HirExprKind::Select(expression) => vec![expression.target()],
         HirExprKind::Index(expression) => vec![expression.target(), expression.index()],
-        HirExprKind::Pipe(expression) => vec![expression.left(), expression.right()],
+        HirExprKind::Pipe(expression) => vec![expression.left(), expression.written_right()],
         HirExprKind::Try(expression) => vec![expression.operand()],
         HirExprKind::Await(expression) => vec![expression.operand()],
         HirExprKind::Borrow(expression) => vec![expression.operand()],

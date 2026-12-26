@@ -489,6 +489,7 @@ fn relation_scope<'g, 's, C: DecisionControl>(
             RelationScopeKey::Obligation(parameters),
             FormalOwner::Obligation(id),
         ),
+        #[cfg(test)]
         ResidualRowScope::Output(_) => {
             return Err(PreparedEffectInvariant::PrincipalConfirmation.into());
         }

@@ -64,6 +64,32 @@ pub enum CompareOp {
     LessOrEqual,
 }
 
+impl CompareOp {
+    /// Equality retains the protocol value kind. Signed and unsigned
+    /// integers share an exact ordering without any floating conversion.
+    #[must_use]
+    pub fn matches(self, actual: &AgentValue, expected: &AgentValue) -> bool {
+        use std::cmp::Ordering;
+        let order = || match (actual, expected) {
+            (AgentValue::I64(a), AgentValue::I64(b)) => Some(a.cmp(b)),
+            (AgentValue::U64(a), AgentValue::U64(b)) => Some(a.cmp(b)),
+            (AgentValue::I64(a), AgentValue::U64(b)) => Some(i128::from(*a).cmp(&i128::from(*b))),
+            (AgentValue::U64(a), AgentValue::I64(b)) => Some(i128::from(*a).cmp(&i128::from(*b))),
+            (AgentValue::F64(a), AgentValue::F64(b)) => a.partial_cmp(b),
+            (AgentValue::F128(a), AgentValue::F128(b)) => a.partial_cmp(b),
+            _ => None,
+        };
+        match self {
+            Self::Eq => actual == expected,
+            Self::NotEq => actual != expected,
+            Self::Greater => order().is_some_and(Ordering::is_gt),
+            Self::GreaterOrEqual => order().is_some_and(Ordering::is_ge),
+            Self::Less => order().is_some_and(Ordering::is_lt),
+            Self::LessOrEqual => order().is_some_and(Ordering::is_le),
+        }
+    }
+}
+
 /// Serializable predicate lowered from typed Agent Script expressions.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -447,8 +447,31 @@ fn assert_nominal_source_records(
         SourceRange::new(record_name, record_name + "Record".len())
     );
     assert_eq!(record.source().name().source(), model_document.identity());
-    assert_eq!(record.type_parameters().len(), 1);
-    assert_eq!(record.where_predicates().len(), 1);
+    for (declaration, expected) in [(record, "T: Bound"), (choice, "T"), (alias, "T")] {
+        let group = declaration.source().generics().expect("generic group");
+        assert_eq!(group.source(), model_document.identity());
+        assert_eq!(
+            &model_source[group.range().as_range()],
+            format!("<{expected}>")
+        );
+        let [parameter] = declaration.type_parameters() else {
+            panic!("one type parameter")
+        };
+        let name = parameter.source().name().range().as_range();
+        let whole = parameter.source().whole().range().as_range();
+        assert_eq!(&model_source[whole.clone()], expected);
+        assert_eq!(&model_source[name.clone()], "T");
+        assert_eq!(name.start, whole.start);
+        assert_eq!(whole.start, group.range().as_range().start + 1);
+        let [predicate] = declaration.where_predicates() else {
+            panic!("one where predicate")
+        };
+        assert_eq!(
+            &model_source[predicate.whole().range().as_range()],
+            "T: Bound"
+        );
+        assert!(predicate.whole().range().as_range().start > whole.end);
+    }
     let ProjectNominalBody::Struct { fields } = record.body() else {
         panic!("Record body must remain a source-backed struct")
     };

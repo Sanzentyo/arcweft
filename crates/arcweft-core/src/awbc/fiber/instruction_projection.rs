@@ -249,7 +249,7 @@ mod tests {
             RuntimePlaceStorage::from(RuntimeValue::String("d".repeat(256))),
         ];
         let frame = FrameValueContext {
-            program: &program,
+            code: program.resume_validation(),
             function: AwbcFunctionId(0),
             layout: &layout,
             binding: None,
@@ -264,14 +264,22 @@ mod tests {
             max_encoded_bytes: 96,
             ..RuntimeSchemaLimits::engine_default()
         };
+        let checks = crate::awbc::verify::RegisterChecks::static_only();
         let mut original = ValueResourceAdmission::live(limits);
         let rejected = frame
-            .validate_registers(&[], &mut original, RuntimeValue::view, "$", None)
+            .validate_registers(&checks, &mut original, RuntimeValue::view, "$", None)
             .unwrap_err();
-        assert!(rejected.to_string().contains("encoded_bytes"));
+        assert_eq!(
+            rejected,
+            crate::program_types::RuntimeProgramTypeError::Resource(Box::new(
+                crate::entry::RuntimeSchemaError::BudgetExceeded {
+                    budget: "encoded_bytes"
+                }
+            ))
+        );
         let mut replaced = ValueResourceAdmission::live(limits);
         frame
-            .validate_registers(&[], &mut replaced, RuntimeValue::view, "$", Some(copy))
+            .validate_registers(&checks, &mut replaced, RuntimeValue::view, "$", Some(copy))
             .unwrap();
         assert!(
             matches!(registers[1].as_ref(), Some(RuntimeValue::String(value)) if value.len() == 256)

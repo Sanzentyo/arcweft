@@ -1,0 +1,10 @@
+struct ChoiceRow { enabled: bool, score: i32, label: String }
+
+fn clamp(lo: i32, value: i32, hi: i32) -> i32 {
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+flow main(choices: Vec<ChoiceRow>) {
+    let threshold = 7i32
+    // @example
+}

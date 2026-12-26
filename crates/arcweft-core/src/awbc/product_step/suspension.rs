@@ -137,8 +137,10 @@ impl AwbcProductStepExecutor {
                 }
             }
             let event = match self.need_producers.publish_task_event_owned(event) {
-                Ok(crate::task::NeedProducerOwnedTaskEventDisposition::Published)
-                | Ok(crate::task::NeedProducerOwnedTaskEventDisposition::Duplicate(_)) => {
+                Ok(
+                    crate::task::NeedProducerOwnedTaskEventDisposition::Published
+                    | crate::task::NeedProducerOwnedTaskEventDisposition::Duplicate(_),
+                ) => {
                     continue;
                 }
                 Ok(crate::task::NeedProducerOwnedTaskEventDisposition::NotLocal(event)) => event,
@@ -188,7 +190,7 @@ impl AwbcProductStepExecutor {
                 }
             }
             self.task_publications
-                .insert(event.correlation.task_id.clone(), cursor);
+                .insert(event.correlation.task_id, cursor);
             self.queued_task_events.push_back(event);
         }
     }
@@ -316,7 +318,7 @@ impl AwbcProductStepExecutor {
             AwaitNeedPublicationKind::NotStarted => false,
             AwaitNeedPublicationKind::Pending(progress) => {
                 output.flow_events.push(FlowEvent::AwaitProgress {
-                    need: need.clone(),
+                    need: *need,
                     progress: progress.clone(),
                 });
                 observer.is_some_and(|observer| {
@@ -361,8 +363,7 @@ impl AwbcProductStepExecutor {
                     self.fail_with_trap(
                         AwbcTrapCode::HostAbiMismatch,
                         format!(
-                            "Need {} published a Ready payload outside its checked item type",
-                            need
+                            "Need {need} published a Ready payload outside its checked item type"
                         ),
                         None,
                         output,
@@ -507,7 +508,7 @@ impl AwbcProductStepExecutor {
                     return true;
                 }
             };
-            let vacant = self.fiber.active_frame().ok().is_some_and(|frame| {
+            let vacant = self.fiber.active_frame().is_ok_and(|frame| {
                 prepared.registers().iter().all(|register| {
                     frame
                         .registers
@@ -558,7 +559,7 @@ impl AwbcProductStepExecutor {
         }
         self.fiber.resume_at_prepared(prepared_resume);
         output.flow_events.push(FlowEvent::AwaitReady {
-            need: need.clone(),
+            need: *need,
             value: observed,
         });
         true
@@ -1306,7 +1307,7 @@ impl AwbcProductStepExecutor {
                     }
                 };
                 if let Some(destination) = destination {
-                    let vacant = self.fiber.active_frame().ok().is_some_and(|frame| {
+                    let vacant = self.fiber.active_frame().is_ok_and(|frame| {
                         frame
                             .registers
                             .get(destination.index())
@@ -1387,7 +1388,7 @@ impl AwbcProductStepExecutor {
             let task = self
                 .need_producers
                 .launch_for_correlation(id)
-                .map(|launch| launch.task().clone());
+                .map(|launch| *launch.task());
             output.flow_events.push(FlowEvent::AwaitStarted {
                 need: id.need,
                 task,
@@ -1660,7 +1661,7 @@ impl AwbcProductStepExecutor {
             AwaitNeedPublicationKind::NotStarted => false,
             AwaitNeedPublicationKind::Pending(progress) => {
                 output.flow_events.push(FlowEvent::AwaitProgress {
-                    need: need.clone(),
+                    need: *need,
                     progress: progress.clone(),
                 });
                 observer.is_some_and(|observer| {
@@ -1710,8 +1711,7 @@ impl AwbcProductStepExecutor {
                     journal.stage_trap(
                         AwbcTrapCode::HostAbiMismatch,
                         format!(
-                            "Need {} published a Ready payload outside its checked item type",
-                            need
+                            "Need {need} published a Ready payload outside its checked item type"
                         ),
                     );
                     return true;
@@ -1736,7 +1736,7 @@ impl AwbcProductStepExecutor {
                             return true;
                         }
                     };
-                    let vacant = fiber.active_frame().ok().is_some_and(|frame| {
+                    let vacant = fiber.active_frame().is_ok_and(|frame| {
                         proof.registers().iter().all(|register| {
                             frame
                                 .registers
@@ -1781,7 +1781,7 @@ impl AwbcProductStepExecutor {
                     return true;
                 }
                 output.flow_events.push(FlowEvent::AwaitReady {
-                    need: need.clone(),
+                    need: *need,
                     value: observation,
                 });
                 true
@@ -1896,7 +1896,7 @@ impl AwbcProductStepExecutor {
                     }
                 };
                 if let Some(destination) = destination {
-                    let vacant = child.fiber.active_frame().ok().is_some_and(|frame| {
+                    let vacant = child.fiber.active_frame().is_ok_and(|frame| {
                         frame
                             .registers
                             .get(destination.index())
@@ -2049,8 +2049,7 @@ impl AwbcProductStepExecutor {
                         journal.record_default_drop_policy();
                         journal.stage_trap(AwbcTrapCode::HostAbiMismatch,
                             format!(
-                                "await task {} published a payload outside its checked outcome contract",
-                                task_id
+                                "await task {task_id} published a payload outside its checked outcome contract"
                             ),
                         );
                         return true;
@@ -2182,7 +2181,7 @@ impl AwbcProductStepExecutor {
                         return true;
                     }
                 };
-                let vacant = fiber.active_frame().ok().is_some_and(|frame| {
+                let vacant = fiber.active_frame().is_ok_and(|frame| {
                     prepared.registers().iter().all(|register| {
                         frame
                             .registers
@@ -2461,7 +2460,7 @@ impl AwbcProductStepExecutor {
             match self.execution_checkpoint(super::checkpoint::ProductCheckpointTarget::Main) {
                 Ok(checkpoint) => checkpoint,
                 Err(error) => {
-                    self.fail_with_error(error.into(), output);
+                    self.fail_with_error(error, output);
                     return;
                 }
             };
@@ -2550,7 +2549,7 @@ impl AwbcProductStepExecutor {
         {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
-                self.fail_with_error(error.into(), output);
+                self.fail_with_error(error, output);
                 return;
             }
         };

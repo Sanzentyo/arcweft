@@ -411,8 +411,18 @@ fn exact_storage_elements_and_original_work_are_preflighted_before_retention() {
         decoded_bytes: storage,
         ..bounds
     };
-    let bytes = table.encode_sources(exact, &mut bank).unwrap();
-    let mut bank = TaskSemanticMeter::new(3 * size as u64, u64::MAX);
+    let work = 3 * (size as u64).div_ceil(32);
+    let mut writer = TaskSemanticMeter::new(work, u64::MAX);
+    let bytes = table.encode_sources(exact, &mut writer).unwrap();
+    assert_eq!(writer.totals(), (work, 0));
+    let mut short = TaskSemanticMeter::new(work - 1, u64::MAX);
+    assert!(matches!(
+        table.encode_sources(exact, &mut short),
+        Err(RuntimeControlSourceError::Resource(
+            TaskSemanticEncodingError::SemanticWork
+        ))
+    ));
+    let mut bank = TaskSemanticMeter::new(work, u64::MAX);
     let source =
         RuntimeControlEffectContractTable::preflight_sources(&bytes, exact, &mut bank).unwrap();
     assert_eq!(source.storage_bytes(), storage);
@@ -452,7 +462,7 @@ fn exact_storage_elements_and_original_work_are_preflighted_before_retention() {
             Err(RuntimeControlSourceError::Limit { .. })
         ));
     }
-    let mut bank = TaskSemanticMeter::new(3 * size as u64 - 1, u64::MAX);
+    let mut bank = TaskSemanticMeter::new(work - 1, u64::MAX);
     assert!(matches!(
         RuntimeControlEffectContractTable::preflight_sources(&bytes, exact, &mut bank),
         Err(RuntimeControlSourceError::Resource(

@@ -419,8 +419,9 @@ fn dispatch_and_closed_shape_failures_keep_distinct_codes() {
 
 #[test]
 fn selected_package_coordinate_mismatch_points_at_the_document_package() {
+    let document = minimal_document();
     let report = decode_resource_type_manifest(
-        minimal_document(),
+        Arc::clone(&document),
         &PackageCoordinateFile::new(
             PackageId::new("org.example.other").unwrap(),
             PackageVersion::new("1.0.0").unwrap(),
@@ -433,9 +434,14 @@ fn selected_package_coordinate_mismatch_points_at_the_document_package() {
         diagnostic.code(),
         ResourceManifestDiagnosticCode::PackageMismatch
     );
-    assert!(
-        minimal_document().text()[diagnostic.primary().range().as_range()]
-            .contains("org.example.weather")
+    let span = diagnostic.primary();
+    span.validate_for(&document).unwrap();
+    let package: serde_json::Value =
+        serde_json::from_str(&document.text()[span.range().as_range()]).unwrap();
+    let expected = coordinate();
+    assert_eq!(
+        package,
+        serde_json::json!({"id": expected.id().to_string(),"version":expected.version().to_string()})
     );
 }
 

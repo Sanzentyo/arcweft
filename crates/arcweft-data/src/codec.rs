@@ -6,6 +6,7 @@ use crate::shape::BytesFormat;
 use crate::shape_graph::{ShapeAccess, ShapeRef};
 use crate::value::Value;
 
+pub mod hex;
 mod output;
 
 pub use output::EncodeBuffer;
@@ -63,17 +64,23 @@ impl DataFormat {
     /// Canonical media type for the format.
     #[must_use]
     pub const fn media_type(self) -> &'static str {
+        self.media_types()[0]
+    }
+
+    /// The canonical type followed by any other names admitted by the codec.
+    #[must_use]
+    pub const fn media_types(self) -> &'static [&'static str] {
         match self {
-            Self::Json => "application/json",
-            Self::Toml => "application/toml",
-            Self::Yaml => "application/yaml",
-            Self::MessagePack => "application/msgpack",
-            Self::Cbor => "application/cbor",
-            Self::Avro => "application/avro",
-            Self::Csv => "text/csv",
-            Self::ArrowIpc => "application/vnd.apache.arrow.stream",
-            Self::Parquet => "application/vnd.apache.parquet",
-            Self::ArcweftBinary => "application/vnd.arcweft.binary",
+            Self::Json => &["application/json", "text/json"],
+            Self::Toml => &["application/toml", "application/x-toml"],
+            Self::Yaml => &["application/yaml", "application/x-yaml", "text/yaml"],
+            Self::MessagePack => &["application/msgpack"],
+            Self::Cbor => &["application/cbor"],
+            Self::Avro => &["application/avro", "application/vnd.apache.avro"],
+            Self::Csv => &["text/csv"],
+            Self::ArrowIpc => &["application/vnd.apache.arrow.file", "application/x-arrow"],
+            Self::Parquet => &["application/vnd.apache.parquet", "application/x-parquet"],
+            Self::ArcweftBinary => &["application/vnd.arcweft.binary"],
         }
     }
 
@@ -231,6 +238,38 @@ pub trait Codec: Send + Sync {
         access: &dyn ShapeAccess,
         options: &DecodeOptions,
     ) -> Result<Value>;
+
+    /// Encode an inline shape without graph references. The supplied options
+    /// still own the bounded buffer and publication of the returned bytes.
+    fn encode_inline(
+        &self,
+        value: &Value,
+        shape: &crate::TypeShape,
+        options: &EncodeOptions,
+    ) -> Result<Vec<u8>> {
+        options.encode_value(
+            self,
+            value,
+            ShapeRef::Inline(shape),
+            &crate::EmptyShapeAccess,
+        )
+    }
+
+    /// Decode a self-contained shape. For graph references pass the original
+    /// [`ShapeAccess`] to [`Self::decode_value`].
+    fn decode_inline(
+        &self,
+        input: &[u8],
+        shape: &crate::TypeShape,
+        options: &DecodeOptions,
+    ) -> Result<Value> {
+        self.decode_value(
+            input,
+            ShapeRef::Inline(shape),
+            &crate::EmptyShapeAccess,
+            options,
+        )
+    }
 }
 
 /// Runtime codec registry used by save/config/http adapters.

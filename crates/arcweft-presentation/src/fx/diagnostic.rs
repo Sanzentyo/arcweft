@@ -70,6 +70,8 @@ pub struct FxSourceRange {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FxDiagnosticContext {
     pub definition: Option<FxId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<super::graph::FxResourceId>,
     pub instance: Option<FxInstanceId>,
     pub child_path: FxGraphChildPath,
     pub target: Option<FxTarget>,

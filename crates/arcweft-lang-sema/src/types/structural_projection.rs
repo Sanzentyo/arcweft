@@ -9,6 +9,52 @@ use super::{
     constraints::{TypeConstraintChildren, TypeConstraintShape},
 };
 
+/// Enter in semantic order and leave after the last immediate child. Only
+/// ancestors with remaining work need storage, independent of tuple width.
+pub(super) enum TypeStep<'a, D: TypeEffectDomain> {
+    Enter(&'a TypeKind<D>),
+    Leave { ty: &'a TypeKind<D>, arity: usize },
+}
+
+impl<D: TypeEffectDomain> TypeKind<D> {
+    pub(super) fn structural_steps(&self) -> impl Iterator<Item = TypeStep<'_, D>> {
+        use TypeStep::{Enter, Leave};
+
+        let mut parents = Vec::<(&Self, TypeConstraintChildren<'_, D>, usize)>::new();
+        let mut next = Some(Enter(self));
+        std::iter::from_fn(move || {
+            let current = next.take()?;
+            next = match current {
+                Enter(node) => {
+                    let mut children = node.constraint_shape().children();
+                    if let Some(first) = children.next() {
+                        parents.push((node, children, 1));
+                        Some(Enter(first))
+                    } else {
+                        Some(Leave { ty: node, arity: 0 })
+                    }
+                }
+                Leave { .. } => parents.pop().map(|(ty, mut children, arity)| {
+                    if let Some(child) = children.next() {
+                        parents.push((ty, children, arity + 1));
+                        Enter(child)
+                    } else {
+                        Leave { ty, arity }
+                    }
+                }),
+            };
+            Some(current)
+        })
+    }
+
+    pub(super) fn structural_types(&self) -> impl Iterator<Item = &Self> {
+        self.structural_steps().filter_map(|step| match step {
+            TypeStep::Enter(ty) => Some(ty),
+            TypeStep::Leave { .. } => None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

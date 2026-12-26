@@ -1,8 +1,11 @@
-flow await_question_with_context -> ArcResult<Unit> {
-    let bg = await asset.image(@asset:.room)
-        .context("opening background failed")? with:
-        pending p:
-            log.info("loading")
+type ArcResult<T> = Result<T, ArcError>
 
-    return Ok(())
+flow await_question_with_context(background: Ref<Asset>) -> ArcResult<String>
+effects { log.write }
+{
+    let bg = (await asset.image(background) with:
+        pending p:
+            log.info("loading", progress = p.ratio)
+    ).context("opening background failed")?
+    return Ok("done")
 }

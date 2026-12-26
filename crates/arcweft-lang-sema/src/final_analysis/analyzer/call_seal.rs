@@ -600,7 +600,7 @@ fn checked_value_receiver_source(
             CallConstraintInvariant::PreparedBaseMismatch,
         ));
     }
-    let selection = checked_semantic_selection(location, closed)?;
+    let selection = checked_semantic_selection(closed);
     if selection
         .alternative()
         .is_none_or(|alternative| alternative.get() != 0)
@@ -624,25 +624,18 @@ fn checked_passing(passing: MappedCallArgumentPassing) -> CheckedCallArgumentPas
 }
 
 fn checked_semantic_selection(
-    location: FinalCallSealLocation,
     closed: &crate::types::constraints::ClosedConstraintProbe<
         super::calls::AnalyzerCallConstraintDomain,
     >,
-) -> Result<CheckedCallSemanticSelection, FinalSemanticAnalysisError> {
-    let alternative = closed
-        .selection()
-        .alternative()
-        .map(crate::callable::CallableParameterAlternativeIndex::from_checked_ordinal);
-    match (alternative, closed.selection().evidence()) {
-        (None, None) => Ok(CheckedCallSemanticSelection::Unchecked),
-        (Some(alternative), Some(evidence)) => Ok(CheckedCallSemanticSelection::Checked {
-            alternative,
+) -> CheckedCallSemanticSelection {
+    match closed.selection() {
+        None => CheckedCallSemanticSelection::Unchecked,
+        Some((alternative, evidence)) => CheckedCallSemanticSelection::Checked {
+            alternative: crate::callable::CallableParameterAlternativeIndex::from_checked_ordinal(
+                alternative,
+            ),
             evidence: evidence.clone(),
-        }),
-        (None, Some(_)) | (Some(_), None) => Err(final_call_seal_error(
-            location,
-            CallConstraintInvariant::MalformedMapperSeal,
-        )),
+        },
     }
 }
 
@@ -861,7 +854,7 @@ fn checked_execution_projection(
                         ));
                     }
                 };
-                let selection = checked_semantic_selection(location, closed)?;
+                let selection = checked_semantic_selection(closed);
                 let source_projection = closed.source_projection().clone();
                 let inferred = solution
                     .complete_value(closed.actual())
@@ -1092,7 +1085,7 @@ fn checked_execution_projection(
             .ok_or_else(|| {
                 final_call_seal_error(location, CallConstraintInvariant::MalformedMapperSeal)
             })?;
-        let selection = checked_semantic_selection(location, closed)?;
+        let selection = checked_semantic_selection(closed);
         let source_projection = closed.source_projection().clone();
         let inferred = solution
             .complete_value(closed.actual())
@@ -1192,23 +1185,21 @@ fn checked_execution_projection(
                     CallConstraintInvariant::MalformedMapperSeal,
                 ));
             }
-        } else {
-            if record
-                .consumer
-                .runtime_parameter(operand.coordinate())
-                .is_none()
-            {
-                validate_checked_parameter_actual(
-                    location,
-                    selected,
-                    solution,
-                    operand.coordinate(),
-                    &source_projection,
-                    &selection,
-                    &actual,
-                    closed.actual(),
-                )?;
-            }
+        } else if record
+            .consumer
+            .runtime_parameter(operand.coordinate())
+            .is_none()
+        {
+            validate_checked_parameter_actual(
+                location,
+                selected,
+                solution,
+                operand.coordinate(),
+                &source_projection,
+                &selection,
+                &actual,
+                closed.actual(),
+            )?;
         }
         let source = match (operand.owner(), operand.role()) {
             (
@@ -1441,10 +1432,10 @@ impl SealedSelectedCall {
             specialization.is_some(),
             types.control(),
         )?;
-        if let Some(witness) = specialization.as_ref().or(existing) {
-            if witness.owner() != callee || witness.specialized_type() != &ty {
-                return Err(location.failure(CallConstraintInvariant::PreparedFunctionTypeMismatch));
-            }
+        if let Some(witness) = specialization.as_ref().or(existing)
+            && (witness.owner() != callee || witness.specialized_type() != &ty)
+        {
+            return Err(location.failure(CallConstraintInvariant::PreparedFunctionTypeMismatch));
         }
         if let Some(witness) = specialization {
             expression = expression
@@ -1767,9 +1758,9 @@ fn seal_unselected_call(
         ));
     }
     // The selected HIR graph already validated this unselected Call's authored
-    // inventory against the exact owning edges. Its operands have no admitted
-    // execution coordinates; issuing those here would turn failed contextual
-    // arguments into independently accepted expressions.
+    // inventory. Independently checked producers own their own coordinates.
+    // Sealing the rejected application must never issue execution coordinates
+    // for its contextual arguments.
     let outcome = match prepared_outcome {
         AnalyzerDetachedUnselectedOutcome::Ambiguous {
             callee,
@@ -1848,18 +1839,6 @@ fn seal_unselected_call(
                             CallConstraintInvariant::InvalidPreparedNodeState,
                         )
                     })?,
-            )
-        }
-        AnalyzerDetachedUnselectedOutcome::Missing { callee, kind } => {
-            crate::callable::CallAnalysisOutcome::Missing(
-                crate::callable::CheckedMissingCallEvidence::seal(site, callee, kind).map_err(
-                    |_| {
-                        final_call_seal_error(
-                            location,
-                            CallConstraintInvariant::InvalidPreparedNodeState,
-                        )
-                    },
-                )?,
             )
         }
     };

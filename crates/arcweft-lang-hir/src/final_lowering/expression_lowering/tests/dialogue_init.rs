@@ -38,7 +38,7 @@ fn dialogue_init_lowers_to_a_retained_child_scope_and_owned_statement_roots() {
     assert_eq!(init_scope.parent(), Some(plan.root_scope()));
     assert_eq!(init_scope.owner(), &HirScopeOwner::Expr(owners[0]));
     assert_eq!(init_scope.locals().len(), 1);
-    for statement in statements.iter() {
+    for statement in statements {
         assert_eq!(
             module
                 .arenas()

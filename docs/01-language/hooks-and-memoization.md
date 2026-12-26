@@ -26,7 +26,7 @@ Author-facing event handling stays next to its owner:
 For example, View input is local to the View node. The retained callback is a
 pure producer of the typed `DialogueAction` supplied by the View input:
 
-```arcw
+```arcw design
 view DialogueChoice(dialogue: DialogueView) {
     Button("聞いてみる")
         .agent_target(@choice.opening.listen)
@@ -40,7 +40,7 @@ there is no string-dispatched action or event fallback.
 
 Choice availability is expressed on the option itself:
 
-```arcw
+```arcw design
 option @.listen {
     label = "聞いてみる"
     enabled = state.affection[@character.alice] >= 3
@@ -71,7 +71,7 @@ events or commands processed at the state-transition boundary.
 
 Ordinary derived values are ordinary pure functions:
 
-```arcw
+```arcw design
 fn route_title(route: Ref<Flow>) -> String {
     registry.flow(route).title
 }

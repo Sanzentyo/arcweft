@@ -11,7 +11,7 @@ use super::lexer::{LexToken, typed_entity_reference};
 use super::path::{PathSeparatorGrammar, emit_path};
 use super::pattern::{emit_method_receiver_pattern, emit_pattern};
 use super::shadow_recovery::{
-    bump_until, emit_close_delimiter, emit_missing_delimiter, emit_open_delimiter,
+    bump_until, emit_close_delimiter, emit_missing_punctuation_node, emit_open_delimiter,
     emit_required_punctuation, expected, find_header_boundary, find_matching_close,
     find_matching_close_before, find_top_level_boundary, first_significant, token_count,
     token_text, trimmed_end,
@@ -26,15 +26,13 @@ use crate::grammar::attribute_projection::{
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::callable_projection::PendingMethodReceiverProjection;
-use crate::grammar::contract_projection::{
-    PendingFlowContractClauseProjection, PendingFlowContractMode,
-};
+use crate::grammar::contract_projection::{PendingContractClauseProjection, PendingContractMode};
 use crate::grammar::declaration_projection::{
     PendingDeclarationHeaderProjection, PendingDeclarationName, PendingDeclarationPublicId,
     PendingDeclarationPublicIdIssue,
 };
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, SyntaxKind, SyntaxRole};
 use crate::grammar::source_projection::PendingVisibilityKind;
 use crate::grammar::source_projection::{
     PendingPathProjection, PendingPathRoot, PendingPathSegmentKind,
@@ -42,8 +40,6 @@ use crate::grammar::source_projection::{
 use crate::id_ref::AuthoredIdRoot;
 use crate::literal::SyntaxLiteralValue;
 use crate::name::SyntaxName;
-
-use super::recovery::ParseErrorKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OuterPrefixKind {
@@ -191,11 +187,11 @@ fn emit_attribute(
         parser.bump_trivia();
     }
     if parser.at("[") {
-        emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+        emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     } else {
-        emit_missing_delimiter(
+        emit_missing_punctuation_node(
             parser,
-            SyntaxKind::OpenBracketNode,
+            FixedPunctuation::OPEN_BRACKET,
             SyntaxRole::OpenDelimiter,
         );
     }
@@ -210,7 +206,7 @@ fn emit_attribute(
         PathSeparatorGrammar::DottedIdentifiers,
     );
     parser.bump_trivia();
-    let projection = if !missing_path && parser.at("(") {
+    let mut projection = if !missing_path && parser.at("(") {
         let (arguments, terminator, components) =
             emit_parenthesized_call_tail(parser, close).into_parts();
         parser.bump_trivia();
@@ -227,15 +223,27 @@ fn emit_attribute(
         };
         PendingOuterAttributeProjection::marker(issue)
     };
-    parser.set_attribute_projection(owner, projection.clone());
+    let complete = parser.at("]");
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.attribute.missing_close",
     );
     let attribute_range = SourceRange::new(attribute_start, parser.current_offset());
+    if let Some(position) = owner
+        && complete
+        && !projection.has_recovery()
+        && let Some(directive) = crate::lint::SyntaxLintDirective::parse(
+            parser,
+            position,
+            &path,
+            &projection,
+            attribute_range,
+        )
+    {
+        projection.set_lint_directive(directive);
+    }
     let trusted_attribute = is_verify_trusted_path(parser, &path).then_some(attribute_range);
     if trusted_attribute.is_some() {
         emit_trusted_attribute_diagnostics(
@@ -246,6 +254,7 @@ fn emit_attribute(
             &projection,
         );
     }
+    parser.set_attribute_projection(owner, projection);
     parser.finish();
     trusted_attribute
 }
@@ -262,10 +271,67 @@ fn is_verify_trusted_path(parser: &DocumentParser<'_, '_>, path: &PendingPathPro
         )
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the ordered trusted-attribute diagnostic matrix is one closed grammar validation"
-)]
+#[derive(Clone, Copy, Debug)]
+enum TrustedAttributeIssue {
+    NotProof,
+    Duplicate(SourceRange),
+    ReasonMissing,
+    ReasonDuplicate(SourceRange),
+    ReasonNotString,
+    ReasonEmpty,
+    UnknownArgument,
+    PositionalArgument,
+}
+
+impl TrustedAttributeIssue {
+    fn emit(self, parser: &mut DocumentParser<'_, '_>, range: SourceRange) {
+        let (code, message) = match self {
+            Self::NotProof => (
+                "syntax.proof.trusted.not_proof",
+                "Trusted proof attribute on a non-proof item",
+            ),
+            Self::Duplicate(_) => (
+                "syntax.proof.trusted.duplicate",
+                "Duplicate trusted proof attribute",
+            ),
+            Self::ReasonMissing => (
+                "syntax.proof.trusted.reason_missing",
+                "Missing trusted proof reason",
+            ),
+            Self::ReasonDuplicate(_) => (
+                "syntax.proof.trusted.reason_duplicate",
+                "Duplicate trusted proof reason",
+            ),
+            Self::ReasonNotString => (
+                "syntax.proof.trusted.reason_not_string",
+                "Trusted proof reason is not a string",
+            ),
+            Self::ReasonEmpty => (
+                "syntax.proof.trusted.reason_empty",
+                "Trusted proof reason is empty",
+            ),
+            Self::UnknownArgument => (
+                "syntax.proof.trusted.unknown_argument",
+                "Unknown trusted proof argument",
+            ),
+            Self::PositionalArgument => (
+                "syntax.proof.trusted.positional_argument",
+                "Positional trusted proof argument",
+            ),
+        };
+        let diagnostic = PendingSyntaxDiagnostic::new(code, range, message);
+        parser.push(SyntaxEvent::Diagnostic(match self {
+            Self::Duplicate(first) => diagnostic
+                .with_related_range(first)
+                .with_related_message("the first trusted proof attribute is here"),
+            Self::ReasonDuplicate(first) => diagnostic
+                .with_related_range(first)
+                .with_related_message("the first reason is here"),
+            _ => diagnostic,
+        }));
+    }
+}
+
 fn emit_trusted_attribute_diagnostics(
     parser: &mut DocumentParser<'_, '_>,
     owner: OuterAttributeOwner,
@@ -273,123 +339,61 @@ fn emit_trusted_attribute_diagnostics(
     attribute_range: SourceRange,
     projection: &PendingOuterAttributeProjection,
 ) {
+    use TrustedAttributeIssue as Issue;
     if owner == OuterAttributeOwner::Other {
-        emit_proof_trusted_diagnostic(
-            parser,
-            ParseErrorKind::ProofTrustedNotProof,
-            attribute_range,
-        );
+        Issue::NotProof.emit(parser, attribute_range);
         return;
     }
     if let Some(first) = first_trusted_attribute {
-        parser.push(SyntaxEvent::Diagnostic(
-            PendingSyntaxDiagnostic::new(
-                ParseErrorKind::ProofTrustedDuplicate.code(),
-                attribute_range,
-                ParseErrorKind::ProofTrustedDuplicate.label(),
-            )
-            .with_related_range(first)
-            .with_related_message("the first trusted proof attribute is here"),
-        ));
+        Issue::Duplicate(first).emit(parser, attribute_range);
         return;
     }
 
-    let crate::grammar::attribute_projection::PendingOuterAttributeForm::Parenthesized {
-        arguments,
-        terminator: _,
-    } = projection.form()
-    else {
-        emit_proof_trusted_diagnostic(
-            parser,
-            ParseErrorKind::ProofTrustedReasonMissing,
-            attribute_range,
-        );
-        return;
+    let arguments = match projection.form() {
+        crate::grammar::attribute_projection::PendingOuterAttributeForm::Parenthesized {
+            arguments,
+            ..
+        } if !arguments.is_empty() => arguments,
+        _ => {
+            Issue::ReasonMissing.emit(parser, attribute_range);
+            return;
+        }
     };
-    if arguments.is_empty() {
-        emit_proof_trusted_diagnostic(
-            parser,
-            ParseErrorKind::ProofTrustedReasonMissing,
-            attribute_range,
-        );
-        return;
-    }
-
-    let mut saw_reason = false;
+    let mut first_reason = None;
     for (ordinal, argument) in arguments.iter().enumerate() {
         let ordinal = u16::try_from(ordinal).expect("attribute argument limit fits u16");
         let whole = trusted_argument_component(projection, ordinal, SyntaxCallArgumentPart::Whole)
             .unwrap_or(attribute_range);
-        match argument {
-            SyntaxCallArgumentProjection::Positional { .. }
-            | SyntaxCallArgumentProjection::Spread { .. } => emit_proof_trusted_diagnostic(
-                parser,
-                ParseErrorKind::ProofTrustedPositionalArgument,
-                whole,
-            ),
-            SyntaxCallArgumentProjection::Named { name, value, .. } => {
-                let name_range =
-                    trusted_argument_component(projection, ordinal, SyntaxCallArgumentPart::Name)
-                        .unwrap_or(whole);
-                if !matches!(name, Ok(name) if name.as_str() == "reason") {
-                    emit_proof_trusted_diagnostic(
-                        parser,
-                        ParseErrorKind::ProofTrustedUnknownArgument,
-                        name_range,
-                    );
-                    continue;
-                }
-                if saw_reason {
-                    emit_proof_trusted_diagnostic(
-                        parser,
-                        ParseErrorKind::ProofTrustedReasonDuplicate,
-                        name_range,
-                    );
-                    continue;
-                }
-                saw_reason = true;
-                let value_range =
-                    trusted_argument_component(projection, ordinal, SyntaxCallArgumentPart::Value)
-                        .unwrap_or(whole);
-                if value.is_missing() {
-                    emit_proof_trusted_diagnostic(
-                        parser,
-                        ParseErrorKind::ProofTrustedReasonNotString,
-                        value_range,
-                    );
-                    continue;
-                }
-                let Some(expression) = parser.expression_projection_for_range(value_range) else {
-                    emit_proof_trusted_diagnostic(
-                        parser,
-                        ParseErrorKind::ProofTrustedReasonNotString,
-                        value_range,
-                    );
-                    continue;
-                };
-                match expression.projection() {
-                    ExpressionProjection::Literal(literal) => match literal.value() {
-                        SyntaxLiteralValue::String { value, .. } if value.trim().is_empty() => {
-                            emit_proof_trusted_diagnostic(
-                                parser,
-                                ParseErrorKind::ProofTrustedReasonEmpty,
-                                value_range,
-                            );
-                        }
-                        SyntaxLiteralValue::String { .. } => {}
-                        _ => emit_proof_trusted_diagnostic(
-                            parser,
-                            ParseErrorKind::ProofTrustedReasonNotString,
-                            value_range,
-                        ),
-                    },
-                    _ => emit_proof_trusted_diagnostic(
-                        parser,
-                        ParseErrorKind::ProofTrustedReasonNotString,
-                        value_range,
-                    ),
-                }
-            }
+        let SyntaxCallArgumentProjection::Named { name, value, .. } = argument else {
+            Issue::PositionalArgument.emit(parser, whole);
+            continue;
+        };
+        let name_range =
+            trusted_argument_component(projection, ordinal, SyntaxCallArgumentPart::Name)
+                .unwrap_or(whole);
+        if !matches!(name, Ok(name) if name.as_str() == "reason") {
+            Issue::UnknownArgument.emit(parser, name_range);
+            continue;
+        }
+        if let Some(first) = first_reason {
+            Issue::ReasonDuplicate(first).emit(parser, name_range);
+            continue;
+        }
+        first_reason = Some(name_range);
+        let value_range =
+            trusted_argument_component(projection, ordinal, SyntaxCallArgumentPart::Value)
+                .unwrap_or(whole);
+        let issue = if !value.is_missing()
+            && let Some(expression) = parser.expression_projection_for_range(value_range)
+            && let ExpressionProjection::Literal(literal) = expression.projection()
+            && let SyntaxLiteralValue::String { value, .. } = literal.value()
+        {
+            value.trim().is_empty().then_some(Issue::ReasonEmpty)
+        } else {
+            Some(Issue::ReasonNotString)
+        };
+        if let Some(issue) = issue {
+            issue.emit(parser, value_range);
         }
     }
 }
@@ -406,18 +410,6 @@ fn trusted_argument_component(
             component.role() == ExpressionComponentRole::CallArgument { argument, part }
         })
         .map(|component| component.range())
-}
-
-fn emit_proof_trusted_diagnostic(
-    parser: &mut DocumentParser<'_, '_>,
-    kind: ParseErrorKind,
-    range: SourceRange,
-) {
-    parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
-        kind.code(),
-        range,
-        kind.label(),
-    )));
 }
 
 fn emit_attribute_recovery(parser: &mut DocumentParser<'_, '_>, end: usize) -> bool {
@@ -587,62 +579,21 @@ pub(super) fn emit_retained_declaration_header<T>(
     parser.bump_trivia();
     let public_id = emit_declaration_public_id(parser, family, keyword_range);
     parser.bump_trivia();
-    let name = emit_declaration_name(parser, family.prefix());
-    parser.bump_trivia();
-    let family_tail = emit_family_tail(parser);
-    parser.set_declaration_header_projection(
-        owner,
-        PendingDeclarationHeaderProjection::new(public_id, name),
-    );
-    parser.finish();
-    family_tail
-}
-
-/// Emits the canonical Character header.
-///
-/// A generated Character may carry its complete public identity without a
-/// second authored name.  The final ID component is retained as the typed
-/// declaration name, while any tokens that follow it are handled by the
-/// ordinary declaration-header recovery owned by the Character parser.
-pub(super) fn emit_character_declaration_header<T>(
-    parser: &mut DocumentParser<'_, '_>,
-    emit_family_tail: impl FnOnce(&mut DocumentParser<'_, '_>) -> T,
-) -> T {
-    let family = DeclarationIdentityFamily::Character;
-    let owner = parser.start_projected_owner(SyntaxKind::DeclarationHeader, SyntaxRole::Element(0));
-    emit_outer_prefixes(parser);
-    parser.bump_trivia();
-    emit_visibility(parser);
-    parser.bump_trivia();
-
-    let keyword_range = parser
-        .current()
-        .filter(|token| parser.text_of(*token) == family.prefix())
-        .map_or_else(
-            || SourceRange::new(parser.current_offset(), parser.current_offset()),
-            LexToken::range,
-        );
-    if parser.at(family.prefix()) {
-        parser.bump();
-    }
-    parser.bump_trivia();
-    let public_id = emit_declaration_public_id(parser, family, keyword_range);
-    parser.bump_trivia();
-    let name = match &public_id {
-        PendingDeclarationPublicId::Explicit { value, source } => value
+    // Generated Character declarations can omit the local name. An authored
+    // identifier after the public ID always owns the lexical binding.
+    let name = if family == DeclarationIdentityFamily::Character
+        && (parser.at("{") || parser.is_at_end())
+        && let PendingDeclarationPublicId::Explicit { value, source } = &public_id
+        && let Some(name) = value
             .last_segment()
-            .and_then(|segment| SyntaxName::try_new(segment).ok())
-            .map(|name| DeclarationPath::try_new(name.as_str()).expect("validated identifier"))
-            .map_or_else(
-                || emit_declaration_name(parser, family.prefix()),
-                |value| PendingDeclarationName::Derived {
-                    value,
-                    source: *source,
-                },
-            ),
-        PendingDeclarationPublicId::Derived | PendingDeclarationPublicId::Recovered { .. } => {
-            emit_declaration_name(parser, family.prefix())
+            .and_then(|s| SyntaxName::try_new(s).ok())
+    {
+        PendingDeclarationName::Derived {
+            value: DeclarationPath::try_new(name.as_str()).expect("validated identifier"),
+            source: *source,
         }
+    } else {
+        emit_declaration_name(parser, family.prefix())
     };
     parser.bump_trivia();
     let family_tail = emit_family_tail(parser);
@@ -953,7 +904,7 @@ pub(super) fn emit_name(parser: &mut DocumentParser<'_, '_>, keyword: &str) {
 
 pub(super) fn emit_generic_parameters(parser: &mut DocumentParser<'_, '_>) {
     parser.start(SyntaxKind::GenericParameterGroup, SyntaxRole::GenericGroup);
-    emit_open_delimiter(parser, SyntaxKind::OpenAngleNode, "<");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_ANGLE);
     parser.start(SyntaxKind::GenericParameterList, SyntaxRole::Element(0));
     let mut ordinal = 0_u16;
     loop {
@@ -972,8 +923,7 @@ pub(super) fn emit_generic_parameters(parser: &mut DocumentParser<'_, '_>) {
     parser.finish();
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseAngleNode,
-        ">",
+        FixedPunctuation::CLOSE_ANGLE,
         "syntax.generic.missing_close",
     );
     parser.finish();
@@ -1048,9 +998,8 @@ fn emit_generic_parameter_tail(parser: &mut DocumentParser<'_, '_>, end: usize, 
         SyntaxKind::TypeParameter if parser.at(":") => {
             emit_required_punctuation(
                 parser,
-                SyntaxKind::ColonNode,
+                FixedPunctuation::COLON,
                 SyntaxRole::Colon,
-                ":",
                 "syntax.generic.missing_bound_separator",
                 "generic type parameter bounds require `:`",
             );
@@ -1131,7 +1080,7 @@ pub(super) fn emit_fixed_parameters_until(
     missing_close_code: &'static str,
 ) {
     parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-    emit_open_delimiter(parser, SyntaxKind::OpenParenNode, "(");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_PAREN);
     let close = find_matching_close_before(parser, parser.cursor(), end, "(");
     let content_end = close.unwrap_or(end);
     parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
@@ -1157,7 +1106,7 @@ pub(super) fn emit_fixed_parameters_until(
     }
     bump_until(parser, content_end);
     parser.finish();
-    emit_close_delimiter(parser, SyntaxKind::CloseParenNode, ")", missing_close_code);
+    emit_close_delimiter(parser, FixedPunctuation::CLOSE_PAREN, missing_close_code);
     parser.finish();
 }
 
@@ -1207,9 +1156,9 @@ pub(super) fn emit_attached_content_parameter_until(
     emit_attached_content_binding(parser, content_end);
     parser.bump_trivia_before(content_end);
 
-    if parser.at("?") && parser.cursor() < content_end {
+    if parser.at(FixedPunctuation::QUESTION_MARK.spelling()) && parser.cursor() < content_end {
         parser.start(
-            SyntaxKind::QuestionMarkNode,
+            FixedPunctuation::QUESTION_MARK.node(),
             SyntaxRole::AttachedContentQuestion,
         );
         parser.bump();
@@ -1219,9 +1168,8 @@ pub(super) fn emit_attached_content_parameter_until(
 
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::AttachedContentColon,
-        ":",
         "syntax.attached_content.missing_colon",
         "attached content parameter requires `:` before its role",
     );
@@ -1232,9 +1180,8 @@ pub(super) fn emit_attached_content_parameter_until(
     if parser.at("=") && parser.cursor() < content_end {
         emit_required_punctuation(
             parser,
-            SyntaxKind::EqualsNode,
+            FixedPunctuation::EQUALS,
             SyntaxRole::AttachedContentEquals,
-            "=",
             "syntax.attached_content.missing_equals",
             "attached content default requires `=`",
         );
@@ -1245,9 +1192,8 @@ pub(super) fn emit_attached_content_parameter_until(
 
     emit_required_punctuation(
         parser,
-        SyntaxKind::CloseBracketNode,
+        FixedPunctuation::CLOSE_BRACKET,
         SyntaxRole::AttachedContentClose,
-        "]",
         "syntax.attached_content.missing_close",
         "attached content parameter requires closing `]`",
     );
@@ -1342,12 +1288,16 @@ pub(super) fn emit_missing_parameter_group(
 ) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::FixedParameterGroup, SyntaxRole::ParameterGroup);
-    emit_missing_delimiter(parser, SyntaxKind::OpenParenNode, SyntaxRole::OpenDelimiter);
+    emit_missing_punctuation_node(
+        parser,
+        FixedPunctuation::OPEN_PAREN,
+        SyntaxRole::OpenDelimiter,
+    );
     parser.start(SyntaxKind::ParameterList, SyntaxRole::Element(0));
     parser.finish();
-    emit_missing_delimiter(
+    emit_missing_punctuation_node(
         parser,
-        SyntaxKind::CloseParenNode,
+        FixedPunctuation::CLOSE_PAREN,
         SyntaxRole::CloseDelimiter,
     );
     parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
@@ -1434,9 +1384,8 @@ fn emit_parameter(
         debug_assert_eq!(parser.cursor(), colon);
         emit_required_punctuation(
             parser,
-            SyntaxKind::ColonNode,
+            FixedPunctuation::COLON,
             SyntaxRole::Colon,
-            ":",
             "syntax.parameter.missing_colon",
             "typed parameter requires `:` before its type",
         );
@@ -1457,9 +1406,8 @@ fn emit_parameter(
         let at = parser.current_offset();
         emit_required_punctuation(
             parser,
-            SyntaxKind::ColonNode,
+            FixedPunctuation::COLON,
             SyntaxRole::Colon,
-            ":",
             "syntax.parameter.missing_colon",
             "typed parameter requires `:` before its type",
         );
@@ -1613,9 +1561,8 @@ pub(super) fn emit_return_type(parser: &mut DocumentParser<'_, '_>, item_kind: S
     parser.start(SyntaxKind::ReturnType, SyntaxRole::ReturnType);
     emit_required_punctuation(
         parser,
-        SyntaxKind::ThinArrowNode,
+        FixedPunctuation::THIN_ARROW,
         SyntaxRole::Token,
-        "->",
         "syntax.return.missing_arrow",
         "authored return type requires `->`",
     );
@@ -1671,9 +1618,8 @@ fn emit_where_predicate_children(parser: &mut DocumentParser<'_, '_>, end: usize
         bump_until(parser, end);
         emit_required_punctuation(
             parser,
-            SyntaxKind::ColonNode,
+            FixedPunctuation::COLON,
             SyntaxRole::Colon,
-            ":",
             "syntax.where.missing_colon",
             "where predicate requires `:` before its bounds",
         );
@@ -1685,9 +1631,8 @@ fn emit_where_predicate_children(parser: &mut DocumentParser<'_, '_>, end: usize
     bump_until(parser, colon);
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.where.missing_colon",
         "where predicate requires `:` before its bounds",
     );
@@ -1765,61 +1710,33 @@ impl ContractClauseFamily {
 /// callable declarations. Family meaning stays in the node kind while the
 /// one heterogeneous role owns source order.
 pub(super) fn emit_callable_contract_clauses(parser: &mut DocumentParser<'_, '_>) {
-    let mut ordinal = 0_u16;
-    let mut saw_ensures = false;
-    while matches!(parser.current_text(), Some("requires" | "ensures")) {
-        let family = if parser.at("requires") {
-            ContractClauseFamily::Requires
-        } else {
-            ContractClauseFamily::Ensures
-        };
-        if family == ContractClauseFamily::Requires {
-            let clause_start = parser.current_offset();
-            emit_contract_clause(parser, family, SyntaxRole::ContractClause(ordinal), false);
-            if saw_ensures {
-                parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
-                    "syntax.contract.invalid_clause_order",
-                    SourceRange::new(clause_start, parser.current_offset()),
-                    "`requires` clauses must precede every `ensures` clause",
-                )));
-            }
-        } else {
-            saw_ensures = true;
-            emit_contract_clause(parser, family, SyntaxRole::ContractClause(ordinal), false);
-        }
-        ordinal = ordinal
-            .checked_add(1)
-            .expect("contract clause budget is below the role index range");
-        parser.bump_trivia();
-    }
+    emit_ordered_contracts(parser, ContractSurface::Logical);
 }
 
-/// Emits the maintained ordinary-Function contract sequence.
-///
-/// Predicate/Proof declarations retain the scalar requires/ensures grammar.
-/// Ordinary functions additionally own explicit effect upper-bound lists in
-/// the same source-ordered contract row; the body parser never reclassifies an
-/// `effects { ... }` clause as a block body.
 pub(super) fn emit_function_contract_clauses(parser: &mut DocumentParser<'_, '_>) {
+    emit_ordered_contracts(parser, ContractSurface::Executable);
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ContractSurface {
+    Logical,
+    Executable,
+}
+
+fn emit_ordered_contracts(parser: &mut DocumentParser<'_, '_>, surface: ContractSurface) {
     let mut ordinal = 0_u16;
     let mut saw_ensures = false;
-    while matches!(
-        parser.current_text(),
-        Some("requires" | "ensures" | "effects")
-    ) {
+    loop {
         let family = match parser.current_text() {
             Some("requires") => ContractClauseFamily::Requires,
             Some("ensures") => ContractClauseFamily::Ensures,
-            Some("effects") => ContractClauseFamily::Effects,
-            _ => unreachable!("ordinary Function contract guard is exhaustive"),
+            Some("effects") if surface == ContractSurface::Executable => {
+                ContractClauseFamily::Effects
+            }
+            _ => break,
         };
         let clause_start = parser.current_offset();
-        emit_contract_clause(
-            parser,
-            family,
-            SyntaxRole::ContractClause(ordinal),
-            family == ContractClauseFamily::Effects,
-        );
+        emit_contract_clause(parser, family, SyntaxRole::ContractClause(ordinal), surface);
         if family == ContractClauseFamily::Requires && saw_ensures {
             parser.push(SyntaxEvent::Diagnostic(PendingSyntaxDiagnostic::new(
                 "syntax.contract.invalid_clause_order",
@@ -1840,7 +1757,12 @@ pub(super) fn emit_function_contract_clauses(parser: &mut DocumentParser<'_, '_>
 pub(super) fn emit_flow_contract_clauses(parser: &mut DocumentParser<'_, '_>) {
     let mut ordinal = 0_u16;
     while let Some(family) = current_flow_contract_family(parser) {
-        emit_contract_clause(parser, family, SyntaxRole::ContractClause(ordinal), true);
+        emit_contract_clause(
+            parser,
+            family,
+            SyntaxRole::ContractClause(ordinal),
+            ContractSurface::Executable,
+        );
         ordinal = ordinal
             .checked_add(1)
             .expect("contract clause budget is below the role index range");
@@ -1886,33 +1808,37 @@ fn emit_contract_clause(
     parser: &mut DocumentParser<'_, '_>,
     family: ContractClauseFamily,
     role: SyntaxRole,
-    flow_contract: bool,
+    surface: ContractSurface,
 ) {
     let owner = parser.start_projected_owner(family.syntax_kind(), role);
     let clause_keyword = parser.current().expect("checked contract keyword").range();
     parser.bump();
     let mut payload_starts_on_new_line = bump_contract_trivia(parser);
-    let mut mode = PendingFlowContractMode::Default;
+    let mut mode = PendingContractMode::Default;
     let mut no_effect_keyword = None;
     if family == ContractClauseFamily::NoEffect {
         debug_assert!(parser.at("no_effect"));
         no_effect_keyword = parser.current().map(LexToken::range);
         parser.bump();
         payload_starts_on_new_line |= bump_contract_trivia(parser);
-    } else if flow_contract
+    } else if surface == ContractSurface::Executable
         && !payload_starts_on_new_line
         && family.admits_mode()
-        && matches!(parser.current_text(), Some("prove" | "check" | "debug"))
+        && matches!(
+            parser.current_text(),
+            Some("prove" | "check" | "debug" | "document")
+        )
     {
         // The authored mode remains the direct token owned by this clause.
         // It must not allocate a semantic name identity merely to retain a
         // closed contract-mode spelling.
-        let token = parser.current().expect("checked Flow contract mode");
+        let token = parser.current().expect("checked executable contract mode");
         mode = match parser.text_of(token) {
-            "prove" => PendingFlowContractMode::Prove(token.range()),
-            "check" => PendingFlowContractMode::Check(token.range()),
-            "debug" => PendingFlowContractMode::Debug(token.range()),
-            _ => unreachable!("mode guard admits the closed Flow mode vocabulary"),
+            "prove" => PendingContractMode::Prove(token.range()),
+            "check" => PendingContractMode::Check(token.range()),
+            "debug" => PendingContractMode::Debug(token.range()),
+            "document" => PendingContractMode::Document(token.range()),
+            _ => unreachable!("mode guard admits the closed contract mode vocabulary"),
         };
         parser.bump();
         payload_starts_on_new_line |= bump_contract_trivia(parser);
@@ -1921,14 +1847,21 @@ fn emit_contract_clause(
         emit_contract_operand_list(parser, payload_starts_on_new_line);
     } else {
         let end = find_contract_expression_boundary(parser, parser.cursor());
-        emit_contract_operand_until(parser, end, 0);
+        if family == ContractClauseFamily::Ensures && surface == ContractSurface::Executable {
+            parser.with_expression_context(
+                super::cursor::ExpressionContext::Postcondition,
+                |parser| {
+                    emit_contract_operand_until(parser, end, 0);
+                },
+            );
+        } else {
+            emit_contract_operand_until(parser, end, 0);
+        }
     }
-    if flow_contract {
-        parser.set_flow_contract_clause_projection(
-            owner,
-            PendingFlowContractClauseProjection::new(clause_keyword, mode, no_effect_keyword),
-        );
-    }
+    parser.set_contract_clause_projection(
+        owner,
+        PendingContractClauseProjection::new(clause_keyword, mode, no_effect_keyword),
+    );
     parser.finish();
 }
 
@@ -1981,7 +1914,14 @@ fn emit_contract_operand_until(
         )));
         CompletedNode { start_event }
     } else {
-        emit_expression_node(parser, expression_end, SyntaxRole::ContractOperand(ordinal))
+        let context = if parser.expression_context().is_contract() {
+            parser.expression_context()
+        } else {
+            super::cursor::ExpressionContext::Contract
+        };
+        parser.with_expression_context(context, |parser| {
+            emit_expression_node(parser, expression_end, SyntaxRole::ContractOperand(ordinal))
+        })
     };
     bump_until(parser, expression_end);
     condition
@@ -1997,7 +1937,7 @@ fn emit_contract_operand_list(
         return;
     }
 
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let recovery_end = find_flow_contract_list_recovery_boundary(parser, parser.cursor());
     let close = find_matching_close_before(parser, parser.cursor(), recovery_end, "{");
     let list_end = close.unwrap_or(recovery_end);
@@ -2007,7 +1947,8 @@ fn emit_contract_operand_list(
         if parser.cursor() >= list_end {
             break;
         }
-        let operand_end = find_top_level_boundary(parser, parser.cursor(), list_end, &[","]);
+        let operand_end =
+            super::expression::find_expression_boundary(parser, parser.cursor(), list_end, &[","]);
         emit_contract_operand_until(parser, operand_end, ordinal);
         ordinal = ordinal
             .checked_add(1)
@@ -2022,8 +1963,7 @@ fn emit_contract_operand_list(
     bump_until(parser, list_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.contract.missing_list_close",
     );
 }
@@ -2142,7 +2082,12 @@ fn emit_unbraced_contract_operands(parser: &mut DocumentParser<'_, '_>, clause_e
 
     let mut ordinal = 0_u16;
     loop {
-        let operand_end = find_top_level_boundary(parser, parser.cursor(), clause_end, &[","]);
+        let operand_end = super::expression::find_expression_boundary(
+            parser,
+            parser.cursor(),
+            clause_end,
+            &[","],
+        );
         emit_contract_operand_until(parser, operand_end, ordinal);
         ordinal = ordinal
             .checked_add(1)

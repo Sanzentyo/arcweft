@@ -377,8 +377,10 @@ impl ViewCompositingGroup {
         requirements
     }
 
+    /// Whether this group establishes its own target. Descendants can require
+    /// offscreen passes without isolating this group's backdrop.
     pub fn requires_offscreen_surface(&self) -> bool {
-        self.requirements().requires_offscreen_surface()
+        self.isolation == ViewIsolation::Isolate || self.effects.requires_offscreen_surface()
     }
 }
 

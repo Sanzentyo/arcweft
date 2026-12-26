@@ -10,7 +10,7 @@ use super::super::project_calls::PreparedRuntimeProjectCallSource;
 use super::super::selected_producers::PreparedRuntimeSelectedProducerSource;
 use super::super::static_effects::PreparedRuntimeStaticEffectSource;
 use super::metadata::{Cursor, Row};
-use super::{Counts, Error, RuntimeFlowSourceHandles, RuntimeFlowSourceLimits, charge};
+use super::{Counts, Error, RuntimeFlowSourceHandles, RuntimeFlowSourceLimits};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::pattern::{RuntimePattern, RuntimeSemanticTypeId};
 use crate::plan::{
@@ -24,8 +24,8 @@ use crate::plan::{
     RuntimeIteratorWitnessExecutableSeed, RuntimeLineEffectSeed, RuntimeLineOperationSeed,
     RuntimeLineTaskNodeSeedId, RuntimeLocalSeedId, RuntimeMutablePlaceSeed,
     RuntimeNeedProducerTemplateSeed, RuntimePatternSeed, RuntimePlanBuildError,
-    RuntimeRecordFieldSeedId, RuntimeScheduledCaptureSeed, RuntimeStandardMapControlSeed,
-    RuntimeTraitMethodSeedId,
+    RuntimeRecordFieldSeedId, RuntimeScheduledCaptureSeed, RuntimeTraitMethodSeedId,
+    RuntimeTransformControlSeed,
 };
 use crate::runtime_id::{
     RuntimeIdFamily, RuntimeIdPath, RuntimeIdSegment, RuntimeLineHandleSiteId,
@@ -38,16 +38,15 @@ use crate::task::{
 };
 use crate::value::{
     RuntimeCallArgumentMode, RuntimeDisplacedField, RuntimeExpr, RuntimeFmtParameterId,
-    RuntimePlaceDisplacement, RuntimePlaceInitialization, RuntimeStandardMapFamily,
+    RuntimePlaceDisplacement, RuntimePlaceInitialization, RuntimeTransformKind,
 };
 
 impl RuntimeFlowSourceHandles<'_> {
-    pub(in crate::plan::construction::source) fn validate(
+    pub(super) fn check_namespaces(
         &self,
-        source: &mut RuntimePlanSourceConstruction,
+        source: &RuntimePlanSourceConstruction,
         limits: RuntimeFlowSourceLimits,
     ) -> Result<(), Error> {
-        self.expression.validate(source, limits.expression)?;
         let tasks = source
             .builder
             .task_plan_definitions
@@ -90,6 +89,16 @@ impl RuntimeFlowSourceHandles<'_> {
                 });
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn validate(
+        &self,
+        source: &mut RuntimePlanSourceConstruction,
+        limits: RuntimeFlowSourceLimits,
+    ) -> Result<(), Error> {
+        self.expression.validate(source, limits.expression)?;
+        self.check_namespaces(source, limits)?;
         let handles = self
             .contents
             .len()
@@ -97,7 +106,7 @@ impl RuntimeFlowSourceHandles<'_> {
             .and_then(|n| n.checked_add(self.tasks.len()))
             .and_then(|n| n.checked_add(source.projects.len()))
             .ok_or(Error::Arithmetic)?;
-        charge(&mut source.meter, handles)?;
+        source.meter.charge_work(handles as u64)?;
         for (index, project) in source.projects.iter().enumerate() {
             if project
                 .resolve(&source.builder.issuer)
@@ -121,7 +130,7 @@ impl RuntimeFlowSourceHandles<'_> {
         }
         let owner = source
             .builder
-            .task_coordinate_owner(u32::try_from(tasks).map_err(|_| Error::Arithmetic)?);
+            .task_coordinate_owner(u32::try_from(self.tasks.len()).map_err(|_| Error::Arithmetic)?);
         for (index, handle) in self.tasks.iter().enumerate() {
             if handle.ordinal() as usize != index || !owner.contains(handle) {
                 return Err(Error::Handle { kind: "task" });
@@ -384,7 +393,7 @@ impl Reader<'_, '_, '_> {
         let start = self.metadata.offset;
         for _ in 0..count {
             let tag = self.metadata.byte()?;
-            self.metadata.digest()?;
+            self.metadata.fixed::<32>()?;
             if tag == 1 {
                 let name = self.metadata.text()?;
                 self.counts.text(name)?;
@@ -396,7 +405,7 @@ impl Reader<'_, '_, '_> {
         let mut args = Vec::with_capacity(count);
         for _ in 0..count {
             let tag = roles.byte()?;
-            let identity = RuntimeRequestRoleIdentity::from_accepted_identity(roles.digest()?);
+            let identity = RuntimeRequestRoleIdentity::from_accepted_identity(roles.fixed::<32>()?);
             let name = if tag == 1 { Some(roles.text()?) } else { None };
             let value = self.expression()?;
             args.push(match tag {
@@ -421,18 +430,18 @@ impl Reader<'_, '_, '_> {
         self.counts
             .storage(2 * size_of::<crate::task::NeedProducerDefinition>())?;
         let function =
-            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.metadata.digest()?);
+            RuntimeFunctionDefinitionIdentity::from_accepted_identity(self.metadata.fixed::<32>()?);
         let tag = self.metadata.byte()?;
         let family = NeedProducerFamily::from_semantic_tag(tag).ok_or(Error::Tag {
             kind: "producer family",
             tag,
         })?;
-        let contract = NeedProducerContractDigest::from_bytes(self.metadata.digest()?);
+        let contract = NeedProducerContractDigest::from_bytes(self.metadata.fixed::<32>()?);
         let coordinate = self
             .metadata
             .zero_based("task", self.counts.limits.task_count)?;
         let plan = self.handles.tasks[coordinate as usize].clone();
-        let producer_site = NeedProducerSiteDigest::from_bytes(self.metadata.digest()?);
+        let producer_site = NeedProducerSiteDigest::from_bytes(self.metadata.fixed::<32>()?);
         let handle_tag = self.metadata.byte()?;
         let payload = self.ty()?;
         let handle_type = crate::task::TaskHandleType::from_semantic_tag(
@@ -738,12 +747,24 @@ impl Reader<'_, '_, '_> {
     }
     fn choice(&mut self) -> Result<RuntimeFlowOpSeed, Error> {
         let id = self.optional_text()?;
+        let selection = self
+            .metadata
+            .flag("choice selection")?
+            .then(|| self.local())
+            .transpose()?;
         let count = self.metadata.u32()? as usize;
         self.counts.array::<RuntimeChoiceOptionSeed>(count)?;
         let mut options = Vec::with_capacity(count);
         for _ in 0..count {
-            let id = self.optional_text()?;
+            let id =
+                arcweft_id::PublicId::try_new(self.text()?).map_err(|_| Error::ChoiceOptionId)?;
             let label = self.text()?;
+            let conditions = crate::plan::ChoiceConditions::try_read(|| {
+                self.metadata
+                    .flag("choice guard")?
+                    .then(|| self.local())
+                    .transpose()
+            })?;
             let target = if self.metadata.flag("choice target")? {
                 Some(self.path()?)
             } else {
@@ -763,6 +784,7 @@ impl Reader<'_, '_, '_> {
                 .map(|_| self.effect())
                 .collect::<Result<_, Error>>()?;
             options.push(RuntimeChoiceOptionSeed {
+                conditions,
                 id,
                 label,
                 target,
@@ -770,7 +792,11 @@ impl Reader<'_, '_, '_> {
                 effects,
             });
         }
-        Ok(RuntimeFlowOpSeed::Choice { id, options })
+        Ok(RuntimeFlowOpSeed::Choice {
+            id,
+            options,
+            selection,
+        })
     }
     fn match_arms(&mut self) -> Result<RuntimeFlowOpSeed, Error> {
         let scrutinee = self.expression()?;
@@ -1213,11 +1239,10 @@ impl Reader<'_, '_, '_> {
             }
             49 => {
                 let tag = self.metadata.byte()?;
-                let family =
-                    RuntimeStandardMapFamily::from_semantic_tag(tag).ok_or(Error::Tag {
-                        kind: "Map family",
-                        tag,
-                    })?;
+                let family = RuntimeTransformKind::from_semantic_tag(tag).ok_or(Error::Tag {
+                    kind: "Map family",
+                    tag,
+                })?;
                 let source = self.local()?;
                 let mapping = self.local()?;
                 let result = self.local()?;
@@ -1233,7 +1258,7 @@ impl Reader<'_, '_, '_> {
                         return Err(Error::Prefix);
                     }
                     let consumption = body.split_off(boundary);
-                    RuntimeStandardMapControlSeed::sum(
+                    RuntimeTransformControlSeed::sum(
                         family,
                         source,
                         mapping,
@@ -1242,9 +1267,9 @@ impl Reader<'_, '_, '_> {
                         consumption,
                     )
                 } else {
-                    RuntimeStandardMapControlSeed::collection(family, source, mapping, result, body)
+                    RuntimeTransformControlSeed::collection(family, source, mapping, result, body)
                 };
-                Op::StandardMap(control)
+                Op::StandardTransform(control)
             }
             tag => {
                 return Err(Error::Tag {

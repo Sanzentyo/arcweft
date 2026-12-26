@@ -21,8 +21,8 @@ enum CallBody<'a> {
 
 struct CallDefinition<'a> {
     parameters: &'a [HirParameter],
-    requires: &'a [ExprId],
-    ensures: &'a [ExprId],
+    requires: std::borrow::Cow<'a, [ExprId]>,
+    ensures: std::borrow::Cow<'a, [ExprId]>,
     ensures_scope: ScopeId,
     body: CallBody<'a>,
 }
@@ -72,8 +72,8 @@ impl ScalarProjection<'_> {
                     .ok()?;
                 CallDefinition {
                     parameters: proof.parameters(),
-                    requires: proof.requires(),
-                    ensures: proof.ensures(),
+                    requires: proof.requires().into(),
+                    ensures: proof.ensures().into(),
                     ensures_scope: proof.ensures_scope(),
                     body: CallBody::Proof(proof),
                 }
@@ -88,8 +88,26 @@ impl ScalarProjection<'_> {
                 };
                 CallDefinition {
                     parameters: group.parameters(),
-                    requires: function.requires(),
-                    ensures: function.ensures(),
+                    requires: function
+                        .requires()
+                        .iter()
+                        .filter(|condition| {
+                            condition.mode()
+                                != arcweft_lang_hir::item::HirContractMode::DocumentOnly
+                        })
+                        .map(arcweft_lang_hir::item::HirContractCondition::expression)
+                        .collect::<Vec<_>>()
+                        .into(),
+                    ensures: function
+                        .ensures()
+                        .iter()
+                        .filter(|condition| {
+                            condition.mode()
+                                != arcweft_lang_hir::item::HirContractMode::DocumentOnly
+                        })
+                        .map(arcweft_lang_hir::item::HirContractCondition::expression)
+                        .collect::<Vec<_>>()
+                        .into(),
                     ensures_scope: function.ensures_scope(),
                     body: CallBody::Function(function.body()),
                 }
@@ -97,6 +115,20 @@ impl ScalarProjection<'_> {
             _ => return None,
         };
         self.remaining = self.remaining.checked_sub(definition.parameters.len())?;
+        let arguments = self.arguments(execution, depth)?;
+        self.proof.as_mut()?.active.insert(item);
+        let caller = std::mem::replace(&mut self.module, module);
+        let result = self.call_body(definition, arguments, depth);
+        self.module = caller;
+        self.proof.as_mut()?.active.remove(&item);
+        result
+    }
+
+    pub(super) fn arguments(
+        &mut self,
+        execution: &arcweft_lang_sema::callable::CheckedCallExecutionProjection,
+        depth: usize,
+    ) -> Option<BTreeMap<usize, ProofExpr>> {
         let mut arguments = BTreeMap::new();
         for argument in execution.arguments() {
             let [slot] = argument.slots() else {
@@ -119,22 +151,17 @@ impl ScalarProjection<'_> {
                 return None;
             }
         }
-        self.proof.as_mut()?.active.insert(item);
-        let caller = std::mem::replace(&mut self.module, module);
-        let result = self.call_body(definition, arguments, depth);
-        self.module = caller;
-        self.proof.as_mut()?.active.remove(&item);
-        result
+        Some(arguments)
     }
 
-    fn call_body(
+    pub(super) fn bind_arguments(
         &mut self,
-        definition: CallDefinition<'_>,
+        parameters: &[HirParameter],
         mut arguments: BTreeMap<usize, ProofExpr>,
         depth: usize,
-    ) -> Option<ProofExpr> {
+    ) -> Option<Vec<arcweft_lang_hir::identity::LocalId>> {
         let mut bound = Vec::new();
-        for (ordinal, parameter) in definition.parameters.iter().enumerate() {
+        for (ordinal, parameter) in parameters.iter().enumerate() {
             let value = match arguments.remove(&ordinal) {
                 Some(value) => value,
                 None => self.expression(parameter.default()?, depth)?,
@@ -148,20 +175,30 @@ impl ScalarProjection<'_> {
         if !arguments.is_empty() {
             return None;
         }
-        let premises = self.conditions(definition.requires, depth)?;
+        Some(bound)
+    }
+
+    fn call_body(
+        &mut self,
+        definition: CallDefinition<'_>,
+        arguments: BTreeMap<usize, ProofExpr>,
+        depth: usize,
+    ) -> Option<ProofExpr> {
+        let bound = self.bind_arguments(definition.parameters, arguments, depth)?;
+        let premises = self.conditions(&definition.requires, depth)?;
         self.requirements()?.extend(premises);
         let result = match definition.body {
             CallBody::Proof(proof) => self.proof_body(proof, depth),
             CallBody::Function(HirFunctionBody::Block {
                 statements, tail, ..
-            }) => self.block(statements, *tail, depth),
+            }) => self.returning_block(statements, *tail, depth),
             CallBody::Function(HirFunctionBody::Error(_)) => None,
         }?;
         if !definition.ensures.is_empty() {
             let result_for_contract = self.copy_proof_expression(&result)?;
             let claims = self.postconditions(
                 definition.ensures_scope,
-                definition.ensures,
+                &definition.ensures,
                 result_for_contract,
                 depth,
             )?;

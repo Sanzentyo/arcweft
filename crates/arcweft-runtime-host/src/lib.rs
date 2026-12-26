@@ -3,7 +3,6 @@
 pub mod activity_host;
 pub mod bundle_asset;
 pub mod bundle_runner;
-pub mod capabilities;
 pub mod clipboard_host;
 pub mod native_session;
 pub mod native_system;
@@ -24,10 +23,6 @@ pub use bundle_runner::{
     BundleRunnerError, BundleRunnerOptions, BundleRunnerPhase, BundleRunnerReport,
     BundleRunnerSession, BundleRunnerSessionStep, BundleRunnerStepMode, BundleRunnerStepSummary,
     run_bundle_file_with_native_adapters, run_bundle_with_native_adapters,
-};
-pub use capabilities::{
-    RuntimeHostCapabilities, RuntimeHostConformanceDiagnostic,
-    RuntimeHostConformanceDiagnosticKind, RuntimeHostConformanceReport, RuntimeHostRunnerKind,
 };
 pub use native_system::{HostSystemInfo, host_system_info};
 pub use native_task::{

@@ -116,7 +116,6 @@ debug = "line-tables-only"
 [workspace.dependencies]
 arcweft-primitives = { path = "crates/arcweft-primitives" }
 arcweft-profile = { path = "crates/arcweft-profile" }
-arcweft = { path = "crates/arcweft" }
 arcweft-adapter-context = { path = "crates/arcweft-adapter-context" }
 arcweft-adapter-sema = { path = "crates/arcweft-adapter-sema" }
 arcweft-adapter-desktop = { path = "crates/arcweft-adapter-desktop" }
@@ -132,13 +131,11 @@ arcweft-audio-codec = { path = "crates/arcweft-audio-codec" }
 arcweft-audio-core = { path = "crates/arcweft-audio-core" }
 arcweft-audio-device-cpal = { path = "crates/arcweft-audio-device-cpal" }
 arcweft-audio-mixer = { path = "crates/arcweft-audio-mixer" }
-arcweft-browser-bench = { path = "crates/arcweft-browser-bench" }
 arcweft-bundle = { path = "crates/arcweft-bundle", default-features = false }
 arcweft-bundle-assets = { path = "crates/arcweft-bundle-assets" }
 arcweft-character = { path = "crates/arcweft-character" }
 arcweft-character-psd = { path = "crates/arcweft-character-psd" }
 arcweft-character-view = { path = "crates/arcweft-character-view" }
-arcweft-cli = { path = "crates/arcweft-cli" }
 arcweft-codec-arrow = { path = "crates/arcweft-codec-arrow" }
 arcweft-codec-avro = { path = "crates/arcweft-codec-avro" }
 arcweft-codec-binary = { path = "crates/arcweft-codec-binary" }
@@ -149,7 +146,6 @@ arcweft-codec-msgpack = { path = "crates/arcweft-codec-msgpack" }
 arcweft-codec-toml = { path = "crates/arcweft-codec-toml" }
 arcweft-codec-yaml = { path = "crates/arcweft-codec-yaml" }
 arcweft-compiler = { path = "crates/arcweft-compiler" }
-arcweft-config = { path = "crates/arcweft-config" }
 arcweft-content-policy = { path = "crates/arcweft-content-policy" }
 arcweft-core = { path = "crates/arcweft-core" }
 arcweft-data = { path = "crates/arcweft-data" }
@@ -163,7 +159,6 @@ arcweft-desktop-native = { path = "crates/arcweft-desktop-native" }
 arcweft-dialogue = { path = "crates/arcweft-dialogue" }
 arcweft-glyphon = { path = "crates/arcweft-glyphon" }
 arcweft-host-adapter = { path = "crates/arcweft-host-adapter" }
-arcweft-http-codec = { path = "crates/arcweft-http-codec" }
 arcweft-id = { path = "crates/arcweft-id" }
 arcweft-image = { path = "crates/arcweft-image" }
 arcweft-interaction-model = { path = "crates/arcweft-interaction-model" }
@@ -173,14 +168,12 @@ arcweft-lang-sema = { path = "crates/arcweft-lang-sema" }
 arcweft-lang-syntax = { path = "crates/arcweft-lang-syntax" }
 arcweft-launch = { path = "crates/arcweft-launch" }
 arcweft-layout = { path = "crates/arcweft-layout" }
-arcweft-lsp = { path = "crates/arcweft-lsp" }
 arcweft-manifest-model = { path = "crates/arcweft-manifest-model" }
 arcweft-memory = { path = "crates/arcweft-memory" }
 arcweft-need = { path = "crates/arcweft-need" }
 arcweft-player-native = { path = "crates/arcweft-player-native" }
 arcweft-player-scene = { path = "crates/arcweft-player-scene" }
 arcweft-player-text-input = { path = "crates/arcweft-player-text-input" }
-arcweft-player-web = { path = "crates/arcweft-player-web" }
 arcweft-presentation = { path = "crates/arcweft-presentation" }
 arcweft-project = { path = "crates/arcweft-project" }
 arcweft-project-loader = { path = "crates/arcweft-project-loader" }
@@ -200,7 +193,6 @@ arcweft-runtime-host = { path = "crates/arcweft-runtime-host" }
 arcweft-runtime-plan = { path = "crates/arcweft-runtime-plan" }
 arcweft-runtime-scheduler = { path = "crates/arcweft-runtime-scheduler" }
 arcweft-rust-abi = { path = "crates/arcweft-rust-abi" }
-arcweft-rust-abi-build = { path = "crates/arcweft-rust-abi-build" }
 arcweft-rust-abi-macros = { path = "crates/arcweft-rust-abi-macros" }
 arcweft-save = { path = "crates/arcweft-save" }
 arcweft-serde-bridge = { path = "crates/arcweft-serde-bridge" }
@@ -221,6 +213,7 @@ cpal = { version = "0.18.1", default-features = false }
 rtrb = "0.3.4"
 symphonia = { version = "0.6.0", default-features = false, features = ["wav", "flac", "ogg", "vorbis", "mp3", "pcm"] }
 base64 = "0.22.1"
+bincode = "=2.0.1"
 blake3 = "1.8.5"
 sha2 = "0.11.0"
 bytemuck = "1.25.0"
@@ -244,21 +237,27 @@ js-sys = "0.3.99"
 lsp-server = "0.7.9"
 lsp-types = "0.97.0"
 ndarray = "0.17.2"
+astro-float-num = { version = "0.3.7", default-features = false, features = ["std"] }
+half = { version = "2.7.1", features = ["serde"] }
 num-bigint = "0.4.6"
 num_cpus = "1.17.0"
 num-traits = "0.2.19"
+rustc_apfloat = "0.2.3"
 oxiz-solver = "0.2.1"
 oxifont-webfont = { version = "0.2.0", default-features = false, features = ["woff1", "woff2"] }
+percent-encoding = "2.3.2"
 png = "0.18.1"
 psd = "0.3.5"
 pollster = "0.4.0"
 raw-window-handle = "0.6.2"
 rayon = "1.12.0"
+reedline = { version = "0.48.0", default-features = false }
 rfd = "0.17.2"
 rowan = "0.16.1"
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+# Observations, data and debug records share one binary64 round-trip contract.
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
 serde_ignored = "0.1.14"
 semver = { version = "1.0.27", features = ["serde"] }
 json-spanned-value = "0.2.2"
@@ -266,6 +265,7 @@ serde_bytes = "0.11.19"
 serde_repr = "0.1.20"
 proc-macro2 = "1.0.106"
 quote = "1.0.45"
+static_assertions = "1.1.0"
 syn = { version = "2.0.117", features = ["full", "extra-traits"] }
 tempfile = "3.27.0"
 thiserror = "2.0.18"
@@ -273,7 +273,6 @@ toml = "1.1.2"
 ureq = "3.3.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
-trybuild = "1.0.116"
 unicode-linebreak = "0.1.5"
 unicode-ident = "1.0.24"
 unicode-script = "0.5.8"
@@ -295,6 +294,7 @@ wasm-bindgen = "0.2.122"
 wasm-bindgen-futures = "0.4.72"
 web-sys = "0.3.99"
 wgpu = { version = "29.0.3", default-features = false, features = ["std", "wgsl"] }
+wgpu-types = { version = "29.0.3", default-features = false }
 glyphon = "0.11.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 winit = "0.31.0-beta.2"

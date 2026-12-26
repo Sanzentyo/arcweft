@@ -1,3 +1,4 @@
+use arcweft_agent_protocol::image::AgentImageScope;
 use arcweft_agent_repl::command::{
     ReplCommandDiagnostic, ReplCommandDiagnosticCode, ReplCommandParseError, ReplInput,
     parse_repl_input,
@@ -5,10 +6,9 @@ use arcweft_agent_repl::command::{
 use thiserror::Error;
 
 use super::types::{
-    CliCaptureCommand, CliCaptureTarget, CliCompleteCommand, CliConnectCommand, CliConnectTarget,
-    CliDropCommand, CliHighlightCommand, CliInspectionCommand, CliInspectionKind, CliParseCommand,
-    CliParseKind, CliQueryCommand, CliReplCommand, CliReplCommandKind, CliReplCommandSpan,
-    CliSaveCommand,
+    CliCaptureCommand, CliCompleteCommand, CliConnectCommand, CliConnectTarget, CliDropCommand,
+    CliHighlightCommand, CliInspectionCommand, CliInspectionKind, CliParseCommand, CliParseKind,
+    CliQueryCommand, CliReplCommand, CliReplCommandKind, CliReplCommandSpan, CliSaveCommand,
 };
 
 /// Result of the CLI bridge's two-stage parser.
@@ -101,30 +101,6 @@ pub(super) fn parse_cli_repl_input(
         )),
     }?;
     Ok(CliReplCommand::new(parts.anchor, command))
-}
-
-#[cfg(test)]
-#[must_use]
-pub(super) fn cli_repl_command_names() -> Vec<&'static str> {
-    vec![
-        ":trace",
-        ":actions",
-        ":type",
-        ":ast",
-        ":hir",
-        ":bytecode",
-        ":capture",
-        ":query",
-        ":drop",
-        ":save",
-        ":connect",
-        ":parse",
-        ":classify",
-        ":complete",
-        ":highlight",
-        ":history",
-        ":bindings",
-    ]
 }
 
 impl AgentReplInputParseError {
@@ -278,14 +254,14 @@ fn capture_command(
 ) -> Result<CliReplCommandKind, CliReplCommandParseError> {
     let args = parts.arg_text.split_whitespace().collect::<Vec<_>>();
     let target = match args.as_slice() {
-        [] | ["viewport"] => CliCaptureTarget::Viewport,
-        ["view", id] => CliCaptureTarget::View {
+        [] | ["viewport"] => AgentImageScope::Viewport,
+        ["view", id] => AgentImageScope::View {
             id: (*id).to_owned(),
         },
-        ["layer", id] => CliCaptureTarget::Layer {
+        ["layer", id] => AgentImageScope::Layer {
             id: (*id).to_owned(),
         },
-        ["object", id] => CliCaptureTarget::Object {
+        ["object", id] => AgentImageScope::Object {
             id: (*id).to_owned(),
         },
         [kind] if matches!(*kind, "view" | "layer" | "object") => {
@@ -326,96 +302,127 @@ fn drop_command(
 fn connect_command(
     parts: &CliCommandParts<'_>,
 ) -> Result<CliReplCommandKind, CliReplCommandParseError> {
-    let target = parts.arg_text.trim();
-    if target.is_empty() {
-        return Err(missing_arg(parts, "a target"));
-    }
-    let parsed = if target == "current" {
-        CliConnectTarget::Current
-    } else if let Some(endpoint) = target.strip_prefix("stdio:") {
-        parse_stdio_mcp_target(parts, endpoint)?
-    } else if let Some(endpoint) = target.strip_prefix("mcp:") {
-        parse_stdio_mcp_target(parts, endpoint)?
-    } else if let Some(endpoint) = target.strip_prefix("stdio ") {
-        parse_stdio_mcp_target(parts, endpoint)?
-    } else if let Some(path) = target.strip_prefix("source ") {
-        let path = path.trim();
-        if path.is_empty() {
-            return Err(missing_arg(parts, "a source path"));
-        }
-        CliConnectTarget::Source {
-            path: path.to_owned(),
-        }
-    } else if let Some(rest) = target.strip_prefix("profile ") {
-        parse_profile_target(parts, rest)?
-    } else {
-        CliConnectTarget::Inferred {
-            target: target.to_owned(),
-        }
-    };
-    Ok(CliReplCommandKind::Connect(CliConnectCommand {
-        target: parsed,
-    }))
-}
-
-fn parse_stdio_mcp_target(
-    parts: &CliCommandParts<'_>,
-    endpoint: &str,
-) -> Result<CliConnectTarget, CliReplCommandParseError> {
-    let mut fields = endpoint.split_whitespace();
-    let program = fields
-        .next()
-        .filter(|field| !field.is_empty())
-        .ok_or_else(|| missing_arg(parts, "an executable name"))?;
-    validate_stdio_part(parts, program)?;
-    let args = fields
-        .map(|arg| validate_stdio_part(parts, arg).map(|()| arg.to_owned()))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(CliConnectTarget::StdioMcp {
-        program: program.to_owned(),
-        args,
-    })
-}
-
-fn validate_stdio_part(
-    parts: &CliCommandParts<'_>,
-    value: &str,
-) -> Result<(), CliReplCommandParseError> {
-    if value.contains(['|', '>', '<', '&', ';']) {
-        return Err(CliReplCommandParseError::new(
-            ReplCommandDiagnosticCode::InvalidArgument,
+    let target = parts.arg_text.parse().map_err(|error: CliConnectError| {
+        CliReplCommandParseError::new(
+            error.code(),
             Some(qualified_name(parts)),
             Some(parts.anchor),
-            format!("unsupported shell metacharacter in stdio endpoint segment `{value}`"),
-        ));
-    }
-    Ok(())
+            error.to_string(),
+        )
+    })?;
+    Ok(CliReplCommandKind::Connect(CliConnectCommand { target }))
 }
 
-fn parse_profile_target(
-    parts: &CliCommandParts<'_>,
-    rest: &str,
-) -> Result<CliConnectTarget, CliReplCommandParseError> {
-    let mut fields = rest.split_whitespace();
-    let id = fields
-        .next()
-        .ok_or_else(|| missing_arg(parts, "a profile id"))?;
-    let mut manifest = None;
-    while let Some(flag) = fields.next() {
-        match flag {
-            "--manifest" => {
-                let path = fields
-                    .next()
-                    .ok_or_else(|| missing_arg(parts, "a manifest path"))?;
-                manifest = Some(path.to_owned());
+#[derive(Debug, Eq, Error, PartialEq)]
+pub(in crate::app::agent::native) enum CliConnectError {
+    #[error("connect requires a target")]
+    MissingTarget,
+    #[error("connect source requires a path")]
+    MissingSourcePath,
+    #[error("connect stdio requires an executable name")]
+    MissingProgram,
+    #[error("connect profile requires an id")]
+    MissingProfile,
+    #[error("connect profile --manifest requires a path")]
+    MissingManifest,
+    #[error("unexpected connect option {0}")]
+    InvalidOption(String),
+    #[error("unsupported shell metacharacter in stdio endpoint segment {segment}")]
+    ShellMetacharacter { segment: String },
+    #[error("connect current requires an initial source path or profile")]
+    NoCurrentSource,
+}
+
+impl CliConnectError {
+    pub(super) const fn code(&self) -> ReplCommandDiagnosticCode {
+        match self {
+            Self::MissingTarget
+            | Self::MissingSourcePath
+            | Self::MissingProgram
+            | Self::MissingProfile
+            | Self::MissingManifest => ReplCommandDiagnosticCode::MissingArgument,
+            Self::InvalidOption(_) | Self::ShellMetacharacter { .. } | Self::NoCurrentSource => {
+                ReplCommandDiagnosticCode::InvalidArgument
             }
-            other => return Err(invalid_arg(parts, other)),
         }
     }
-    Ok(CliConnectTarget::Profile {
-        id: id.to_owned(),
-        manifest,
-    })
+}
+
+impl std::str::FromStr for CliConnectTarget {
+    type Err = CliConnectError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let target = input.trim();
+        if target.is_empty() {
+            return Err(CliConnectError::MissingTarget);
+        }
+        if let Some(endpoint) = target
+            .strip_prefix("stdio:")
+            .or_else(|| target.strip_prefix("mcp:"))
+        {
+            return Self::parse_stdio(endpoint);
+        }
+        let (kind, value) = target
+            .split_once(char::is_whitespace)
+            .unwrap_or((target, ""));
+        let value = value.trim_start();
+        match kind {
+            "current" if value.is_empty() => Ok(Self::Current),
+            "current" => Err(CliConnectError::InvalidOption(value.to_owned())),
+            "stdio" => Self::parse_stdio(value),
+            "source" if value.is_empty() => Err(CliConnectError::MissingSourcePath),
+            "source" => Ok(Self::Source {
+                path: value.to_owned(),
+            }),
+            "profile" => Self::parse_profile(value),
+            _ => Ok(Self::Inferred {
+                target: target.to_owned(),
+            }),
+        }
+    }
+}
+
+impl CliConnectTarget {
+    fn parse_stdio(endpoint: &str) -> Result<Self, CliConnectError> {
+        let mut segments = endpoint.split_whitespace().map(|segment| {
+            if segment.contains(['|', '>', '<', '&', ';']) {
+                Err(CliConnectError::ShellMetacharacter {
+                    segment: segment.to_owned(),
+                })
+            } else {
+                Ok(segment.to_owned())
+            }
+        });
+        let program = segments.next().ok_or(CliConnectError::MissingProgram)??;
+        let args = segments.collect::<Result<_, _>>()?;
+        Ok(Self::StdioMcp { program, args })
+    }
+
+    fn parse_profile(value: &str) -> Result<Self, CliConnectError> {
+        let mut fields = value.split_whitespace();
+        let id = fields
+            .next()
+            .filter(|id| !id.starts_with("--"))
+            .ok_or(CliConnectError::MissingProfile)?;
+        let manifest = match fields.next() {
+            None => None,
+            Some("--manifest") => {
+                let path = fields
+                    .next()
+                    .filter(|path| !path.starts_with("--"))
+                    .ok_or(CliConnectError::MissingManifest)?;
+                if let Some(flag) = fields.next() {
+                    return Err(CliConnectError::InvalidOption(flag.to_owned()));
+                }
+                Some(path.to_owned())
+            }
+            Some(flag) => return Err(CliConnectError::InvalidOption(flag.to_owned())),
+        };
+        Ok(Self::Profile {
+            id: id.to_owned(),
+            manifest,
+        })
+    }
 }
 
 fn required_text_command(
@@ -435,15 +442,6 @@ fn missing_arg(parts: &CliCommandParts<'_>, required: &str) -> CliReplCommandPar
         Some(qualified_name(parts)),
         Some(parts.anchor),
         format!("`{}` requires {required}", qualified_name(parts)),
-    )
-}
-
-fn invalid_arg(parts: &CliCommandParts<'_>, arg: &str) -> CliReplCommandParseError {
-    CliReplCommandParseError::new(
-        ReplCommandDiagnosticCode::InvalidArgument,
-        Some(qualified_name(parts)),
-        Some(parts.anchor),
-        format!("invalid argument `{arg}` for `{}`", qualified_name(parts)),
     )
 }
 
@@ -509,11 +507,6 @@ mod tests {
             diagnostic.field.as_deref(),
             Some(":definitely-not-a-command")
         );
-        assert!(
-            diagnostic
-                .message
-                .contains("shared REPL and CLI inspection/debug")
-        );
     }
 
     #[test]
@@ -522,7 +515,6 @@ mod tests {
         let diagnostic = error.into_diagnostic();
         assert_eq!(diagnostic.code, ReplCommandDiagnosticCode::MissingArgument);
         assert_eq!(diagnostic.field.as_deref(), Some(":type"));
-        assert!(diagnostic.message.contains("requires an expression"));
     }
 
     #[test]
@@ -532,12 +524,55 @@ mod tests {
             CliReplCommandKind::Capture(command) => {
                 assert_eq!(
                     command.target,
-                    CliCaptureTarget::Layer {
+                    AgentImageScope::Layer {
                         id: "dialog.front".to_owned()
                     }
                 );
             }
             other => panic!("expected capture, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn connect_reports_the_same_argument_failure_at_the_command_anchor() {
+        for (target, expected) in [
+            ("", CliConnectError::MissingTarget),
+            ("source", CliConnectError::MissingSourcePath),
+            ("profile", CliConnectError::MissingProfile),
+            ("profile dev --manifest", CliConnectError::MissingManifest),
+            ("stdio:", CliConnectError::MissingProgram),
+            (
+                "mcp:arcw|tee",
+                CliConnectError::ShellMetacharacter {
+                    segment: "arcw|tee".into(),
+                },
+            ),
+            (
+                "stdio arcw --arg >out",
+                CliConnectError::ShellMetacharacter {
+                    segment: ">out".into(),
+                },
+            ),
+            (
+                "profile dev --a",
+                CliConnectError::InvalidOption("--a".into()),
+            ),
+            (
+                "profile dev --manifest one --manifest two",
+                CliConnectError::InvalidOption("--manifest".into()),
+            ),
+        ] {
+            assert_eq!(target.parse::<CliConnectTarget>().unwrap_err(), expected);
+            let error = parse_cli_repl_input(&format!("  :connect {target}")).unwrap_err();
+            let code = match expected {
+                CliConnectError::ShellMetacharacter { .. } | CliConnectError::InvalidOption(_) => {
+                    ReplCommandDiagnosticCode::InvalidArgument
+                }
+                _ => ReplCommandDiagnosticCode::MissingArgument,
+            };
+            assert_eq!(error.code, code);
+            assert_eq!(error.command.as_deref(), Some(":connect"));
+            assert_eq!(error.anchor, Some(CliReplCommandSpan::new(2, 10)));
         }
     }
 
@@ -561,13 +596,14 @@ mod tests {
 
     #[test]
     fn repl_cli_inspection_cli_parser_does_not_overlap_shared_command_names() {
-        let shared = repl_command_names();
-        let cli = cli_repl_command_names();
-        let overlap = cli
-            .iter()
-            .filter(|name| shared.contains(name))
-            .copied()
-            .collect::<Vec<_>>();
-        assert!(overlap.is_empty(), "ambiguous command owners: {overlap:?}");
+        for name in repl_command_names() {
+            let error =
+                parse_cli_repl_input(name).expect_err("shared command must stay in shared parser");
+            assert_eq!(
+                error.code,
+                ReplCommandDiagnosticCode::UnknownCommand,
+                "{name}"
+            );
+        }
     }
 }

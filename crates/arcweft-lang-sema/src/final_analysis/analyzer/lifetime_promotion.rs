@@ -6,7 +6,6 @@ use arcweft_lang_hir::{
         HirLifetimePromotionError,
     },
     identity::ExprId,
-    item::HirItemKind,
     module::HirModule,
     scope::{HirScopeKind, HirScopeOwner},
     source_index::{HirSourceQuery, HirStmtSourceRole},
@@ -14,9 +13,7 @@ use arcweft_lang_hir::{
     symbol::{CallableDeclarationOwner, ResolvedProjectSymbol},
 };
 
-#[path = "lifetime_promotion/captures.rs"]
 mod captures;
-#[path = "lifetime_promotion/receiver.rs"]
 mod receiver;
 
 use self::{

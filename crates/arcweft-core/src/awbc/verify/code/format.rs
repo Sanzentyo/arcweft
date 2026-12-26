@@ -53,8 +53,7 @@ pub(super) fn format_attempt_catalog(
                     attempt_operands,
                     ..
                 } = &program.instructions[instruction]
-                {
-                    if attempts
+                    && attempts
                         .insert(
                             *id,
                             FormatAttemptManifest {
@@ -63,13 +62,12 @@ pub(super) fn format_attempt_catalog(
                             },
                         )
                         .is_some()
-                    {
-                        return Err(AwbcVerifyError::InvalidInvariant {
-                            at: format!("instruction {instruction}"),
-                            message: "format attempt has more than one final FormatContent owner"
-                                .to_owned(),
-                        });
-                    }
+                {
+                    return Err(AwbcVerifyError::InvalidInvariant {
+                        at: format!("instruction {instruction}"),
+                        message: "format attempt has more than one final FormatContent owner"
+                            .to_owned(),
+                    });
                 }
             }
         }
@@ -610,8 +608,7 @@ fn format_operand_result_is_valid(
                 | AwbcRuntimeTypeShape::Bool
                 | AwbcRuntimeTypeShape::Int(_)
                 | AwbcRuntimeTypeShape::UInt(_)
-                | AwbcRuntimeTypeShape::F32
-                | AwbcRuntimeTypeShape::F64
+                | AwbcRuntimeTypeShape::Float(_)
                 | AwbcRuntimeTypeShape::String
                 | AwbcRuntimeTypeShape::Char
                 | AwbcRuntimeTypeShape::Duration
@@ -634,8 +631,7 @@ fn format_operand_result_is_valid(
                                     | AwbcRuntimeTypeShape::Bool
                                     | AwbcRuntimeTypeShape::Int(_)
                                     | AwbcRuntimeTypeShape::UInt(_)
-                                    | AwbcRuntimeTypeShape::F32
-                                    | AwbcRuntimeTypeShape::F64
+                                    | AwbcRuntimeTypeShape::Float(_)
                                     | AwbcRuntimeTypeShape::String
                                     | AwbcRuntimeTypeShape::Char
                                     | AwbcRuntimeTypeShape::Duration

@@ -118,7 +118,7 @@ impl<B: super::RuntimeCallBackend> ViewEvaluator<'_, B> {
                     ));
                 };
                 Ok(BundleViewTextValue::Plain {
-                    value: value.to_string(),
+                    value: value.clone(),
                 })
             }
             ViewTextSourceKind::Literal { value } => Ok(BundleViewTextValue::Plain {

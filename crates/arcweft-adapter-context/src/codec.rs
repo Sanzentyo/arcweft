@@ -213,6 +213,10 @@ enum AdapterTypeKindFile {
     U64 {},
     U128 {},
     USize {},
+    F16 {},
+    #[serde(rename = "bf16")]
+    BF16 {},
+    F128 {},
     F32 {},
     F64 {},
     DenseNumeric {
@@ -876,6 +880,9 @@ impl TypeConversionBudget {
             AdapterTypeKindFile::U64 {} => AdapterTypeKind::U64,
             AdapterTypeKindFile::U128 {} => AdapterTypeKind::U128,
             AdapterTypeKindFile::USize {} => AdapterTypeKind::USize,
+            AdapterTypeKindFile::F16 {} => AdapterTypeKind::F16,
+            AdapterTypeKindFile::BF16 {} => AdapterTypeKind::BF16,
+            AdapterTypeKindFile::F128 {} => AdapterTypeKind::F128,
             AdapterTypeKindFile::F32 {} => AdapterTypeKind::F32,
             AdapterTypeKindFile::F64 {} => AdapterTypeKind::F64,
             AdapterTypeKindFile::DenseNumeric { ty } => AdapterTypeKind::DenseNumeric { ty },
@@ -1006,7 +1013,7 @@ mod tests {
                 Some(AdapterTypeKind::DenseNumeric { ty })
             );
             for invalid in [
-                serde_json::json!({"Matrix":"F16"}),
+                serde_json::json!({"Matrix":"F80"}),
                 serde_json::json!({"Vector":"F32"}),
             ] {
                 let mut forged = source.clone();
@@ -1149,75 +1156,38 @@ docs = "Read custom content."
 
     #[test]
     fn rejects_unknown_fields_at_json_manifest_and_nested_levels() {
-        let top_level = AdapterManifestFile::from_json(
-            r#"{
-  "schema_version": 1,
-  "id": "fixture",
-  "display_name": "Fixture",
-  "unexpected": true
-}"#,
-        )
-        .expect_err("unknown manifest fields are rejected");
-        assert!(matches!(
-            top_level,
-            AdapterManifestCodecError::Json(error)
-                if error.to_string().contains("unknown field")
-        ));
-
-        let nested = AdapterManifestFile::from_json(
-            r#"{
-  "schema_version": 1,
-  "id": "fixture",
-  "display_name": "Fixture",
-  "symbols": [{
-    "name": "value",
-    "type": {"kind": "string", "unexpected": true}
-  }]
-}"#,
-        )
-        .expect_err("unknown nested fields are rejected");
-        assert!(matches!(
-            nested,
-            AdapterManifestCodecError::Json(error)
-                if error.to_string().contains("unknown field")
-        ));
+        let valid = serde_json::json!({
+            "schema_version": 1, "id": "fixture", "display_name": "Fixture",
+            "symbols": [{ "name": "value", "type": { "kind": "string" } }],
+        });
+        AdapterManifestFile::from_json(&valid.to_string()).unwrap();
+        for pointer in ["", "/symbols/0/type"] {
+            let mut modified = valid.clone();
+            modified.pointer_mut(pointer).unwrap()["unexpected"] = true.into();
+            let error = AdapterManifestFile::from_json(&modified.to_string()).unwrap_err();
+            assert!(matches!(error, AdapterManifestCodecError::Json(error) if error.is_data()));
+        }
     }
 
     #[test]
     fn rejects_unknown_fields_at_toml_manifest_and_nested_levels() {
-        let top_level = AdapterManifestFile::from_toml(
-            r#"
-schema_version = 1
-id = "fixture"
-display_name = "Fixture"
-unexpected = true
-"#,
-        )
-        .expect_err("unknown manifest fields are rejected");
-        assert!(matches!(
-            top_level,
-            AdapterManifestCodecError::Toml(error)
-                if error.to_string().contains("unknown field")
-        ));
-
-        let nested = AdapterManifestFile::from_toml(
-            r#"
+        let valid = r#"
 schema_version = 1
 id = "fixture"
 display_name = "Fixture"
 
 [[host_calls]]
 id = "fixture.call"
-unexpected = true
 signature = { groups = [{ index = 0, parameters = [] }], result = { kind = "unit" } }
-"#,
-        )
-        .expect_err("unknown nested fields are rejected");
-        assert!(matches!(
-            nested,
-            AdapterManifestCodecError::Toml(error)
-                if error.to_string().contains("unknown field")
-        ));
+"#;
+        AdapterManifestFile::from_toml(valid).unwrap();
+        for modified in [
+            format!("unexpected = true\n{valid}"),
+            format!("{valid}unexpected = true\n"),
+        ] {
+            let error = AdapterManifestFile::from_toml(&modified).unwrap_err();
+            assert!(matches!(error, AdapterManifestCodecError::Toml(_)));
+        }
     }
 
     #[test]

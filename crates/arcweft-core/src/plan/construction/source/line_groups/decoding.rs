@@ -2,7 +2,7 @@
 //! Source alone binds the resulting genuine group handles to content plans.
 
 use super::super::RuntimePlanSourceConstruction;
-use super::super::flow::RuntimeFlowSourceHandles;
+use super::super::flow::AuthenticatedFlowHandles;
 use super::reading::{self, Group, Node, Trigger};
 use super::{Error, PreparedRuntimeLineGroupSources, limit};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
@@ -17,11 +17,9 @@ use crate::runtime_id::{RuntimeLineHandleSiteId, RuntimePlanTypeId};
 pub(super) fn authenticate<'a>(
     prepared: &PreparedRuntimeLineGroupSources<'a>,
     source: &mut RuntimePlanSourceConstruction,
-    handles: &RuntimeFlowSourceHandles<'_>,
+    handles: &AuthenticatedFlowHandles<'_>,
     resources: &ValueResourceAdmission,
 ) -> Result<Vec<Group<'a>>, Error> {
-    // The same original Flow handle owner authenticates the entire namespace.
-    handles.validate(source, prepared.limits.flow)?;
     let actual = source.builder.line_task_groups.len();
     if actual != 0 {
         return Err(Error::ExistingGroups { actual });
@@ -74,7 +72,7 @@ pub(super) fn authenticate<'a>(
                 ..
             } = node
             {
-                let id = handles.contents[*content as usize - 1]
+                let id = handles.contents()[*content as usize - 1]
                     .resolve(&source.builder.issuer)
                     .ok_or(Error::Handle {
                         kind: "mark content",
@@ -116,7 +114,7 @@ fn semantic(source: &RuntimePlanSourceConstruction, raw: u32) -> RuntimeSemantic
 pub(super) fn group(
     group: Group<'_>,
     source: &mut RuntimePlanSourceConstruction,
-    handles: &RuntimeFlowSourceHandles<'_>,
+    handles: &AuthenticatedFlowHandles<'_>,
     resources: &mut ValueResourceAdmission,
 ) -> Result<RuntimeLineTaskGroupSeed, Error> {
     let effects = reading::Cursor::new(group.effects).materialize_effects()?;
@@ -177,7 +175,7 @@ pub(super) fn group(
                         RuntimeLineHandleSiteId::from_zero_based(site),
                     ),
                     Trigger::Mark { content, mark } => RuntimeLineTaskTriggerSeed::Mark(
-                        handles.contents[content as usize - 1]
+                        handles.contents()[content as usize - 1]
                             .mark(mark as usize - 1)
                             .ok_or(Error::Reference {
                                 kind: "mark",

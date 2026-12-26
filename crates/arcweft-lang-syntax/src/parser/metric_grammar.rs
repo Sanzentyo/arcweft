@@ -20,7 +20,7 @@ use crate::expressions::{
 };
 use crate::grammar::budget::GrammarBudget;
 use crate::grammar::event::{PendingSyntaxDiagnostic, SyntaxEvent};
-use crate::grammar::kinds::{MetricKindSyntaxValue, SyntaxKind, SyntaxRole};
+use crate::grammar::kinds::{FixedPunctuation, MetricKindSyntaxValue, SyntaxKind, SyntaxRole};
 
 pub(super) fn emit_declaration(
     source: &str,
@@ -78,9 +78,8 @@ fn emit_metric_kind(parser: &mut DocumentParser<'_, '_>) {
 fn emit_metric_value_type(parser: &mut DocumentParser<'_, '_>) {
     emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.metric.missing_type_separator",
         "Metric declaration requires `: ValueType`",
     );
@@ -134,15 +133,14 @@ fn emit_metric_body(parser: &mut DocumentParser<'_, '_>) {
     }
 
     parser.start(SyntaxKind::MetricBody, SyntaxRole::Body);
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{");
     let body_end = close.unwrap_or_else(|| token_count(parser));
     emit_metric_members(parser, body_end);
     bump_until(parser, body_end);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.metric.missing_body_close",
     );
     parser.finish();
@@ -152,7 +150,7 @@ fn emit_missing_body(parser: &mut DocumentParser<'_, '_>) {
     let at = parser.current_offset();
     parser.start(SyntaxKind::MissingBody, SyntaxRole::Body);
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::OPEN_BRACE.expected(),
         at,
     });
     parser.finish();
@@ -252,15 +250,14 @@ fn emit_labels_member(
         return;
     }
 
-    emit_open_delimiter(parser, SyntaxKind::OpenBraceNode, "{");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACE);
     let close = find_matching_close(parser, parser.cursor(), "{")
         .map_or(line_end, |index| index.min(line_end));
     emit_metric_labels(parser, close);
     bump_until(parser, close);
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBraceNode,
-        "}",
+        FixedPunctuation::CLOSE_BRACE,
         "syntax.metric.missing_labels_close",
     );
     bump_until(parser, line_end);
@@ -330,9 +327,8 @@ fn emit_metric_label(
     parser.bump_trivia();
     let authored_colon = emit_required_punctuation(
         parser,
-        SyntaxKind::ColonNode,
+        FixedPunctuation::COLON,
         SyntaxRole::Colon,
-        ":",
         "syntax.metric.missing_label_type",
         "Metric label requires `: Type`",
     );
@@ -388,7 +384,7 @@ fn emit_bucket_sequence(parser: &mut DocumentParser<'_, '_>, line_end: usize) {
         SyntaxKind::BracketSequenceExpression,
         SyntaxRole::Initializer,
     );
-    emit_open_delimiter(parser, SyntaxKind::OpenBracketNode, "[");
+    emit_open_delimiter(parser, FixedPunctuation::OPEN_BRACKET);
     parser.start(SyntaxKind::ExpressionList, SyntaxRole::Element(0));
     let mut slots = Vec::new();
     let mut components = Vec::new();
@@ -398,7 +394,12 @@ fn emit_bucket_sequence(parser: &mut DocumentParser<'_, '_>, line_end: usize) {
         if parser.cursor() >= close || parser.at("]") {
             break;
         }
-        let bucket_end = find_top_level_boundary(parser, parser.cursor(), close, &[",", "]"]);
+        let bucket_end = super::expression::find_expression_boundary(
+            parser,
+            parser.cursor(),
+            close,
+            &[",", "]"],
+        );
         let (slot, range) = super::expression::expression_slot(parser, bucket_end);
         emit_expression(parser, bucket_end, SyntaxRole::Bucket(ordinal));
         bump_until(parser, bucket_end);
@@ -433,8 +434,7 @@ fn emit_bucket_sequence(parser: &mut DocumentParser<'_, '_>, line_end: usize) {
     }
     emit_close_delimiter(
         parser,
-        SyntaxKind::CloseBracketNode,
-        "]",
+        FixedPunctuation::CLOSE_BRACKET,
         "syntax.metric.missing_buckets_close",
     );
     parser.set_expression_projection(
@@ -475,7 +475,7 @@ fn emit_assignment(parser: &mut DocumentParser<'_, '_>, code: &'static str) {
     }
     let at = parser.current_offset();
     parser.push(SyntaxEvent::MissingToken {
-        expected: expected(SyntaxKind::PunctuationToken),
+        expected: FixedPunctuation::EQUALS.expected(),
         at,
     });
     parser.finish();

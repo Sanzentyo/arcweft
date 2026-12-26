@@ -228,7 +228,7 @@ impl PanMilli {
     #[must_use]
     pub fn stereo_gains(self) -> (f32, f32) {
         let pan = self.normalized();
-        (((1.0 - pan) * 0.5).sqrt(), ((1.0 + pan) * 0.5).sqrt())
+        (((1.0 - pan) * 0.5).sqrt(), f32::midpoint(1.0, pan).sqrt())
     }
 }
 

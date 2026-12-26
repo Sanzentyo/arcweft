@@ -98,6 +98,14 @@ pub struct McpToolDescriptor {
     pub input_schema: serde_json::Value,
 }
 
+/// Parameters for `tools/call`. Missing arguments mean an empty input object.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct McpCallToolParams {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Map<String, serde_json::Value>,
+}
+
 /// Result returned by MCP `tools/call`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct McpCallToolResult {

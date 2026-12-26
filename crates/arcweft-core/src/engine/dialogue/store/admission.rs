@@ -31,8 +31,8 @@ where
             self.activation_pc,
             self.exiting_for_result,
         ))?;
-        if let Some(message) = &self.failure {
-            admission.validate_metadata_string(message)?;
+        if let Some(diagnostic) = &self.failure {
+            admission.validate_metadata(diagnostic)?;
             if self.phase != crate::engine::DialogueRuntimePhase::Closing {
                 return Err(invalid_shape(
                     "dialogue failure has no closing phase",
@@ -221,10 +221,13 @@ impl<V, O, C, E, R> DialogueActivationFrame<V, O, C, E, R> {
         if matches {
             Ok(())
         } else {
-            Err(invalid_shape(
-                "dialogue pending command differs from its issued activation command",
-                admission,
-            ))
+            let error = AwbcRuntimeValueSnapshotError::from(
+                crate::engine::NativeSnapshotError::PendingCommand {
+                    command: command.clone(),
+                },
+            );
+            admission.retain_failure(error.clone());
+            Err(error)
         }
     }
 }

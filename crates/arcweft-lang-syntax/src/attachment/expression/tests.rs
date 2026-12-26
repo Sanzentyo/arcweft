@@ -338,6 +338,51 @@ fn attached_call_type_applications_retain_ordered_type_children_and_recovery() {
 }
 
 #[test]
+fn expression_lists_distinguish_comparisons_closure_headers_and_type_arguments() {
+    use crate::expressions::SyntaxCallArgumentListTerminator;
+
+    for source in [
+        "check(a < b, c > d)",
+        "check(row.score < limit(), row.score > 2)",
+        "check([a < b, c > d], (x < end, false))",
+        "check(|left, right| left < right, 7)",
+        "check(map::<A, B>(value), list.map<A, B>(callback))",
+        "check(Pair<A, B>::new(a, b), Vec<I32>.with_capacity(8))",
+    ] {
+        let call = expression(source, SyntaxKind::CallExpression);
+        let ExpressionProjection::Call(SyntaxCallProjection::Parenthesized(call)) =
+            call.projection()
+        else {
+            panic!("expected an ordinary call in {source}");
+        };
+        assert_eq!(call.arguments().len(), 2, "{source}");
+        assert_eq!(
+            call.terminator(),
+            SyntaxCallArgumentListTerminator::Closed,
+            "{source}"
+        );
+        assert!(!call.has_recovery(), "{source}");
+    }
+    let binary = expression("row.value < limit()", SyntaxKind::BinaryExpression);
+    assert!(matches!(
+        binary.projection(),
+        ExpressionProjection::Binary {
+            operator: crate::expressions::SyntaxBinaryOperator::Less,
+            right: SyntaxExpressionSlot::Authored,
+            ..
+        }
+    ));
+    let incomplete = "check(row.value < limit(), true";
+    let call = expression(incomplete, SyntaxKind::CallExpression);
+    let end = call
+        .component(ExpressionComponentRole::CallArgumentListRecoveryEnd)
+        .expect("only the outer closing parenthesis is absent")
+        .range();
+    let at = "predicate leaf() = ".len() + incomplete.len();
+    assert_eq!(end, SourceRange::new(at, at));
+}
+
+#[test]
 fn bare_direct_angle_path_is_not_reclassified_as_a_call_type_application() {
     let snapshot = attach("predicate leaf() = foo<T>()\n");
     assert!(

@@ -1,5 +1,6 @@
 use arcweft_bundle::{
-    ArcweftBundle, BundleCodecError, BundleFormat, BundleManifest, BundleRuntimeSummary,
+    ArcweftBundle, BundleCodecError, BundleFormat, BundleManifest, BundleRuntimeBinding,
+    StyleCrossSectionReferenceError as ReferenceError,
     container::{
         BundleDigest, BundleSectionKind, BundleView, ReadBudget, SectionId, SectionInput,
         encode_bundle,
@@ -23,150 +24,111 @@ use arcweft_core::{
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
 use arcweft_text_model::DialogueContentCatalog;
 
-type ReferenceSelector = for<'a> fn(&'a mut ViewStyleResource) -> &'a mut CrossSectionRef;
-type ReferenceMutation = fn(&mut CrossSectionRef);
-
 #[test]
-fn style_cross_section_references_round_trip_from_every_supported_location() {
-    let bundle = referenced_bundle();
-    let expected_style = bundle.view_style.clone();
-
-    let bytes = bundle
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("valid Style cross-section references encode");
-    let decoded = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &bytes)
-        .expect("valid Style cross-section references decode");
-
-    assert_eq!(decoded.view_style, expected_style);
-}
-
-#[test]
-fn style_encode_rejects_missing_target_from_every_supported_location() {
-    for (label, select) in reference_locations() {
-        let mut bundle = referenced_bundle();
-        missing_target(select(style_mut(&mut bundle)));
-
-        let error = bundle
-            .to_format_bytes(BundleFormat::Awfb)
-            .expect_err("missing Style target must fail encode");
-        assert_awfb_error(error, true, label, "targets missing section");
-    }
-}
-
-#[test]
-fn style_decode_rejects_missing_target_from_every_supported_location() {
-    let bytes = referenced_bundle()
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("valid Style references encode");
-
-    for (label, select) in reference_locations() {
-        let tampered = tamper_style_reference(&bytes, select, missing_target);
-        let error = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &tampered)
-            .expect_err("missing Style target must fail decode");
-        assert_awfb_error(error, false, label, "targets missing section");
-    }
-}
-
-#[test]
-fn style_encode_rejects_target_identity_and_public_id_mismatches() {
-    for (label, mutate, expected) in mismatch_cases() {
-        let mut bundle = referenced_bundle();
-        mutate(adapter_reference(style_mut(&mut bundle)));
-
-        let error = bundle
-            .to_format_bytes(BundleFormat::Awfb)
-            .expect_err("mismatched Style target must fail encode");
-        assert_awfb_error(error, true, label, expected);
-    }
-}
-
-#[test]
-fn style_decode_rejects_target_identity_and_public_id_mismatches() {
-    let bytes = referenced_bundle()
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("valid Style references encode");
-
-    for (label, mutate, expected) in mismatch_cases() {
-        let tampered = tamper_style_reference(&bytes, adapter_reference, mutate);
-        let error = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &tampered)
-            .expect_err("mismatched Style target must fail decode");
-        assert_awfb_error(error, false, label, expected);
-    }
-}
-
-#[test]
-fn style_encode_rejects_public_id_on_target_without_public_id_table() {
+fn style_reference_admission_agrees_for_encode_and_decode() {
     let mut bundle = referenced_bundle();
-    let bytes = bundle
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("valid Style references encode");
+    let valid = *adapter_reference(style_mut(&mut bundle));
+    let bytes = bundle.to_format_bytes(BundleFormat::Awfb).unwrap();
+    let decoded = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &bytes).unwrap();
+    assert_eq!(decoded.view_style, bundle.view_style);
+    let count = public_id_count(&bytes, valid.section_id);
+    assert!(count > 0);
+    let missing = SectionId::from_bytes([0xa5; 16]);
     let unsupported = section_reference_from_awfb(
         &bytes,
         BundleSectionKind::ProgramBytecode,
         Some(PublicIdRef(0)),
     );
-    *adapter_reference(style_mut(&mut bundle)) = unsupported;
-
-    let error = bundle
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect_err("public ID on non-compact target must fail encode");
-    assert_awfb_error(error, true, "unsupported target", "has no public-ID table");
-}
-
-#[test]
-fn style_decode_rejects_public_id_on_target_without_public_id_table() {
-    let bytes = referenced_bundle()
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("valid Style references encode");
-    let unsupported = section_reference_from_awfb(
-        &bytes,
-        BundleSectionKind::ProgramBytecode,
-        Some(PublicIdRef(0)),
-    );
-    let tampered = tamper_style_reference(&bytes, adapter_reference, |reference| {
-        *reference = unsupported;
-    });
-
-    let error = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &tampered)
-        .expect_err("public ID on non-compact target must fail decode");
-    assert_awfb_error(error, false, "unsupported target", "has no public-ID table");
-}
-
-fn reference_locations() -> [(&'static str, ReferenceSelector); 1] {
-    [("adapter requirement", adapter_reference)]
-}
-
-fn mismatch_cases() -> [(&'static str, ReferenceMutation, &'static str); 3] {
-    [
-        ("section kind", mismatched_kind, "expects kind"),
-        ("content digest", mismatched_digest, "expects kind"),
+    let other_kind = BundleSectionKind::ViewProgram.into();
+    let other_digest = BundleDigest::of(b"tampered Style target");
+    let out_of_bounds = u32::try_from(count).unwrap();
+    for (invalid, expected) in [
         (
-            "public ID",
-            out_of_bounds_public_id,
-            "out-of-bounds public ID",
+            CrossSectionRef {
+                section_id: missing,
+                ..valid
+            },
+            ReferenceError::MissingSection {
+                section_id: missing,
+            },
         ),
-    ]
+        (
+            CrossSectionRef {
+                section_kind: other_kind,
+                ..valid
+            },
+            ReferenceError::IdentityMismatch {
+                section_id: valid.section_id,
+                expected_kind: other_kind.encoded(),
+                actual_kind: valid.section_kind.encoded(),
+                expected_digest: valid.content_digest,
+                actual_digest: valid.content_digest,
+            },
+        ),
+        (
+            CrossSectionRef {
+                content_digest: other_digest,
+                ..valid
+            },
+            ReferenceError::IdentityMismatch {
+                section_id: valid.section_id,
+                expected_kind: valid.section_kind.encoded(),
+                actual_kind: valid.section_kind.encoded(),
+                expected_digest: other_digest,
+                actual_digest: valid.content_digest,
+            },
+        ),
+        (
+            CrossSectionRef {
+                public_id: Some(PublicIdRef(out_of_bounds)),
+                ..valid
+            },
+            ReferenceError::PublicIdOutOfBounds {
+                section_id: valid.section_id,
+                public_id: out_of_bounds,
+                count,
+            },
+        ),
+        (
+            unsupported,
+            ReferenceError::UnsupportedPublicIdTarget {
+                section_id: unsupported.section_id,
+                section_kind: unsupported.section_kind.encoded(),
+                public_id: 0,
+            },
+        ),
+    ] {
+        *adapter_reference(style_mut(&mut bundle)) = invalid;
+        let encoded = bundle.to_format_bytes(BundleFormat::Awfb).unwrap_err();
+        let BundleCodecError::EncodeStyleReference(error) = encoded else {
+            panic!("unexpected encode rejection: {encoded:?}");
+        };
+        assert_eq!(*error, expected);
+
+        let tampered = tamper_style_reference(&bytes, invalid);
+        let decoded = ArcweftBundle::from_format_slice(BundleFormat::Awfb, &tampered).unwrap_err();
+        let BundleCodecError::DecodeStyleReference(error) = decoded else {
+            panic!("unexpected decode rejection: {decoded:?}");
+        };
+        assert_eq!(*error, expected);
+    }
+    *adapter_reference(style_mut(&mut bundle)) = valid;
+    assert_eq!(bundle.to_format_bytes(BundleFormat::Awfb).unwrap(), bytes);
 }
 
 fn referenced_bundle() -> ArcweftBundle {
     let mut bundle = minimal_bundle();
-    let reference = valid_view_text_reference(&bundle);
+    let bytes = bundle.to_format_bytes(BundleFormat::Awfb).unwrap();
+    let reference =
+        section_reference_from_awfb(&bytes, BundleSectionKind::ViewText, Some(PublicIdRef(0)));
     style_mut(&mut bundle).adapter_requirements.push(reference);
     bundle
 }
 
-fn valid_view_text_reference(bundle: &ArcweftBundle) -> CrossSectionRef {
-    let bytes = bundle
-        .to_format_bytes(BundleFormat::Awfb)
-        .expect("base bundle encodes");
-    let view = BundleView::parse(&bytes, ReadBudget::default()).expect("base AWFB parses");
-    let descriptor = view
-        .sections()
-        .iter()
-        .find(|descriptor| descriptor.known_kind() == Some(BundleSectionKind::ViewText))
-        .expect("standard bundle has ViewText");
+fn public_id_count(bytes: &[u8], section_id: SectionId) -> usize {
+    let view = BundleView::parse(bytes, ReadBudget::default()).unwrap();
     let payload = view
-        .decoded_section(descriptor.id())
+        .decoded_section(section_id)
         .expect("ViewText payload decodes")
         .expect("ViewText payload is embedded");
     let envelope = ProductResourceEnvelope::decode_all_fields(
@@ -175,9 +137,7 @@ fn valid_view_text_reference(bundle: &ArcweftBundle) -> CrossSectionRef {
         SectionCodecBudget::default(),
     )
     .expect("ViewText compact envelope decodes");
-    assert!(!envelope.public_ids.is_empty());
-
-    section_reference_from_awfb(&bytes, BundleSectionKind::ViewText, Some(PublicIdRef(0)))
+    envelope.public_ids.len()
 }
 
 fn section_reference_from_awfb(
@@ -199,11 +159,7 @@ fn section_reference_from_awfb(
     }
 }
 
-fn tamper_style_reference(
-    bytes: &[u8],
-    select: ReferenceSelector,
-    mutate: impl Fn(&mut CrossSectionRef),
-) -> Vec<u8> {
+fn tamper_style_reference(bytes: &[u8], invalid: CrossSectionRef) -> Vec<u8> {
     let view = BundleView::parse(bytes, ReadBudget::default()).expect("valid AWFB parses");
     let sections = view
         .sections()
@@ -216,7 +172,7 @@ fn tamper_style_reference(
             if descriptor.known_kind() == Some(BundleSectionKind::ViewStyle) {
                 let mut style = ViewStyleResource::decode_canonical_section(&payload)
                     .expect("ViewStyle payload decodes");
-                mutate(select(&mut style));
+                *adapter_reference(&mut style) = invalid;
                 payload = style
                     .encode_canonical_section()
                     .expect("locally valid tampered ViewStyle re-encodes");
@@ -248,34 +204,6 @@ fn adapter_reference(style: &mut ViewStyleResource) -> &mut CrossSectionRef {
         .expect("adapter reference exists")
 }
 
-fn missing_target(reference: &mut CrossSectionRef) {
-    reference.section_id = SectionId::from_bytes([0xa5; 16]);
-}
-
-fn mismatched_kind(reference: &mut CrossSectionRef) {
-    reference.section_kind = BundleSectionKind::ViewProgram.into();
-}
-
-fn mismatched_digest(reference: &mut CrossSectionRef) {
-    reference.content_digest = BundleDigest::of(b"tampered Style target");
-}
-
-fn out_of_bounds_public_id(reference: &mut CrossSectionRef) {
-    reference.public_id = Some(PublicIdRef(u32::MAX));
-}
-
-fn assert_awfb_error(error: BundleCodecError, encode: bool, label: &str, expected_message: &str) {
-    let message = match (encode, error) {
-        (true, BundleCodecError::EncodeAwfb { message })
-        | (false, BundleCodecError::DecodeAwfb { message }) => message,
-        (_, other) => panic!("{label}: unexpected AWFB error: {other:?}"),
-    };
-    assert!(
-        message.contains(expected_message),
-        "{label}: `{message}` does not contain `{expected_message}`"
-    );
-}
-
 fn minimal_bundle() -> ArcweftBundle {
     ArcweftBundle::try_new(
         BundleManifest {
@@ -286,14 +214,10 @@ fn minimal_bundle() -> ArcweftBundle {
             locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
             adapter_manifest_ids: Vec::new(),
             required_host_calls: Vec::new(),
-            runtime: BundleRuntimeSummary {
+            runtime: BundleRuntimeBinding {
                 artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x6a; 32])
                     .expect("non-zero runtime artifact fingerprint"),
                 entry_flow: None,
-                flows: 0,
-                bytecode_instructions: 0,
-                line_task_groups: 0,
-                stream_plans: 0,
             },
         },
         source_map("style-cross-section.arcw", ""),

@@ -409,8 +409,7 @@ impl RuntimeCodecUse {
             | Schema::U64
             | Schema::U128
             | Schema::USize
-            | Schema::F32
-            | Schema::F64
+            | Schema::Float(_)
             | Schema::String
             | Schema::Color
             | Schema::Char

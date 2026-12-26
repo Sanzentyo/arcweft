@@ -166,51 +166,14 @@ pub fn project_runtime_reachability<'project>(
             HirRuntimeExecutableOwner::Item(entry.source_item()),
         )
     }));
-    let edges = checked_runtime_edges(symbols, analysis, &selected_entries)?;
-    let input = HirRuntimeSemanticReachabilityInput::try_new(
+    project_roots(
+        project,
+        symbols,
+        analysis,
         hir_mode,
-        symbols.world().clone(),
-        *symbols.revision(),
-        roots.into_iter().collect(),
-        edges.into_iter().collect(),
-    )?;
-    let mut projection_error = None;
-    let mut expression_projection = |owner| {
-        if projection_error.is_some() {
-            return None;
-        }
-        match runtime_expression_projection_for_owner(analysis, owner) {
-            Ok(projection) => Some(projection),
-            Err(error) => {
-                projection_error = Some(error);
-                None
-            }
-        }
-    };
-    let mut selected_call_edges = |owner| selected_runtime_call_edges(analysis, owner);
-    let reachability = project.runtime_semantic_reachability_with_select_target_disposition(
-        input,
-        analysis.hir_topology().as_ref(),
-        |owner| {
-            let expression = analysis.expression(owner)?;
-            let arcweft_lang_sema::final_analysis::CheckedExpressionResolution::PostfixBracket(
-                resolution,
-            ) = expression.resolution()
-            else {
-                return None;
-            };
-            Some(resolution.candidate())
-        },
-        &mut selected_call_edges,
-        |owner| runtime_select_target_disposition(analysis, owner),
-        &mut expression_projection,
-    );
-    if let Some(error) = projection_error {
-        return Err(error);
-    }
-    let reachability = reachability?;
-    validate_checked_executable_edges(symbols, analysis, &selected_entries, &reachability)?;
-    Ok(reachability)
+        roots,
+        &selected_entries,
+    )
 }
 
 /// Projects admitted program boundaries through their own execution inventory,
@@ -234,9 +197,49 @@ pub(crate) fn project_program_reachability<'project, 'program>(
             )
         })
         .collect::<BTreeSet<_>>();
-    let edges = checked_runtime_edges(symbols, analysis, &[])?;
-    let input = HirRuntimeSemanticReachabilityInput::try_new(
+    project_roots(
+        project,
+        symbols,
+        analysis,
         HirRuntimeEmissionMode::CheckAll,
+        roots,
+        &[],
+    )
+}
+
+/// One const block forms a temporary zero-input evaluation root. Nested
+/// const values remain leaves and have already been evaluated in dependency order.
+pub(super) fn project_const_reachability<'project>(
+    project: HirAnalysisProjectView<'project>,
+    symbols: &ProjectSymbolTable,
+    analysis: &FinalSemanticAnalysis,
+    block: ExprId,
+) -> Result<HirRuntimeSemanticReachability<'project>, RuntimeReachabilityProjectionError> {
+    let root = HirRuntimeReachabilityRoot::new(
+        HirRuntimeReachabilityRootKind::ConstEval,
+        HirRuntimeExecutableOwner::Value(block),
+    );
+    project_roots(
+        project,
+        symbols,
+        analysis,
+        HirRuntimeEmissionMode::CheckAll,
+        BTreeSet::from([root]),
+        &[],
+    )
+}
+
+fn project_roots<'project>(
+    project: HirAnalysisProjectView<'project>,
+    symbols: &ProjectSymbolTable,
+    analysis: &FinalSemanticAnalysis,
+    mode: HirRuntimeEmissionMode,
+    roots: BTreeSet<HirRuntimeReachabilityRoot>,
+    entries: &[&CheckedEntryBinding],
+) -> Result<HirRuntimeSemanticReachability<'project>, RuntimeReachabilityProjectionError> {
+    let edges = checked_runtime_edges(symbols, analysis, entries)?;
+    let input = HirRuntimeSemanticReachabilityInput::try_new(
+        mode,
         symbols.world().clone(),
         *symbols.revision(),
         roots.into_iter().collect(),
@@ -275,7 +278,7 @@ pub(crate) fn project_program_reachability<'project, 'program>(
         return Err(error);
     }
     let reachability = reachability?;
-    validate_checked_executable_edges(symbols, analysis, &[], &reachability)?;
+    validate_checked_executable_edges(symbols, analysis, entries, &reachability)?;
     Ok(reachability)
 }
 
@@ -466,9 +469,9 @@ fn checked_choice_edges(
 ) -> BTreeSet<HirRuntimeReachabilityEdge> {
     let source = HirRuntimeReachabilitySite::Expression(owner);
     choice
-        .gotos()
-        .iter()
-        .filter_map(|goto| goto.target().flow_owner())
+        .routes()
+        .targets()
+        .filter_map(arcweft_lang_sema::final_analysis::CheckedProjectItem::flow_owner)
         .map(|(declaration, target)| {
             HirRuntimeReachabilityEdge::new(
                 source,

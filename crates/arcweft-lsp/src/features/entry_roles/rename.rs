@@ -67,12 +67,8 @@ pub(crate) fn rename(
                 new_name,
                 encoding,
             )?;
-            for edge in index.entry_role_edges() {
-                if edge.target().callable().is_some_and(|(candidate, _)| {
-                    &arcweft_lang_hir::symbol::CallableDeclarationKey::Existing(candidate.clone())
-                        == declaration
-                }) && source_text(project, edge.source()) == Some(declaration.name())
-                {
+            for edge in cursor.symbol.bindings(index) {
+                if source_text(project, edge.source()) == Some(declaration.name()) {
                     push_source_edit(project, &mut changes, edge.source(), new_name, encoding)?;
                 }
             }

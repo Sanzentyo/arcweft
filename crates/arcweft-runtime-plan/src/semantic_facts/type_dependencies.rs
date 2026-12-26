@@ -15,7 +15,7 @@ use super::{
     RuntimeProjectFunctionStatementPayload, RuntimeRecordExpressionFact, RuntimeRecordPatternFact,
     RuntimeResolvedAttachedContent, RuntimeResolvedCall, RuntimeResolvedCallDispatch,
     RuntimeResolvedCallOperand, RuntimeResolvedHostCallOwner, RuntimeResolvedNominalRecordField,
-    RuntimeResolvedStaticCallTarget, RuntimeResolvedValue, RuntimeStandardMapCollection,
+    RuntimeResolvedStaticCallTarget, RuntimeResolvedValue, RuntimeSequenceTransform,
     RuntimeTryFact,
 };
 
@@ -125,13 +125,13 @@ impl RuntimeResolvedStaticCallTarget {
                 body_type,
                 ..
             } => roots.extend([resource_type, body_type]),
-            Self::StandardMapPrefix(map) => {
-                if let Some(collection) = map.collection() {
+            Self::TransformPrefix(map) => {
+                if let Some(collection) = map.transform().collection() {
                     collection.append_normalized_types(roots);
                 }
             }
-            Self::StandardMap(map) => {
-                if let Some(collection) = map.collection() {
+            Self::StandardTransform(map) => {
+                if let Some(collection) = map.transform().collection() {
                     collection.append_normalized_types(roots);
                 }
             }
@@ -173,7 +173,7 @@ impl RuntimeResolvedStaticCallTarget {
     }
 }
 
-impl RuntimeStandardMapCollection {
+impl RuntimeSequenceTransform {
     fn append_normalized_types<'a>(&'a self, roots: &mut Vec<&'a RuntimeNormalizedType>) {
         let iteration = self.iteration();
         roots.extend([

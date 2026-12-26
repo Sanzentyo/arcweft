@@ -213,8 +213,7 @@ impl Admission<'_, '_> {
                 | Kind::U64
                 | Kind::U128
                 | Kind::USize
-                | Kind::F32
-                | Kind::F64
+                | Kind::Float(_)
                 | Kind::DenseNumeric(_)
                 | Kind::String
                 | Kind::Char

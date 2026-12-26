@@ -324,9 +324,9 @@ fn signed_i128_division_preserves_full_magnitudes_and_exact_sum_refusal() {
         assert!(matches!(
             compiled.call_flat_batch_sum(&[21, 3, 99, wide, 1, 99, 20, 2, 99], 3),
             Err(CraneliftCodegenError::Execution {
-                error: RuntimeEvalError::UnsupportedPure { reason, .. },
+                error: RuntimeEvalError::SignedSumOutOfRange(arcweft_core::value::RuntimeInt::I128(actual)),
                 completed_rows: 1,
-            }) if reason.contains(&wide.to_string()) && reason.contains("i64 sum")
+            }) if actual == wide
         ));
     }
 }

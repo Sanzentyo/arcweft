@@ -257,6 +257,7 @@ impl TypeKind {
     /// Apply the exact declaration's type formals while retaining live caller
     /// arguments. Other references keep their source identity. No inference,
     /// Γ admission, body preparation, or completed specialization occurs here.
+    #[cfg(test)]
     pub(crate) fn prepare_type_arguments_with_control<C: TypeProjectionControl>(
         &self,
         declaration: &GenericDeclarationBinder,

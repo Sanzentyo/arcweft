@@ -12,56 +12,8 @@ use crate::{effect::RuntimeDropPolicy, runtime_id::RuntimeLineHandleToken};
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeHandleDropAuthorization {
     boundary: Option<RuntimeDropPolicy>,
-    #[serde(with = "displaced_rows")]
+    #[serde(with = "crate::ordered_rows")]
     displaced: BTreeMap<RuntimeLineHandleToken, RuntimeDropPolicy>,
-}
-
-mod displaced_rows {
-    use super::*;
-    use serde::de::{Error, SeqAccess, Visitor};
-    use serde::{Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(
-        rows: &BTreeMap<RuntimeLineHandleToken, RuntimeDropPolicy>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(rows)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<BTreeMap<RuntimeLineHandleToken, RuntimeDropPolicy>, D::Error> {
-        struct Rows;
-        impl<'de> Visitor<'de> for Rows {
-            type Value = BTreeMap<RuntimeLineHandleToken, RuntimeDropPolicy>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter
-                    .write_str("a sorted sequence of unique displaced handle tokens and policies")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Self::Value, A::Error> {
-                let mut rows = BTreeMap::new();
-                let limit = crate::entry::RuntimeSchemaLimits::engine_default();
-                while let Some((token, policy)) = input.next_element::<(_, _)>()? {
-                    if !limit.permits_sequence_items(rows.len() + 1) {
-                        return Err(A::Error::custom("displaced handle count exceeds its limit"));
-                    }
-                    if rows
-                        .last_key_value()
-                        .is_some_and(|(last, _)| last >= &token)
-                    {
-                        return Err(A::Error::custom(
-                            "displaced handle tokens must be sorted and unique",
-                        ));
-                    }
-                    rows.insert(token, policy);
-                }
-                Ok(rows)
-            }
-        }
-        deserializer.deserialize_seq(Rows)
-    }
 }
 
 impl RuntimeHandleDropAuthorization {
@@ -216,6 +168,6 @@ mod tests {
         let rows = wire["displaced"].as_array_mut().unwrap();
         rows.push(rows[0].clone());
         let error = serde_json::from_value::<RuntimeHandleDropAuthorization>(wire).unwrap_err();
-        assert!(error.to_string().contains("sorted and unique"));
+        assert!(error.is_data());
     }
 }

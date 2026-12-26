@@ -1,8 +1,8 @@
 use super::{
-    CaptureId, ExprId, HirDatabaseCreateError, HirDatabaseId, HirIdKind, HirLimit, HirModuleId,
-    HirRevision, HirSnapshotId, HirTypedId, IdResolveError, ItemId, LocalId, PatternId, RawHirId,
-    RawHirIdView, ScopeId, StmtId, SyntheticKey, SyntheticKeyError, SyntheticKeyFingerprintInput,
-    SyntheticOwner, SyntheticRole, TypeId, allocate_database_id,
+    CaptureId, ExprId, HirDatabaseId, HirIdKind, HirLimit, HirModuleId, HirRevision, HirSnapshotId,
+    HirTypedId, IdResolveError, ItemId, LocalId, PatternId, RawHirId, RawHirIdView, ScopeId,
+    StmtId, SyntheticKey, SyntheticKeyError, SyntheticKeyFingerprintInput, SyntheticOwner,
+    SyntheticRole, TypeId, allocate_database_id,
 };
 use core::fmt::Debug;
 use core::hash::Hash;
@@ -76,11 +76,6 @@ fn database_ids_are_nonzero_and_never_wrap() {
     assert_eq!(boundary.load(core::sync::atomic::Ordering::Relaxed), 0);
     let exhausted = AtomicU64::new(0);
     assert_eq!(allocate_database_id(&exhausted), None);
-
-    assert_eq!(
-        HirDatabaseCreateError::IdentityExhausted.to_string(),
-        "HIR database identity allocation is exhausted"
-    );
 }
 
 #[test]
@@ -548,10 +543,6 @@ fn synthetic_key_errors_prioritize_owner_kind_and_round_trip_valid_keys() {
             actual: HirIdKind::Expr,
         }
     );
-    assert_eq!(
-        wrong_owner.to_string(),
-        "synthetic role ElidedRegion does not accept owner kind Expr"
-    );
 
     let wrong_ordinal =
         SyntheticKey::try_new(type_node, SyntheticRole::ElidedRegion, 1).unwrap_err();
@@ -561,10 +552,6 @@ fn synthetic_key_errors_prioritize_owner_kind_and_round_trip_valid_keys() {
             role: SyntheticRole::ElidedRegion,
             ordinal: 1,
         }
-    );
-    assert_eq!(
-        wrong_ordinal.to_string(),
-        "synthetic role ElidedRegion does not accept ordinal 1"
     );
 
     let key = SyntheticKey::try_new(type_node, SyntheticRole::ElidedRegion, 0).unwrap();

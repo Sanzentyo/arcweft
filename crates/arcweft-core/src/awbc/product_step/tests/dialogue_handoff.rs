@@ -106,11 +106,12 @@ fn active_dialogue_save_rejects_missing_or_replaced_parent_receiver_without_chan
         }
         let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
         let (original, error) = executor.restore_inert_snapshot_owned(saved).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains(&FiberStateError::InvalidDialogueReceiver { activation }.to_string()),
-            "case={case}: {error}"
+        assert_eq!(
+            error,
+            AwbcProductStepBuildError::from(crate::value::AwbcRuntimeValueSnapshotError::from(
+                FiberStateError::InvalidDialogueReceiver { activation }
+            )),
+            "case={case}"
         );
         executor = original;
         assert_eq!(executor.snapshot().unwrap(), before, "case={case}");

@@ -183,13 +183,13 @@ fn thread_results_and_returns_belong_to_their_original_child_frames() {
     let report = super::analyze(&world).unwrap();
     let results = report
         .expressions()
-        .filter_map(|(_, expression)| {
+        .filter(|&(_, expression)| {
             matches!(
                 expression.resolution(),
                 CheckedExpressionResolution::Thread(_)
             )
-            .then(|| expression.value_type().unwrap().clone())
         })
+        .map(|(_, expression)| expression.value_type().unwrap().clone())
         .collect::<Vec<_>>();
     let expected = [
         TypeKind::ThreadHandle(Box::new(TypeKind::I64)),

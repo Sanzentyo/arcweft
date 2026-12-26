@@ -268,7 +268,7 @@ impl RuntimeTaskSourceProgram {
             .get(row.cancel_scope.index())
             .ok_or_else(|| mismatch(Field::CancelScope))?;
         let bytes = meter.checked_count_sum(scope.len(), producer.cancel_scope.0.len())?;
-        meter.charge_work((bytes as u64).div_ceil(32))?;
+        meter.charge_source_passes(bytes, 1)?;
         check(Field::CancelScope, scope == &producer.cancel_scope.0, meter)?;
         let policy = match row.policy {
             AwbcTaskPolicy::JoinSameKey => TaskPolicy::JoinSameKey,
@@ -317,7 +317,7 @@ impl RuntimeTaskSourceProgram {
                 .get(actual.index())
                 .ok_or_else(|| mismatch(Field::Effects))?;
             let bytes = meter.checked_count_sum(actual.len(), expected.as_str().len())?;
-            meter.charge_work((bytes as u64).div_ceil(32))?;
+            meter.charge_source_passes(bytes, 1)?;
             check(Field::Effects, actual == expected.as_str(), meter)?;
         }
         check(

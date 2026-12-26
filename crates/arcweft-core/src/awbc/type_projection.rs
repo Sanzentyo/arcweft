@@ -124,7 +124,7 @@ impl AwbcProgram {
         use crate::task::RuntimeTimeoutContract as Timeout;
         use AwbcRuntimeTypeShape as Shape;
         let row = |ty: AwbcTypeId| self.runtime_types.get(ty.index());
-        let shape = |ty| row(ty).map(|row| row.shape());
+        let shape = |ty| row(ty).map(AwbcRuntimeType::shape);
         let (Some(Shape::Need(source)), Some(Shape::Need(result))) = (shape(source), shape(output))
         else {
             return false;
@@ -297,26 +297,18 @@ impl AwbcProgram {
             AwbcRuntimeTypeShape::Bool => Ok(RuntimeCheckedType::Bool),
             AwbcRuntimeTypeShape::Int(kind) => Ok(RuntimeCheckedType::Signed((*kind).into())),
             AwbcRuntimeTypeShape::UInt(kind) => Ok(RuntimeCheckedType::Unsigned((*kind).into())),
-            AwbcRuntimeTypeShape::F32 => Ok(RuntimeCheckedType::F32),
-            AwbcRuntimeTypeShape::F64 => Ok(RuntimeCheckedType::F64),
+            AwbcRuntimeTypeShape::Float(format) => Ok(RuntimeCheckedType::Float(*format)),
             AwbcRuntimeTypeShape::String => Ok(RuntimeCheckedType::String),
             AwbcRuntimeTypeShape::Color => Ok(RuntimeCheckedType::Color),
             AwbcRuntimeTypeShape::Char => Ok(RuntimeCheckedType::Char),
             AwbcRuntimeTypeShape::Duration => Ok(RuntimeCheckedType::Duration),
             AwbcRuntimeTypeShape::Progress => Ok(RuntimeCheckedType::Progress),
-            shape @ (AwbcRuntimeTypeShape::MatrixF32
-            | AwbcRuntimeTypeShape::MatrixF64
-            | AwbcRuntimeTypeShape::TensorF32
-            | AwbcRuntimeTypeShape::TensorF64) => Ok(RuntimeCheckedType::DenseNumeric(
-                shape
-                    .dense_numeric_type()
-                    .expect("matched dense type family"),
-            )),
+            AwbcRuntimeTypeShape::DenseNumeric(ty) => Ok(RuntimeCheckedType::DenseNumeric(*ty)),
             AwbcRuntimeTypeShape::EntityRef(reference) => Ok(RuntimeCheckedType::EntityReference(
                 reference.as_ref().try_map(|child| {
                     self.runtime_types
                         .get(child.index())
-                        .map(|row| row.semantic_identity())
+                        .map(AwbcRuntimeType::semantic_identity)
                         .ok_or(AwbcTypeProjectionError::RuntimeTypeOutOfBounds { index: child.0 })
                 })?,
             )),

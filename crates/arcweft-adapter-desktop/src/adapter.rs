@@ -1,16 +1,16 @@
-use crate::codec::{decode_request, outcome};
+use crate::codec::{DesktopRequestError, decode_request, outcome};
 use crate::manifest::{
     DESKTOP_CAPABILITIES_CALL, DESKTOP_EXTERNAL_CONTROL_CALL, DESKTOP_EXTERNAL_OBSERVE_CALL,
     DESKTOP_FILES_READ_CALL, DESKTOP_FILES_WRITE_CALL, DESKTOP_GLOBAL_POINTER_CONTROL_CALL,
     DESKTOP_GLOBAL_POINTER_OBSERVE_CALL, DESKTOP_KNOWN_READ_CALL, DESKTOP_KNOWN_WRITE_CALL,
-    desktop_external_control_manifest, desktop_external_observe_manifest,
-    desktop_files_read_manifest, desktop_files_write_manifest,
+    OWNED_CALLS, OwnedOperation, desktop_external_control_manifest,
+    desktop_external_observe_manifest, desktop_files_read_manifest, desktop_files_write_manifest,
     desktop_known_directory_read_manifest, desktop_known_directory_write_manifest,
     desktop_owned_window_manifest, desktop_platform_manifest,
     desktop_pointer_global_control_manifest, desktop_pointer_global_observe_manifest,
 };
 use arcweft_adapter_context::manifest::AdapterManifest;
-use arcweft_core::task::{BoundTaskOutcome, BoundTaskSpec, HostTaskRequest, TaskSpec};
+use arcweft_core::task::{BoundTaskOutcome, BoundTaskSpec, HostTaskRequest};
 use arcweft_desktop_contract::{
     DesktopRequest, ExternalWindowRequest, FileDialogMode, GlobalPointerRequest, GrantAccess,
     UserFileRequest,
@@ -39,6 +39,21 @@ enum RequestDomain {
     GlobalPointerControl,
     ExternalObserve,
     ExternalControl,
+}
+
+impl From<OwnedOperation> for RequestDomain {
+    fn from(operation: OwnedOperation) -> Self {
+        match operation {
+            OwnedOperation::SetTitle
+            | OwnedOperation::SetBounds
+            | OwnedOperation::SetMode
+            | OwnedOperation::RequestFocus
+            | OwnedOperation::RequestClose => Self::OwnedWindow,
+            OwnedOperation::SetIcon | OwnedOperation::SetVisible | OwnedOperation::SetPosition => {
+                Self::OwnedCursor
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -111,25 +126,6 @@ impl<B: DesktopBackend> DesktopArcweftAdapter<B> {
         }
     }
 
-    fn validate_domain(&self, task: &TaskSpec, request: &DesktopRequest) -> Result<(), String> {
-        let call = task
-            .request
-            .as_host()
-            .ok_or("desktop adapter expected a host request")?
-            .host_call_id();
-        let expected = self
-            .domains
-            .get(&call)
-            .ok_or_else(|| format!("adapter does not own host call `{call}`"))?;
-        if request_matches(*expected, request) {
-            Ok(())
-        } else {
-            Err(format!(
-                "desktop request domain does not match host call `{call}`"
-            ))
-        }
-    }
-
     fn pending(&self) -> MutexGuard<'_, BTreeMap<DesktopTaskId, PendingTask>> {
         self.pending
             .lock()
@@ -159,21 +155,23 @@ impl<B: DesktopBackend> HostAdapter for DesktopArcweftAdapter<B> {
     ) -> Option<HostTaskSubmission> {
         let task = bound.spec();
         let outcome_contract = bound.outcome();
-        if !self
-            .domains
-            .contains_key(&task.request.as_host()?.host_call_id())
-        {
-            return None;
-        }
-        let request = match decode_request(task).and_then(|request| {
-            self.validate_domain(task, &request)?;
-            Ok(request)
+        let host = task.request.as_host()?;
+        let call = host.host_call_id();
+        let domain = self.domains.get(&call)?;
+        let request = match decode_request(host, &self.manifest).and_then(|request| {
+            if request_matches(*domain, &request) {
+                Ok(request)
+            } else {
+                Err(DesktopRequestError::Domain { call })
+            }
         }) {
             Ok(request) => request,
             Err(error) => {
                 return Some(HostTaskSubmission::Completed(
                     arcweft_host_adapter::HostTaskOutcome {
-                        completion: arcweft_host_adapter::HostTaskCompletion::Failed(error),
+                        completion: arcweft_host_adapter::HostTaskCompletion::Failed(
+                            error.to_string(),
+                        ),
                         metrics: arcweft_host_adapter::HostTaskMetrics::default(),
                     },
                 ));
@@ -254,19 +252,6 @@ pub struct DesktopAdapterSet<B: DesktopBackend> {
 impl<B: DesktopBackend> DesktopAdapterSet<B> {
     pub fn bind_current_thread(backend: B) -> Self {
         let coordinator = Arc::new(DesktopCoordinator::bind_current_thread(backend));
-        let owned_window_manifest = desktop_owned_window_manifest();
-        let owned_window_domains = owned_window_manifest
-            .host_calls()
-            .iter()
-            .map(|call| {
-                let domain = if call.id().starts_with("desktop.cursor.") {
-                    RequestDomain::OwnedCursor
-                } else {
-                    RequestDomain::OwnedWindow
-                };
-                (call.id().to_owned(), domain)
-            })
-            .collect::<Vec<_>>();
         let adapters = vec![
             DesktopArcweftAdapter::new(
                 desktop_platform_manifest(),
@@ -275,8 +260,10 @@ impl<B: DesktopBackend> DesktopAdapterSet<B> {
                 true,
             ),
             DesktopArcweftAdapter::new(
-                owned_window_manifest,
-                owned_window_domains,
+                desktop_owned_window_manifest(),
+                OWNED_CALLS
+                    .iter()
+                    .map(|&(id, op)| (id, RequestDomain::from(op))),
                 coordinator.clone(),
                 false,
             ),

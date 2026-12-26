@@ -2,7 +2,7 @@
 
 use super::super::{RuntimePlanSourceConstruction, expression::RuntimeExpressionSourceHandles};
 use super::cursor::{Cursor, Kind};
-use super::{Counts, Error, PreparedRuntimeEvaluatedEffectSource, charge};
+use super::{Counts, Error, PreparedRuntimeEvaluatedEffectSource};
 use crate::effect::{RuntimeDropPolicyKind, RuntimeRegistryDropTarget};
 use crate::entry::schema::value_encoding::ValueResourceAdmission;
 use crate::plan::{
@@ -21,7 +21,7 @@ impl PreparedRuntimeEvaluatedEffectSource<'_> {
         source.meter.status()?;
         let result = (|| {
             handles.validate(source, self.limits.expression)?;
-            charge(&mut source.meter, self.bytes.len())?;
+            source.meter.charge_source_passes(self.bytes.len(), 3)?;
             let mut cursor = Cursor::new(self.bytes);
             let row = cursor.row()?;
             cursor.finish()?;

@@ -22,7 +22,7 @@ use crate::runtime_id::{
 };
 use crate::scope::RuntimeScopeIdentity;
 use crate::stream::StreamRuntimeId;
-use crate::task::{NeedId, NeedProducerTaskPlan, TaskId};
+use crate::task::NeedProducerTaskPlan;
 use crate::value::{
     RuntimeAgentCompareOp, RuntimeAgentField, RuntimeBinaryOp, RuntimeCallArgumentMode,
     RuntimeCallTarget, RuntimeEntityReference, RuntimeEntityReferenceField, RuntimeFmtParameterId,
@@ -447,7 +447,7 @@ pub enum RuntimeFlowOpSeed {
         pattern: RuntimePatternSeed,
         expr: RuntimeExprSeed,
     },
-    StandardMap(super::super::RuntimeStandardMapControlSeed),
+    StandardTransform(super::super::RuntimeTransformControlSeed),
     /// Evaluates one source-ordered `fmt` operand in an inline failure
     /// boundary, then records its admitted value or recoverable failure.
     FormatOperandAttempt {
@@ -483,6 +483,7 @@ pub enum RuntimeFlowOpSeed {
     Choice {
         id: Option<String>,
         options: Vec<RuntimeChoiceOptionSeed>,
+        selection: Option<RuntimeLocalSeedId>,
     },
     Await {
         binding: Option<RuntimePatternSeed>,
@@ -965,7 +966,7 @@ fn collect_control_flow_free_locals(
     locals: &mut Vec<RuntimeLocalSeedId>,
 ) -> bool {
     match op {
-        RuntimeFlowOpSeed::StandardMap(control) => {
+        RuntimeFlowOpSeed::StandardTransform(control) => {
             push_free_local(control.source(), bound, locals);
             push_free_local(control.mapping(), bound, locals);
             collect_flow_ops_free_locals(control.mapping_body(), bound, locals);
@@ -1088,12 +1089,18 @@ fn collect_terminal_or_effect_free_locals(
         | RuntimeFlowOpSeed::EnterScope { .. }
         | RuntimeFlowOpSeed::ExitScope
         | RuntimeFlowOpSeed::Noop => {}
-        RuntimeFlowOpSeed::Choice { options, .. } => {
+        RuntimeFlowOpSeed::Choice {
+            options, selection, ..
+        } => {
             for option in options {
+                for local in option.conditions.operands() {
+                    push_free_local(local, bound, locals);
+                }
                 for effect in &option.effects {
                     effect.collect_free_locals(bound, locals);
                 }
             }
+            bound.extend(selection.iter().cloned());
         }
         RuntimeFlowOpSeed::Break { value, .. } => {
             if let Some(value) = value {
@@ -1126,7 +1133,7 @@ fn collect_terminal_or_effect_free_locals(
             effect.collect_free_locals(bound, locals);
         }
         RuntimeFlowOpSeed::Let { .. }
-        | RuntimeFlowOpSeed::StandardMap(_)
+        | RuntimeFlowOpSeed::StandardTransform(_)
         | RuntimeFlowOpSeed::FormatOperandAttempt { .. }
         | RuntimeFlowOpSeed::LetElse { .. }
         | RuntimeFlowOpSeed::Assign { .. }
@@ -1306,7 +1313,8 @@ pub struct RuntimeAwaitPendingObserverSeed {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeChoiceOptionSeed {
-    pub id: Option<String>,
+    pub conditions: crate::plan::ChoiceConditions<RuntimeLocalSeedId>,
+    pub id: arcweft_id::PublicId,
     pub label: String,
     pub target: Option<FlowRuntimeId>,
     pub out: Option<crate::line_task::LineOutRequest>,
@@ -1416,16 +1424,6 @@ impl RuntimeEvaluatedEffectSeed {
         self.visit_argument_exprs(|expression| {
             expression.collect_free_locals(bound, locals);
         });
-    }
-}
-
-fn collect_expr_refs_free_locals(
-    expressions: &[&RuntimeExprSeed],
-    bound: &[RuntimeLocalSeedId],
-    locals: &mut Vec<RuntimeLocalSeedId>,
-) {
-    for expression in expressions {
-        expression.collect_free_locals(bound, locals);
     }
 }
 

@@ -63,7 +63,7 @@ impl RuntimeFunctionDefinitionIdentity {
                 };
                 hash.update(&[5, exit]);
             }
-            RuntimeGeneratedFunctionRole::StandardMapContinuation => {
+            RuntimeGeneratedFunctionRole::StandardTransformContinuation => {
                 hash.update(&[6]);
             }
             RuntimeGeneratedFunctionRole::TaskBody => {
@@ -91,7 +91,7 @@ impl RuntimeFunctionDefinitionIdentity {
 /// Closed semantic purposes of generated executable functions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeGeneratedFunctionRole {
-    StandardMapContinuation,
+    StandardTransformContinuation,
     TaskRequest,
     TaskBody,
     FanoutWorker,

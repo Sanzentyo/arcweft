@@ -1,3 +1,5 @@
+pub(super) mod trace;
+
 use super::{
     AGENT_DEBUG_RUNTIME_STALE_AFTER_MILLIS, AGENT_DEBUG_RUNTIME_STALE_REASON, ActionResult,
     AgentAction, AgentControllerRunConfig, AgentControllerRunReport, AgentHostResponse,
@@ -5,10 +7,10 @@ use super::{
     AgentRunId, AgentRunner, AgentRunnerConfig, AgentScriptBuildOptions, AgentScriptCheckOptions,
     AgentScriptCommand, AgentScriptReplayOptions, AgentScriptRunOptions, AgentScriptSignalArg,
     AgentScriptStateArg, AgentScriptTraceOptions, AgentSession, AgentSessionInfo, AgentTraceKind,
-    AgentTraceRecord, AgentValue, ArcweftBundle, BTreeMap, BTreeSet, BundleKind, CaptureFormat,
+    AgentTraceRecord, AgentValue, ArcweftBundle, BTreeMap, BundleKind, CaptureFormat,
     CaptureRequest, CaptureResult, DebugEvent, DebugEventKind, DebugEventSink, DebugScriptRun,
     DebugScriptRunFinish, DebugScriptRunOutcome, DebugSession, DebugSessionStatus, DebugStore,
-    DisabledRagService, EntityKind, EntitySymbol, ExitCode, Infallible, NativeAdapterRegistrar,
+    DisabledRagService, EntitySymbol, ExitCode, Infallible, NativeAdapterRegistrar,
     ObservationEnvelope, ObserveRequest, Path, PathBuf, ProjectSemanticIndex, RequiredEntity,
     RuntimeAgentCapability, RuntimeAgentPolicy, SemaPublicId, SessionId, StableHash, SystemTime,
     TypeKind, UNIX_EPOCH, agent, agent_project, fs, print_json,
@@ -21,9 +23,7 @@ use arcweft_compiler::{
     },
 };
 use arcweft_lang_hir::symbol::{CallablePackageId, ProjectSymbolWorldId};
-use arcweft_lang_sema::{
-    env::TypeCheckEnv, project_index::ProjectEntityId, registration::ProjectRegistrationFacts,
-};
+use arcweft_lang_sema::{env::TypeCheckEnv, registration::ProjectRegistrationFacts};
 use arcweft_lang_syntax::{
     ast::module_path::CanonicalModulePath, incremental::SyntaxDatabase, parser::ParseOptions,
 };
@@ -31,9 +31,14 @@ use arcweft_manifest_model::{BuildSpec, PackageId, PackageSpec, PackageVersion};
 use arcweft_project::sources::{ProjectSourceFile, ProjectSources};
 use arcweft_source::{SourceDocument, SourceDocumentId, SourceName, identity::SourceSnapshotId};
 use arcweft_tooling::runtime_diagnostic::{
-    project_persisted_assertion_failure, project_runtime_assertion_fault,
+    RuntimeAssertionDiagnostic, project_persisted_assertion_failure,
+    project_runtime_assertion_fault,
 };
 use std::sync::Arc;
+use trace::{AgentScriptTraceReport, ValidatedScriptTrace};
+
+#[cfg(feature = "native-capture")]
+use arcweft_lang_sema::{project_index::ProjectEntityId, types::EntityKind};
 
 #[cfg(feature = "native-capture")]
 use super::{load_and_check_selection, native, resolve_source_selection};
@@ -51,12 +56,79 @@ pub(super) fn agent_script_command(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentScriptError {
+    #[error("failed to read {path}: {source}", path = .path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Entry(#[from] arcweft_id::IdError),
+    #[error(transparent)]
+    DocumentId(#[from] arcweft_source::SourceDocumentIdError),
+    #[error(transparent)]
+    Document(#[from] arcweft_source::SourceDocumentError),
+    #[error(transparent)]
+    Database(#[from] arcweft_lang_syntax::incremental::SyntaxDatabaseCreateError),
+    #[error(transparent)]
+    Syntax(#[from] arcweft_lang_syntax::incremental::ParseFailure),
+    #[error(transparent)]
+    Sources(#[from] arcweft_project::sources::ProjectSourcesError),
+    #[error(transparent)]
+    World(#[from] arcweft_lang_hir::symbol::ProjectSymbolWorldIdError),
+    #[error(transparent)]
+    Session(#[from] arcweft_lang_hir::identity::HirDatabaseCreateError),
+    #[error("{}", project_compile_message(.0))]
+    Project(#[source] Box<ProjectCompileError>),
+    #[error(transparent)]
+    Binding(#[from] arcweft_agent_protocol::ids::IdentifierError),
+    #[error(transparent)]
+    Bundle(Box<arcweft_compiler::error::CompileAgentError>),
+    #[error("{0}")]
+    Input(String),
+}
+
+impl From<String> for AgentScriptError {
+    fn from(message: String) -> Self {
+        Self::Input(message)
+    }
+}
+
+/// Keeps the compiler cause alive until the command emits human or structured output.
+#[derive(Default)]
+struct AgentScriptFailure(Option<AgentScriptError>);
+
+impl serde::Serialize for AgentScriptFailure {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("error", &self.0.as_ref().map(ToString::to_string))?;
+        if let Some(AgentScriptError::Project(error)) = &self.0 {
+            map.serialize_entry(
+                "failure",
+                &arcweft_compiler::project::ProjectCompileFailureReport::from(error.as_ref()),
+            )?;
+        }
+        map.end()
+    }
+}
+
+fn agent_script_source(path: &Path) -> Result<String, AgentScriptError> {
+    fs::read_to_string(path).map_err(|source| AgentScriptError::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 #[derive(serde::Serialize)]
 pub(super) struct AgentScriptCheckReport {
     pub(super) path: String,
     pub(super) ok: bool,
     pub(super) agent_entries: usize,
-    pub(super) error: Option<String>,
+    #[serde(flatten)]
+    problem: AgentScriptFailure,
 }
 
 #[derive(serde::Serialize)]
@@ -70,12 +142,14 @@ pub(super) struct AgentScriptBuildReport {
     pub(super) bundle_kind: Option<String>,
     pub(super) bytecode_instructions: usize,
     pub(super) bytes: usize,
-    pub(super) error: Option<String>,
+    #[serde(flatten)]
+    problem: AgentScriptFailure,
 }
 
 #[derive(Clone)]
 enum AgentScriptRegistrationTarget {
     Standalone(Arc<TypeCheckEnv>),
+    #[cfg(feature = "native-capture")]
     Native(Arc<ProjectCompilationContext>),
 }
 
@@ -92,71 +166,57 @@ pub(super) struct CompiledAgentScriptSource {
     semantic_index: ProjectSemanticIndex,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Agent script compilation publishes one atomic typed project and artifact transaction"
-)]
+const AGENT_SCRIPT_PACKAGE: &str = "org.arcweft.tool.agent-script";
+
+fn agent_script_project(document: Arc<SourceDocument>) -> Result<ProjectSources, AgentScriptError> {
+    Ok(ProjectSources::new(
+        PathBuf::from("arcw.toml"),
+        PathBuf::new(),
+        PackageSpec {
+            id: PackageId::new(AGENT_SCRIPT_PACKAGE).expect("static Agent package id"),
+            version: PackageVersion::new("0.0.0").expect("static Agent package version"),
+        },
+        BuildSpec::default(),
+        Arc::new(SourceDocument::try_new(
+            SourceDocumentId::try_new("arcweft-agent-script://manifest")?,
+            SourceName::Memory,
+            "",
+        )?),
+        [ProjectSourceFile::new(
+            CanonicalModulePath::crate_root(),
+            PathBuf::from("src/controller.arcw"),
+            document,
+            [],
+        )],
+    )?)
+}
+
 pub(super) fn compile_agent_script_source(
     source_name: &Path,
     source: String,
     selected_entry: &str,
     target: &AgentScriptCompileTarget,
-) -> Result<CompiledAgentScriptSource, String> {
-    const PACKAGE_NAME: &str = "org.arcweft.tool.agent-script";
-
-    let selected_entry =
-        SemaPublicId::try_new(selected_entry.to_owned()).map_err(|error| error.to_string())?;
-    let source_path = PathBuf::from("src/controller.arcw");
+) -> Result<CompiledAgentScriptSource, AgentScriptError> {
+    let selected_entry = SemaPublicId::try_new(selected_entry.to_owned())?;
     let source_key = blake3::hash(source_name.to_string_lossy().as_bytes()).to_hex();
-    let document = Arc::new(
-        SourceDocument::try_new(
-            SourceDocumentId::try_new(format!("arcweft-agent-script://{source_key}"))
-                .map_err(|error| error.to_string())?,
-            SourceName::path(source_name.display().to_string()),
-            source,
-        )
-        .map_err(|error| error.to_string())?,
-    );
-    let mut syntax = SyntaxDatabase::try_new().map_err(|error| error.to_string())?;
-    let parsed = syntax
-        .parse_initial(
-            SourceSnapshotId::initial(document.display_name().clone()),
-            Arc::clone(&document),
-            ParseOptions::default(),
-        )
-        .map_err(|error| error.to_string())?;
+    let document = Arc::new(SourceDocument::try_new(
+        SourceDocumentId::try_new(format!("arcweft-agent-script://{source_key}"))?,
+        SourceName::path(source_name.display().to_string()),
+        source,
+    )?);
+    let mut syntax = SyntaxDatabase::try_new()?;
+    let parsed = syntax.parse_initial(
+        SourceSnapshotId::initial(document.display_name().clone()),
+        Arc::clone(&document),
+        ParseOptions::default(),
+    )?;
     let parsed_sources = BTreeMap::from([(CanonicalModulePath::crate_root(), parsed)]);
-    let project = ProjectSources::new(
-        PathBuf::from("arcw.toml"),
-        PathBuf::new(),
-        PackageSpec {
-            id: PackageId::new(PACKAGE_NAME).map_err(|error| error.to_string())?,
-            version: PackageVersion::new("0.0.0").map_err(|error| error.to_string())?,
-        },
-        BuildSpec::default(),
-        Arc::new(
-            SourceDocument::try_new(
-                SourceDocumentId::try_new("arcweft-agent-script://manifest")
-                    .map_err(|error| error.to_string())?,
-                SourceName::Memory,
-                "",
-            )
-            .map_err(|error| error.to_string())?,
-        ),
-        [ProjectSourceFile::new(
-            CanonicalModulePath::crate_root(),
-            source_path,
-            Arc::clone(&document),
-            [],
-        )],
-    )
-    .map_err(|error| error.to_string())?;
+    let project = agent_script_project(Arc::clone(&document))?;
     let world = ProjectSymbolWorldId::try_new(
-        CallablePackageId::try_new(PACKAGE_NAME).map_err(|error| error.to_string())?,
+        CallablePackageId::try_new(AGENT_SCRIPT_PACKAGE).expect("static Agent package id"),
         document.identity().id().clone(),
         format!("agent-script:{}", selected_entry.as_str()),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let entry =
         ProjectEntrySelection::new(selected_entry.clone(), ProjectEntrySelectionKind::Agent);
     let context = match &target.registration {
@@ -168,7 +228,7 @@ pub(super) fn compile_agent_script_source(
                 Vec::new(),
                 Vec::new(),
             )
-            .map_err(agent_registration_message)?;
+            .map_err(ProjectCompileError::from)?;
             ProjectCompilationContext::new(
                 Arc::clone(base),
                 Arc::new(facts),
@@ -177,22 +237,21 @@ pub(super) fn compile_agent_script_source(
                 Some(entry),
             )
         }
+        #[cfg(feature = "native-capture")]
         AgentScriptRegistrationTarget::Native(source) => source
             .try_for_source_project(world, Arc::clone(&document), entry)
-            .map_err(agent_registration_message)?,
+            .map_err(ProjectCompileError::from)?,
     };
     let context = context
         .try_with_project_entities(&target.target_catalogs)
-        .map_err(agent_registration_message)?;
-    let mut compilation_session =
-        ProjectCompilationSession::try_new().map_err(|error| error.to_string())?;
+        .map_err(ProjectCompileError::from)?;
+    let mut compilation_session = ProjectCompilationSession::try_new()?;
     let compiled = compile_project(
         &mut compilation_session,
         &project,
         &parsed_sources,
         &context,
-    )
-    .map_err(|error| project_compile_message(&error))?;
+    )?;
     let semantic_index = target.target_entities.iter().cloned().fold(
         compiled.analysis_lease().semantic_index().as_ref().clone(),
         ProjectSemanticIndex::with_entity,
@@ -206,7 +265,6 @@ pub(super) fn compile_agent_script_source(
             target_triple: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             target_features: Vec::new(),
             profile: "agent-script".to_owned(),
-            selected_entries: vec![selected_entry.as_str().to_owned()],
         },
     );
     let runtime_plan_artifact_key = runtime_plan_artifact_key(&snapshot, &compiled);
@@ -218,32 +276,24 @@ pub(super) fn compile_agent_script_source(
         &compiled,
         &selected_entry,
         compiled.analysis_lease().semantic_index(),
-        agent_project::agent_project_binding(target_program_hash, &target.target_entities)
-            .map_err(|error| error.to_string())?,
+        agent_project::agent_project_binding(target_program_hash, &target.target_entities)?,
         runtime_plan_artifact_key,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| AgentScriptError::Bundle(Box::new(error)))?;
     Ok(CompiledAgentScriptSource {
         artifact,
         semantic_index,
     })
 }
 
-fn agent_registration_message(
-    report: arcweft_lang_sema::registration::CharacterRegistrationReport,
-) -> String {
-    report
-        .diagnostics()
-        .iter()
-        .map(|diagnostic| diagnostic.diagnostic().message().to_owned())
-        .collect::<Vec<_>>()
-        .join("; ")
+impl From<ProjectCompileError> for AgentScriptError {
+    fn from(error: ProjectCompileError) -> Self {
+        Self::Project(Box::new(error))
+    }
 }
-fn project_compile_message(error: &ProjectCompileError) -> String {
-    let stage = error
-        .diagnostics()
-        .first()
-        .map_or(error.stage(), |diagnostic| diagnostic.stage().as_str());
+
+pub(super) fn project_compile_message(error: &ProjectCompileError) -> String {
+    let stage = error.stage();
     let details = error
         .diagnostics()
         .iter()
@@ -287,7 +337,7 @@ pub(super) fn agent_script_build_command(
             bundle_kind: None,
             bytecode_instructions: 0,
             bytes: 0,
-            error: Some(error),
+            problem: AgentScriptFailure(Some(error)),
         });
     if options.json {
         print_json(&report)?;
@@ -296,7 +346,7 @@ pub(super) fn agent_script_build_command(
             "{}: wrote {} ({} bytecode instruction(s))",
             report.path, report.output, report.bytecode_instructions
         );
-    } else if let Some(error) = &report.error {
+    } else if let Some(error) = &report.problem.0 {
         eprintln!("{}: {error}", report.path);
     }
     if report.ok {
@@ -308,9 +358,8 @@ pub(super) fn agent_script_build_command(
 
 pub(super) fn agent_script_build_report(
     options: &AgentScriptBuildOptions,
-) -> Result<AgentScriptBuildReport, String> {
-    let source = fs::read_to_string(&options.path)
-        .map_err(|error| format!("failed to read {}: {error}", options.path.display()))?;
+) -> Result<AgentScriptBuildReport, AgentScriptError> {
+    let source = agent_script_source(&options.path)?;
     let target = agent_script_standalone_compile_target(&options.signals)?;
     let compiled =
         compile_agent_script_source(&options.path, source, &options.controller_entry, &target)?;
@@ -331,11 +380,10 @@ pub(super) fn agent_script_build_report(
         bytecode_instructions: compiled
             .artifact
             .bundle
-            .manifest
-            .runtime
+            .runtime_summary()
             .bytecode_instructions,
         bytes: bytes.len(),
-        error: None,
+        problem: AgentScriptFailure::default(),
     })
 }
 
@@ -457,32 +505,15 @@ pub(super) fn agent_script_check_command(
         );
         return Err(ExitCode::from(2));
     }
-    let source = fs::read_to_string(&options.path).map_err(|error| {
-        eprintln!("error: failed to read {}: {error}", options.path.display());
-        ExitCode::FAILURE
-    })?;
-    let target = agent_script_standalone_compile_target(&[]).map_err(|error| {
-        eprintln!("error: {error}");
-        ExitCode::FAILURE
-    })?;
-    let report = match compile_agent_script_source(
-        &options.path,
-        source,
-        &options.controller_entry,
-        &target,
-    ) {
-        Ok(_) => AgentScriptCheckReport {
-            path: options.path.display().to_string(),
-            ok: true,
-            agent_entries: 1,
-            error: None,
-        },
-        Err(error) => AgentScriptCheckReport {
-            path: options.path.display().to_string(),
-            ok: false,
-            agent_entries: 0,
-            error: Some(error.clone()),
-        },
+    let result = agent_script_source(&options.path).and_then(|source| {
+        let target = agent_script_standalone_compile_target(&[])?;
+        compile_agent_script_source(&options.path, source, &options.controller_entry, &target)
+    });
+    let report = AgentScriptCheckReport {
+        path: options.path.display().to_string(),
+        ok: result.is_ok(),
+        agent_entries: usize::from(result.is_ok()),
+        problem: AgentScriptFailure(result.err()),
     };
     if options.json {
         print_json(&report)?;
@@ -491,7 +522,7 @@ pub(super) fn agent_script_check_command(
             "{}: ok ({} selected Agent entry)",
             report.path, report.agent_entries
         );
-    } else if let Some(error) = &report.error {
+    } else if let Some(error) = &report.problem.0 {
         eprintln!("{}: {error}", report.path);
     }
     if report.ok {
@@ -510,6 +541,8 @@ pub(super) struct AgentScriptRunReport {
     pub(super) host_calls: usize,
     pub(super) events_emitted: u64,
     pub(super) final_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) return_value: Option<String>,
     pub(super) trace_path: Option<String>,
     pub(super) trace_records: usize,
     pub(super) blob_dir: Option<String>,
@@ -517,15 +550,9 @@ pub(super) struct AgentScriptRunReport {
     pub(super) blobs_written: usize,
     pub(super) blob_bytes: u64,
     pub(super) responses: Vec<AgentHostResponse>,
-    pub(super) assertion_diagnostics: Vec<AgentScriptRuntimeDiagnostic>,
-    pub(super) error: Option<String>,
-}
-
-#[derive(serde::Serialize)]
-pub(super) struct AgentScriptRuntimeDiagnostic {
-    pub(super) code: &'static str,
-    pub(super) message: String,
-    pub(super) identity: &'static str,
+    pub(super) assertion_diagnostics: Vec<RuntimeAssertionDiagnostic>,
+    #[serde(flatten)]
+    problem: AgentScriptFailure,
 }
 
 pub(in crate::app) struct AgentScriptRunInput {
@@ -549,24 +576,6 @@ pub(super) struct AgentScriptDebugRunFinishContext<'a> {
     pub(super) base_sequence: u64,
 }
 
-#[derive(serde::Serialize)]
-pub(super) struct AgentScriptTraceReport {
-    pub(super) path: String,
-    pub(super) ok: bool,
-    pub(super) records: usize,
-    pub(super) run_id: Option<String>,
-    pub(super) sessions: Vec<String>,
-    pub(super) first_sequence: Option<u64>,
-    pub(super) last_sequence: Option<u64>,
-    pub(super) started: bool,
-    pub(super) finished: bool,
-    pub(super) blob_refs: usize,
-    pub(super) blobs_validated: usize,
-    pub(super) blob_bytes: u64,
-    pub(super) kinds: BTreeMap<String, usize>,
-    pub(super) error: Option<String>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgentBlobWriteReport {
     pub(super) dir: Option<String>,
@@ -578,12 +587,6 @@ pub(super) struct AgentBlobWriteReport {
 pub(super) struct AgentCaptureBlob {
     pub(super) content_hash: String,
     pub(super) bytes: Vec<u8>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct AgentTraceBlobValidation {
-    pub(super) count: usize,
-    pub(super) bytes: u64,
 }
 
 #[derive(serde::Serialize)]
@@ -615,11 +618,11 @@ pub(super) struct AgentScriptReplayMismatch {
     pub(super) expected: Option<AgentScriptReplayEvent>,
 }
 
-pub(super) fn agent_script_run_command(
+pub(super) fn agent_script_run_report(
     options: &AgentScriptRunOptions,
     adapter_registrars: &[NativeAdapterRegistrar],
-) -> Result<(), ExitCode> {
-    let report = match agent_script_run_input(options) {
+) -> Result<AgentScriptRunReport, ExitCode> {
+    Ok(match agent_script_run_input(options) {
         Ok(input) => agent_script_run_bundle(options, &input, adapter_registrars)?,
         Err(error) => AgentScriptRunReport {
             path: options.path.display().to_string(),
@@ -629,6 +632,7 @@ pub(super) fn agent_script_run_command(
             host_calls: 0,
             events_emitted: 0,
             final_status: None,
+            return_value: None,
             trace_path: None,
             trace_records: 0,
             blob_dir: options
@@ -643,9 +647,16 @@ pub(super) fn agent_script_run_command(
             blob_bytes: 0,
             responses: Vec::new(),
             assertion_diagnostics: Vec::new(),
-            error: Some(error),
+            problem: AgentScriptFailure(Some(error)),
         },
-    };
+    })
+}
+
+pub(super) fn agent_script_run_command(
+    options: &AgentScriptRunOptions,
+    adapter_registrars: &[NativeAdapterRegistrar],
+) -> Result<(), ExitCode> {
+    let report = agent_script_run_report(options, adapter_registrars)?;
     if options.json {
         print_json(&report)?;
     } else if report.ok {
@@ -654,9 +665,9 @@ pub(super) fn agent_script_run_command(
             report.path, report.steps, report.host_calls
         );
         for diagnostic in &report.assertion_diagnostics {
-            eprintln!("error[{}]: {}", diagnostic.code, diagnostic.message);
+            eprintln!("error[{}]: {}", diagnostic.code(), diagnostic.message());
         }
-    } else if let Some(error) = &report.error {
+    } else if let Some(error) = &report.problem.0 {
         eprintln!("{}: {error}", report.path);
     }
     if report.ok {
@@ -668,24 +679,23 @@ pub(super) fn agent_script_run_command(
 
 pub(super) fn agent_script_run_input(
     options: &AgentScriptRunOptions,
-) -> Result<AgentScriptRunInput, String> {
+) -> Result<AgentScriptRunInput, AgentScriptError> {
     if is_awfagent_path(&options.path) {
         return agent_script_run_source_input(options);
     }
     if is_awfb_path(&options.path) {
-        return agent_script_run_bundle_input(options);
+        return agent_script_run_bundle_input(options).map_err(Into::into);
     }
-    Err(format!(
+    Err(AgentScriptError::Input(format!(
         "{} is not an .awfagent source file or .awfb Agent bundle",
         options.path.display()
-    ))
+    )))
 }
 
 pub(super) fn agent_script_run_source_input(
     options: &AgentScriptRunOptions,
-) -> Result<AgentScriptRunInput, String> {
-    let source = fs::read_to_string(&options.path)
-        .map_err(|error| format!("failed to read {}: {error}", options.path.display()))?;
+) -> Result<AgentScriptRunInput, AgentScriptError> {
+    let source = agent_script_source(&options.path)?;
     let target = agent_script_compile_target(options)?;
     let compiled =
         compile_agent_script_source(&options.path, source, &options.controller_entry, &target)?;
@@ -869,11 +879,15 @@ pub(super) fn agent_script_run_report_from_result(
     debug_events: &[DebugEvent],
     blob_result: Result<AgentBlobWriteReport, String>,
 ) -> Result<AgentScriptRunReport, String> {
-    let trace_records = agent_trace_records(run_id, &agent_cli_session_id(), debug_events);
+    let trace_count = debug_events.len() + 2;
     let trace_result = options
         .trace_out
         .as_ref()
-        .map(|path| write_agent_trace(path, &trace_records).map(|()| path.display().to_string()))
+        .map(|path| {
+            let records = agent_trace_records(run_id, &agent_cli_session_id(), debug_events)?;
+            write_agent_trace(path, &records)?;
+            Ok::<_, String>(path.display().to_string())
+        })
         .transpose();
     let mut report = match (run_result, trace_result, blob_result) {
         (Ok(run), Ok(trace_path), Ok(blob_report)) => agent_script_run_success_report(
@@ -881,7 +895,7 @@ pub(super) fn agent_script_run_report_from_result(
             input.agent_entries,
             run,
             trace_path,
-            trace_records.len(),
+            trace_count,
             blob_report,
             input.execution_diagnostics.as_deref(),
         )?,
@@ -889,7 +903,7 @@ pub(super) fn agent_script_run_report_from_result(
             &input.path,
             input.agent_entries,
             trace_path,
-            trace_records.len(),
+            trace_count,
             blob_report,
             error.to_string(),
         ),
@@ -900,7 +914,7 @@ pub(super) fn agent_script_run_report_from_result(
                 .trace_out
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            trace_records.len(),
+            trace_count,
             blob_result.unwrap_or_default(),
             error,
         ),
@@ -911,7 +925,7 @@ pub(super) fn agent_script_run_report_from_result(
                 .trace_out
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            trace_records.len(),
+            trace_count,
             AgentBlobWriteReport::default(),
             error,
         ),
@@ -1164,9 +1178,10 @@ pub(super) fn agent_script_finish_debug_run(
         serde_json::json!(report.trace_records),
     );
     let error = report
-        .error
+        .problem
+        .0
         .as_ref()
-        .map(|message| serde_json::json!({ "message": message }));
+        .map(|error| serde_json::json!({ "message": error.to_string() }));
     store
         .finish_script_run(
             context.run_id,
@@ -1331,15 +1346,7 @@ pub(super) fn agent_script_run_success_report(
             } else {
                 project_persisted_assertion_failure(failure, None)
             };
-            Ok(AgentScriptRuntimeDiagnostic {
-                code: diagnostic.code(),
-                message: diagnostic.message().to_owned(),
-                identity: if execution_diagnostics.is_some() {
-                    "session"
-                } else {
-                    "persisted_only"
-                },
-            })
+            Ok(diagnostic)
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(AgentScriptRunReport {
@@ -1347,9 +1354,10 @@ pub(super) fn agent_script_run_success_report(
         ok: true,
         agent_entries,
         steps: run.steps,
-        host_calls: run.host_calls,
+        host_calls: run.host_calls(),
         events_emitted: run.events_emitted,
-        final_status: run.final_status.map(|status| format!("{status:?}")),
+        final_status: Some(run.exit.status_label()),
+        return_value: run.exit.returned().map(str::to_owned),
         trace_path,
         trace_records,
         blob_dir: blob_report.dir,
@@ -1358,7 +1366,7 @@ pub(super) fn agent_script_run_success_report(
         blob_bytes: blob_report.bytes,
         responses: run.responses,
         assertion_diagnostics,
-        error: None,
+        problem: AgentScriptFailure::default(),
     })
 }
 
@@ -1378,6 +1386,7 @@ pub(super) fn agent_script_run_error_report(
         host_calls: 0,
         events_emitted: 0,
         final_status: None,
+        return_value: None,
         trace_path,
         trace_records,
         blob_dir: blob_report.dir,
@@ -1386,7 +1395,7 @@ pub(super) fn agent_script_run_error_report(
         blob_bytes: blob_report.bytes,
         responses: Vec::new(),
         assertion_diagnostics: Vec::new(),
-        error: Some(error),
+        problem: AgentScriptFailure(Some(AgentScriptError::Input(error))),
     }
 }
 
@@ -1407,7 +1416,8 @@ pub(super) fn write_agent_capture_blobs(
         bytes: 0,
     };
     for blob in blobs {
-        let path = agent_blob_path(blob_dir, &blob.content_hash)?;
+        let path = trace::blob_path(blob_dir, &blob.content_hash)
+            .ok_or_else(|| format!("invalid BLAKE3 capture digest: {}", blob.content_hash))?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
@@ -1426,24 +1436,6 @@ pub(super) fn write_agent_capture_blobs(
             .ok_or_else(|| "capture blob byte count overflowed u64".to_owned())?;
     }
     Ok(report)
-}
-
-pub(super) fn agent_blob_path(root: &Path, content_hash: &str) -> Result<PathBuf, String> {
-    let Some(hex) = content_hash.strip_prefix("blake3:") else {
-        return Err(format!(
-            "capture blob hash `{content_hash}` is not a blake3 content hash"
-        ));
-    };
-    if hex.is_empty()
-        || !hex
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
-        return Err(format!(
-            "capture blob hash `{content_hash}` has an invalid blake3 digest"
-        ));
-    }
-    Ok(root.join("blake3").join(hex))
 }
 
 pub(super) fn agent_script_replay_command(
@@ -1521,9 +1513,9 @@ pub(super) fn agent_script_replay_report(
 pub(super) fn read_and_validate_agent_trace_records(
     path: &Path,
 ) -> Result<Vec<AgentTraceRecord>, String> {
-    let records = read_agent_trace_records(path)?;
-    validate_agent_trace(path, &records, None)?;
-    Ok(records)
+    ValidatedScriptTrace::read(path, None)
+        .map(|trace| trace.records)
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn agent_trace_replay_sequence(
@@ -1574,26 +1566,11 @@ pub(super) fn agent_trace_replay_events_match(
 pub(super) fn agent_script_trace_command(
     options: &AgentScriptTraceOptions,
 ) -> Result<(), ExitCode> {
-    let report = read_agent_trace_records(&options.path)
-        .and_then(|records| {
-            validate_agent_trace(&options.path, &records, options.blob_dir.as_deref())
-        })
-        .unwrap_or_else(|error| AgentScriptTraceReport {
-            path: options.path.display().to_string(),
-            ok: false,
-            records: 0,
-            run_id: None,
-            sessions: Vec::new(),
-            first_sequence: None,
-            last_sequence: None,
-            started: false,
-            finished: false,
-            blob_refs: 0,
-            blobs_validated: 0,
-            blob_bytes: 0,
-            kinds: BTreeMap::new(),
-            error: Some(error),
-        });
+    let report = ValidatedScriptTrace::read(&options.path, options.blob_dir.as_deref())
+        .map_or_else(
+            |error| AgentScriptTraceReport::rejected(&options.path, error),
+            |trace| trace.report,
+        );
     if options.json {
         print_json(&report)?;
     } else if report.ok {
@@ -1611,223 +1588,6 @@ pub(super) fn agent_script_trace_command(
     } else {
         Err(ExitCode::FAILURE)
     }
-}
-
-pub(super) fn read_agent_trace_records(path: &Path) -> Result<Vec<AgentTraceRecord>, String> {
-    if !is_arcwx_path(path) {
-        return Err(format!(
-            "{} is not an .arcwx trace input path",
-            path.display()
-        ));
-    }
-    let bytes =
-        fs::read(path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("failed to decode {}: {error}", path.display()))
-}
-
-pub(super) fn validate_agent_trace(
-    path: &Path,
-    records: &[AgentTraceRecord],
-    blob_dir: Option<&Path>,
-) -> Result<AgentScriptTraceReport, String> {
-    let run_id = records
-        .first()
-        .map(|record| record.run_id.clone())
-        .ok_or_else(|| "trace must contain at least one record".to_owned())?;
-    let first_sequence = records.first().map(|record| record.sequence);
-    let last_sequence = records.last().map(|record| record.sequence);
-    let blob_validation = validate_agent_trace_records(records, &run_id, blob_dir)?;
-    Ok(AgentScriptTraceReport {
-        path: path.display().to_string(),
-        ok: true,
-        records: records.len(),
-        run_id: Some(run_id.as_str().to_owned()),
-        sessions: agent_trace_sessions(records),
-        first_sequence,
-        last_sequence,
-        started: records
-            .first()
-            .is_some_and(|record| record.kind == AgentTraceKind::RunStarted),
-        finished: records
-            .last()
-            .is_some_and(|record| record.kind == AgentTraceKind::RunFinished),
-        blob_refs: records.iter().map(|record| record.blob_refs.len()).sum(),
-        blobs_validated: blob_validation.count,
-        blob_bytes: blob_validation.bytes,
-        kinds: agent_trace_kind_counts(records),
-        error: None,
-    })
-}
-
-pub(super) fn validate_agent_trace_records(
-    records: &[AgentTraceRecord],
-    run_id: &AgentRunId,
-    blob_dir: Option<&Path>,
-) -> Result<AgentTraceBlobValidation, String> {
-    let first = records
-        .first()
-        .ok_or_else(|| "trace must contain at least one record".to_owned())?;
-    if first.kind != AgentTraceKind::RunStarted {
-        return Err("trace first record must be run_started".to_owned());
-    }
-    if !records
-        .last()
-        .is_some_and(|record| record.kind == AgentTraceKind::RunFinished)
-    {
-        return Err("trace last record must be run_finished".to_owned());
-    }
-    let mut previous = None;
-    let mut blob_validation = AgentTraceBlobValidation::default();
-    for record in records {
-        if let Some(bytes) = validate_agent_trace_record(record, run_id, previous, blob_dir)? {
-            blob_validation.count += 1;
-            blob_validation.bytes = blob_validation
-                .bytes
-                .checked_add(bytes)
-                .ok_or_else(|| "validated blob byte count overflowed u64".to_owned())?;
-        }
-        previous = Some(record.sequence);
-    }
-    Ok(blob_validation)
-}
-
-pub(super) fn validate_agent_trace_record(
-    record: &AgentTraceRecord,
-    run_id: &AgentRunId,
-    previous_sequence: Option<u64>,
-    blob_dir: Option<&Path>,
-) -> Result<Option<u64>, String> {
-    if record.schema_version != 1 {
-        return Err(format!(
-            "trace record {} has unsupported schema_version {}",
-            record.sequence, record.schema_version
-        ));
-    }
-    if &record.run_id != run_id {
-        return Err(format!(
-            "trace record {} changes run_id from {} to {}",
-            record.sequence,
-            run_id.as_str(),
-            record.run_id.as_str()
-        ));
-    }
-    if previous_sequence.is_some_and(|sequence| record.sequence <= sequence) {
-        return Err(format!(
-            "trace record sequence {} is not strictly increasing",
-            record.sequence
-        ));
-    }
-    let expected_hash = stable_payload_hash(&record.payload);
-    if record.payload_hash != expected_hash {
-        return Err(format!(
-            "trace record {} payload_hash mismatch: expected {}, got {}",
-            record.sequence,
-            expected_hash.as_str(),
-            record.payload_hash.as_str()
-        ));
-    }
-    if record.kind == AgentTraceKind::CaptureStored {
-        return validate_agent_trace_capture_blob_refs(record, blob_dir);
-    }
-    Ok(None)
-}
-
-pub(super) fn validate_agent_trace_capture_blob_refs(
-    record: &AgentTraceRecord,
-    blob_dir: Option<&Path>,
-) -> Result<Option<u64>, String> {
-    let content_hash = record
-        .payload
-        .get("content_hash")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            format!(
-                "trace record {} capture payload is missing content_hash",
-                record.sequence
-            )
-        })?;
-    let content_hash = StableHash::new(content_hash.to_owned()).map_err(|error| {
-        format!(
-            "trace record {} capture content_hash is invalid: {error}",
-            record.sequence
-        )
-    })?;
-    if record.blob_refs.iter().any(|hash| hash == &content_hash) {
-        return validate_agent_trace_capture_blob_bytes(record, &content_hash, blob_dir);
-    }
-    Err(format!(
-        "trace record {} capture blob_refs does not include content_hash {}",
-        record.sequence,
-        content_hash.as_str()
-    ))
-}
-
-pub(super) fn validate_agent_trace_capture_blob_bytes(
-    record: &AgentTraceRecord,
-    content_hash: &StableHash,
-    blob_dir: Option<&Path>,
-) -> Result<Option<u64>, String> {
-    let Some(blob_dir) = blob_dir else {
-        return Ok(None);
-    };
-    let expected_len = record
-        .payload
-        .get("byte_len")
-        .and_then(serde_json::Value::as_u64);
-    let path = agent_blob_path(blob_dir, content_hash.as_str())?;
-    let bytes =
-        fs::read(&path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    let actual_len = u64::try_from(bytes.len()).map_err(|_| {
-        format!(
-            "trace record {} capture blob {} is too large to count as u64 bytes",
-            record.sequence,
-            path.display()
-        )
-    })?;
-    if expected_len.is_some_and(|expected_len| expected_len != actual_len) {
-        return Err(format!(
-            "trace record {} capture blob byte_len mismatch for {}: expected {}, got {}",
-            record.sequence,
-            content_hash.as_str(),
-            expected_len.unwrap_or_default(),
-            actual_len
-        ));
-    }
-    let actual_hash = StableHash::new(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
-        .expect("generated blob hash is nonempty");
-    if &actual_hash != content_hash {
-        return Err(format!(
-            "trace record {} capture blob hash mismatch for {}: got {}",
-            record.sequence,
-            content_hash.as_str(),
-            actual_hash.as_str()
-        ));
-    }
-    Ok(Some(actual_len))
-}
-
-pub(super) fn agent_trace_sessions(records: &[AgentTraceRecord]) -> Vec<String> {
-    records
-        .iter()
-        .filter_map(|record| {
-            record
-                .session_id
-                .as_ref()
-                .map(|session_id| session_id.as_str().to_owned())
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-pub(super) fn agent_trace_kind_counts(records: &[AgentTraceRecord]) -> BTreeMap<String, usize> {
-    records.iter().fold(BTreeMap::new(), |mut counts, record| {
-        *counts
-            .entry(agent_trace_kind_name(record.kind).to_owned())
-            .or_default() += 1;
-        counts
-    })
 }
 
 pub(super) fn agent_trace_kind_name(kind: AgentTraceKind) -> &'static str {
@@ -1929,78 +1689,50 @@ impl DebugEventSink for CollectingDebugSink {
     }
 }
 
-pub(super) fn agent_trace_records(
+fn agent_trace_records(
     run_id: &AgentRunId,
     session_id: &SessionId,
     events: &[DebugEvent],
-) -> Vec<AgentTraceRecord> {
+) -> Result<Vec<AgentTraceRecord>, String> {
     let mut records = Vec::with_capacity(events.len() + 2);
-    records.push(agent_trace_record(
-        run_id,
-        Some(session_id),
+    let mut append = |session: &SessionId, sequence, tick, kind, payload| {
+        let record = AgentTraceRecord::try_new(
+            run_id.clone(),
+            Some(session.clone()),
+            sequence,
+            tick,
+            kind,
+            payload,
+        )
+        .map_err(|error| error.to_string())?;
+        records.push(record);
+        Ok::<_, String>(())
+    };
+    append(
+        session_id,
         0,
         None,
         AgentTraceKind::RunStarted,
         serde_json::json!({ "source": "arcw agent script run" }),
-    ));
-    records.extend(events.iter().map(|event| {
-        agent_trace_record(
-            run_id,
-            Some(&event.session_id),
+    )?;
+    for event in events {
+        append(
+            &event.session_id,
             event.sequence,
             event.tick,
             agent_trace_kind(event.kind),
             event.payload.clone(),
-        )
-    }));
-    records.push(agent_trace_record(
-        run_id,
-        Some(session_id),
-        events
-            .last()
-            .map_or(1, |event| event.sequence.saturating_add(1)),
+        )?;
+    }
+    let last = events.last().map_or(0, |event| event.sequence);
+    append(
+        session_id,
+        last.checked_add(1).ok_or("trace sequence exhausted")?,
         None,
         AgentTraceKind::RunFinished,
         serde_json::json!({ "debug_events": events.len() }),
-    ));
-    records
-}
-
-pub(super) fn agent_trace_record(
-    run_id: &AgentRunId,
-    session_id: Option<&SessionId>,
-    sequence: u64,
-    tick: Option<u64>,
-    kind: AgentTraceKind,
-    payload: serde_json::Value,
-) -> AgentTraceRecord {
-    let blob_refs = agent_trace_blob_refs(kind, &payload);
-    AgentTraceRecord {
-        schema_version: 1,
-        run_id: run_id.clone(),
-        session_id: session_id.cloned(),
-        sequence,
-        tick,
-        kind,
-        payload_hash: stable_payload_hash(&payload),
-        payload,
-        blob_refs,
-    }
-}
-
-pub(super) fn agent_trace_blob_refs(
-    kind: AgentTraceKind,
-    payload: &serde_json::Value,
-) -> Vec<StableHash> {
-    if kind != AgentTraceKind::CaptureStored {
-        return Vec::new();
-    }
-    payload
-        .get("content_hash")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|hash| StableHash::new(hash.to_owned()).ok())
-        .into_iter()
-        .collect()
+    )?;
+    Ok(records)
 }
 
 pub(super) fn agent_trace_kind(kind: DebugEventKind) -> AgentTraceKind {
@@ -2018,12 +1750,6 @@ pub(super) fn agent_trace_kind(kind: DebugEventKind) -> AgentTraceKind {
         DebugEventKind::Diagnostic | DebugEventKind::ReplCell => AgentTraceKind::DiagnosticEmitted,
         DebugEventKind::RagQuery => AgentTraceKind::RagQueryCompleted,
     }
-}
-
-pub(super) fn stable_payload_hash(payload: &serde_json::Value) -> StableHash {
-    let bytes = serde_json::to_vec(payload).unwrap_or_default();
-    StableHash::new(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
-        .expect("generated trace payload hash is nonempty")
 }
 
 pub(super) fn write_agent_trace(path: &Path, records: &[AgentTraceRecord]) -> Result<(), String> {
@@ -2274,6 +2000,7 @@ pub(super) fn agent_value_to_json(value: &AgentValue) -> serde_json::Value {
         AgentValue::U64(value) => serde_json::Number::from(*value).into(),
         AgentValue::F64(value) => serde_json::Number::from_f64(*value)
             .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        AgentValue::F128(value) => serde_json::Value::String(value.to_string()),
         AgentValue::String(value) => serde_json::Value::String(value.clone()),
         AgentValue::Entity(value) => serde_json::Value::String(value.as_str().to_owned()),
         AgentValue::List(values) => {
@@ -2291,7 +2018,7 @@ mod source_diagnostics_tests {
             RuntimeAssertion, RuntimeAssertionFailure, RuntimeAssertionGuardId,
             RuntimeAssertionProfile,
         },
-        engine::{FlowExit, FlowFiberStatus},
+        engine::FlowExit,
     };
 
     #[test]
@@ -2310,17 +2037,38 @@ mod source_diagnostics_tests {
             ) else {
                 panic!("malformed source must fail the .awfagent compiler consumer");
             };
-            assert!(
-                error.starts_with("parse:"),
-                "expected a parse diagnostic, got: {error}"
+            let AgentScriptError::Project(error) = error else {
+                panic!("expected project compilation rejection, got {error:?}")
+            };
+            let diagnostic = error
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| {
+                    diagnostic.stage() == arcweft_compiler::project::ProjectCompileStage::Parse
+                })
+                .expect("malformed input has a parse diagnostic");
+            let syntax = diagnostic
+                .syntax_diagnostic()
+                .expect("parse diagnostic retains syntax");
+            let document = diagnostic.source().expect("attached source").document();
+            assert_eq!(
+                document.identity().revision(),
+                arcweft_source::SourceRevision::for_utf8(source)
+            );
+            syntax.primary().validate_for(document).unwrap();
+            assert_eq!(
+                diagnostic.diagnostic().code().unwrap().as_str(),
+                syntax.code()
             );
         }
     }
 
     #[test]
     fn decoded_agent_bundle_projects_persisted_runtime_assertion_without_changing_status() {
+        let guard =
+            RuntimeAssertionGuardId::try_from_bytes([0x73; 16]).expect("fixture assertion guard");
         let failure = RuntimeAssertionFailure::new(RuntimeAssertion::new(
-            RuntimeAssertionGuardId::try_from_bytes([0x73; 16]).expect("fixture assertion guard"),
+            guard,
             "ready".to_owned(),
             "runtime condition failed".to_owned(),
             RuntimeAssertionProfile::Always,
@@ -2330,11 +2078,10 @@ mod source_diagnostics_tests {
             1,
             AgentControllerRunReport {
                 steps: 1,
-                host_calls: 0,
                 responses: Vec::new(),
                 assertion_failures: vec![failure],
                 events_emitted: 0,
-                final_status: Some(FlowFiberStatus::Done(FlowExit::Return("done".to_owned()))),
+                exit: FlowExit::Return("done".to_owned()),
             },
             None,
             0,
@@ -2344,20 +2091,20 @@ mod source_diagnostics_tests {
         .expect("persisted assertion diagnostic projects");
 
         assert!(report.ok);
-        assert_eq!(report.assertion_diagnostics.len(), 1);
+        let [diagnostic] = report.assertion_diagnostics.as_slice() else {
+            panic!("expected exactly one failure")
+        };
+        assert_eq!(diagnostic.guard(), guard);
         assert_eq!(
-            report.assertion_diagnostics[0].code,
-            "runtime.assertion_failed"
+            diagnostic.identity(),
+            &arcweft_tooling::runtime_diagnostic::RuntimeAssertionDiagnosticIdentity::PersistedOnly
         );
-        assert_eq!(
-            report.assertion_diagnostics[0].message,
-            "runtime condition failed"
-        );
-        assert_eq!(report.assertion_diagnostics[0].identity, "persisted_only");
-        assert_eq!(
-            report.final_status.as_deref(),
-            Some("Done(Return(\"done\"))")
-        );
+        let json = serde_json::to_value(diagnostic).unwrap();
+        assert_eq!(json["identity"], "persisted_only");
+        assert!(json.get("condition_index").is_none());
+        assert!(json.get("mode").is_none());
+        assert!(diagnostic.primary().is_none());
+        assert_eq!(report.return_value.as_deref(), Some("done"));
     }
 }
 

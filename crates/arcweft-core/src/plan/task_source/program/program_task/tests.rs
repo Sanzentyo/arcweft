@@ -229,10 +229,10 @@ fn program_destination_verifier_checks_the_row_carrier_and_payload() {
                 assert!(
                     matches!(
                         result.as_ref(),
-                        Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { message, .. })
-                            if message == "Program destination matching task carrier and payload"
+                        Err(crate::awbc::verify::AwbcVerifyError::InvalidInvariant { .. })
                     ),
-                    "{handle_type:?}: {result:?}"
+                    "{handle_type:?} -> {:?}: {result:?}",
+                    code.runtime_types[2].shape()
                 );
             }
         }

@@ -9,7 +9,7 @@ pub(crate) enum FunctionSpecializationFailure<D: ConstraintDomain> {
     Constraint(TypeConstraintFailure<D>),
 }
 
-impl<'control, D: ConstraintDomain> CandidateConstraintSourceContext<'_, 'control, D> {
+impl<D: ConstraintDomain> CandidateConstraintSourceContext<'_, '_, D> {
     /// Opens a known scheme returned by an in-flight child. Each alternative
     /// uses its own head premise and complete child path; the parent still
     /// closes both the producing call and the specialization together.

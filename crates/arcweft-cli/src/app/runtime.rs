@@ -16,3 +16,24 @@ pub mod script_test;
 pub mod serve;
 pub mod source;
 pub mod steps;
+
+/// A bounded observation is successful until the observed program itself fails.
+/// Keep reporting (including profiling data) independent of process success.
+pub(super) fn publish_run(
+    report: &impl serde::Serialize,
+    outcome: arcweft_core::engine::FlowRunOutcome,
+    json: bool,
+    plain: impl FnOnce(&str),
+) -> Result<(), std::process::ExitCode> {
+    let failed = outcome == arcweft_core::engine::FlowRunOutcome::Failed;
+    if json {
+        super::shared::print_json(report)?;
+    } else {
+        plain(if failed { "failed" } else { "ok" });
+    }
+    if failed {
+        Err(std::process::ExitCode::FAILURE)
+    } else {
+        Ok(())
+    }
+}

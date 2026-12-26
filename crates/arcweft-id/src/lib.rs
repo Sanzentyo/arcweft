@@ -10,6 +10,7 @@ pub mod runtime_program;
 mod semantic_type;
 mod unsafe_audit;
 pub mod view;
+mod virtual_path;
 
 use core::fmt;
 use core::str::FromStr;
@@ -22,6 +23,7 @@ pub use lifetime_registry::{LifetimeRegistryKey, LifetimeScopeKind, NamedLifetim
 pub use locale::{LocaleSemanticDigest, LocaleTag, LocaleTagError};
 pub use semantic_type::RuntimeSemanticTypeId;
 pub use unsafe_audit::{AcceptedUnsafeAuditSemanticId, UnsafeAuditId, UnsafeAuditIdError};
+pub use virtual_path::{RelativeVirtualPath, VirtualPathError, VirtualPathSpace};
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[error("{kind}")]
@@ -62,11 +64,7 @@ pub struct PublicId(String);
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TextKey(String);
 
-/// Validated relative path within the authored asset virtual-file space.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct AssetVirtualPath(String);
-
-/// Stable catalog identity derived from an [`AssetVirtualPath`].
+/// Stable catalog identity derived from an [`RelativeVirtualPath`].
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AssetId(PublicId);
 
@@ -132,25 +130,9 @@ pub enum PublicIdFamilyError {
 }
 
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum AssetVirtualPathError {
-    #[error("asset virtual path must not be empty")]
-    Empty,
-    #[error("asset virtual path must be relative: {value}")]
-    Absolute { value: String },
-    #[error("asset virtual path must use '/' separators: {value}")]
-    Backslash { value: String },
-    #[error("asset virtual path contains an empty component: {value}")]
-    EmptyComponent { value: String },
-    #[error("asset virtual path contains a relative traversal component: {value}")]
-    RelativeComponent { value: String },
-    #[error("asset virtual path contains a control character: {value}")]
-    ContainsControl { value: String },
-}
-
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum AssetIdError {
     #[error("asset virtual path has no effective identity components: {path}")]
-    NoEffectiveComponents { path: AssetVirtualPath },
+    NoEffectiveComponents { path: RelativeVirtualPath },
     #[error("asset virtual path component cannot form an asset identity: {component}")]
     InvalidComponent { component: String },
     #[error("derived asset public ID is invalid")]
@@ -317,41 +299,6 @@ impl DeclarationIdentityFamily {
     }
 }
 
-impl AssetVirtualPath {
-    pub fn try_new(value: impl Into<String>) -> Result<Self, AssetVirtualPathError> {
-        let value = value.into();
-        if value.is_empty() {
-            return Err(AssetVirtualPathError::Empty);
-        }
-        if value.starts_with('/')
-            || value
-                .as_bytes()
-                .get(1)
-                .is_some_and(|separator| *separator == b':')
-        {
-            return Err(AssetVirtualPathError::Absolute { value });
-        }
-        if value.contains('\\') {
-            return Err(AssetVirtualPathError::Backslash { value });
-        }
-        if value.chars().any(char::is_control) {
-            return Err(AssetVirtualPathError::ContainsControl { value });
-        }
-        let mut components = value.split('/');
-        if components.clone().any(str::is_empty) {
-            return Err(AssetVirtualPathError::EmptyComponent { value });
-        }
-        if components.any(|component| matches!(component, "." | "..")) {
-            return Err(AssetVirtualPathError::RelativeComponent { value });
-        }
-        Ok(Self(value))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 impl AssetId {
     pub fn as_public_id(&self) -> &PublicId {
         &self.0
@@ -377,10 +324,10 @@ impl TryFrom<PublicId> for AssetId {
     }
 }
 
-impl TryFrom<&AssetVirtualPath> for AssetId {
+impl TryFrom<&RelativeVirtualPath> for AssetId {
     type Error = AssetIdError;
 
-    fn try_from(path: &AssetVirtualPath) -> Result<Self, Self::Error> {
+    fn try_from(path: &RelativeVirtualPath) -> Result<Self, Self::Error> {
         catalog_resource::derive_catalog_public_id(
             path,
             path.as_str(),
@@ -508,6 +455,21 @@ impl fmt::Display for TextKey {
     }
 }
 
+/// Serde adapter for authored public IDs. Engine-reserved identities have
+/// a distinct admission boundary and cannot enter this wire field.
+pub mod authored_public_id {
+    use super::{Deserialize, Deserializer, PublicId, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &PublicId, serializer: S) -> Result<S::Ok, S::Error> {
+        PublicId::validate_text(id.as_str()).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(id.as_str())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PublicId, D::Error> {
+        PublicId::try_new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
 impl Serialize for TextKey {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -523,12 +485,6 @@ impl<'de> Deserialize<'de> for TextKey {
         D: Deserializer<'de>,
     {
         Self::try_new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
-impl fmt::Display for AssetVirtualPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
     }
 }
 
@@ -586,14 +542,6 @@ impl FromStr for TextKey {
     }
 }
 
-impl FromStr for AssetVirtualPath {
-    type Err = AssetVirtualPathError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::try_new(value)
-    }
-}
-
 impl FromStr for DeclarationName {
     type Err = DeclarationNameError;
 
@@ -645,8 +593,8 @@ fn is_reserved_prefix(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssetId, AssetIdError, AssetVirtualPath, DeclarationIdentityFamily, DeclarationName,
-        DeclarationPath, IdErrorKind, PublicId, PublicIdFamilyError, TextKey,
+        AssetId, AssetIdError, DeclarationIdentityFamily, DeclarationName, DeclarationPath,
+        IdErrorKind, PublicId, PublicIdFamilyError, RelativeVirtualPath, TextKey,
     };
 
     #[test]
@@ -850,14 +798,14 @@ mod tests {
             ("voice/alice/greeting.ogg", "asset.voice.alice.greeting"),
         ];
         for (path, expected) in cases {
-            let path = AssetVirtualPath::try_new(path).expect("valid virtual path");
+            let path = RelativeVirtualPath::try_new(path).expect("valid virtual path");
             assert_eq!(AssetId::try_from(&path).unwrap().as_str(), expected);
         }
     }
 
     #[test]
     fn asset_identity_rejects_invalid_components_and_empty_stems() {
-        let spaced = AssetVirtualPath::try_new("ui/main menu.png").unwrap();
+        let spaced = RelativeVirtualPath::try_new("ui/main menu.png").unwrap();
         assert_eq!(
             AssetId::try_from(&spaced),
             Err(AssetIdError::InvalidComponent {
@@ -865,7 +813,7 @@ mod tests {
             })
         );
 
-        let extension_only = AssetVirtualPath::try_new(".png").unwrap();
+        let extension_only = RelativeVirtualPath::try_new(".png").unwrap();
         assert!(matches!(
             AssetId::try_from(&extension_only),
             Err(AssetIdError::NoEffectiveComponents { .. })
@@ -874,10 +822,10 @@ mod tests {
 
     #[test]
     fn asset_virtual_path_rejects_non_normalized_paths() {
-        assert!(AssetVirtualPath::try_new("/ui/main.png").is_err());
-        assert!(AssetVirtualPath::try_new("ui\\main.png").is_err());
-        assert!(AssetVirtualPath::try_new("ui//main.png").is_err());
-        assert!(AssetVirtualPath::try_new("ui/../main.png").is_err());
+        assert!(RelativeVirtualPath::try_new("/ui/main.png").is_err());
+        assert!(RelativeVirtualPath::try_new("ui\\main.png").is_err());
+        assert!(RelativeVirtualPath::try_new("ui//main.png").is_err());
+        assert!(RelativeVirtualPath::try_new("ui/../main.png").is_err());
     }
 
     #[test]
@@ -913,12 +861,12 @@ mod tests {
 
 #[cfg(test)]
 mod catalog_reference_tests {
-    use super::{AssetId, AssetVirtualPath, PublicId, PublicIdFamilyError};
+    use super::{AssetId, PublicId, PublicIdFamilyError, RelativeVirtualPath};
 
     #[test]
     fn source_asset_identity_matches_the_catalog_virtual_path_owner() {
         let catalog =
-            AssetId::try_from(&AssetVirtualPath::try_new("bg/pulse.gif").unwrap()).unwrap();
+            AssetId::try_from(&RelativeVirtualPath::try_new("bg/pulse.gif").unwrap()).unwrap();
         let source = AssetId::try_from(PublicId::try_new("asset.bg.pulse").unwrap()).unwrap();
         assert_eq!(source, catalog);
         assert_eq!(
@@ -1154,3 +1102,6 @@ impl ProjectEntityReferenceFamily {
         })
     }
 }
+
+#[cfg(any(test, doctest))]
+mod api_contracts;

@@ -171,132 +171,63 @@ impl TypeKind {
         }
 
         match self {
-            Self::Bool => {
-                let Self::Bool = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::I8 => {
-                let Self::I8 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::I16 => {
-                let Self::I16 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::I32 => {
-                let Self::I32 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::I64 => {
-                let Self::I64 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::I128 => {
-                let Self::I128 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ISize => {
-                let Self::ISize = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::U8 => {
-                let Self::U8 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::U16 => {
-                let Self::U16 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::U32 => {
-                let Self::U32 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::U64 => {
-                let Self::U64 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::U128 => {
-                let Self::U128 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::USize => {
-                let Self::USize = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::F32 => {
-                let Self::F32 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::F64 => {
-                let Self::F64 = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::String => {
-                let Self::String = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Char => {
-                let Self::Char = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Bytes => {
-                let Self::Bytes = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::TextCluster => {
-                let Self::TextCluster = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Duration => {
-                let Self::Duration = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Progress => {
-                let Self::Progress = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
+            // Unit variants have no payload left to compare after the discriminant check.
+            Self::Bool
+            | Self::I8
+            | Self::I16
+            | Self::I32
+            | Self::I64
+            | Self::I128
+            | Self::ISize
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64
+            | Self::U128
+            | Self::USize
+            | Self::Float(_)
+            | Self::String
+            | Self::Char
+            | Self::Bytes
+            | Self::TextCluster
+            | Self::Duration
+            | Self::Progress
+            | Self::LineContext
+            | Self::CueHandle
+            | Self::VoiceHandle
+            | Self::DisplayContext
+            | Self::DisplayError
+            | Self::DebugStatePath
+            | Self::ObservationFieldPath
+            | Self::Predicate
+            | Self::Observation
+            | Self::ObservedObject
+            | Self::AgentBBox
+            | Self::ActionName
+            | Self::ActionTarget
+            | Self::ActionResult
+            | Self::AgentValue
+            | Self::DataFormat
+            | Self::DataValue
+            | Self::DataError
+            | Self::DataErrorKind
+            | Self::DataPath
+            | Self::DataPathSegment
+            | Self::DataMapKind
+            | Self::AgentEntityMetadata
+            | Self::AgentSourceAnchor
+            | Self::AgentProjectGraphNeighborhood
+            | Self::AgentProjectGraphSymbol
+            | Self::AgentProjectGraphEdge
+            | Self::CaptureTarget
+            | Self::CaptureRef
+            | Self::AgentResource
+            | Self::AgentResourceBody
+            | Self::RagContextPack
+            | Self::FocusPatch
+            | Self::ViewValue
+            | Self::Unit
+            | Self::Never => None,
             Self::DenseNumeric(expected) => {
                 let Self::DenseNumeric(actual_dense) = actual else {
                     unreachable!("equal discriminants");
@@ -309,29 +240,11 @@ impl TypeKind {
                 };
                 (expected != actual_character).then(|| TypeMismatch::outer(self, actual))
             }
-            Self::LineContext => {
-                let Self::LineContext = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
             Self::StageActorHandle(expected) => {
                 let Self::StageActorHandle(actual_handle) = actual else {
                     unreachable!("equal discriminants")
                 };
                 (expected != actual_handle).then(|| TypeMismatch::outer(self, actual))
-            }
-            Self::CueHandle => {
-                let Self::CueHandle = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::VoiceHandle => {
-                let Self::VoiceHandle = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
             }
             Self::StatementIngress(expected) => {
                 let Self::StatementIngress(actual_ingress) = actual else {
@@ -371,30 +284,6 @@ impl TypeKind {
                     ))
                 }
             }
-            Self::DisplayContext => {
-                let Self::DisplayContext = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DisplayError => {
-                let Self::DisplayError = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DebugStatePath => {
-                let Self::DebugStatePath = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ObservationFieldPath => {
-                let Self::ObservationFieldPath = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
             Self::Ref(expected) => {
                 let Self::Ref(actual_entity) = actual else {
                     unreachable!("equal discriminants")
@@ -429,96 +318,6 @@ impl TypeKind {
                     .first_mismatch(actual)
                     .map(|mismatch| mismatch.prepend(TypeMismatchPathSegment::ProbeItem))
             }
-            Self::Predicate => {
-                let Self::Predicate = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Observation => {
-                let Self::Observation = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ObservedObject => {
-                let Self::ObservedObject = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentBBox => {
-                let Self::AgentBBox = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ActionName => {
-                let Self::ActionName = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ActionTarget => {
-                let Self::ActionTarget = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::ActionResult => {
-                let Self::ActionResult = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentValue => {
-                let Self::AgentValue = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataFormat => {
-                let Self::DataFormat = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataValue => {
-                let Self::DataValue = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataError => {
-                let Self::DataError = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataErrorKind => {
-                let Self::DataErrorKind = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataPath => {
-                let Self::DataPath = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataPathSegment => {
-                let Self::DataPathSegment = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::DataMapKind => {
-                let Self::DataMapKind = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
             Self::DataShape(expected) => {
                 let Self::DataShape(actual) = actual else {
                     unreachable!("equal discriminants")
@@ -526,66 +325,6 @@ impl TypeKind {
                 expected
                     .first_mismatch(actual)
                     .map(|mismatch| mismatch.prepend(TypeMismatchPathSegment::DataShapeItem))
-            }
-            Self::AgentEntityMetadata => {
-                let Self::AgentEntityMetadata = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentSourceAnchor => {
-                let Self::AgentSourceAnchor = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentProjectGraphNeighborhood => {
-                let Self::AgentProjectGraphNeighborhood = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentProjectGraphSymbol => {
-                let Self::AgentProjectGraphSymbol = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentProjectGraphEdge => {
-                let Self::AgentProjectGraphEdge = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::CaptureTarget => {
-                let Self::CaptureTarget = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::CaptureRef => {
-                let Self::CaptureRef = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentResource => {
-                let Self::AgentResource = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::AgentResourceBody => {
-                let Self::AgentResourceBody = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::RagContextPack => {
-                let Self::RagContextPack = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
             }
             Self::Vec(expected) => {
                 let Self::Vec(actual) = actual else {
@@ -1176,12 +915,6 @@ impl TypeKind {
                     )
                 })
             }
-            Self::FocusPatch => {
-                let Self::FocusPatch = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
             Self::CharacterNominal(expected) => {
                 let Self::CharacterNominal(actual_nominal) = actual else {
                     unreachable!("equal discriminants")
@@ -1308,12 +1041,6 @@ impl TypeKind {
                 };
                 (expected != actual_payload).then(|| TypeMismatch::outer(self, actual))
             }
-            Self::ViewValue => {
-                let Self::ViewValue = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
             Self::SlotRef(expected) => {
                 let Self::SlotRef(actual) = actual else {
                     unreachable!("equal discriminants")
@@ -1334,18 +1061,6 @@ impl TypeKind {
                         TypeMismatchReason::NonTypeParameter,
                     )
                 })
-            }
-            Self::Unit => {
-                let Self::Unit = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
-            }
-            Self::Never => {
-                let Self::Never = actual else {
-                    unreachable!("equal discriminants")
-                };
-                None
             }
         }
     }

@@ -14,6 +14,7 @@ arcweft-desktop-host = { workspace = true }
 arcweft-host-adapter = { workspace = true }
 arcweft-rust-abi = { workspace = true }
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 arcweft-desktop-native = { workspace = true }

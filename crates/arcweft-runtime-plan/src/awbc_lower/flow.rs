@@ -1192,7 +1192,7 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                 self.inventory
                     .push_instruction(AwbcInstruction::ReceiveAction { dst, channel });
             }
-            FlowOp::StandardMap(control) => {
+            FlowOp::StandardTransform(control) => {
                 let mapping = frame.local(control.mapping(), self.local_type(control.mapping()));
                 self.inventory
                     .push_instruction(AwbcInstruction::RequireUnrestricted { value: mapping });
@@ -1471,9 +1471,16 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                     }
                 });
             }
-            FlowOp::Choice { id, options } => {
-                let choice = self.lower_choice(id.as_deref(), options, path);
-                let dst = frame.temp(self.inventory.string_ty());
+            FlowOp::Choice {
+                id,
+                options,
+                selection,
+            } => {
+                let choice = self.lower_choice(frame, id.as_deref(), options, path);
+                let dst = match selection {
+                    Some(local) => frame.local(*local, self.local_type(*local)),
+                    None => frame.temp(self.inventory.string_ty()),
+                };
                 body.suspend(self.inventory, AwbcSafePointKind::Choice, |resume| {
                     AwbcTerminator::Choice {
                         choice,
@@ -2462,6 +2469,7 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
 
     fn lower_choice(
         &mut self,
+        frame: &FrameBuilder,
         id: Option<&str>,
         options: &[ChoiceRuntimeOption],
         path: &str,
@@ -2470,12 +2478,13 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
         let lowered = options
             .iter()
             .map(|option| AwbcChoiceOption {
-                public_id: option
-                    .id
-                    .as_ref()
-                    .map(|id| self.inventory.intern_string(id)),
+                public_id: self.inventory.intern_string(option.id.as_str()),
                 label: self.inventory.intern_string(&option.label),
-                condition: None,
+                conditions: option.conditions.map(|local| {
+                    frame
+                        .register_for_local(*local)
+                        .expect("validated choice operand has a local register")
+                }),
                 target: option
                     .target
                     .as_ref()
@@ -2491,8 +2500,7 @@ impl<'inventory, 'plan> AwbcFlowLowerer<'inventory, 'plan> {
                     .collect(),
             })
             .collect::<Vec<_>>();
-        self.inventory
-            .intern_choice(format!("choice:{id:?}:{options:?}"), public_id, lowered)
+        self.inventory.append_choice(public_id, lowered)
     }
 
     fn lower_let_else(

@@ -1,4 +1,4 @@
-use super::{ProjectCompileError, ProjectCompileStage, linked_error_with_registration_sources};
+use super::{ProjectCompileError, ProjectCompileStage, linked_error};
 use arcweft_core::entry::RuntimeCommandPolicy;
 use arcweft_id::PublicId;
 use arcweft_lang_hir::project::HirProject;
@@ -67,6 +67,18 @@ pub struct ProjectCompilationContext {
     command_policy: Option<RuntimeCommandPolicy>,
     assertion_build_profile: AssertionBuildProfile,
     instantiation_control: crate::lower::ProjectInstantiationControl,
+}
+
+impl From<CharacterRegistrationReport> for ProjectCompileError {
+    fn from(report: CharacterRegistrationReport) -> Self {
+        linked_error(
+            ProjectCompileStage::Registration,
+            report
+                .diagnostics()
+                .iter()
+                .map(CharacterRegistrationDiagnostic::diagnostic),
+        )
+    }
 }
 
 impl AcceptedLaunchProfileInput {
@@ -268,14 +280,8 @@ pub(super) fn prepare_proof_return_registration<'a>(
         context.previous.as_deref(),
     );
     CharacterRegistrar::prepare_proof_return_headers(request).map_err(|failure| {
-        linked_error_with_registration_sources(
-            ProjectCompileStage::Registration,
-            &context.facts,
-            failure
-                .diagnostics()
-                .iter()
-                .map(CharacterRegistrationDiagnostic::diagnostic),
-        )
+        ProjectCompileError::from(failure)
+            .with_sources(context.facts.documents().map(|doc| (None, doc.as_ref())))
     })
 }
 
@@ -287,14 +293,8 @@ pub(super) fn finish_proof_return_registration(
     CharacterRegistrar::finish_proof_return_registration(project.view(), &context.facts, prelude)
         .map(Arc::new)
         .map_err(|failure| {
-            linked_error_with_registration_sources(
-                ProjectCompileStage::Registration,
-                &context.facts,
-                failure
-                    .diagnostics()
-                    .iter()
-                    .map(CharacterRegistrationDiagnostic::diagnostic),
-            )
+            ProjectCompileError::from(failure)
+                .with_sources(context.facts.documents().map(|doc| (None, doc.as_ref())))
         })
 }
 

@@ -100,19 +100,16 @@ pub(crate) fn wait_request(args: &[String]) -> Result<WaitRequest, String> {
         .first()
         .ok_or_else(|| "wait requires a predicate argument".to_owned())
         .and_then(|arg| parse_predicate_label(arg))?;
-    let mut request = WaitRequest {
-        predicate,
-        timeout_millis: 0,
-        stable_frames: 1,
-        poll_frames: 1,
-    };
+    let mut timeout = None;
+    let mut stable_frames = WaitRequest::default_frames().get();
+    let mut poll_frames = WaitRequest::default_frames().get();
     for arg in args.iter().skip(1) {
         match named_arg(arg) {
             Some(("timeout", value)) => {
-                request.timeout_millis = parse_duration_millis_label(value)?;
+                timeout = Some(parse_duration_millis_label(value)?);
             }
-            Some(("stable_frames", value)) => request.stable_frames = parse_u32_label(value)?,
-            Some(("poll_frames", value)) => request.poll_frames = parse_u32_label(value)?,
+            Some(("stable_frames", value)) => stable_frames = parse_u32_label(value)?,
+            Some(("poll_frames", value)) => poll_frames = parse_u32_label(value)?,
             Some((name, _)) => return Err(format!("wait has no parameter named `{name}`")),
             None => {
                 return Err(format!(
@@ -121,10 +118,9 @@ pub(crate) fn wait_request(args: &[String]) -> Result<WaitRequest, String> {
             }
         }
     }
-    if request.timeout_millis == 0 {
-        return Err("wait requires timeout".to_owned());
-    }
-    Ok(request)
+    let timeout = timeout.ok_or_else(|| "wait requires timeout".to_owned())?;
+    WaitRequest::try_new(predicate, timeout, stable_frames, poll_frames)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn invoke_action(args: &[String]) -> Result<AgentAction, String> {
@@ -330,18 +326,26 @@ fn parse_agent_value_label(value: &str) -> Result<AgentValue, String> {
         "true" => Ok(AgentValue::Bool(true)),
         "false" => Ok(AgentValue::Bool(false)),
         value if value.starts_with('@') => parse_public_id_arg(value).map(AgentValue::Entity),
-        value if value.ends_with("f32") || value.ends_with("f64") => value
-            .trim_end_matches("f32")
-            .trim_end_matches("f64")
-            .parse::<f64>()
-            .map(AgentValue::F64)
-            .map_err(|_| format!("invalid float literal `{value}`")),
-        value if value.ends_with("u32") || value.ends_with("u64") || value.ends_with("usize") => {
-            value
-                .trim_end_matches("usize")
-                .trim_end_matches("u32")
-                .trim_end_matches("u64")
-                .parse::<u64>()
+        value
+            if let Some((number, format)) =
+                arcweft_core::value::FloatFormat::split_suffix(value) =>
+        {
+            let bits = format
+                .parse_finite(number)
+                .ok_or_else(|| format!("invalid float literal `{value}`"))?;
+            AgentValue::try_from(&arcweft_core::value::RuntimeValue::from(bits))
+                .map_err(|error| error.to_string())
+        }
+        value
+            if let Some((number, suffix)) = ["usize", "u32", "u64"]
+                .into_iter()
+                .find_map(|suffix| value.strip_suffix(suffix).map(|text| (text, suffix))) =>
+        {
+            let number = match suffix {
+                "u32" => number.parse::<u32>().map(u64::from),
+                _ => number.parse::<u64>(),
+            };
+            number
                 .map(AgentValue::U64)
                 .map_err(|_| format!("invalid unsigned integer literal `{value}`"))
         }
@@ -572,6 +576,38 @@ pub(crate) fn parse_capture_format(value: &str) -> Result<CaptureFormat, String>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_probe_numbers_respect_the_width_and_consume_one_suffix() {
+        use super::{AgentValue, parse_agent_value_label as parse};
+        assert_eq!(parse("1.5bf16").unwrap(), AgentValue::F64(1.5));
+        assert_eq!(
+            parse("1e4000f128").unwrap(),
+            AgentValue::F128(arcweft_core::value::parse_f128("1e4000").unwrap())
+        );
+        assert_eq!(
+            parse("0.1f16").unwrap(),
+            AgentValue::F64(0.099_975_585_937_5)
+        );
+        assert_eq!(
+            parse("0.1f32").unwrap(),
+            AgentValue::F64(f64::from(0.1_f32))
+        );
+        assert_eq!(parse("0.1f64").unwrap(), AgentValue::F64(0.1));
+        assert_eq!(parse("42usize").unwrap(), AgentValue::U64(42));
+        for input in [
+            "42f16f16",
+            "1f64f32",
+            "4e38bf16",
+            "2e4932f128",
+            "65520f16",
+            "inff64",
+            "42u32u32",
+            "4294967296u32",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+
     use super::parse_predicate_label;
 
     #[test]

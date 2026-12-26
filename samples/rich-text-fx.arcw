@@ -21,7 +21,7 @@ pub fn emphasis(
     accent: Color = rgb("#ffd060"),
 ) -> Fx {
     Fx.text(
-        weight = .strong,
+        weight = 700i32,
         color = accent,
     )
 }

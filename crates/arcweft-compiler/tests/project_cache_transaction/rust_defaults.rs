@@ -481,7 +481,7 @@ fn root_replay_fixture(
     RuntimeValue,
     arcweft_runtime_driver::session::BundleSessionOptions,
 ) {
-    use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeSummary};
+    use arcweft_bundle::{ArcweftBundle, BundleManifest, BundleRuntimeBinding};
     use arcweft_core::step::RuntimeStepMode;
     use arcweft_runtime_driver::session::BundleSessionOptions;
     let source = ROOT_LOCALE_SOURCE.replace("default_string()", "\"initial\"");
@@ -495,16 +495,12 @@ fn root_replay_fixture(
     .lower()
     .unwrap()
     .program;
-    let runtime = BundleRuntimeSummary {
+    let runtime = BundleRuntimeBinding {
         artifact_fingerprint: arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes(
             *blake3::hash(&program.encode_canonical().unwrap()).as_bytes(),
         )
         .unwrap(),
         entry_flow: None,
-        flows: program.flow_executables.len(),
-        bytecode_instructions: program.instructions.len(),
-        line_task_groups: program.line_task_groups.len(),
-        stream_plans: program.stream_plans.len(),
     };
     let mut bundle = ArcweftBundle::try_new(
         BundleManifest {
@@ -903,16 +899,19 @@ fn root_replay_trace_codec_bounds_wire_and_rejects_unknown_duplicate_and_trailin
     ] {
         assert_rejected(&bytes, &policy, DataErrorKind::LimitExceeded);
     }
-    let mut unknown_root = serde_json::to_value(&trace).unwrap();
-    unknown_root["unrecognized"] = serde_json::json!(true);
-    let mut unknown_transition = serde_json::to_value(&trace).unwrap();
-    unknown_transition["transitions"][0]["unrecognized"] = serde_json::json!(true);
-    for unknown in [unknown_root, unknown_transition] {
-        assert_rejected(
-            &envelope(serde_json::to_vec(&unknown).unwrap()),
-            &decode,
-            DataErrorKind::InvalidEncoding,
+    // Replay records themselves enforce their fixed field sets, including
+    // callers that decode the public model without opening a save envelope.
+    for pointer in ["", "/transitions/0", "/transitions/0/outcome/Committed"] {
+        let mut unknown = serde_json::to_value(&trace).unwrap();
+        unknown.pointer_mut(pointer).unwrap()["unrecognized"] = true.into();
+        let json = serde_json::to_vec(&unknown).unwrap();
+        assert!(
+            serde_json::from_slice::<arcweft_runtime_driver::session::RootReplayTraceV1>(&json)
+                .unwrap_err()
+                .is_data(),
+            "{pointer}"
         );
+        assert_rejected(&envelope(json), &decode, DataErrorKind::InvalidEncoding);
     }
     let mut duplicate = json[..json.len() - 1].to_vec();
     duplicate.extend_from_slice(br#", "schema_\u0076ersion": 1}"#);

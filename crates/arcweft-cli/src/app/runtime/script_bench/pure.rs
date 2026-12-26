@@ -10,7 +10,8 @@ use crate::app::jit::{
 use crate::output::{
     RuntimePureCallStatsSummary, ScriptBenchPureHelperMeasurementSummary,
     ScriptBenchPureHelperRuntimeBatchSummary, ScriptBenchPureHelperTimingSamples,
-    ScriptBenchSectionRunSummary, ScriptBenchSectionStatus,
+    ScriptBenchSectionRunSummary,
+    script_diagnostic::{PureHelperFailure, ScriptDiagnostic, ScriptIssue},
 };
 use arcweft_core::pure::RuntimePureCallBackend;
 use arcweft_core::step::RuntimeStepBudget;
@@ -24,6 +25,54 @@ enum PureBenchMeasurementError {
     Selection(#[from] arcweft_compiler::project::DeterministicFunctionCompileError),
     #[error(transparent)]
     Measurement(#[from] PureMeasurementError),
+}
+
+impl PureBenchMeasurementError {
+    fn into_diagnostic(self, helper: &str) -> ScriptDiagnostic {
+        use PureHelperFailure as Failure;
+        use arcweft_compiler::project::DeterministicFunctionCompileError as Selection;
+        use arcweft_core::value::RuntimeEvalError;
+        use arcweft_lang_sema::final_analysis::CheckedProgramAdmissionError as Admission;
+        let message = format!("pure helper {helper} measurement failed: {self}");
+        let failure = match self {
+            Self::Selection(error) => match error {
+                Selection::Missing { .. } => Failure::Missing,
+                Selection::Ambiguous { .. } => Failure::Ambiguous,
+                Selection::Hir(_) | Selection::Context(_) => Failure::Context,
+                Selection::Admission(reason) => match reason {
+                    Admission::Context(_) => Failure::Context,
+                    Admission::Effects { .. } => Failure::ExternalEffects,
+                    Admission::Suspension => Failure::Suspension,
+                    Admission::ExternalPlace { .. } => Failure::ExternalPlace,
+                    Admission::ExternalControl { .. } => Failure::ExternalControl,
+                    Admission::ExternalTry { .. } => Failure::ExternalTry,
+                },
+                Selection::Callable { .. } => Failure::Callable,
+                Selection::Compile(_) => Failure::Compile,
+            },
+            Self::Measurement(error) => match error {
+                PureMeasurementError::InvalidWorkload(_) => Failure::InvalidWorkload,
+                PureMeasurementError::UnsupportedAbi { .. } => Failure::UnsupportedAbi,
+                PureMeasurementError::ConformanceMismatch => Failure::ConformanceMismatch,
+                PureMeasurementError::UnexpectedResult => Failure::UnexpectedResult,
+                PureMeasurementError::ProgramBinding(_) => Failure::ProgramBinding,
+                PureMeasurementError::Runtime(RuntimeEvalError::PureBudgetExhausted {
+                    max_ops,
+                    ..
+                }) => Failure::BudgetExhausted { max_ops },
+                PureMeasurementError::Runtime(error) => Failure::Runtime {
+                    diagnostic: Box::new(error.into()),
+                },
+                PureMeasurementError::Native(_) => Failure::Native,
+                PureMeasurementError::ExternalBaseline(_) => Failure::ExternalBaseline,
+            },
+        };
+        ScriptIssue::PureHelper {
+            helper: helper.to_owned(),
+            failure,
+        }
+        .report(message)
+    }
 }
 
 pub(super) fn run(
@@ -40,14 +89,7 @@ pub(super) fn run(
             validated.diagnostics,
             measurement,
         ),
-        Err(error) => {
-            let mut result = validated;
-            result.status = ScriptBenchSectionStatus::Failed;
-            result
-                .diagnostics
-                .push(format!("pure helper {helper} measurement failed: {error}"));
-            result
-        }
+        Err(error) => validated.failed(error.into_diagnostic(helper)),
     }
 }
 

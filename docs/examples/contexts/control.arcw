@@ -1,0 +1,7 @@
+flow example() {
+    let ready = true
+    let done = true
+    let cond = false
+    let value = 42i32
+    // @example
+}

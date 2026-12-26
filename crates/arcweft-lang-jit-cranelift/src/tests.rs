@@ -1,3 +1,4 @@
+use arcweft_core::value::{FloatFormat, StdFloatCallableId, StdFloatOperation};
 use std::sync::Arc;
 
 use super::*;
@@ -77,8 +78,8 @@ impl Scalar {
             Self::U64 => RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::U64),
             Self::U128 => RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::U128),
             Self::USize => RuntimePlanTypeProjection::Unsigned(RuntimeUnsignedIntWidth::USize),
-            Self::F32 => RuntimePlanTypeProjection::F32,
-            Self::F64 => RuntimePlanTypeProjection::F64,
+            Self::F32 => RuntimePlanTypeProjection::Float(arcweft_core::value::FloatFormat::F32),
+            Self::F64 => RuntimePlanTypeProjection::Float(arcweft_core::value::FloatFormat::F64),
             Self::String => RuntimePlanTypeProjection::String,
         }
     }
@@ -96,8 +97,8 @@ impl Scalar {
             Self::U64 => RuntimePureInputType::U64,
             Self::U128 => RuntimePureInputType::U128,
             Self::USize => RuntimePureInputType::USize,
-            Self::F32 => RuntimePureInputType::F32,
-            Self::F64 => RuntimePureInputType::F64,
+            Self::F32 => RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F32),
+            Self::F64 => RuntimePureInputType::Float(arcweft_core::value::FloatFormat::F64),
             Self::String => RuntimePureInputType::Value,
         }
     }
@@ -115,8 +116,8 @@ impl Scalar {
             Self::U64 => RuntimePureOutputType::U64,
             Self::U128 => RuntimePureOutputType::U128,
             Self::USize => RuntimePureOutputType::USize,
-            Self::F32 => RuntimePureOutputType::F32,
-            Self::F64 => RuntimePureOutputType::F64,
+            Self::F32 => RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32),
+            Self::F64 => RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64),
             Self::String => RuntimePureOutputType::Value,
         }
     }
@@ -704,21 +705,30 @@ fn cranelift_floats_intrinsics_and_lexical_let_use_seeded_expressions() {
     let intrinsic = admit(Scalar::F32, "intrinsic", 3, 3, |ids| {
         call(
             Scalar::F32,
-            RuntimeIntrinsic::StdF32MulAdd,
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::MulAdd).unwrap(),
+            ),
             [
                 call(
                     Scalar::F32,
-                    RuntimeIntrinsic::StdF32Sqrt,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::Sqrt).unwrap(),
+                    ),
                     [local(Scalar::F32, ids[0].clone())],
                 ),
                 call(
                     Scalar::F32,
-                    RuntimeIntrinsic::StdF32Abs,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::Abs).unwrap(),
+                    ),
                     [local(Scalar::F32, ids[1].clone())],
                 ),
                 call(
                     Scalar::F32,
-                    RuntimeIntrinsic::StdF32Fract,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F32, StdFloatOperation::Fract)
+                            .unwrap(),
+                    ),
                     [local(Scalar::F32, ids[2].clone())],
                 ),
             ],
@@ -741,21 +751,30 @@ fn cranelift_floats_intrinsics_and_lexical_let_use_seeded_expressions() {
     let f64_intrinsic = admit(Scalar::F64, "f64 intrinsic", 3, 3, |ids| {
         call(
             Scalar::F64,
-            RuntimeIntrinsic::StdF64MulAdd,
+            RuntimeIntrinsic::StdFloat(
+                StdFloatCallableId::new(FloatFormat::F64, StdFloatOperation::MulAdd).unwrap(),
+            ),
             [
                 call(
                     Scalar::F64,
-                    RuntimeIntrinsic::StdF64Sqrt,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F64, StdFloatOperation::Sqrt).unwrap(),
+                    ),
                     [local(Scalar::F64, ids[0].clone())],
                 ),
                 call(
                     Scalar::F64,
-                    RuntimeIntrinsic::StdF64Ceil,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F64, StdFloatOperation::Ceil).unwrap(),
+                    ),
                     [local(Scalar::F64, ids[1].clone())],
                 ),
                 call(
                     Scalar::F64,
-                    RuntimeIntrinsic::StdF64Fract,
+                    RuntimeIntrinsic::StdFloat(
+                        StdFloatCallableId::new(FloatFormat::F64, StdFloatOperation::Fract)
+                            .unwrap(),
+                    ),
                     [local(Scalar::F64, ids[2].clone())],
                 ),
             ],
@@ -1243,7 +1262,40 @@ fn aot_scalar_body_result(
         RuntimePureOutputType::U64 => exact!(u64),
         RuntimePureOutputType::U128 => exact!(u128),
         RuntimePureOutputType::USize => exact!(RuntimeUSizeValue),
-        RuntimePureOutputType::F32 => {
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F16) => {
+            let values = values
+                .iter()
+                .map(|value| match value {
+                    RuntimeValue::F16(value) => *value,
+                    _ => panic!("exact f16 fixture input"),
+                })
+                .collect::<Vec<_>>();
+            plan.call_float_with_inputs_scratch(&values, &mut slots)
+                .map(|(value, _)| RuntimeValue::F16(value))
+        }
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::BF16) => {
+            let values = values
+                .iter()
+                .map(|value| match value {
+                    RuntimeValue::BF16(value) => *value,
+                    _ => panic!("exact bf16 fixture input"),
+                })
+                .collect::<Vec<_>>();
+            plan.call_float_with_inputs_scratch(&values, &mut slots)
+                .map(|(value, _)| RuntimeValue::BF16(value))
+        }
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F128) => {
+            let values = values
+                .iter()
+                .map(|value| match value {
+                    RuntimeValue::F128(value) => *value,
+                    _ => panic!("exact f128 fixture input"),
+                })
+                .collect::<Vec<_>>();
+            plan.call_float_with_inputs_scratch(&values, &mut slots)
+                .map(|(value, _)| RuntimeValue::F128(value))
+        }
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F32) => {
             let values = values
                 .iter()
                 .map(|value| match value {
@@ -1251,10 +1303,10 @@ fn aot_scalar_body_result(
                     _ => panic!("exact f32 fixture input"),
                 })
                 .collect::<Vec<_>>();
-            plan.call_f32_with_inputs_scratch(&values, &mut slots)
+            plan.call_float_with_inputs_scratch(&values, &mut slots)
                 .map(|(value, _)| RuntimeValue::F32(value))
         }
-        RuntimePureOutputType::F64 => {
+        RuntimePureOutputType::Float(arcweft_core::value::FloatFormat::F64) => {
             let values = values
                 .iter()
                 .map(|value| match value {
@@ -1262,7 +1314,7 @@ fn aot_scalar_body_result(
                     _ => panic!("exact f64 fixture input"),
                 })
                 .collect::<Vec<_>>();
-            plan.call_f64_with_inputs_scratch(&values, &mut slots)
+            plan.call_float_with_inputs_scratch(&values, &mut slots)
                 .map(|(value, _)| RuntimeValue::F64(value))
         }
         RuntimePureOutputType::Bool | RuntimePureOutputType::Value => {
@@ -1786,12 +1838,15 @@ fn checked_unsigned_native_outcomes_keep_fault_prefix_and_rejected_sum_values() 
             completed_rows: 1,
         })
     ));
-    assert!(
-        matches!(compiled.call_flat_batch_sum(&[12,2,u64::MAX,1,20,2],3),
+    assert!(matches!(
+        compiled.call_flat_batch_sum(&[12, 2, u64::MAX, 1, 20, 2], 3),
         Err(CraneliftCodegenError::Execution {
-            error:RuntimeEvalError::UnsupportedPure {reason,..},completed_rows:1,
-        }) if reason.contains(&u64::MAX.to_string()) && reason.contains("i64 sum"))
-    );
+            error: RuntimeEvalError::UnsignedSumOutOfRange(arcweft_core::value::RuntimeUInt::U64(
+                u64::MAX
+            )),
+            completed_rows: 1,
+        })
+    ));
     assert_eq!(compiled.call(&[u64::MAX, 1]).unwrap(), u64::MAX);
     assert_eq!(compiled.call_flat_batch_sum(&[], 0).unwrap(), 0);
     assert_eq!(NATIVE_PURE_CALL_ABI_VERSION, 1);
@@ -1825,9 +1880,13 @@ fn native_wide_sum_refusal_uses_the_exact_typed_conversion_without_narrowing() {
         i128::from(i64::MAX) + 1,
         i128::MAX,
     ] {
-        assert!(matches!(compiled.call_flat_batch_sum(&[1,value,2],3),
-            Err(CraneliftCodegenError::Execution {error:RuntimeEvalError::UnsupportedPure {reason,..},completed_rows:1})
-            if reason.contains(&value.to_string())));
+        assert!(matches!(
+            compiled.call_flat_batch_sum(&[1, value, 2], 3),
+            Err(CraneliftCodegenError::Execution {
+                error: RuntimeEvalError::SignedSumOutOfRange(arcweft_core::value::RuntimeInt::I128(actual)),
+                completed_rows: 1,
+            }) if actual == value
+        ));
     }
     assert_eq!(
         compiled
@@ -1843,9 +1902,13 @@ fn native_wide_sum_refusal_uses_the_exact_typed_conversion_without_narrowing() {
         .compile_u128_batch_with_inputs(&request, unsigned.input_locals())
         .unwrap();
     for value in [(i64::MAX as u128) + 1, u128::MAX] {
-        assert!(matches!(compiled.call_flat_batch_sum(&[1,value,2],3),
-            Err(CraneliftCodegenError::Execution {error:RuntimeEvalError::UnsupportedPure {reason,..},completed_rows:1})
-            if reason.contains(&value.to_string())));
+        assert!(matches!(
+            compiled.call_flat_batch_sum(&[1, value, 2], 3),
+            Err(CraneliftCodegenError::Execution {
+                error: RuntimeEvalError::UnsignedSumOutOfRange(arcweft_core::value::RuntimeUInt::U128(actual)),
+                completed_rows: 1,
+            }) if actual == value
+        ));
     }
     assert_eq!(compiled.call_flat_batch_sum(&[1, 2, 3], 3).unwrap(), 6);
 }

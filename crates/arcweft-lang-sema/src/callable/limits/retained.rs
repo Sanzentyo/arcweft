@@ -1,9 +1,6 @@
 //! One resumable work ledger shared by a source's retained alternatives.
 
-use std::{
-    cell::{RefCell, RefMut},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use super::{
     CallResolverAccountingReport, ResolverWork, ResolverWorkComponent, TypeConstraintAbort,
@@ -43,7 +40,10 @@ impl RetainedResolverWork {
         })))
     }
 
-    pub(crate) fn borrow_work(&self) -> Result<RefMut<'_, ResolverWork>, CallConstraintInvariant> {
+    #[cfg(test)]
+    pub(crate) fn borrow_work(
+        &self,
+    ) -> Result<std::cell::RefMut<'_, ResolverWork>, CallConstraintInvariant> {
         self.0
             .work
             .try_borrow_mut()

@@ -98,6 +98,8 @@ use thiserror::Error;
 
 mod axis_seed;
 mod construction;
+mod diagnostic;
+pub use diagnostic::BundleStepDiagnostic;
 pub mod environment;
 mod fx;
 mod hot_swap;
@@ -208,7 +210,7 @@ struct PreparedBundleStepInput {
     routed_input_events: Vec<RoutedInputEvent>,
     presentation_transitions: Vec<BundlePresentationTransition>,
     text_control_write_backs: Vec<RuntimeTextControlWriteBack>,
-    diagnostics: Vec<String>,
+    diagnostics: Vec<BundleStepDiagnostic>,
     line_stage: Option<crate::line_stage::BundleLineStage>,
 }
 
@@ -218,11 +220,11 @@ pub struct BundleSessionStep {
     pub index: usize,
     pub clock: RuntimeClockStep,
     pub stop_reason: RuntimeStepStopReason,
-    pub stop_reason_label: String,
     pub fiber_status: FlowFiberStatus,
-    pub status_label: String,
     pub stats: RuntimeStepStats,
-    pub diagnostics: Vec<String>,
+    /// Accepted task deliveries in the order received by Core.
+    pub task_deliveries: Vec<arcweft_core::task::TaskDelivery>,
+    pub diagnostics: Vec<BundleStepDiagnostic>,
     /// Typed assertion failures admitted at this host boundary. Successful
     /// assertions were omitted by the runtime and never enter this vector.
     pub assertion_failures: Vec<RuntimeAssertionFailure>,
@@ -243,6 +245,15 @@ pub struct BundleSessionStep {
     pub requested_tasks: Vec<HostTaskDispatch>,
     pub program_task_completions: Vec<arcweft_core::task::ProgramTaskCompletion>,
     pub finished: bool,
+}
+
+impl BundleSessionStep {
+    /// Presentation text is derived only at a human or protocol boundary.
+    #[must_use]
+    pub fn status_label(&self) -> String {
+        self.fiber_status
+            .status_label(FlowStatusLabelStyle::Runtime)
+    }
 }
 
 /// Foreground-entry start request for the current single-fiber runtime driver.
@@ -565,43 +576,7 @@ impl RuntimeSemanticAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuntimeInputTargetKind {
-    Runtime,
-}
-
-impl RuntimeInputTargetKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-        }
-    }
-
-    fn target(self) -> InteractionTarget {
-        InteractionTarget::new(self.as_str()).expect("static runtime input target is non-empty")
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuntimeInputKind {
-    Choice,
-    ActionInvoke,
-}
-
-impl RuntimeInputKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Choice => "choice",
-            Self::ActionInvoke => "action.invoke",
-        }
-    }
-
-    fn event_kind(self) -> InputEventKind {
-        InputEventKind::Custom {
-            name: Identifier::new(self.as_str()).expect("static runtime input name is non-empty"),
-        }
-    }
-}
+const ACTION_INVOKE_EVENT: &str = "action.invoke";
 
 impl BundleSession {
     /// Commands that a fresh physical audio host must dispatch after cold restore.
@@ -683,7 +658,7 @@ impl BundleSession {
     pub fn queue_semantic_action(&mut self, action: &Action) -> Result<(), BundleSessionError> {
         match RuntimeSemanticAction::from_action(action) {
             Ok(RuntimeSemanticAction::ChoiceSelect) => {
-                let option = action.payload().cloned().ok_or_else(|| {
+                let option = action.choice_selection().cloned().ok_or_else(|| {
                     BundleSessionError::MissingSemanticActionPayload {
                         action: RuntimeSemanticAction::ChoiceSelect.as_str().to_owned(),
                     }
@@ -708,7 +683,9 @@ impl BundleSession {
             InputEpoch::default(),
             InputSequence::default(),
             target,
-            RuntimeInputKind::ActionInvoke.event_kind(),
+            InputEventKind::Custom {
+                name: Identifier::new(ACTION_INVOKE_EVENT).expect("static action event"),
+            },
         );
         let event = if let Some(payload) = action.payload() {
             event.with_payload(InteractionPayload::Text(payload.clone()))
@@ -723,16 +700,24 @@ impl BundleSession {
         Ok(())
     }
 
-    pub fn queue_choice_selection(&mut self, option: impl Into<String>) {
-        self.queue_input(
-            RoutedInputEvent::new(
-                InputEpoch::default(),
-                InputSequence::default(),
-                RuntimeInputTargetKind::Runtime.target(),
-                RuntimeInputKind::Choice.event_kind(),
-            )
-            .with_payload(InteractionPayload::Text(option.into())),
-        );
+    /// Resolve an interactive tool command at the moment the user submits it.
+    pub fn queue_choice_text(
+        &mut self,
+        option: &str,
+    ) -> Result<(), arcweft_interaction_model::choice::ChoiceSelectionError> {
+        let selection = arcweft_interaction_model::choice::resolve_choice_text(
+            &self.presentation.choices,
+            option,
+        )?;
+        self.queue_choice_selection(selection);
+        Ok(())
+    }
+
+    pub fn queue_choice_selection(
+        &mut self,
+        selection: arcweft_interaction_model::choice::ChoiceSelection,
+    ) {
+        self.queue_input(selection.into_input(InputEpoch::default(), InputSequence::default()));
     }
 
     /// Queues a stale-safe advance for the observed dialogue occurrence/stage.
@@ -820,15 +805,15 @@ impl BundleSession {
         let retained = self.view_runtime.has_retained_text_input(target);
         let format_context = RuntimeFormatContext::new(self.active_locale.clone());
         let mut backend = self.make_pure_backend(format_context.clone());
-        if retained {
-            if let Some(action) = self.view_runtime.dispatch_text_input_in_session(
+        if retained
+            && let Some(action) = self.view_runtime.dispatch_text_input_in_session(
                 write_back,
                 &format_context,
                 &mut backend,
                 Some(&mut self.executor),
-            )? {
-                self.pending_presentation_inputs.push(action);
-            }
+            )?
+        {
+            self.pending_presentation_inputs.push(action);
         }
         let runtime_write_back = match apply_text_control_write_back_to_controls(
             &mut self.presentation.text_inputs,
@@ -969,12 +954,7 @@ impl BundleSession {
         let line_effects = std::mem::take(&mut output.effects.line);
         let assertion_failures = line_effects
             .iter()
-            .filter_map(|effect| match effect {
-                LineEffectRequest::Assert(assertion) => {
-                    Some(RuntimeAssertionFailure::new(assertion.clone()))
-                }
-                _ => None,
-            })
+            .filter_map(LineEffectRequest::assertion_failure)
             .collect();
         let runtime = self.executable_image();
         let context_provider = runtime.character_presentation.as_ref().map(|catalog| {
@@ -987,7 +967,7 @@ impl BundleSession {
             )
             .with_display_names(self.character_presentation.as_ref(), &self.project_locale)
         });
-        let display = resolve_display_frames(
+        let mut display = resolve_display_frames(
             &runtime.dialogue_content,
             &flow_events,
             context_provider
@@ -997,7 +977,7 @@ impl BundleSession {
         let mut diagnostics = output
             .diagnostics
             .into_iter()
-            .map(|diagnostic| diagnostic.message)
+            .map(BundleStepDiagnostic::Runtime)
             .collect::<Vec<_>>();
         diagnostics.extend(input_diagnostics);
         if let Some(stage) = line_stage {
@@ -1007,7 +987,7 @@ impl BundleSession {
                     self.presentation.revision = self.presentation.revision.saturating_add(1);
                 }
                 Ok(()) => {}
-                Err(message) => diagnostics.push(message.to_owned()),
+                Err(message) => diagnostics.push(BundleStepDiagnostic::InvalidStage(message)),
             }
         }
         diagnostics.extend(
@@ -1015,23 +995,33 @@ impl BundleSession {
                 .iter()
                 .filter_map(presentation_transition_diagnostic),
         );
-        diagnostics.extend(display.diagnostics.iter().cloned());
+        diagnostics.extend(
+            display
+                .diagnostics
+                .drain(..)
+                .map(|error| BundleStepDiagnostic::Display(Box::new(error))),
+        );
         let mut requested_host_calls =
-            self.publish_and_acknowledge_root_commands(&root_commands, &mut diagnostics);
+            self.publish_root_commands(&root_commands)
+                .unwrap_or_else(|failure| {
+                    diagnostics.push(failure);
+                    Vec::new()
+                });
         let previous_text_inputs = self.presentation.text_inputs.clone();
         self.update_presentation_snapshot(&display, &result.fiber_status, &mut diagnostics);
         let view_pure_before = pure_backend.stats();
-        self.update_view_presentation(
-            &view_bindings,
-            &previous_text_inputs,
-            view_clock_error,
-            &mut diagnostics,
-            &mut pure_backend,
-        );
+        arcweft_profile::measure(profile.as_deref_mut(), Phase::ViewEvaluation, || {
+            self.update_view_presentation(
+                &view_bindings,
+                &previous_text_inputs,
+                view_clock_error,
+                &mut diagnostics,
+                &mut pure_backend,
+            );
+        });
         stats.pure = stats
             .pure
             .saturating_add(pure_backend.stats().saturating_delta(view_pure_before));
-        self.append_fx_diagnostics(&mut diagnostics);
         let observations = self.executor.fiber().frame.observations.clone();
 
         let mut requested_tasks = self.dispatch_requested_tasks(clock, output.requests.tasks);
@@ -1052,13 +1042,10 @@ impl BundleSession {
             index,
             clock,
             stop_reason: result.stop_reason,
-            stop_reason_label: format!("{:?}", result.stop_reason),
-            status_label: result
-                .fiber_status
-                .status_label(FlowStatusLabelStyle::Runtime),
             fiber_status: result.fiber_status,
             stats,
             diagnostics,
+            task_deliveries: output.task_deliveries,
             assertion_failures,
             observations,
             flow_events,
@@ -1135,7 +1122,7 @@ impl BundleSession {
         let line_stage =
             self.prepare_retained_line_stage(clock, &mut input.line_outcomes, &mut diagnostics);
         if let Err(error) = self.presentation.dialogue.advance_reveal(clock.dt()) {
-            diagnostics.push(error.to_string());
+            diagnostics.push(error.into());
         }
         let mut root_events = std::mem::take(&mut self.pending_deferred_root_events);
         root_events.append(&mut input.root_events);
@@ -1147,18 +1134,18 @@ impl BundleSession {
         );
         // Local cancellation has already changed the registry status. Host
         // events still need exact dispatch correlation before reaching Core.
-        let submitted_task_events = input.task_events.len();
         let mut task_events = if input.task_events.is_empty() {
             Vec::new()
         } else if let Err(error) = self.executor.inspect_task_ingress(&input.task_events) {
-            diagnostics.push(error.to_string());
+            diagnostics.push(BundleStepDiagnostic::TaskIngress(error));
             Vec::new()
         } else {
-            self.tasks.apply_task_events(input.task_events)
+            let events = self.tasks.apply_task_events(input.task_events);
+            if events.is_empty() {
+                diagnostics.push(BundleStepDiagnostic::TaskPublicationRejected);
+            }
+            events
         };
-        if submitted_task_events > 0 && task_events.is_empty() {
-            diagnostics.push("runtime task publication batch was rejected".to_owned());
-        }
         task_events.extend(self.tasks.drain_task_events());
         self.release_completed_task_generation_pins(&task_events);
         input.input_events.append(&mut self.pending_input_events);
@@ -1214,7 +1201,9 @@ impl BundleSession {
                     transitions.push(self.presentation.dialogue.complete_reveal(target));
                 }
                 BundlePresentationInput::AdvanceDialogue { target } => {
-                    let (transition, activation) = self.presentation.advance_dialogue(target);
+                    let catalog = Arc::clone(&self.executable_image().dialogue_content);
+                    let (transition, activation) =
+                        self.presentation.advance_dialogue(target, &catalog);
                     if let Some(activation) = activation {
                         dialogue_advances.push(activation);
                     }
@@ -1237,7 +1226,7 @@ impl BundleSession {
         &mut self,
         display: &DisplayResolution,
         status: &FlowFiberStatus,
-        diagnostics: &mut Vec<String>,
+        diagnostics: &mut Vec<BundleStepDiagnostic>,
     ) {
         let previous_dialogue_fx = self.presentation.dialogue.clone();
         let frame = match self
@@ -1246,7 +1235,7 @@ impl BundleSession {
         {
             Ok(frame) => frame,
             Err(error) => {
-                diagnostics.push(error.to_string());
+                diagnostics.push(error.into());
                 return;
             }
         };
@@ -1263,14 +1252,14 @@ impl BundleSession {
         ) {
             Ok(diagnostics) => diagnostics,
             Err(error) => {
-                diagnostics.push(error.to_string());
+                diagnostics.push(error.into());
                 Vec::new()
             }
         };
         diagnostics.extend(
             presentation_handle_diagnostics
-                .iter()
-                .map(ToString::to_string),
+                .into_iter()
+                .map(BundleStepDiagnostic::Handle),
         );
         self.reconcile_dialogue_fx(&dialogue_fx_instances(&previous_dialogue_fx));
     }
@@ -1336,7 +1325,7 @@ impl BundleSession {
         bindings: &[RuntimeBinding],
         previous_text_inputs: &[ViewRuntimeTextControl],
         clock_error: Option<BundleViewRuntimeError>,
-        diagnostics: &mut Vec<String>,
+        diagnostics: &mut Vec<BundleStepDiagnostic>,
         pure_backend: &mut impl arcweft_core::pure::RuntimeCallBackend,
     ) -> bool {
         let previous_fx = self
@@ -1363,9 +1352,10 @@ impl BundleSession {
                     mount: None,
                     view: None,
                     instruction: None,
+                    cause: None,
                     message: error.to_string(),
                 };
-                diagnostics.push(diagnostic.to_string());
+                diagnostics.push(BundleStepDiagnostic::View(Box::new(diagnostic.clone())));
                 self.presentation.view.diagnostics.push(diagnostic);
                 return false;
             }
@@ -1393,10 +1383,17 @@ impl BundleSession {
                 mount: None,
                 view: None,
                 instruction: None,
+                cause: None,
                 message: error.to_string(),
             });
         }
-        diagnostics.extend(frame.diagnostics.iter().map(ToString::to_string));
+        diagnostics.extend(
+            frame
+                .diagnostics
+                .iter()
+                .cloned()
+                .map(|diagnostic| BundleStepDiagnostic::View(Box::new(diagnostic))),
+        );
         let replaced_resources = if self.view_runtime.has_program() {
             let projected = project_view_resources(
                 &frame,
@@ -1758,9 +1755,7 @@ fn action_invocation_from_input_event(
     let InputEventKind::Custom { name } = &event.event else {
         return None;
     };
-    if name.as_str() != RuntimeInputKind::ActionInvoke.as_str()
-        || event.target.as_str() != action_id
-    {
+    if name.as_str() != ACTION_INVOKE_EVENT || event.target.as_str() != action_id {
         return None;
     }
     let payload = match event.payload.as_ref() {
@@ -1772,6 +1767,7 @@ fn action_invocation_from_input_event(
             | InteractionPayload::I64(_)
             | InteractionPayload::U64(_)
             | InteractionPayload::F64(_)
+            | InteractionPayload::Choice(_)
             | InteractionPayload::List(_)
             | InteractionPayload::Map(_),
         )
@@ -1804,377 +1800,16 @@ fn action_receive_payload(
     })
 }
 
-fn presentation_transition_diagnostic(transition: &BundlePresentationTransition) -> Option<String> {
-    let BundlePresentationTransition::DialogueAdvanceRejected { target, reason } = transition
-    else {
-        return None;
-    };
-    Some(format!(
-        "dialogue advance rejected for {target:?}: {reason:?}"
-    ))
+fn presentation_transition_diagnostic(
+    transition: &BundlePresentationTransition,
+) -> Option<BundleStepDiagnostic> {
+    match *transition {
+        BundlePresentationTransition::DialogueAdvanceRejected { target, reason } => {
+            Some(BundleStepDiagnostic::AdvanceRejected { target, reason })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
-mod view_handler_queue_tests {
-    use super::*;
-    use arcweft_bundle::resource_codec::SourceMapSection;
-    use arcweft_bundle::{BundleManifest, BundleRuntimeSummary};
-    use arcweft_character::id::CharacterId;
-    use arcweft_core::effect::RuntimeArtifactFingerprint;
-    use arcweft_core::entry::{
-        EntryBindingIdentity, FlowContractHash, RuntimeEntryRoles, RuntimeFlowExecutable,
-        RuntimeFlowSchema,
-    };
-    use arcweft_core::plan::{
-        EntryRuntimeId, FlowRuntimeId, RuntimeEntryKind, RuntimeEntrySpec, RuntimeEntryTarget,
-        RuntimeFlowOpSeed, RuntimeFlowSeed, RuntimePlanBuilder,
-    };
-    use arcweft_dialogue::InlineFailurePolicy;
-    use arcweft_id::TextKey;
-    use arcweft_id::view::ViewId;
-    use arcweft_presentation::input::{InputEpoch, InputEvent};
-    use arcweft_runtime_plan::awbc_lower::AwbcLowerer;
-    use arcweft_source::{SourceDocument, SourceDocumentId, SourceName};
-    use arcweft_text_model::{
-        CharacterDialoguePresentationConfig, DialoguePresentationCharacter, LineDisplayFrame,
-        RichTextDisplayMap,
-    };
-    use arcweft_view::{
-        DialogueEntryId, DialogueInstanceId, DialoguePresentationId, DialogueRevision,
-        DialogueStageIndex,
-    };
-
-    #[test]
-    fn action_receive_rejects_a_missing_payload_instead_of_synthesizing_empty_text() {
-        let error = action_receive_payload("action.inspect", None)
-            .expect_err("missing action payload is rejected");
-
-        assert_eq!(error.kind, RuntimeHostCallErrorKind::Rejected);
-        assert!(error.message.contains("action.inspect"));
-    }
-
-    #[test]
-    fn action_receive_preserves_an_explicit_empty_text_payload() {
-        let payload = action_receive_payload("action.inspect", Some(""))
-            .expect("explicit empty text remains a valid payload");
-        let RuntimeValue::Record(fields) = payload.value() else {
-            panic!("action.receive payload is a record");
-        };
-        assert!(matches!(
-            fields.iter().find(|field| field.name() == "value"),
-            Some(field) if field.value() == &RuntimeValue::String(String::new())
-        ));
-    }
-
-    #[test]
-    fn profiling_preserves_portable_step_results() {
-        let bundle = session_bundle();
-        let mut control = BundleSession::new(&bundle, BundleSessionOptions::default()).unwrap();
-        let mut instrumented =
-            BundleSession::new(&bundle, BundleSessionOptions::default()).unwrap();
-        let wall = std::cell::Cell::new(0.0);
-        let stopwatch = || {
-            let time = wall.get() + 0.5;
-            wall.set(time);
-            time
-        };
-        let mut profile = arcweft_profile::Profile::default();
-        let mut recorder = arcweft_profile::Recorder::new(&stopwatch, &mut profile);
-        let mut executed = 0;
-        for tick in 1..=4 {
-            let clock = RuntimeClockStep::from_millis(tick, 16).unwrap();
-            let plain = control.step_with_clock(clock, BundleStepInput::default());
-            let measured = instrumented.step_with_clock_recording_profile(
-                clock,
-                BundleStepInput::default(),
-                Some(&mut recorder),
-            );
-            assert_eq!(plain, measured);
-            executed += u64::try_from(measured.stats.executed_ops).unwrap();
-        }
-        assert_eq!(profile.runtime.steps, 4);
-        assert_eq!(profile.runtime.executed_ops, executed);
-        assert_eq!(
-            profile
-                .phases
-                .timing(arcweft_profile::Phase::RuntimeExecution)
-                .unwrap()
-                .samples,
-            4
-        );
-    }
-
-    #[test]
-    fn session_runtime_and_executor_share_the_exact_awbc_generation_lease() {
-        let session = BundleSession::new(&session_bundle(), BundleSessionOptions::default())
-            .expect("valid product session");
-        let runtime = session
-            .runtime_images
-            .get(GenerationId::new(0))
-            .expect("initial generation")
-            .runtime();
-        assert!(session.program_owner().same_program(
-            &arcweft_core::task::RuntimeProgramOwner::Awbc(runtime.program.program_arc())
-        ));
-    }
-
-    #[test]
-    fn dialogue_input_action_uses_the_observed_activation_and_rejects_stale_revision() {
-        let mut session = BundleSession::new(&session_bundle(), BundleSessionOptions::default())
-            .expect("valid product session");
-        let view = ViewId::standard_dialogue();
-        let activation = arcweft_core::runtime_id::DialogueActivationId::new(
-            arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x47; 32])
-                .expect("fixture artifact"),
-            arcweft_core::runtime_id::RuntimePersistentFiberId::from_allocated(1),
-            serde_json::from_value(serde_json::json!(1)).expect("fixture content identity"),
-            7,
-        );
-        session
-            .presentation
-            .dialogue
-            .apply_operations(&[crate::dialogue::DialoguePresentationOperation::append(
-                activation,
-                dialogue_frame(view),
-            )])
-            .expect("retained dialogue occurrence");
-        let dialogue = session
-            .presentation
-            .dialogue
-            .get_by_owner(activation.owner_fiber())
-            .expect("retained dialogue presentation");
-        let entry = dialogue.active_entry().expect("active dialogue occurrence");
-        assert!(!entry.is_waiting_for_advance());
-        let observed = DialogueAdvanceTarget::new(
-            dialogue.id(),
-            entry.id(),
-            entry.instance(),
-            entry.stage_index(),
-            dialogue.revision(),
-        );
-        let action = InputActionId::new("SkipLine").expect("action identity");
-        assert_eq!(
-            session
-                .queue_dialogue_input_action(observed, action.clone())
-                .expect("input identity remains available"),
-            DialogueInputActionQueueOutcome::Queued
-        );
-        let [queued] = session.pending_dialogue_input_actions.as_slice() else {
-            panic!("one activation-bound action is queued");
-        };
-        assert_eq!(queued.activation(), &activation);
-        assert_eq!(queued.action(), &action);
-        assert_eq!(queued.sequence(), InputSequence::new(0));
-        assert_eq!(
-            session
-                .queue_dialogue_input_action(observed, action.clone())
-                .expect("next input identity remains available"),
-            DialogueInputActionQueueOutcome::Queued
-        );
-        assert_eq!(
-            session.pending_dialogue_input_actions[1].sequence(),
-            InputSequence::new(1)
-        );
-        let stale = DialogueAdvanceTarget::new(
-            observed.dialogue,
-            observed.entry,
-            observed.instance,
-            observed.stage,
-            observed.revision.next().expect("fixture revision advances"),
-        );
-        assert_eq!(
-            session
-                .queue_dialogue_input_action(stale, action)
-                .expect("stale input is not a session failure"),
-            DialogueInputActionQueueOutcome::Rejected(DialogueAdvanceRejection::StaleRevision)
-        );
-        assert_eq!(session.pending_dialogue_input_actions.len(), 2);
-        assert_eq!(session.next_dialogue_input_sequence, 2);
-    }
-
-    #[test]
-    fn session_queues_the_exact_token_selected_by_the_player_invocation() {
-        let bundle = session_bundle();
-        let mut session = BundleSession::new(&bundle, BundleSessionOptions::default())
-            .expect("handler-capable bundle session");
-        let view = ViewId::standard_dialogue();
-        let frame = dialogue_frame(view.clone());
-        let target = DialogueAdvanceTarget::new(
-            DialoguePresentationId::new(31),
-            DialogueEntryId::new(32),
-            DialogueInstanceId::new(33),
-            DialogueStageIndex::new(0),
-            DialogueRevision::new(1),
-        );
-        let input = crate::dialogue::DialogueViewInput {
-            handle: arcweft_id::presentation::PresentationHandleId::try_new(
-                "dialogue.session.handler",
-            )
-            .expect("dialogue handle"),
-            view: &view,
-            frame: &frame,
-            state: crate::dialogue::DialogueViewState {
-                occurrence: crate::dialogue::DialogueViewOccurrence {
-                    presentation: DialoguePresentationId::new(31),
-                    entry: DialogueEntryId::new(32),
-                    instance: DialogueInstanceId::new(33),
-                },
-                stage: crate::dialogue::DialogueViewStage {
-                    index: DialogueStageIndex::new(0),
-                    page: crate::dialogue::DialoguePageIndex::new(0),
-                    stage_count: 1,
-                    page_count: 1,
-                },
-                reveal: crate::dialogue::DialogueViewReveal::complete(),
-                primary_action: crate::dialogue::DialogueViewPrimaryAction {
-                    target: Some(target),
-                },
-            },
-        };
-        let view_frame = session
-            .view_runtime
-            .evaluate_with_dialogue(&[], &[input], &[], false);
-        assert!(view_frame.diagnostics.is_empty(), "{view_frame:#?}");
-        let binding = &view_frame.mounts[0].events[0];
-        let invocation = ViewHandlerInvocation::from_input(
-            &InputEvent::activate(InputEpoch(1), binding.target().clone()),
-            binding.event(),
-            binding.route(),
-        )
-        .expect("player semantic Activate invocation");
-
-        session
-            .queue_view_handler_invocation(&invocation)
-            .expect("exact mounted token queues");
-
-        assert_eq!(
-            session.pending_presentation_inputs,
-            vec![BundlePresentationInput::advance_dialogue(target)]
-        );
-    }
-
-    fn session_bundle() -> ArcweftBundle {
-        let mut builder = RuntimePlanBuilder::new();
-        let flow = FlowRuntimeId::from_checked_declaration_digest([0x61; 32], "flow.main")
-            .expect("checked Flow identity");
-        builder
-            .admit_type_batch(
-                [arcweft_core::plan::RuntimePlanTypeSeed::new(
-                    arcweft_core::pattern::RuntimeCheckedType::String.semantic_identity_digest(),
-                    arcweft_core::plan::RuntimePlanTypeProjection::String,
-                )],
-                [],
-            )
-            .expect("Flow result type admits");
-        builder
-            .push_flow_seed(RuntimeFlowSeed::new(
-                flow.clone(),
-                arcweft_core::plan::RuntimeFunctionSiteDeclarationSeed::flow(
-                    arcweft_core::plan::RuntimeFunctionDefinitionIdentity::from_accepted_identity(
-                        [61; 32],
-                    ),
-                    None,
-                    Box::new([]),
-                    arcweft_core::pattern::RuntimeCheckedType::String.semantic_identity_digest(),
-                    arcweft_core::plan::RuntimeEffectSet::empty(),
-                ),
-                arcweft_core::plan::RuntimeExecutableBodySeed {
-                    effects: arcweft_core::plan::RuntimeEffectSet::empty(),
-                    ops: (vec![RuntimeFlowOpSeed::Return("done".to_owned())]).into_boxed_slice(),
-                },
-            ))
-            .expect("Flow admits");
-        builder
-            .push_flow_schema(RuntimeFlowSchema {
-                flow: flow.clone(),
-                parameters: Vec::new(),
-            })
-            .expect("Flow schema admits");
-        builder
-            .push_flow_executable(RuntimeFlowExecutable {
-                flow: flow.clone(),
-                contract: FlowContractHash::from_bytes([0x62; 32]),
-                controller: None,
-            })
-            .expect("Flow executable admits");
-        builder
-            .push_entry(RuntimeEntrySpec {
-                id: EntryRuntimeId::from_source_entity_body("entry.main").expect("Entry identity"),
-                kind: RuntimeEntryKind::Cli,
-                binding: EntryBindingIdentity::from_bytes([0x63; 32]),
-                target: RuntimeEntryTarget::Flow(flow),
-                roles: RuntimeEntryRoles::None,
-            })
-            .expect("Entry admits");
-        let plan = builder.finish().expect("runtime plan seals");
-        let dialogue = arcweft_text_model::DialogueContentCatalog::new();
-        let awbc = AwbcLowerer::new(&plan, &dialogue, "session-view-handler.arcw")
-            .lower()
-            .expect("runtime plan lowers")
-            .program;
-        let source = SourceDocument::try_new(
-            SourceDocumentId::try_new("runtime-driver-session-view-handler").expect("source ID"),
-            SourceName::Memory,
-            "flow main { return \"done\" }",
-        )
-        .expect("source document");
-        ArcweftBundle::try_new(
-            BundleManifest {
-                profile_id: None,
-                profile_kind: None,
-                entry: Some("entry.main".to_owned()),
-                adapter: None,
-                locale: arcweft_manifest_model::ProjectLocaleSpec::default(),
-                adapter_manifest_ids: Vec::new(),
-                required_host_calls: Vec::new(),
-                runtime: BundleRuntimeSummary {
-                    artifact_fingerprint: RuntimeArtifactFingerprint::try_from_bytes([0x64; 32])
-                        .expect("artifact fingerprint"),
-                    entry_flow: Some("flow.main".to_owned()),
-                    flows: 1,
-                    bytecode_instructions: awbc.instructions.len(),
-                    line_task_groups: 0,
-                    stream_plans: 0,
-                },
-            },
-            SourceMapSection::try_from_documents(&[&source]).expect("source map"),
-            awbc,
-            dialogue,
-        )
-        .expect("standard handler bundle")
-    }
-
-    fn dialogue_frame(view: ViewId) -> LineDisplayFrame {
-        LineDisplayFrame {
-            line: arcweft_core::plan::RuntimeLineId::from_runtime_line_value(
-                "say.session.view.handler",
-            )
-            .expect("line identity"),
-            character: DialoguePresentationCharacter {
-                id: CharacterId::try_new("character.session").expect("character identity"),
-                display_name: "Session".to_owned(),
-            },
-            text_key: TextKey::try_new("text.session.view.handler").expect("text key"),
-            effective: CharacterDialoguePresentationConfig::standalone(
-                view,
-                InlineFailurePolicy::FailLine,
-            ),
-            text: String::new(),
-            base_styles: Vec::new(),
-            nodes: Vec::new(),
-            display_map: RichTextDisplayMap::default(),
-            host_events: Vec::new(),
-            inline_failures: Vec::new(),
-            unresolved: Vec::new(),
-            content: arcweft_core::value::RuntimeDialogueContentValue::try_new(
-                arcweft_core::effect::RuntimeArtifactFingerprint::try_from_bytes([0x71; 32])
-                    .expect("fixture artifact"),
-                arcweft_core::runtime_id::RuntimeDialogueContentTemplateId::from_zero_based(0)
-                    .expect("fixture template"),
-                arcweft_core::entry::RuntimeDialogueContentTemplateDigest::from_bytes([0x72; 32]),
-                [],
-            )
-            .expect("fixture Content envelope"),
-        }
-    }
-}
+mod tests;

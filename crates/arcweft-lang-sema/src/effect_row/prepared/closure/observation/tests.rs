@@ -354,11 +354,19 @@ fn default_class_ambiguity_is_a_whole_row_property_even_at_an_absent_probe() {
         BTreeSet::from([EffectId::parse("fresh.first").unwrap()]),
     ] {
         assert_eq!(
-            whole_value(&observation.regions.ambiguous, &[], &[rows.clone()]),
+            whole_value(
+                &observation.regions.ambiguous,
+                &[],
+                std::slice::from_ref(&rows)
+            ),
             !rows.is_empty()
         );
         assert_eq!(
-            whole_value(&observation.regions.invariant, &[], &[rows.clone()]),
+            whole_value(
+                &observation.regions.invariant,
+                &[],
+                std::slice::from_ref(&rows)
+            ),
             rows.is_empty()
         );
     }

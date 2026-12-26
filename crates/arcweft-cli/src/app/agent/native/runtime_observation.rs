@@ -1,3 +1,4 @@
+use super::image_mapping::agent_u32_to_f32;
 use super::*;
 use arcweft_agent_protocol::view::{
     AgentFocusAutoScrollPolicy, AgentObservedScrollRegion, AgentObservedVirtualItem,
@@ -128,30 +129,29 @@ pub(super) fn agent_observe_content_rect(viewport: &AgentViewport) -> arcweft_la
     .expect("validated Agent viewport dimensions produce a content rect")
 }
 
-fn agent_u32_to_f32(value: u32) -> f32 {
-    value.to_string().parse().unwrap_or(f32::MAX)
-}
-
 pub(super) fn agent_action_targets_for_runtime_status(
     status: &FlowFiberStatus,
 ) -> Vec<AgentActionTarget> {
     let FlowFiberStatus::Choice(state) = status else {
         return Vec::new();
     };
-    state
-        .options()
-        .iter()
-        .filter_map(|option| {
-            let target = option.id.as_deref()?;
-            Some(AgentActionTarget {
-                id: format!("action.select_choice.{target}"),
-                target: target.to_owned(),
-                action: AgentActionKind::SelectChoice,
-                kind: AgentActionDispatch::Semantic,
-                enabled: true,
-            })
-        })
-        .collect()
+    state.options().iter().map(choice_action).collect()
+}
+
+pub(super) fn choice_action(
+    option: &arcweft_interaction_model::choice::PresentedChoiceOption,
+) -> AgentActionTarget {
+    AgentActionTarget {
+        id: format!(
+            "action.select_choice.{}.{}",
+            option.instance.get(),
+            option.id
+        ),
+        target: option.id.as_str().to_owned(),
+        action: AgentActionKind::SelectChoice,
+        kind: AgentActionDispatch::Semantic,
+        enabled: option.enabled,
+    }
 }
 
 pub(super) fn agent_action_targets(objects: &[AgentObservedObject]) -> Vec<AgentActionTarget> {
@@ -353,11 +353,10 @@ pub(super) fn agent_observe_image_output(
             let hash = hash_hex(overlay_svg.as_bytes());
             report.render_hash.clone_from(&hash);
             let uri = agent_capture_uri(report, "overlay", "svg", options);
-            let scope = agent_capture_scope_for_options(options);
             report.images = vec![AgentImageResource {
                 kind: AgentImageKind::OverlaySvg,
                 renderer: AgentImageRenderer::Native,
-                scope: agent_image_scope_for_capture_scope(&scope),
+                scope: options.scope.clone(),
                 composition: AgentImageComposition::OverlayVector,
                 page: 0,
                 capture_step: report.steps,
@@ -374,8 +373,8 @@ pub(super) fn agent_observe_image_output(
                 content_bbox: None,
                 content_viewport_bbox: None,
                 content_pixels: None,
-                object: agent_image_object_for_capture_scope(report, &scope),
-                view: agent_image_view_for_capture_scope(report, &scope),
+                object: agent_image_object_for_capture_scope(report, &options.scope),
+                view: agent_image_view_for_capture_scope(report, &options.scope),
                 selected_capture: None,
                 diagnostics: Vec::new(),
                 written: options.out.as_deref().map(report_path),
@@ -410,31 +409,10 @@ pub(super) fn agent_capture_request_for_options(
         uri: agent_capture_uri(report, capture_kind.resource_name(), extension, options),
         image_kind,
         capture_kind,
-        scope: agent_capture_scope_for_options(options),
+        scope: options.scope.clone(),
         page: options.page.unwrap_or(0),
         capture_step: report.steps,
         capture_time_seconds: agent_observe_capture_time_seconds(options),
-    }
-}
-
-pub(super) fn agent_capture_scope_for_options(options: &AgentObserveOptions) -> AgentCaptureScope {
-    if let Some(view_id) = &options.view {
-        AgentCaptureScope::View(view_id.clone())
-    } else if let Some(object_id) = &options.object {
-        AgentCaptureScope::Object(object_id.clone())
-    } else if let Some(layer) = &options.layer {
-        AgentCaptureScope::Layer(layer.clone())
-    } else {
-        AgentCaptureScope::Viewport
-    }
-}
-
-pub(super) fn agent_image_scope_for_capture_scope(scope: &AgentCaptureScope) -> AgentImageScope {
-    match scope {
-        AgentCaptureScope::Viewport => AgentImageScope::Viewport,
-        AgentCaptureScope::View(id) => AgentImageScope::View { id: id.clone() },
-        AgentCaptureScope::Layer(id) => AgentImageScope::Layer { id: id.clone() },
-        AgentCaptureScope::Object(id) => AgentImageScope::Object { id: id.clone() },
     }
 }
 
@@ -442,36 +420,20 @@ pub(super) fn select_agent_capture_objects<'a>(
     objects: &'a [AgentObservedObject],
     options: &AgentObserveOptions,
 ) -> Result<Vec<&'a AgentObservedObject>, ExitCode> {
-    if let Some(view_id) = &options.view {
-        let selected = objects
-            .iter()
-            .filter(|object| agent_view_id_for_object(object) == *view_id)
-            .collect::<Vec<_>>();
-        if selected.is_empty() {
-            eprintln!("error: no observed object matches --view {view_id}");
-            return Err(ExitCode::from(2));
-        }
-        return Ok(selected);
+    let selected: Vec<_> = objects
+        .iter()
+        .filter(|object| match &options.scope {
+            AgentImageScope::Viewport => true,
+            AgentImageScope::View { id } => agent_view_id_for_object(object) == *id,
+            AgentImageScope::Layer { id } => agent_object_matches_layer(object, id),
+            AgentImageScope::Object { id } => object.id == *id,
+        })
+        .collect();
+    if selected.is_empty() && !matches!(options.scope, AgentImageScope::Viewport) {
+        eprintln!("error: no observed object matches {}", options.scope);
+        return Err(ExitCode::from(2));
     }
-    if let Some(object_id) = &options.object {
-        let Some(object) = objects.iter().find(|object| object.id == *object_id) else {
-            eprintln!("error: no observed object matches --object {object_id}");
-            return Err(ExitCode::from(2));
-        };
-        return Ok(vec![object]);
-    }
-    if let Some(layer) = &options.layer {
-        let selected = objects
-            .iter()
-            .filter(|object| agent_object_matches_layer(object, layer))
-            .collect::<Vec<_>>();
-        if selected.is_empty() {
-            eprintln!("error: no observed object matches --layer {layer}");
-            return Err(ExitCode::from(2));
-        }
-        return Ok(selected);
-    }
-    Ok(objects.iter().collect())
+    Ok(selected)
 }
 
 pub(super) fn agent_capture_kind(options: &AgentObserveOptions) -> AgentObserveCaptureKind {

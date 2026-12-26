@@ -1,5 +1,0 @@
-error: duplicate Arcweft wire name `same` also used by `left`
- --> tests/derive/fail/duplicate_wire_name.rs:8:5
-  |
-8 |     right: String,
-  |     ^^^^^

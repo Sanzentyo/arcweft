@@ -131,14 +131,14 @@ impl RuntimeBodySemanticContext<'_> {
                 self.write_local(encoder, *channel)?;
                 self.write_local(encoder, *result)?;
             }
-            FlowOp::StandardMap(control) => {
+            FlowOp::StandardTransform(control) => {
                 encoder.tag(control.family().semantic_tag());
                 self.write_local(encoder, control.source())?;
                 self.write_local(encoder, control.mapping())?;
                 self.write_local(encoder, control.result())?;
                 match control.completion() {
-                    plan::RuntimeStandardMapCompletion::Collection => encoder.tag(0),
-                    plan::RuntimeStandardMapCompletion::Sum { map_operations } => {
+                    plan::RuntimeTransformCompletion::Collection => encoder.tag(0),
+                    plan::RuntimeTransformCompletion::Sum { map_operations } => {
                         encoder.tag(1);
                         encoder.count(map_operations);
                     }
@@ -161,13 +161,28 @@ impl RuntimeBodySemanticContext<'_> {
                 self.write_dialogue_content(encoder, *content)?;
                 self.write_type(encoder, result.ty())?;
             }
-            FlowOp::Choice { id, options } => {
+            FlowOp::Choice {
+                id,
+                options,
+                selection,
+            } => {
                 Self::write_optional_string(encoder, id.as_deref());
+                encoder.tag(u8::from(selection.is_some()));
+                if let Some(local) = selection {
+                    self.write_local(encoder, *local)?;
+                }
                 encoder.count(options.len());
                 for option in options {
                     encoder.enter_element();
-                    Self::write_optional_string(encoder, option.id.as_deref());
+                    encoder.string(option.id.as_str());
                     encoder.string(&option.label);
+                    let conditions = &option.conditions;
+                    for local in conditions.slots() {
+                        encoder.tag(u8::from(local.is_some()));
+                        if let Some(local) = local {
+                            self.write_local(encoder, local)?;
+                        }
+                    }
                     encoder.tag(u8::from(option.target.is_some()));
                     if let Some(target) = &option.target {
                         self.write_flow_target(encoder, target)?;

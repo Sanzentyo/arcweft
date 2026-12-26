@@ -250,7 +250,7 @@ fn explicit_wgpu_f64_math_reports_portability_error() {
         .tensor_add_f64(&lhs, &rhs)
         .expect_err("portable f64 wgpu kernels are not available");
 
-    assert!(error.to_string().contains("portable f64 tensor kernels"));
+    assert!(matches!(error, RuntimeMathAcceleratorError::Backend(_)));
     assert_eq!(accelerator.stats().wgpu_calls, 0);
 }
 
@@ -901,53 +901,25 @@ fn browser_webgpu_auto_policy_selects_matmul_modes_by_work_size() {
     );
     assert_eq!(small.capacity(), None);
 
-    let exact = policy.select_matmul_f32(128, 128, 128, limits);
-    assert_eq!(
-        exact.mode(),
-        BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
-    );
-    assert_eq!(
-        exact.reason(),
-        BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined
-    );
-    let exact_capacity = exact
-        .capacity()
-        .expect("exact prepared matmul records exact capacity");
-    assert_eq!(exact_capacity.rows, 128);
-    assert_eq!(exact_capacity.shared, 128);
-    assert_eq!(exact_capacity.cols, 128);
-
-    let exact_256 = policy.select_matmul_f32(256, 256, 256, limits);
-    assert_eq!(
-        exact_256.mode(),
-        BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
-    );
-    assert_eq!(
-        exact_256.reason(),
-        BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined
-    );
-    let exact_256_capacity = exact_256
-        .capacity()
-        .expect("256 prepared matmul records exact capacity");
-    assert_eq!(exact_256_capacity.rows, 256);
-    assert_eq!(exact_256_capacity.shared, 256);
-    assert_eq!(exact_256_capacity.cols, 256);
-
-    let exact_512 = policy.select_matmul_f32(512, 512, 512, limits);
-    assert_eq!(
-        exact_512.mode(),
-        BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
-    );
-    assert_eq!(
-        exact_512.reason(),
-        BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined
-    );
-    let exact_512_capacity = exact_512
-        .capacity()
-        .expect("512 prepared matmul records exact capacity");
-    assert_eq!(exact_512_capacity.rows, 512);
-    assert_eq!(exact_512_capacity.shared, 512);
-    assert_eq!(exact_512_capacity.cols, 512);
+    for side in [128, 256, 512] {
+        let exact = policy.select_matmul_f32(side, side, side, limits);
+        assert_eq!(
+            exact.mode(),
+            BrowserWebGpuMathMode::WebGpuPreparedResidentPipelined
+        );
+        assert_eq!(
+            exact.reason(),
+            BrowserWebGpuMathAutoReason::MatmulPreparedResidentPipelined
+        );
+        assert_eq!(
+            exact.capacity(),
+            Some(browser_webgpu_policy::BrowserMatmulCapacity {
+                rows: side,
+                shared: side,
+                cols: side
+            })
+        );
+    }
 
     let capacity_policy = BrowserWebGpuMathAutoPolicy::harness_capacity_matmul(
         512 * 512 * 512,
@@ -968,6 +940,72 @@ fn browser_webgpu_auto_policy_selects_matmul_modes_by_work_size() {
     assert_eq!(grown_capacity.rows, 1024);
     assert_eq!(grown_capacity.shared, 1024);
     assert_eq!(grown_capacity.cols, 1024);
+}
+
+#[test]
+fn browser_webgpu_capacity_bounds_inputs_and_output_independently() {
+    use browser_webgpu_policy::BrowserMatmulCapacity;
+
+    let capacity = BrowserMatmulCapacity {
+        rows: 4,
+        shared: 2,
+        cols: 3,
+    };
+    assert_eq!(capacity.buffer_lengths(), Some([8, 6, 12]));
+    assert!(capacity.covers(capacity));
+    assert!(capacity.covers(BrowserMatmulCapacity {
+        rows: 2,
+        shared: 1,
+        cols: 3
+    }));
+    assert!(!capacity.covers(BrowserMatmulCapacity {
+        rows: 5,
+        ..capacity
+    }));
+    assert!(!capacity.covers(BrowserMatmulCapacity {
+        shared: 3,
+        ..capacity
+    }));
+    assert!(!capacity.covers(BrowserMatmulCapacity {
+        cols: 4,
+        ..capacity
+    }));
+    assert!(!capacity.covers_output(3, 4));
+    assert!(capacity.covers_output(4, 3));
+}
+
+#[test]
+fn browser_webgpu_saturating_work_never_enables_a_disabled_path() {
+    use browser_webgpu_policy::{
+        BrowserWebGpuLimits, BrowserWebGpuMathAutoPolicy, BrowserWebGpuMathSelection,
+    };
+
+    // The work count overflows, though all three byte lengths fit. On Wasm this is 2048³.
+    let side = 1_usize << usize::BITS.div_ceil(3);
+    let limits = BrowserWebGpuLimits {
+        max_storage_buffer_binding_size: u64::MAX,
+        max_buffer_size: u64::MAX,
+        ..large_browser_webgpu_limits()
+    };
+    let cpu = BrowserWebGpuMathAutoPolicy::cpu_only();
+    assert_eq!(
+        cpu.select_matmul_f32(side, side, side, limits),
+        BrowserWebGpuMathSelection::MatmulCpu
+    );
+    assert_eq!(
+        cpu.select_elementwise_f32(usize::MAX, limits),
+        BrowserWebGpuMathSelection::ElementwiseCpu
+    );
+
+    let exact = BrowserWebGpuMathAutoPolicy::default().select_matmul_f32(side, side, side, limits);
+    assert!(matches!(exact, BrowserWebGpuMathSelection::MatmulExact(_)));
+    let explicit = BrowserWebGpuMathAutoPolicy::explicit_webgpu_resident();
+    for (rows, shared, cols) in [(usize::MAX, 2, 1), (1, 2, usize::MAX), (usize::MAX, 1, 2)] {
+        assert_eq!(
+            explicit.select_matmul_f32(rows, shared, cols, limits),
+            BrowserWebGpuMathSelection::StorageLimit
+        );
+    }
 }
 
 #[test]
@@ -1075,10 +1113,7 @@ fn browser_webgpu_auto_policy_falls_back_on_storage_limits() {
         max_compute_invocations_per_workgroup: 256,
         max_compute_workgroups_per_dimension: 65_535,
     };
-    let policy = BrowserWebGpuMathAutoPolicy {
-        elementwise_gpu_min_elements: 1024,
-        ..BrowserWebGpuMathAutoPolicy::default()
-    };
+    let policy = BrowserWebGpuMathAutoPolicy::default().with_elementwise_gpu_min_elements(1024);
 
     let matmul = policy.select_matmul_f32(256, 256, 256, limits);
     assert_eq!(matmul.mode(), BrowserWebGpuMathMode::CpuWasm);

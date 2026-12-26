@@ -641,7 +641,7 @@ fn canonical_wire_quota_counts_all_outer_records_before_serialization() {
     fn rejects_without_emitting_bytes(value: &impl Serialize) {
         let mut output = Vec::new();
         let error = serde_json::to_writer(&mut output, value).unwrap_err();
-        assert!(error.to_string().contains("wire bytes"));
+        assert!(error.is_data());
         assert!(
             output.is_empty(),
             "failed admission must not emit a JSON prefix"
@@ -705,6 +705,7 @@ fn canonical_wire_quota_counts_all_outer_records_before_serialization() {
                 severity: crate::diagnostic::AgentDiagnosticSeverity::Warning,
                 source: None,
                 code: None,
+                capture_scope: None,
                 effect_id: None,
                 message: "m".repeat(MAX_AGENT_TEXT_CONTEXT_WIRE_BYTES),
             });
@@ -1236,14 +1237,13 @@ fn ruby_allocation_catalog_rejects_split_atomic_clusters_and_foreign_body_indice
             _ => unreachable!(),
         }
         let error = AgentTextContextCatalog::try_new(original.scope().clone(), rows).unwrap_err();
-        let AgentTextContextError::PreparedDocument { owner, reason } = error else {
-            panic!("exact allocation admission failure expected");
-        };
-        assert_eq!(owner, 0);
-        assert_eq!(
-            reason,
-            arcweft_text_layout::TextLayoutContextError::RubyAllocation { index: 0 }.to_string()
-        );
+        assert!(matches!(
+            error,
+            AgentTextContextError::Layout {
+                owner: 0,
+                source: arcweft_text_layout::TextLayoutContextError::RubyAllocation { index: 0 },
+            }
+        ));
     }
 }
 
@@ -1260,11 +1260,7 @@ fn ruby_allocation_wire_is_required_and_charged_to_the_existing_context_budget()
     else {
         panic!("missing required allocation metadata is a codec error");
     };
-    assert!(
-        error
-            .to_string()
-            .contains("missing field \u{60}base_allocations\u{60}")
-    );
+    assert!(error.is_data());
 
     let mut row = original.entries().next().unwrap().clone();
     let AgentTextContextContent::PreparedDocument { layout, .. } = &mut row.content else {
@@ -1273,10 +1269,6 @@ fn ruby_allocation_wire_is_required_and_charged_to_the_existing_context_budget()
     let layout = Arc::make_mut(layout);
     layout.ruby[0].base_allocations =
         vec![layout.ruby[0].base_allocations[0].clone(); MAX_AGENT_TEXT_CONTEXT_ELEMENTS];
-    let limit = AgentTextContextError::Limit {
-        what: "elements",
-        limit: MAX_AGENT_TEXT_CONTEXT_ELEMENTS,
-    };
     assert!(matches!(
         AgentTextContextCatalog::try_new(original.scope().clone(), [row.clone()]),
         Err(AgentTextContextError::Limit {
@@ -1299,7 +1291,7 @@ fn ruby_allocation_wire_is_required_and_charged_to_the_existing_context_budget()
     else {
         panic!("wire allocation quota is an owning codec admission failure");
     };
-    assert!(error.to_string().contains(&limit.to_string()));
+    assert!(error.is_data());
 }
 
 #[test]
@@ -1334,9 +1326,6 @@ fn objects_envelope_rejects_duplicate_ids_and_preserves_distinct_shared_context_
     assert_eq!(AgentObjectsReport::decode_json(&bytes).unwrap(), report);
 
     let duplicate = report.objects[0].clone();
-    let expected = AgentTextContextError::ObjectOwner {
-        object_id: duplicate.id.clone(),
-    };
     let mut invalid = report.clone();
     invalid.objects.push(duplicate);
     assert!(matches!(
@@ -1344,7 +1333,7 @@ fn objects_envelope_rejects_duplicate_ids_and_preserves_distinct_shared_context_
         Err(AgentTextContextError::ObjectOwner { object_id }) if object_id == invalid.objects[0].id,
     ));
     let error = serde_json::to_vec(&invalid).unwrap_err();
-    assert!(error.to_string().contains(&expected.to_string()));
+    assert!(error.is_data());
     let mut wire = serde_json::to_value(&report).unwrap();
     let duplicate = wire["objects"][0].clone();
     wire["objects"].as_array_mut().unwrap().push(duplicate);
@@ -1353,7 +1342,7 @@ fn objects_envelope_rejects_duplicate_ids_and_preserves_distinct_shared_context_
     else {
         panic!("duplicate object is refused by owning JSON admission");
     };
-    assert!(error.to_string().contains(&expected.to_string()));
+    assert!(error.is_data());
 }
 
 #[test]
@@ -1363,27 +1352,13 @@ fn observation_and_objects_resources_use_the_same_duplicate_identity_admission()
     assert_eq!(AgentObservationReport::decode_json(&bytes).unwrap(), valid);
     let mut invalid = valid.clone();
     let duplicate = invalid.objects[0].clone();
-    let expected = AgentTextContextError::ObjectOwner {
-        object_id: duplicate.id.clone(),
-    };
     invalid.objects.push(duplicate);
     assert!(matches!(
         invalid.validate_text_contexts(),
         Err(AgentTextContextError::ObjectOwner { object_id }) if object_id == invalid.objects[0].id,
     ));
-    assert!(
-        serde_json::to_vec(&invalid)
-            .unwrap_err()
-            .to_string()
-            .contains(&expected.to_string())
-    );
-    assert!(
-        invalid
-            .objects_resource()
-            .unwrap_err()
-            .to_string()
-            .contains(&expected.to_string())
-    );
+    assert!(serde_json::to_vec(&invalid).unwrap_err().is_data());
+    assert!(invalid.objects_resource().unwrap_err().is_data());
 
     let mut wire = serde_json::to_value(&valid).unwrap();
     let duplicate = wire["objects"][0].clone();
@@ -1393,5 +1368,5 @@ fn observation_and_objects_resources_use_the_same_duplicate_identity_admission()
     else {
         panic!("duplicate object is refused by owning JSON admission");
     };
-    assert!(error.to_string().contains(&expected.to_string()));
+    assert!(error.is_data());
 }

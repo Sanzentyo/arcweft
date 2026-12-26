@@ -9,7 +9,14 @@ repository.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+quad-math = ["dep:astro-float-num"]
+
 [dependencies]
+astro-float-num = { workspace = true, optional = true }
+half.workspace = true
+num-bigint.workspace = true
+rustc_apfloat.workspace = true
 serde.workspace = true
 
 [lints]

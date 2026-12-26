@@ -15,14 +15,18 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "d7ec347f52398d6ce9b78afa059619f9a91fdd04ae1b69248053c277025e255c",
+      "active_content_root": "48b2dcb0084e60cbf1ce756e9bc0f91fb133382da4fc905f7a437bcd05c8159e",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: base",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
         "line": null,
@@ -33,7 +37,6 @@
     "patch_report": {
       "state": "idle",
       "source": null,
-      "message": "idle",
       "compatibility": null
     },
     "direct_image_probe": {
@@ -53,9 +56,8 @@
       "kind": "restarted",
       "generation": 0,
       "compatibility": "restart-required",
-      "content_root": "e94a9a44459d4868c446ae7a1cc63cb6da9c3d3060ae06685583c1f85f43bb2c",
-      "rejection_source": null,
-      "rejection_message": null
+      "content_root": "751171d0f688b155091bb5b92f3bbd87f2ca570cc1385551229cc37d0d567c84",
+      "rejection_source": null
     }
   ],
   "after_commit": {
@@ -73,17 +75,27 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "e94a9a44459d4868c446ae7a1cc63cb6da9c3d3060ae06685583c1f85f43bb2c",
+      "active_content_root": "751171d0f688b155091bb5b92f3bbd87f2ca570cc1385551229cc37d0d567c84",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": null,
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
+        "line": {
+          "path": {
+            "segments": [
+              "opening"
+            ]
+          }
+        },
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -91,12 +103,12 @@
     "patch_report": {
       "state": "restarting_session",
       "source": "embedding_api",
-      "message": "session restarted at frame boundary",
       "compatibility": "restart-required"
     },
     "direct_image_probe": {
-      "kind": "unavailable",
-      "message": "bundle image object `sprite.object` references missing asset `sprite`"
+      "kind": "missing_object_asset",
+      "object_id": "sprite.object",
+      "asset_id": "sprite"
     }
   },
   "after_observe": {
@@ -114,17 +126,27 @@
       "active_generation": 0,
       "current_fiber_generation": 0,
       "retired_generation_count": 0,
-      "active_content_root": "e94a9a44459d4868c446ae7a1cc63cb6da9c3d3060ae06685583c1f85f43bb2c",
+      "active_content_root": "751171d0f688b155091bb5b92f3bbd87f2ca570cc1385551229cc37d0d567c84",
       "queued_patch_count": 0,
       "is_finished": false,
       "presentation_text": "Windowed smoke: restart target",
       "choice_count": 0,
       "presentation_image_count": 0,
-      "last_step_status": "running",
-      "last_step_finished": false,
+      "last_step": {
+        "state": {
+          "kind": "running"
+        },
+        "finished": false
+      },
       "visual_clock": {
         "identity": 7004,
-        "line": "RuntimeLineId { path: RuntimeIdPath { segments: [RuntimeIdSegment(\"opening\")] } }",
+        "line": {
+          "path": {
+            "segments": [
+              "opening"
+            ]
+          }
+        },
         "started_at_millis": 16,
         "visual_time_millis": 0
       }
@@ -132,18 +154,12 @@
     "patch_report": {
       "state": "restarting_session",
       "source": "embedding_api",
-      "message": "session restarted at frame boundary",
       "compatibility": "restart-required"
     },
     "direct_image_probe": {
-      "kind": "unavailable",
-      "message": "bundle image object `sprite.object` references missing asset `sprite`"
+      "kind": "missing_object_asset",
+      "object_id": "sprite.object",
+      "asset_id": "sprite"
     }
-  },
-  "observations": [
-    {
-      "key": "restart_reason",
-      "value": "restart_required_patch"
-    }
-  ]
+  }
 }

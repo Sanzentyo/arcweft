@@ -1,3 +1,4 @@
+use super::set_property;
 use arcweft_presentation::appearance::{
     ColorScheme, ContrastPreference, PresentationEnvironmentField, PresentationEnvironmentFieldSet,
     PresentationEnvironmentValues, TextScaleMilli,
@@ -122,6 +123,10 @@ impl WebEnvironmentError {
     }
 
     pub(super) fn into_js_value(self) -> JsValue {
+        self.into_object().into()
+    }
+
+    pub(super) fn into_object(self) -> Object {
         let object = Object::new();
         set_property(&object, "code", &JsValue::from_str(self.code));
         set_property(&object, "message", &JsValue::from_str(&self.message));
@@ -135,7 +140,7 @@ impl WebEnvironmentError {
         if let Some(field) = self.field {
             set_property(&object, "field", &JsValue::from_str(&field));
         }
-        object.into()
+        object
     }
 
     fn new(code: &'static str, message: impl Into<String>) -> Self {
@@ -337,10 +342,4 @@ fn field_name(field: PresentationEnvironmentField) -> &'static str {
         PresentationEnvironmentField::ReducedMotion => "reduced_motion",
         PresentationEnvironmentField::TextScale => "text_scale",
     }
-}
-
-fn set_property(object: &Object, name: &str, value: &JsValue) {
-    let stored = Reflect::set(object, &JsValue::from_str(name), value)
-        .expect("new plain object property assignment cannot throw");
-    debug_assert!(stored);
 }

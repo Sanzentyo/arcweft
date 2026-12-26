@@ -1,15 +1,11 @@
-import { createReadStream } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { open } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { join, normalize } from "node:path";
+import { collectConsoleErrors, staticPath, webRoot as root, withPlayerBrowser } from "./player-server.mjs";
+import { assertPlayerHealthy, readPlayerCanvas, waitForPlayerStartup } from "./player-canvas.mjs";
 import { advanceLogicalClockSteps, installManualLogicalClock } from "./manual-logical-clock.mjs";
 
 // Drives deterministic prepared-text checkpoints through the browser player.
 
-const root = normalize(join(fileURLToPath(new URL(".", import.meta.url)), ".."));
 const sample = process.env.ARW_TEXT_PARITY_SAMPLE ?? "native-style-parity";
 const outputDir = process.env.ARW_TEXT_PARITY_DIR ??
   normalize(join(root, "..", "target", "native-style-parity"));
@@ -87,99 +83,10 @@ function checkpointRequiredText(checkpoint) {
   return requiredTextByCheckpoint.get(checkpoint) ?? globalRequiredText;
 }
 
-const contentTypes = new Map([
-  [".awfb", "application/octet-stream"],
-  [".css", "text/css; charset=utf-8"],
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".otf", "font/otf"],
-  [".png", "image/png"],
-  [".ttf", "font/ttf"],
-  [".wasm", "application/wasm"],
-  [".woff", "font/woff"],
-  [".woff2", "font/woff2"],
-]);
-
 function expect(condition, message) {
   if (!condition) {
     throw new Error(message);
   }
-}
-
-function staticPath(requestUrl) {
-  const url = new URL(requestUrl, "http://127.0.0.1");
-  let pathname = decodeURIComponent(url.pathname);
-  if (pathname === "/") {
-    pathname = "/index.html";
-  }
-  if (pathname === "/favicon.ico") {
-    return "";
-  }
-  if (pathname.includes("\0")) {
-    return null;
-  }
-  const fullPath = normalize(join(root, pathname));
-  return fullPath.startsWith(root) ? fullPath : null;
-}
-
-async function serveFile(request, response) {
-  const fullPath = staticPath(request.url);
-  if (fullPath === "") {
-    response.writeHead(204);
-    response.end();
-    return;
-  }
-  if (!fullPath) {
-    response.writeHead(400);
-    response.end("bad path");
-    return;
-  }
-  try {
-    const file = await open(fullPath, "r");
-    await file.close();
-  } catch {
-    response.writeHead(404);
-    response.end("not found");
-    return;
-  }
-
-  response.writeHead(200, {
-    "content-type": contentTypes.get(extname(fullPath).toLowerCase()) ??
-      "application/octet-stream",
-  });
-  createReadStream(fullPath).pipe(response);
-}
-
-function startServer() {
-  const server = createServer((request, response) => {
-    serveFile(request, response).catch((error) => {
-      response.writeHead(500);
-      response.end(String(error?.stack ?? error));
-    });
-  });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${address.port}` });
-    });
-  });
-}
-
-function closeServer(server) {
-  return new Promise((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
-}
-
-function collectConsoleErrors(page) {
-  const errors = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      errors.push(message.text());
-    }
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
 }
 
 async function advanceLogicalClockDuration(page, elapsedMillis) {
@@ -229,16 +136,7 @@ async function openReady(browser, baseUrl, checkpoint) {
   });
   await page.goto(`${baseUrl}/index.html?${search}`);
   expect(await page.evaluate(() => Boolean(navigator.gpu)), "navigator.gpu is unavailable");
-  await page.waitForFunction(
-    () => Boolean(window.__arcweftFatal) ||
-      document.querySelector("#arcweft-canvas")?.dataset.arcweftReady === "true",
-    null,
-    { timeout: 10_000 },
-  );
-  const startupFatal = await page.evaluate(() => window.__arcweftFatal ?? null);
-  if (startupFatal) {
-    throw new Error(`Arcweft player fatal: ${startupFatal.message}`);
-  }
+  await waitForPlayerStartup(page);
   await page.waitForFunction(
     () => Boolean(window.__arcweftFatal) ||
       Boolean(window.__arcweftLastFrameObservation?.text?.some((item) =>
@@ -247,6 +145,7 @@ async function openReady(browser, baseUrl, checkpoint) {
     null,
     { timeout: 10_000 },
   );
+  await assertPlayerHealthy(page);
   await advanceDialoguePages(page, checkpointAdvanceCount(checkpoint));
   const logicalClock = await advanceLogicalClockDuration(page, visualTimeMillis);
   try {
@@ -265,13 +164,10 @@ async function openReady(browser, baseUrl, checkpoint) {
       { requiredText, expectedImageCount },
       { timeout: 10_000 },
     );
-    const fatal = await page.evaluate(() => window.__arcweftFatal ?? null);
-    if (fatal) {
-      throw new Error(`Arcweft player fatal: ${fatal.message}`);
-    }
+    await assertPlayerHealthy(page);
   } catch (error) {
     const state = await page.evaluate(() => ({
-      fatal: document.querySelector("#arcweft-fatal")?.textContent ?? null,
+      fatal: window.__arcweftFatal ?? null,
       observation: window.__arcweftLastObservation ?? null,
       frameObservation: window.__arcweftLastFrameObservation ?? null,
     }));
@@ -320,6 +216,7 @@ async function advanceDialoguePages(page, count) {
         before.identity,
         { timeout: 2_000 },
       );
+      await assertPlayerHealthy(page);
     }
     await page.keyboard.press("Enter");
     await advanceLogicalClockSteps(page, 1);
@@ -331,6 +228,7 @@ async function advanceDialoguePages(page, count) {
       before.identity,
       { timeout: 2_000 },
     );
+    await assertPlayerHealthy(page);
   }
 }
 
@@ -394,8 +292,41 @@ async function assertCanvasOnlySample(page, checkpoint) {
     ),
     `bad canonical prepared run evidence for ${checkpoint}`,
   );
+  assertParagraphFits(paragraph, frame.viewport, checkpoint);
   expect(paragraph.lines.every((line) => line.glyph_start === line.glyph_end || validPaintedBounds(line.painted_bounds)), `missing painted line extent for ${checkpoint}`);
   expect(paragraph.ruby.every((ruby) => ruby.glyph_count === 0 || (validPaintedBounds(ruby.painted_base_bounds) && validPaintedBounds(ruby.painted_annotation_bounds))), `missing painted ruby extent for ${checkpoint}`);
+}
+
+function assertParagraphFits(paragraph, viewport, checkpoint) {
+  // A glyph can be reported as revealed even when its line is clipped.
+  // Check the logical line boxes independently of effects, italics and ruby.
+  // Side bearings can move the inline edge by a fraction of a device pixel.
+  const scale = viewport.scale_factor_milli / 1_000;
+  expect(scale > 0, "missing text viewport scale");
+  const pixel = 1_000 / scale;
+  const lines = paragraph.lines.filter(line => line.glyph_start !== line.glyph_end);
+  for (const line of lines) {
+    const horizontal = line.writing_mode === "horizontal_tb";
+    const x = line.bounds.x_milli - paragraph.bounds.x_milli;
+    const y = line.bounds.y_milli - paragraph.bounds.y_milli;
+    const overflowX = Math.max(-x, x + line.bounds.width_milli - paragraph.bounds.width_milli);
+    const overflowY = Math.max(-y, y + line.bounds.height_milli - paragraph.bounds.height_milli);
+    const [inline, block] = horizontal ? [overflowX, overflowY] : [overflowY, overflowX];
+    expect(block <= 0 && inline < pixel,
+      `line at byte ${line.source_start} overflows the dialogue content area for ${checkpoint}`);
+  }
+  for (const ruby of paragraph.ruby) {
+    if (!ruby.glyph_count) continue;
+    expect(lines.every(line => !intersects(line.bounds, ruby.ruby_bounds)),
+      `ruby at byte ${ruby.base_start} overlaps body text for ${checkpoint}`);
+  }
+}
+
+function intersects(a, b) {
+  return a.x_milli < b.x_milli + b.width_milli &&
+    b.x_milli < a.x_milli + a.width_milli &&
+    a.y_milli < b.y_milli + b.height_milli &&
+    b.y_milli < a.y_milli + a.height_milli;
 }
 
 function validPaintedBounds(bounds) {
@@ -406,7 +337,7 @@ function validPaintedBounds(bounds) {
 
 async function fontFingerprint(url) {
   const fullPath = staticPath(url);
-  expect(fullPath && fullPath !== "", `font path is outside served fixture root: ${url}`);
+  expect(fullPath, `font path is outside served fixture root: ${url}`);
   const bytes = await readFile(fullPath);
   return {
     url,
@@ -430,27 +361,16 @@ function fnv1a64(bytes) {
 async function main() {
   await mkdir(outputDir, { recursive: true });
   const fonts = await Promise.all([...additionalFontUrls, fontUrl].map(fontFingerprint));
-  const { server, baseUrl } = await startServer();
-  const webGpuArgs = ["--enable-unsafe-webgpu"];
-  if (process.platform === "win32") {
-    webGpuArgs.push("--use-angle=d3d11");
-  }
-  const browser = await chromium.launch({
-    channel: process.env.ARW_PLAYWRIGHT_CHANNEL || "chrome",
-    headless: true,
-    args: webGpuArgs,
-  });
-
-  try {
+  await withPlayerBrowser(async (browser, baseUrl) => {
     for (const checkpoint of checkpoints) {
       const { page, errors, logicalClock } = await openReady(browser, baseUrl, checkpoint);
       try {
         await assertCanvasOnlySample(page, checkpoint);
         expect(errors.length === 0, `console errors: ${errors.join("\n")}`);
-        const frameJson = await page.evaluate(() => window.__arcweftTextParityFrameJson);
-        expect(typeof frameJson === "string" && frameJson.startsWith("{") && frameJson.endsWith("}"),
-          `missing raw frame observation for ${checkpoint}`);
+        const frameJson = await page.evaluate(() => window.__arcweftTextParityFrameJson.trim());
         const frame = JSON.parse(frameJson);
+        expect(Array.isArray(frame.text) && frame.text.length === frame.text_count,
+          `inconsistent text observation for ${checkpoint}`);
         const captureMetadata = {
           checkpoint,
           visual_time_millis: checkpointVisualTime(checkpoint),
@@ -467,10 +387,7 @@ async function main() {
           join(outputDir, `web-${checkpoint}.frame.json`),
           `${frameJson.slice(0, -1)},${metadataJson.slice(1)}\n`,
         );
-        await page.locator("#arcweft-canvas").screenshot({
-          path: join(outputDir, `web-${checkpoint}.png`),
-          scale: "device",
-        });
+        await writeFile(join(outputDir, `web-${checkpoint}.png`), await readPlayerCanvas(page));
         console.log(JSON.stringify({
           sample,
           checkpoint,
@@ -485,10 +402,7 @@ async function main() {
         await page.close();
       }
     }
-  } finally {
-    await browser.close();
-    await closeServer(server);
-  }
+  });
 }
 
 main().catch((error) => {

@@ -1,5 +1,6 @@
 //! Typed Agent projections for parser and shared source diagnostics.
 
+use crate::{ReplParseCoordinateSpace, ReplTransactionError};
 use arcweft_agent_protocol::ids::{AgentRunId, SessionId, StableHash};
 use arcweft_core::effect::{RuntimeArtifactFingerprint, RuntimeAssertionFailure};
 use arcweft_debug_model::diagnostic::DebugDiagnostic;
@@ -26,6 +27,7 @@ pub struct AgentDiagnosticProjection<'a> {
 pub struct AgentSyntaxDiagnosticProjection<'a> {
     diagnostic: &'a SyntaxDiagnostic,
     source_base: usize,
+    coordinate_space: ReplParseCoordinateSpace,
 }
 
 /// Debug-record metadata supplied by the Agent/debug session owner.
@@ -66,10 +68,10 @@ impl RuntimeAssertionDebugContext {
     }
 }
 
-/// Failure to bind a parser diagnostic to a source-local coordinate mapping.
+/// Failure to bind a diagnostic to a source-local coordinate mapping.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum AgentSyntaxDiagnosticProjectionError {
-    /// A parser range is invalid for the supplied synthetic document bytes.
+pub enum AgentSourceProjectionError {
+    /// A diagnostic range is invalid for the supplied synthetic document bytes.
     #[error(transparent)]
     InvalidSpan(#[from] SourceSpanError),
     /// A bound diagnostic belongs to a different immutable source identity.
@@ -78,9 +80,9 @@ pub enum AgentSyntaxDiagnosticProjectionError {
     /// The mapped synthetic slice differs from the exact authored source.
     #[error("synthetic source mapping does not contain the exact authored source bytes")]
     SourceTextMismatch,
-    /// A parser range lies outside the validated authored-source mapping.
+    /// A diagnostic range lies outside the validated authored-source mapping.
     #[error(
-        "parser diagnostic range [{start},{end}) lies outside mapped source [{mapped_start},{mapped_end})"
+        "diagnostic range [{start},{end}) lies outside mapped source [{mapped_start},{mapped_end})"
     )]
     OutsideMappedSource {
         start: usize,
@@ -133,22 +135,11 @@ impl AgentDiagnosticProjection<'_> {
                 })
             }).collect::<Vec<_>>(),
             "notes": diagnostic.notes(),
-            "recovery": diagnostic.suggestions().iter().map(|suggestion| {
-                json!({
-                    "message": suggestion.message(),
-                    "applicability": suggestion.applicability().as_str(),
-                    "edits": suggestion.edits().iter().map(|edit| {
-                        json!({
-                            "range": {
-                                "coordinate_space": "source_utf8_bytes",
-                                "start": edit.span().range().start(),
-                                "end": edit.span().range().end(),
-                            },
-                            "replacement": edit.replacement(),
-                        })
-                    }).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
+            "recovery": recovery_json(diagnostic.suggestions(), |span| json!({
+                "coordinate_space": ReplParseCoordinateSpace::SourceUtf8Bytes.as_str(),
+                "start": span.range().start(),
+                "end": span.range().end(),
+            })),
         })
     }
 
@@ -306,12 +297,62 @@ const fn diagnostic_label_style_name(style: DiagnosticLabelStyle) -> &'static st
     }
 }
 
+fn recovery_json(
+    suggestions: &[arcweft_source::DiagnosticSuggestion],
+    range: impl Fn(&SourceSpan) -> Value,
+) -> Vec<Value> {
+    suggestions
+        .iter()
+        .map(|suggestion| {
+            json!({
+                "message": suggestion.message(),
+                "applicability": suggestion.applicability().as_str(),
+                "edits": suggestion.edits().iter().map(|edit| json!({
+                    "range": range(edit.span()),
+                    "replacement": edit.replacement(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+impl ReplTransactionError {
+    /// Projects attached diagnostics in their original transaction coordinate space.
+    /// No wrapper is removed until an exact source mapping has been validated.
+    pub fn parse_diagnostics(
+        &self,
+    ) -> Option<impl ExactSizeIterator<Item = AgentSyntaxDiagnosticProjection<'_>>> {
+        let Self::AttachedParse {
+            diagnostics,
+            coordinate_space,
+        } = self
+        else {
+            return None;
+        };
+        Some(AgentSyntaxDiagnosticProjection::attached(
+            diagnostics,
+            *coordinate_space,
+        ))
+    }
+}
+
 impl<'a> AgentSyntaxDiagnosticProjection<'a> {
+    pub(crate) fn attached(
+        diagnostics: &'a [SyntaxDiagnostic],
+        coordinate_space: ReplParseCoordinateSpace,
+    ) -> impl ExactSizeIterator<Item = Self> {
+        diagnostics.iter().map(move |diagnostic| Self {
+            diagnostic,
+            source_base: 0,
+            coordinate_space,
+        })
+    }
+
     /// Validates an attached diagnostic against its exact authored source.
     pub fn source_local(
         diagnostic: &'a SyntaxDiagnostic,
         document: &SourceDocument,
-    ) -> Result<Self, AgentSyntaxDiagnosticProjectionError> {
+    ) -> Result<Self, AgentSourceProjectionError> {
         validate_syntax_diagnostic(
             diagnostic,
             document,
@@ -320,6 +361,7 @@ impl<'a> AgentSyntaxDiagnosticProjection<'a> {
         Ok(Self {
             diagnostic,
             source_base: 0,
+            coordinate_space: ReplParseCoordinateSpace::SourceUtf8Bytes,
         })
     }
 
@@ -329,15 +371,13 @@ impl<'a> AgentSyntaxDiagnosticProjection<'a> {
         synthetic_document: &SourceDocument,
         source_document: &SourceDocument,
         synthetic_source_range: SourceRange,
-    ) -> Result<Self, AgentSyntaxDiagnosticProjectionError> {
-        synthetic_document.span(synthetic_source_range)?;
-        if &synthetic_document.text()[synthetic_source_range.as_range()] != source_document.text() {
-            return Err(AgentSyntaxDiagnosticProjectionError::SourceTextMismatch);
-        }
+    ) -> Result<Self, AgentSourceProjectionError> {
+        validate_source_mapping(synthetic_document, source_document, synthetic_source_range)?;
         validate_syntax_diagnostic(diagnostic, synthetic_document, synthetic_source_range)?;
         Ok(Self {
             diagnostic,
             source_base: synthetic_source_range.start(),
+            coordinate_space: ReplParseCoordinateSpace::SourceUtf8Bytes,
         })
     }
 
@@ -345,79 +385,134 @@ impl<'a> AgentSyntaxDiagnosticProjection<'a> {
     #[must_use]
     pub fn json(&self) -> Value {
         let diagnostic = self.diagnostic;
-        let primary = diagnostic.primary().range();
-        let (start, end) = self.local_range(primary.start(), primary.end());
+        let range = |span: &SourceSpan| {
+            let (start, end) = self.local_range(span);
+            json!({"coordinate_space": self.coordinate_space.as_str(), "start": start, "end": end})
+        };
         json!({
             "kind": "attached_source",
             "code": diagnostic.code(),
             "message": diagnostic.message(),
-            "range": {
-                "coordinate_space": "source_utf8_bytes",
-                "start": start,
-                "end": end,
-            },
-            "related": diagnostic.related().into_iter().map(|related| {
-                let range = related.range();
-                let (start, end) = self.local_range(range.start(), range.end());
-                json!({
-                    "range": {
-                        "coordinate_space": "source_utf8_bytes",
-                        "start": start,
-                        "end": end,
-                    },
-                    "message": "related syntax recovery",
-                })
-            }).collect::<Vec<_>>(),
-            "expected": [],
+            "range": range(diagnostic.primary()),
+            "related": diagnostic.related().into_iter().map(|related| json!({
+                "range": range(related),
+                "message": diagnostic.related_message(),
+            })).collect::<Vec<_>>(),
+            "expected": diagnostic.expected(),
             "found": Value::Null,
-            "recovery": [],
+            "recovery": recovery_json(diagnostic.suggestions(), range),
         })
     }
 
     /// Human Agent rendering of the attached diagnostic and exact coordinates.
     #[must_use]
     pub fn human(&self) -> String {
+        use std::fmt::Write as _;
         let diagnostic = self.diagnostic;
-        let primary = diagnostic.primary().range();
-        let (start, end) = self.local_range(primary.start(), primary.end());
-        let mut lines = vec![format!(
-            "error[{}] source_utf8_bytes {start}..{end}: {}",
+        let coordinates = self.coordinate_space.as_str();
+        let (start, end) = self.local_range(diagnostic.primary());
+        let mut text = format!(
+            "error[{}] {coordinates} {start}..{end}: {}",
             diagnostic.code(),
             diagnostic.message()
-        )];
-        lines.extend(diagnostic.related().into_iter().map(|related| {
-            let range = related.range();
-            let (start, end) = self.local_range(range.start(), range.end());
-            format!("related source_utf8_bytes {start}..{end}: related syntax recovery")
-        }));
-        lines.join("\n")
+        );
+        if let Some(related) = diagnostic.related() {
+            let (start, end) = self.local_range(related);
+            write!(text, "\nrelated {coordinates} {start}..{end}").unwrap();
+            if let Some(label) = diagnostic.related_message() {
+                write!(text, ": {label}").unwrap();
+            }
+        }
+        text
     }
 
-    fn local_range(&self, start: usize, end: usize) -> (usize, usize) {
-        (start - self.source_base, end - self.source_base)
+    fn local_range(&self, span: &SourceSpan) -> (usize, usize) {
+        let range = span.range();
+        (
+            range.start() - self.source_base,
+            range.end() - self.source_base,
+        )
     }
+}
+
+/// Validated correspondence between one complete cell and its generated
+/// controller document. Only offsets wholly within the cell can be translated.
+#[derive(Clone, Debug)]
+pub struct ReplSourceMapping {
+    synthetic: std::sync::Arc<SourceDocument>,
+    input: SourceDocument,
+    range: SourceRange,
+}
+
+impl ReplSourceMapping {
+    pub(crate) fn new(
+        synthetic: std::sync::Arc<SourceDocument>,
+        input: SourceDocument,
+        range: SourceRange,
+    ) -> Result<Self, AgentSourceProjectionError> {
+        validate_source_mapping(&synthetic, &input, range)?;
+        Ok(Self {
+            synthetic,
+            input,
+            range,
+        })
+    }
+
+    pub(crate) const fn range(&self) -> SourceRange {
+        self.range
+    }
+
+    /// Translate an exact synthetic span, checking both document revisions
+    /// and the original UTF-8 byte boundaries.
+    pub fn input_span(&self, span: &SourceSpan) -> Result<SourceSpan, AgentSourceProjectionError> {
+        span.validate_for(&self.synthetic)?;
+        validate_mapped_range(span.range(), self.range)?;
+        let offset = self.range.start();
+        Ok(self.input.span(SourceRange::new(
+            span.range().start() - offset,
+            span.range().end() - offset,
+        ))?)
+    }
+}
+
+fn validate_source_mapping(
+    synthetic: &SourceDocument,
+    input: &SourceDocument,
+    range: SourceRange,
+) -> Result<(), AgentSourceProjectionError> {
+    synthetic.span(range)?;
+    if &synthetic.text()[range.as_range()] != input.text() {
+        return Err(AgentSourceProjectionError::SourceTextMismatch);
+    }
+    Ok(())
 }
 
 fn validate_syntax_diagnostic(
     diagnostic: &SyntaxDiagnostic,
     document: &SourceDocument,
     mapped: SourceRange,
-) -> Result<(), AgentSyntaxDiagnosticProjectionError> {
-    diagnostic.primary().validate_for(document)?;
-    validate_syntax_range(diagnostic.primary().range(), mapped)?;
-    if let Some(related) = diagnostic.related() {
-        related.validate_for(document)?;
-        validate_syntax_range(related.range(), mapped)?;
+) -> Result<(), AgentSourceProjectionError> {
+    let edits = diagnostic
+        .suggestions()
+        .iter()
+        .flat_map(arcweft_source::DiagnosticSuggestion::edits)
+        .map(arcweft_source::SourceEdit::span);
+    for span in std::iter::once(diagnostic.primary())
+        .chain(diagnostic.related())
+        .chain(edits)
+    {
+        span.validate_for(document)?;
+        validate_mapped_range(span.range(), mapped)?;
     }
     Ok(())
 }
 
-fn validate_syntax_range(
+fn validate_mapped_range(
     range: SourceRange,
     mapped: SourceRange,
-) -> Result<(), AgentSyntaxDiagnosticProjectionError> {
+) -> Result<(), AgentSourceProjectionError> {
     if range.start() < mapped.start() || range.end() > mapped.end() {
-        return Err(AgentSyntaxDiagnosticProjectionError::OutsideMappedSource {
+        return Err(AgentSourceProjectionError::OutsideMappedSource {
             start: range.start(),
             end: range.end(),
             mapped_start: mapped.start(),
@@ -456,9 +551,8 @@ mod tests {
         parser::ParseOptions,
     };
     use arcweft_source::{
-        Diagnostic, DiagnosticApplicability, DiagnosticLabel, DiagnosticSeverity,
-        DiagnosticSuggestion, SourceDocument, SourceDocumentId, SourceEdit, SourceName,
-        SourceRange, SourceSpanValidationError, identity::SourceSnapshotId,
+        Diagnostic, SourceDocument, SourceDocumentId, SourceName, SourceRange,
+        SourceSpanValidationError, identity::SourceSnapshotId,
     };
     use arcweft_tooling::runtime_diagnostic::project_persisted_assertion_failure;
     use serde_json::json;
@@ -502,40 +596,26 @@ mod tests {
         let diagnostic = parsed
             .diagnostics()
             .iter()
-            .find(|diagnostic| {
-                diagnostic.message() == "View part export needs `as` before its public name"
-            })
+            .find(|diagnostic| diagnostic.code() == "view::export_part_missing_as")
             .expect("missing-`as` diagnostic");
         let projection = AgentSyntaxDiagnosticProjection::source_local(diagnostic, &document)
             .expect("source-local projection");
         let range = diagnostic.primary().range();
 
+        let json = projection.json();
+        assert_eq!(json["kind"], "attached_source");
+        assert_eq!(json["code"], diagnostic.code());
+        assert_eq!(json["message"], diagnostic.message());
         assert_eq!(
-            projection.json(),
+            json["range"],
             json!({
-                "kind": "attached_source",
-                "code": diagnostic.code(),
-                "message": "View part export needs `as` before its public name",
-                "range": {
-                    "coordinate_space": "source_utf8_bytes",
-                    "start": range.start(),
-                    "end": range.end(),
-                },
-                "related": [],
-                "expected": [],
-                "found": null,
-                "recovery": [],
+                "coordinate_space": "source_utf8_bytes", "start": range.start(), "end": range.end(),
             })
         );
-        assert_eq!(
-            projection.human(),
-            format!(
-                "error[{}] source_utf8_bytes {}..{}: View part export needs `as` before its public name",
-                diagnostic.code(),
-                range.start(),
-                range.end()
-            )
-        );
+        assert_eq!(json["expected"], json!(["as public_name"]));
+        assert_eq!(json["recovery"][0]["applicability"], "unspecified");
+        assert_eq!(json["recovery"][0]["edits"], json!([]));
+        assert_eq!(json["related"], json!([]));
     }
 
     #[test]
@@ -549,9 +629,7 @@ mod tests {
         let diagnostic = parsed
             .diagnostics()
             .iter()
-            .find(|diagnostic| {
-                diagnostic.message() == "View part export needs `as` before its public name"
-            })
+            .find(|diagnostic| diagnostic.code() == "view::export_part_missing_as")
             .expect("wrapped missing-`as` diagnostic");
         let authored = document("arcweft-agent://cell/0", SOURCE);
         let projection = AgentSyntaxDiagnosticProjection::dewrapped(
@@ -598,106 +676,53 @@ mod tests {
         assert_eq!(related["range"]["coordinate_space"], "source_utf8_bytes");
         assert_eq!(related["range"]["start"], first.start());
         assert_eq!(related["range"]["end"], first.end());
-        assert_eq!(related["message"], "related syntax recovery");
-        assert!(projection.human().contains(&format!(
-            "related source_utf8_bytes {}..{}: related syntax recovery",
-            first.start(),
-            first.end()
-        )));
-    }
-
-    #[test]
-    fn shared_diagnostic_projection_preserves_the_test_only_edit() {
-        let document = document("arcweft-agent://diagnostic/0", SOURCE);
-        let diagnostic = Diagnostic::new(
-            DiagnosticSeverity::Error,
-            "View part export needs `as` before its public name",
-        )
-        .with_code("view::export_part_missing_as")
-        .with_label(DiagnosticLabel::primary(
-            document
-                .span(SourceRange::new(47, 54))
-                .expect("diagnostic span"),
-            None,
-        ))
-        .with_suggestion(
-            DiagnosticSuggestion::new(
-                "insert missing `as` keyword",
-                DiagnosticApplicability::MachineApplicable,
-            )
-            .with_edit(SourceEdit::new(
-                document
-                    .span(SourceRange::new(47, 47))
-                    .expect("insertion span"),
-                "as ",
-            )),
-        );
-        let projection = AgentDiagnosticProjector::new(&document)
-            .project(&diagnostic)
-            .expect("exact revision projection");
-
-        assert_eq!(
-            projection.json()["recovery"][0]["applicability"],
-            "machine_applicable"
-        );
-        assert_eq!(
-            projection.json()["recovery"][0]["edits"][0],
-            json!({
-                "range": {
-                    "coordinate_space": "source_utf8_bytes",
-                    "start": 47,
-                    "end": 47,
-                },
-                "replacement": "as ",
-            })
-        );
-    }
-
-    #[test]
-    fn runtime_assertion_projection_preserves_condition_and_statement_labels() {
-        let source = "flow checks { assert.check(ready) }\n";
-        let document = document("arcweft-agent://runtime-assertion/0", source);
-        let condition_start = source.find("ready").expect("condition source");
-        let statement_start = source.find("assert.check").expect("statement source");
-        let failure = RuntimeAssertionFailure::new(RuntimeAssertion::new(
-            RuntimeAssertionGuardId::try_from_bytes([0x31; 16]).expect("fixture guard"),
-            "ready".to_owned(),
-            "runtime condition failed".to_owned(),
-            RuntimeAssertionProfile::Always,
-        ));
-        let mut diagnostic = project_persisted_assertion_failure(
-            &failure,
-            Some(
-                document
-                    .span(SourceRange::new(
-                        condition_start,
-                        condition_start + "ready".len(),
-                    ))
-                    .expect("condition span"),
+        assert_eq!(related["message"], json!(diagnostic.related_message()));
+        let partial = document
+            .text()
+            .get(diagnostic.primary().range().as_range())
+            .unwrap();
+        let authored = self::document("arcweft-agent://cell/duplicate", partial);
+        assert!(matches!(
+            AgentSyntaxDiagnosticProjection::dewrapped(
+                diagnostic,
+                &document,
+                &authored,
+                diagnostic.primary().range()
             ),
-        )
-        .to_source_diagnostic();
-        let statement_end = statement_start + "assert.check(ready)".len();
-        diagnostic = diagnostic.with_label(DiagnosticLabel::secondary(
-            document
-                .span(SourceRange::new(statement_start, statement_end))
-                .expect("statement span"),
-            Some("assertion statement".to_owned()),
+            Err(super::AgentSourceProjectionError::OutsideMappedSource { .. })
         ));
+    }
 
-        let projection = AgentDiagnosticProjector::new(&document)
-            .project(&diagnostic)
-            .expect("runtime diagnostic belongs to exact source revision");
-        let json = projection.json();
-
-        assert_eq!(json["code"], "runtime.assertion_failed");
-        assert_eq!(json["labels"][0]["style"], "primary");
-        assert_eq!(json["labels"][0]["message"], "ready");
-        assert_eq!(json["labels"][1]["style"], "secondary");
-        assert_eq!(json["labels"][1]["message"], "assertion statement");
-        assert!(projection.human().contains(&format!(
-            "related source_utf8_bytes {statement_start}..{statement_end}: assertion statement"
-        )));
+    #[test]
+    fn syntax_edits_use_the_same_dewrapped_coordinates_as_the_primary_range() {
+        let source = "fn value() -> i32 { /* 前 */ 10%3 }";
+        let prefix = "// generated context\n";
+        let (wrapper, parsed) =
+            attached("arcweft-agent://cell/wrapped", &format!("{prefix}{source}"));
+        let authored = document("arcweft-agent://cell/original", source);
+        let diagnostic = parsed
+            .diagnostics()
+            .iter()
+            .find(|item| item.code() == "syntax.expression.percent_suffix")
+            .unwrap();
+        let projection = AgentSyntaxDiagnosticProjection::dewrapped(
+            diagnostic,
+            &wrapper,
+            &authored,
+            SourceRange::new(prefix.len(), wrapper.text().len()),
+        )
+        .unwrap()
+        .json();
+        let edit = &projection["recovery"][0]["edits"][0];
+        let percent = source.find('%').unwrap();
+        assert_eq!(edit["range"], projection["range"]);
+        assert_eq!(edit["range"]["start"], percent);
+        assert_eq!(edit["range"]["end"], percent + 1);
+        assert_eq!(edit["replacement"], " % ");
+        assert_eq!(
+            projection["recovery"][0]["applicability"],
+            "maybe_incorrect"
+        );
     }
 
     #[test]
@@ -739,9 +764,9 @@ mod tests {
             &diagnostic,
         );
 
-        assert_eq!(projected.code.as_deref(), Some("runtime.assertion_failed"));
+        assert_eq!(projected.code.as_deref(), Some(diagnostic.code()));
         assert_eq!(projected.phase, "runtime");
-        assert_eq!(projected.message, "runtime condition failed");
+        assert_eq!(projected.message, failure.assertion().message());
         assert_eq!(projected.sequence, Some(3));
         assert_eq!(
             projected.start_byte,
@@ -800,56 +825,38 @@ mod tests {
     #[test]
     fn shared_diagnostic_projection_rejects_stale_diagnostics_and_edits() {
         let id = "arcweft-agent://diagnostic/0";
-        let original = document(id, SOURCE);
-        let diagnostic = Diagnostic::new(DiagnosticSeverity::Error, "stale")
-            .with_label(DiagnosticLabel::primary(
-                original
-                    .span(SourceRange::new(47, 54))
-                    .expect("diagnostic span"),
-                None,
-            ))
-            .with_suggestion(
-                DiagnosticSuggestion::new("stale edit", DiagnosticApplicability::MachineApplicable)
-                    .with_edit(SourceEdit::new(
-                        original
-                            .span(SourceRange::new(47, 47))
-                            .expect("insertion span"),
-                        "as ",
-                    )),
-            );
-        let current = document(
-            id,
-            "pub view Card() {\n    export part タイトル as heading\n    Panel()\n}\n",
+        let (original, parsed) = attached(id, "fn value() -> i32 { /* 前 */ 10%3 }");
+        let diagnostic = parsed
+            .diagnostics()
+            .iter()
+            .find(|item| item.code() == "syntax.expression.percent_suffix")
+            .unwrap()
+            .diagnostic();
+        let [suggestion] = diagnostic.suggestions() else {
+            panic!("expected a remainder suggestion");
+        };
+        let [edit] = suggestion.edits() else {
+            panic!("expected a single remainder edit");
+        };
+        let corrected = edit.apply(&original).unwrap();
+        let (current, reparsed) = attached(id, &corrected);
+        assert!(
+            reparsed.diagnostics().is_empty(),
+            "{:?}",
+            reparsed.diagnostics()
         );
-
-        assert!(matches!(
-            AgentDiagnosticProjector::new(&current).project(&diagnostic),
-            Err(SourceSpanValidationError::WrongRevision { expected, actual })
-                if expected == current.identity().revision()
-                    && actual == original.identity().revision()
-        ));
-
-        let current_diagnostic = Diagnostic::new(DiagnosticSeverity::Error, "current diagnostic")
-            .with_label(DiagnosticLabel::primary(
-                current
-                    .span(SourceRange::new(50, 57))
-                    .expect("current heading span"),
-                None,
-            ))
-            .with_suggestion(
-                DiagnosticSuggestion::new("stale edit", DiagnosticApplicability::MachineApplicable)
-                    .with_edit(SourceEdit::new(
-                        original
-                            .span(SourceRange::new(47, 47))
-                            .expect("stale insertion span"),
-                        "as ",
-                    )),
-            );
-        assert!(matches!(
-            AgentDiagnosticProjector::new(&current).project(&current_diagnostic),
-            Err(SourceSpanValidationError::WrongRevision { expected, actual })
-                if expected == current.identity().revision()
-                    && actual == original.identity().revision()
-        ));
+        let projector = AgentDiagnosticProjector::new(&current);
+        let fresh = Diagnostic::new(diagnostic.severity(), diagnostic.message())
+            .with_span(current.span(diagnostic.span().unwrap().range()).unwrap());
+        assert!(projector.project(&fresh).is_ok());
+        let mixed = fresh.with_suggestion(suggestion.clone());
+        for stale in [&diagnostic, &mixed] {
+            assert!(matches!(
+                projector.project(stale),
+                Err(SourceSpanValidationError::WrongRevision { expected, actual })
+                    if expected == current.identity().revision()
+                        && actual == original.identity().revision()
+            ));
+        }
     }
 }

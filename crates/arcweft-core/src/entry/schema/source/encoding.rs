@@ -1,8 +1,10 @@
 //! Counted emission borrows the original typed schema and its shared traversal.
 
-use super::{Counts, DOMAIN, Error, Footprint, RuntimeSchemaSourceLimits, charge, limit};
+use super::{Counts, DOMAIN, Error, Footprint, RuntimeSchemaSourceLimits, limit};
 use crate::entry::schema::{RuntimeEnumTagStyle, RuntimeTypeSchema, traversal::SchemaPath};
+#[cfg(test)]
 use crate::task::semantic::TaskSemanticMeter;
+use crate::task::semantic::TaskSourceFrame;
 
 pub(crate) struct PreparedRuntimeSchemaSourceEncoding<'a> {
     schema: &'a RuntimeTypeSchema,
@@ -48,10 +50,11 @@ impl RuntimeTypeSchema {
     pub(crate) fn prepare_source_in_frame(
         &self,
         limits: RuntimeSchemaSourceLimits,
+        meter: Option<&mut TaskSourceFrame<'_>>,
     ) -> Result<PreparedRuntimeSchemaSourceEncoding<'_>, Error> {
         let mut writer = Writer {
             output: None,
-            meter: None,
+            meter,
             bytes: 0,
             limits,
             counts: Counts::new(limits),
@@ -64,39 +67,25 @@ impl RuntimeTypeSchema {
             footprint: writer.counts.footprint,
         })
     }
+    #[cfg(test)]
     pub(crate) fn prepare_source_encoding(
         &self,
         limits: RuntimeSchemaSourceLimits,
         meter: &mut TaskSemanticMeter,
     ) -> Result<PreparedRuntimeSchemaSourceEncoding<'_>, Error> {
         meter.status()?;
-        let result = (|| {
-            let mut writer = Writer {
-                output: None,
-                meter: Some(&mut *meter),
-                bytes: 0,
-                limits,
-                counts: Counts::new(limits),
-            };
-            writer.emit(self)?;
-            Ok(PreparedRuntimeSchemaSourceEncoding {
-                schema: self,
-                limits,
-                bytes: writer.bytes,
-                footprint: writer.counts.footprint,
-            })
-        })();
+        let result = self.prepare_source_in_frame(limits, Some(&mut meter.source_frame(1)));
         result.map_err(|error: Error| error.reject(meter))
     }
 }
-struct Writer<'a> {
+struct Writer<'a, 'work> {
     output: Option<&'a mut Vec<u8>>,
-    meter: Option<&'a mut TaskSemanticMeter>,
+    meter: Option<&'a mut TaskSourceFrame<'work>>,
     bytes: usize,
     limits: RuntimeSchemaSourceLimits,
     counts: Counts,
 }
-impl Writer<'_> {
+impl Writer<'_, '_> {
     fn raw(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.bytes = self
             .bytes
@@ -104,7 +93,7 @@ impl Writer<'_> {
             .ok_or(Error::Arithmetic)?;
         limit("encoded bytes", self.bytes, self.limits.encoded_bytes)?;
         if let Some(meter) = self.meter.as_mut() {
-            charge(meter, bytes.len())?;
+            meter.advance(bytes.len())?;
         }
         if let Some(output) = self.output.as_mut() {
             output.extend_from_slice(bytes);
@@ -154,8 +143,10 @@ impl Writer<'_> {
             S::U64 => self.byte(12)?,
             S::U128 => self.byte(13)?,
             S::USize => self.byte(14)?,
-            S::F32 => self.byte(15)?,
-            S::F64 => self.byte(16)?,
+            S::Float(format) => {
+                self.byte(15)?;
+                self.byte(format.semantic_tag())?;
+            }
             S::String => self.byte(17)?,
             S::Char => self.byte(18)?,
             S::Bytes { format } => {

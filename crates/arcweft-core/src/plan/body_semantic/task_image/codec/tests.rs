@@ -350,7 +350,7 @@ fn prepared_task_source_carries_original_work_through_materialization() {
     let measured = measured.materialize().unwrap();
     let complete_work = measured.preparation_meter.as_ref().unwrap().totals().0;
     assert!(complete_work > preflight_work);
-    assert!(preflight_work >= 3 * encoded.len() as u64);
+    assert!(preflight_work >= 3 * (encoded.len() as u64).div_ceil(32));
 
     for (maximum, prefix) in [(complete_work, 0), (complete_work + 1, 1)] {
         let mut meter = TaskSemanticMeter::new(maximum, 1_000_000);
@@ -531,7 +531,7 @@ fn task_source_codec_checks_aggregate_row_storage_before_materialization() {
     let task_namespace = program_start + b"arcweft.runtime.program-source.v1\0".len() + 1 + 12 * 4;
     doubled[task_namespace..task_namespace + 4].copy_from_slice(&2_u32.to_le_bytes());
     let mut meter = TaskSemanticMeter::new(1_000_000, 1_000_000);
-    let program = PreparedRuntimeProgramSource::preflight(
+    let (_, footprint) = PreparedRuntimeProgramSource::preflight(
         &doubled[program_start..count],
         limits().program,
         &resources(),
@@ -540,7 +540,7 @@ fn task_source_codec_checks_aggregate_row_storage_before_materialization() {
     .unwrap()
     .materialize(meter, &mut resources())
     .unwrap();
-    let required = program.footprint.storage
+    let required = footprint.storage
         + 2 * (size_of::<RuntimeTaskPlan>()
             + size_of::<NormalizedTaskPlanSeed>()
             + size_of::<ExpectedTaskPlanKey>());
@@ -606,7 +606,7 @@ fn task_source_codec_shares_the_exact_work_bank_with_the_common_seal() {
         .unwrap()
         .totals()
         .0;
-    assert!(charged > 3 * encoded.len() as u64);
+    assert!(charged > 3 * (encoded.len() as u64).div_ceil(32));
     let mut meter = TaskSemanticMeter::new(charged + 1, 1_000_000);
     meter.charge_work(1).unwrap();
     let (decoded, coordinate) = decode(&encoded, 1, limits(), meter);
@@ -658,7 +658,7 @@ fn task_source_encoder_has_exact_shared_work_and_reserved_output_bounds() {
         encoded
     );
     let charged = measured.totals().0;
-    assert!(charged > 3 * encoded.len() as u64);
+    assert!(charged > 3 * (encoded.len() as u64).div_ceil(32));
     let exact = RuntimeTaskSourceCodecLimits {
         encoded_bytes: encoded.len(),
         ..limits()

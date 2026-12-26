@@ -246,7 +246,7 @@ impl FlowOp {
             Self::ExitScope => 43,
             Self::ExitScopeBind { .. } => 45,
             Self::Noop => 46,
-            Self::StandardMap(_) => 49,
+            Self::StandardTransform(_) => 49,
             Self::ReceiveAction { .. } => 50,
         }
     }
@@ -469,7 +469,7 @@ impl FlowOp {
                     }
                 }
             }
-            FlowOp::StandardMap(_)
+            FlowOp::StandardTransform(_)
             | FlowOp::ProjectCall { .. }
             | FlowOp::Scope { .. }
             | FlowOp::Break { value: None, .. }
@@ -484,6 +484,7 @@ impl FlowOp {
         Ok(())
     }
 
+    #[cfg(test)]
     /// Authored operations can enter an inert image only when all owned
     /// expression and pattern literals permit Copy. Runtime continuation
     /// values use their dedicated snapshot owners instead.
@@ -513,7 +514,7 @@ impl FlowOp {
         use RuntimeFlowBodyRole as Role;
         use RuntimeFlowBodySchema as Schema;
         match self {
-            Self::StandardMap(control) => Schema::One(Role::Body, control.body()),
+            Self::StandardTransform(control) => Schema::One(Role::Body, control.body()),
             Self::Await { observers, .. } => Schema::Await(observers),
             Self::LetElse { else_ops, .. } => Schema::One(Role::Else, else_ops),
             Self::If {
